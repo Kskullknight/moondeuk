@@ -135,14 +135,17 @@ class ConnectionApiIntegrationTest {
             // then
             String location = callback.getResponse().getHeader("Location");
             assertThat(location).startsWith("moondeuk://connections/notion?status=success&connectionId=");
+            String connectionId = location.substring(location.indexOf("connectionId=") + "connectionId=".length());
 
             mockMvc.perform(get("/api/connections")
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$[0].workspaceId").value("ws-int-1"))
-                    .andExpect(jsonPath("$[0].status").value("ACTIVE"))
-                    .andExpect(jsonPath("$[0].syncStatus").value("SYNCED"))
-                    .andExpect(jsonPath("$[0].lastSyncedAt").isNotEmpty());
+                    .andExpect(jsonPath("$[0].connectionId").value(connectionId))
+                    .andExpect(jsonPath("$[0].workspaceId").value("ws-int-1"));
+
+            mockMvc.perform(get("/api/connections/" + connectionId + "/pages")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(jsonPath("$.syncStatus").value("SYNCED"));
         }
 
         @Test
@@ -217,9 +220,9 @@ class ConnectionApiIntegrationTest {
                     .andExpect(status().isAccepted());
 
             // then
-            mockMvc.perform(get("/api/connections")
+            mockMvc.perform(get("/api/connections/" + connectionId + "/pages")
                             .header("Authorization", "Bearer " + accessToken))
-                    .andExpect(jsonPath("$[0].syncStatus").value("SYNCED"));
+                    .andExpect(jsonPath("$.syncStatus").value("SYNCED"));
         }
 
         @Test
@@ -290,10 +293,11 @@ class ConnectionApiIntegrationTest {
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isConflict());
 
-            // then
-            mockMvc.perform(get("/api/connections")
+            // then - REVOKED가 커밋됐다면 두 번째 검색은 노션에 나가기 전에 409로 끊긴다
+            mockMvc.perform(get("/api/connections/" + connectionId + "/pages/search")
+                            .param("query", "루트")
                             .header("Authorization", "Bearer " + accessToken))
-                    .andExpect(jsonPath("$[0].status").value("REVOKED"));
+                    .andExpect(status().isConflict());
         }
     }
 
