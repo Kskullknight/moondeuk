@@ -90,7 +90,7 @@ class NotionConnectionServiceTest {
             NotionPageListing listing = connectionService.getPages("member-1", connection.getId());
 
             // then
-            assertThat(listing.syncStatus()).isEqualTo(SyncStatus.SYNCED);
+            assertThat(listing.syncStatus()).isEqualTo(SyncStatus.COMPLETED);
             assertThat(listing.lastSyncedAt()).isNotNull();
             assertThat(listing.pages()).extracting(NotionPage::getNotionPageId)
                     .containsExactlyInAnyOrder("root-1", "child-1");

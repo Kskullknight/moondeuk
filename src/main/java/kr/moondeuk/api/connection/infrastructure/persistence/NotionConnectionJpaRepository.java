@@ -18,9 +18,9 @@ public interface NotionConnectionJpaRepository extends JpaRepository<NotionConne
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
             UPDATE NotionConnection c
-            SET c.syncStatus = kr.moondeuk.api.connection.domain.SyncStatus.SYNCING
+            SET c.syncStatus = kr.moondeuk.api.connection.domain.SyncStatus.IN_PROGRESS
             WHERE c.id = :connectionId
-              AND c.syncStatus <> kr.moondeuk.api.connection.domain.SyncStatus.SYNCING
+              AND c.syncStatus <> kr.moondeuk.api.connection.domain.SyncStatus.IN_PROGRESS
             """)
     int markSyncing(@Param("connectionId") String connectionId);
 
@@ -28,7 +28,7 @@ public interface NotionConnectionJpaRepository extends JpaRepository<NotionConne
     @Query("""
             UPDATE NotionConnection c
             SET c.syncStatus = kr.moondeuk.api.connection.domain.SyncStatus.FAILED
-            WHERE c.syncStatus = kr.moondeuk.api.connection.domain.SyncStatus.SYNCING
+            WHERE c.syncStatus = kr.moondeuk.api.connection.domain.SyncStatus.IN_PROGRESS
             """)
     int markAllSyncingAsFailed();
 }

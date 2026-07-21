@@ -119,7 +119,7 @@ class ConnectionApiIntegrationTest {
     class 콜백과_연동_수립 {
 
         @Test
-        void 콜백이_성공하면_딥링크로_302하고_커넥션이_SYNCED로_수립된다() throws Exception {
+        void 콜백이_성공하면_딥링크로_302하고_커넥션이_COMPLETED로_수립된다() throws Exception {
             // given
             String accessToken = login("sub-conn-callback");
             String state = issueState(accessToken);
@@ -145,7 +145,7 @@ class ConnectionApiIntegrationTest {
 
             mockMvc.perform(get("/api/connections/" + connectionId + "/pages")
                             .header("Authorization", "Bearer " + accessToken))
-                    .andExpect(jsonPath("$.syncStatus").value("SYNCED"));
+                    .andExpect(jsonPath("$.syncStatus").value("COMPLETED"));
         }
 
         @Test
@@ -200,7 +200,7 @@ class ConnectionApiIntegrationTest {
             mockMvc.perform(get("/api/connections/" + connectionId + "/pages")
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.syncStatus").value("SYNCED"))
+                    .andExpect(jsonPath("$.syncStatus").value("COMPLETED"))
                     .andExpect(jsonPath("$.pages.length()").value(2))
                     .andExpect(jsonPath("$.pages[?(@.id=='root-1')].parentId").value(
                             org.hamcrest.Matchers.contains((Object) null)))
@@ -209,7 +209,7 @@ class ConnectionApiIntegrationTest {
         }
 
         @Test
-        void 수동_재동기화는_202를_반환하고_다시_SYNCED가_된다() throws Exception {
+        void 수동_재동기화는_202를_반환하고_다시_COMPLETED가_된다() throws Exception {
             // given
             String accessToken = login("sub-conn-resync");
             String connectionId = connect(accessToken);
@@ -222,7 +222,7 @@ class ConnectionApiIntegrationTest {
             // then
             mockMvc.perform(get("/api/connections/" + connectionId + "/pages")
                             .header("Authorization", "Bearer " + accessToken))
-                    .andExpect(jsonPath("$.syncStatus").value("SYNCED"));
+                    .andExpect(jsonPath("$.syncStatus").value("COMPLETED"));
         }
 
         @Test

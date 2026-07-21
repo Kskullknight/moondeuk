@@ -22,7 +22,7 @@ class SyncRecoveryRunnerTest {
     class 재기동_정리 {
 
         @Test
-        void SYNCING으로_잔류한_커넥션을_FAILED로_정리한다() {
+        void IN_PROGRESS으로_잔류한_커넥션을_FAILED로_정리한다() {
             // given
             InMemoryConnectionRepository repository = new InMemoryConnectionRepository();
             NotionConnection stuck = repository.save(

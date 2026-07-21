@@ -56,7 +56,7 @@ class NotionConnectionTest {
     class 수집_상태_전이 {
 
         @Test
-        void 수집을_시작하면_SYNCING이_된다() {
+        void 수집을_시작하면_IN_PROGRESS이_된다() {
             // given
             NotionConnection connection = connect();
 
@@ -64,12 +64,12 @@ class NotionConnectionTest {
             connection.startSync();
 
             // then
-            assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.SYNCING);
+            assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.IN_PROGRESS);
             assertThat(connection.isSyncing()).isTrue();
         }
 
         @Test
-        void 수집이_완료되면_SYNCED가_되고_수집시각이_기록된다() {
+        void 수집이_완료되면_COMPLETED가_되고_수집시각이_기록된다() {
             // given
             NotionConnection connection = connect();
             connection.startSync();
@@ -78,7 +78,7 @@ class NotionConnectionTest {
             connection.completeSync();
 
             // then
-            assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.SYNCED);
+            assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.COMPLETED);
             assertThat(connection.getLastSyncedAt()).isNotNull();
         }
 
