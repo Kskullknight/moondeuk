@@ -1,7 +1,6 @@
 package kr.moondeuk.api.connection.api;
 
 import kr.moondeuk.api.connection.api.dto.ConnectionResponse;
-import kr.moondeuk.api.connection.api.dto.PageListResponse;
 import kr.moondeuk.api.connection.api.dto.PageSearchResponse;
 import kr.moondeuk.api.connection.application.NotionConnectionService;
 import kr.moondeuk.api.connection.application.NotionPageSyncService;
@@ -39,11 +38,6 @@ public class ConnectionController {
     public void sync(@AuthenticationPrincipal Jwt jwt, @PathVariable String connectionId) {
         syncService.startManualSync(jwt.getSubject(), connectionId);
         syncService.syncAsync(connectionId);
-    }
-
-    @GetMapping("/{connectionId}/pages")
-    public PageListResponse pages(@AuthenticationPrincipal Jwt jwt, @PathVariable String connectionId) {
-        return PageListResponse.from(connectionService.getPages(jwt.getSubject(), connectionId));
     }
 
     @GetMapping("/{connectionId}/pages/search")

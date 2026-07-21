@@ -143,9 +143,10 @@ class ConnectionApiIntegrationTest {
                     .andExpect(jsonPath("$[0].connectionId").value(connectionId))
                     .andExpect(jsonPath("$[0].workspaceId").value("ws-int-1"));
 
-            mockMvc.perform(get("/api/connections/" + connectionId + "/pages")
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
                             .header("Authorization", "Bearer " + accessToken))
-                    .andExpect(jsonPath("$.syncStatus").value("COMPLETED"));
+                    .andExpect(jsonPath("$.status").value("COMPLETED"));
         }
 
         @Test
@@ -191,21 +192,26 @@ class ConnectionApiIntegrationTest {
     class 페이지_목록과_재동기화 {
 
         @Test
-        void 캐시된_페이지를_2계층으로_반환한다() throws Exception {
+        void 캐시된_페이지를_2계층_트리로_반환한다() throws Exception {
             // given
             String accessToken = login("sub-conn-pages");
             String connectionId = connect(accessToken);
 
-            // when & then - 손자(grandchild-1)는 빠진다
-            mockMvc.perform(get("/api/connections/" + connectionId + "/pages")
+            // when & then - 손자(grandchild-1)는 빠지고 자식은 루트의 children으로 중첩된다
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.syncStatus").value("COMPLETED"))
-                    .andExpect(jsonPath("$.pages.length()").value(2))
-                    .andExpect(jsonPath("$.pages[?(@.id=='root-1')].parentId").value(
-                            org.hamcrest.Matchers.contains((Object) null)))
-                    .andExpect(jsonPath("$.pages[?(@.id=='child-1')].parentId").value(
-                            org.hamcrest.Matchers.contains("root-1")));
+                    .andExpect(jsonPath("$.status").value("COMPLETED"))
+                    .andExpect(jsonPath("$.lastSyncedAt").doesNotExist())
+                    .andExpect(jsonPath("$.items.length()").value(1))
+                    .andExpect(jsonPath("$.items[0].id").value("root-1"))
+                    .andExpect(jsonPath("$.items[0].title").value("루트 페이지"))
+                    .andExpect(jsonPath("$.items[0].parentId").doesNotExist())
+                    .andExpect(jsonPath("$.items[0].objectType").doesNotExist())
+                    .andExpect(jsonPath("$.items[0].children.length()").value(1))
+                    .andExpect(jsonPath("$.items[0].children[0].id").value("child-1"))
+                    .andExpect(jsonPath("$.items[0].children[0].title").value("자식 페이지"));
         }
 
         @Test
@@ -220,9 +226,10 @@ class ConnectionApiIntegrationTest {
                     .andExpect(status().isAccepted());
 
             // then
-            mockMvc.perform(get("/api/connections/" + connectionId + "/pages")
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
                             .header("Authorization", "Bearer " + accessToken))
-                    .andExpect(jsonPath("$.syncStatus").value("COMPLETED"));
+                    .andExpect(jsonPath("$.status").value("COMPLETED"));
         }
 
         @Test
@@ -231,7 +238,8 @@ class ConnectionApiIntegrationTest {
             String accessToken = login("sub-conn-404");
 
             // when & then
-            mockMvc.perform(get("/api/connections/unknown-id/pages")
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", "unknown-id")
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isNotFound());
         }
@@ -244,7 +252,8 @@ class ConnectionApiIntegrationTest {
             String strangerToken = login("sub-conn-stranger");
 
             // when & then
-            mockMvc.perform(get("/api/connections/" + connectionId + "/pages")
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
                             .header("Authorization", "Bearer " + strangerToken))
                     .andExpect(status().isForbidden());
         }
