@@ -257,6 +257,51 @@ class ConnectionApiIntegrationTest {
                             .header("Authorization", "Bearer " + strangerToken))
                     .andExpect(status().isForbidden());
         }
+
+        @Test
+        void connectionId_없이_조회하면_단일_연결을_사용한다() throws Exception {
+            // given
+            String accessToken = login("sub-conn-sole");
+            connect(accessToken);
+
+            // when & then
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("COMPLETED"));
+        }
+
+        @Test
+        void connectionId_없이_조회할_때_연결이_없으면_409를_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-conn-none");
+
+            // when & then
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isConflict());
+        }
+
+        @Test
+        void connectionId_없이_조회할_때_연결이_여러_개면_400을_반환한다() throws Exception {
+            // given - 커넥션 유일성이 (member, workspace)라 워크스페이스가 달라야 둘이 된다
+            String accessToken = login("sub-conn-multi");
+            connect(accessToken);
+            NOTION.enqueueError("/v1/oauth/token", 200, """
+                    {
+                      "access_token": "notion-token-2",
+                      "workspace_id": "ws-int-2",
+                      "workspace_name": "두 번째 워크스페이스",
+                      "bot_id": "bot-int-2"
+                    }
+                    """);
+            connect(accessToken);
+
+            // when & then
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isBadRequest());
+        }
     }
 
     @Nested

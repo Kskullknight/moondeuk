@@ -7,6 +7,7 @@ import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
 import kr.moondeuk.api.connection.domain.repository.NotionPageRepository;
 import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
+import kr.moondeuk.api.connection.exception.ConnectionRequiredException;
 import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
 import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
@@ -31,10 +32,12 @@ public class NotionConnectionService {
         return connectionRepository.findAllByMemberId(memberId);
     }
 
-    // 캐시 조회는 REVOKED여도 허용한다
+    // 캐시 조회는 REVOKED여도 허용한다. connectionId가 null이면 단일 연결로 해석한다 (ADR 0011).
     public NotionPageListing getPages(String memberId, String connectionId) {
-        NotionConnection connection = findOwned(memberId, connectionId);
-        List<NotionPage> all = pageRepository.findAllByConnectionId(connectionId);
+        NotionConnection connection = connectionId != null
+                ? findOwned(memberId, connectionId)
+                : findSole(memberId);
+        List<NotionPage> all = pageRepository.findAllByConnectionId(connection.getId());
 
         Set<String> rootIds = all.stream()
                 .filter(NotionPage::isRoot)
@@ -65,6 +68,17 @@ public class NotionConnectionService {
             connectionRepository.save(connection);
             throw new ConnectionRevokedException();
         }
+    }
+
+    private NotionConnection findSole(String memberId) {
+        List<NotionConnection> connections = connectionRepository.findAllByMemberId(memberId);
+        if (connections.isEmpty()) {
+            throw new ConnectionRequiredException();
+        }
+        if (connections.size() > 1) {
+            throw new IllegalArgumentException("연결된 워크스페이스가 여러 개입니다 — connectionId를 지정하세요.");
+        }
+        return connections.get(0);
     }
 
     private NotionConnection findOwned(String memberId, String connectionId) {

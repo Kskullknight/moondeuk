@@ -10,6 +10,7 @@ import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
 import kr.moondeuk.api.connection.domain.repository.NotionPageRepository;
 import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
+import kr.moondeuk.api.connection.exception.ConnectionRequiredException;
 import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionPageNode;
@@ -139,6 +140,39 @@ class NotionConnectionServiceTest {
             // when & then
             assertThatThrownBy(() -> connectionService.getPages("member-2", connection.getId()))
                     .isInstanceOf(ConnectionAccessDeniedException.class);
+        }
+
+        @Test
+        void connectionId_없이_조회하면_단일_연결을_사용한다() {
+            // given
+            NotionConnection connection = activeConnection();
+            pageRepository.replaceAllForConnection(connection.getId(), List.of(
+                    NotionPage.of(connection.getId(), "root-1", null, NotionObjectType.PAGE, "루트")));
+
+            // when
+            NotionPageListing listing = connectionService.getPages("member-1", null);
+
+            // then
+            assertThat(listing.pages()).hasSize(1);
+        }
+
+        @Test
+        void connectionId_없이_조회할_때_연결이_없으면_ConnectionRequiredException을_던진다() {
+            // when & then
+            assertThatThrownBy(() -> connectionService.getPages("member-1", null))
+                    .isInstanceOf(ConnectionRequiredException.class);
+        }
+
+        @Test
+        void connectionId_없이_조회할_때_연결이_여러_개면_IllegalArgumentException을_던진다() {
+            // given
+            activeConnection();
+            connectionRepository.save(
+                    NotionConnection.connect("member-1", "ws-2", "두 번째", "bot-2", "token-2"));
+
+            // when & then
+            assertThatThrownBy(() -> connectionService.getPages("member-1", null))
+                    .isInstanceOf(IllegalArgumentException.class);
         }
     }
 

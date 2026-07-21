@@ -20,7 +20,7 @@ public class NotionItemController {
 
     @GetMapping
     public NotionItemListResponse items(@AuthenticationPrincipal Jwt jwt,
-                                        @RequestParam String connectionId) {
+                                        @RequestParam(required = false) String connectionId) {
         return NotionItemListResponse.from(connectionService.getPages(jwt.getSubject(), connectionId));
     }
 }
