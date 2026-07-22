@@ -46,3 +46,6 @@ docker/.env
 .claude/
 .serena/
 .remember/
+
+### Local-only docs ###
+docs/
