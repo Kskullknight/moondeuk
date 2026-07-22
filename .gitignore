@@ -49,3 +49,4 @@ docker/.env
 
 ### Local-only docs ###
 docs/
+CONTEXT.md
