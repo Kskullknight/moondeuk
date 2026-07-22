@@ -1,0 +1,27 @@
+# ② 앱만: 앱 컨테이너 하나만 기동하고 DB 는 외부(호스트 MySQL / RDS 등)에 연결한다.
+#   - DB 스키마는 외부에서 이미 적용돼 있다고 가정한다(이 버전은 initdb 없음).
+#   - S3 / Bedrock 은 실 AWS 사용.
+#
+# 실행:  cd docker && docker compose -f docker-compose.app-only.yml up --build
+#
+# 외부 DB 주소는 .env 의 SPRING_DATASOURCE_URL 로 지정한다.
+#   - 호스트(맥/윈)의 로컬 MySQL:  jdbc:mysql://host.docker.internal:3306/moondeuk
+#   - 원격/RDS:                    jdbc:mysql://<host>:3306/moondeuk
+
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    env_file:
+      - .env
+    environment:
+      # .env 에 SPRING_DATASOURCE_URL 이 없으면 아래 기본값(호스트 MySQL) 사용
+      SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:-jdbc:mysql://host.docker.internal:3306/moondeuk?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC}
+      SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME}
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD}
+    ports:
+      - "8080:8080"
+    extra_hosts:
+      # 리눅스에서도 host.docker.internal 로 호스트에 접근 가능하게
+      - "host.docker.internal:host-gateway"

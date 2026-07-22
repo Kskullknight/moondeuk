@@ -1,0 +1,48 @@
+# ① 번들: app + mysql 을 함께 기동한다.
+#   - MySQL 은 최초 기동 시 db/migration/V1__init_schema.sql 을 자동 실행해 테이블 8개를 만든다.
+#   - S3 / Bedrock 은 실 AWS(외부) 를 사용한다. .env 의 AWS_* / S3_BUCKET 으로 접근.
+#
+# 실행:  cd docker && docker compose up --build
+# 정리:  docker compose down          (데이터 유지)
+#        docker compose down -v       (DB 볼륨까지 삭제 → 다음 기동에 initdb 재실행)
+
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      # 최초 기동 시에만 실행됨 (mysql-data 볼륨이 비어 있을 때)
+      - ../src/main/resources/db/migration/V1__init_schema.sql:/docker-entrypoint-initdb.d/V1__init_schema.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    # 시크릿 / Notion / Google / AWS / JWT 는 .env 에서 주입
+    env_file:
+      - .env
+    environment:
+      # 컨테이너 네트워크의 db 호스트를 가리키도록 datasource 오버라이드
+      SPRING_DATASOURCE_URL: jdbc:mysql://db:3306/${MYSQL_DATABASE}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD}
+    ports:
+      - "8080:8080"
+
+volumes:
+  mysql-data:

@@ -1,0 +1,29 @@
+# syntax=docker/dockerfile:1
+
+# ---- build stage: Gradle 로 bootJar 빌드 (JDK 21) ----
+FROM eclipse-temurin:21-jdk AS build
+WORKDIR /workspace
+
+# 빌드 컨텍스트는 리포 루트 (compose 의 context: ..)
+# 래퍼/의존성 파일 먼저 복사해 레이어 캐시 활용
+COPY gradlew settings.gradle build.gradle ./
+COPY gradle ./gradle
+RUN chmod +x gradlew && ./gradlew --version --no-daemon
+
+COPY src ./src
+# 테스트는 H2 등 별도 환경이 필요하므로 이미지 빌드에서는 스킵
+RUN ./gradlew bootJar -x test --no-daemon
+
+# ---- run stage: JRE 21 런타임 ----
+FROM eclipse-temurin:21-jre AS runtime
+WORKDIR /app
+
+# 비루트 유저
+RUN useradd --system --create-home --uid 10001 appuser
+USER appuser
+
+# 실행 가능한 fat jar 만 복사 (-plain.jar 제외)
+COPY --from=build /workspace/build/libs/api-0.0.1-SNAPSHOT.jar /app/app.jar
+
+EXPOSE 8080
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]
