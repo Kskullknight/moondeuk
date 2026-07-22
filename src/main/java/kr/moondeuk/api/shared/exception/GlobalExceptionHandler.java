@@ -7,6 +7,10 @@ import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
 import kr.moondeuk.api.connection.exception.ConnectionSyncInProgressException;
 import kr.moondeuk.api.connection.exception.NotionApiException;
 import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
+import kr.moondeuk.api.content.exception.ContentAccessDeniedException;
+import kr.moondeuk.api.content.exception.ContentNotFoundException;
+import kr.moondeuk.api.content.exception.FileNotUploadedException;
+import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.member.exception.InvalidIdTokenException;
 import kr.moondeuk.api.review.exception.QuizGenerationJobNotFoundException;
 import kr.moondeuk.api.member.exception.InvalidRefreshTokenException;
@@ -23,18 +27,19 @@ public class GlobalExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.UNAUTHORIZED, e.getMessage());
     }
 
-    @ExceptionHandler(IllegalArgumentException.class)
-    public ProblemDetail handleBadRequest(IllegalArgumentException e) {
+    @ExceptionHandler({IllegalArgumentException.class, UnsupportedFileTypeException.class,
+            FileNotUploadedException.class})
+    public ProblemDetail handleBadRequest(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
     }
 
-    @ExceptionHandler(ConnectionAccessDeniedException.class)
+    @ExceptionHandler({ConnectionAccessDeniedException.class, ContentAccessDeniedException.class})
     public ProblemDetail handleForbidden(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
     }
 
     @ExceptionHandler({ConnectionNotFoundException.class, NotionPageNotFoundException.class,
-            QuizGenerationJobNotFoundException.class})
+            QuizGenerationJobNotFoundException.class, ContentNotFoundException.class})
     public ProblemDetail handleNotFound(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }

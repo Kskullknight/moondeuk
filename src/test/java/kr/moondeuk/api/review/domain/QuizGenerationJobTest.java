@@ -8,7 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class QuizGenerationJobTest {
 
     QuizGenerationJob job() {
-        return QuizGenerationJob.start("member-1", "connection-1", "notion-page-1");
+        return QuizGenerationJob.start("member-1", SourceType.FILE, "file-1");
     }
 
     @Nested
@@ -22,8 +22,8 @@ class QuizGenerationJobTest {
             // then
             assertThat(job.getId()).isNotBlank();
             assertThat(job.getMemberId()).isEqualTo("member-1");
-            assertThat(job.getConnectionId()).isEqualTo("connection-1");
-            assertThat(job.getSourceReference()).isEqualTo("notion-page-1");
+            assertThat(job.getSourceType()).isEqualTo(SourceType.FILE);
+            assertThat(job.getSourceReference()).isEqualTo("file-1");
             assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.PENDING);
             assertThat(job.getProgress()).isZero();
             assertThat(job.getFolderId()).isNull();

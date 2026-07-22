@@ -1,4 +1,4 @@
-package kr.moondeuk.api.review.infrastructure.S3;
+package kr.moondeuk.api.content.infrastructure.S3;
 
 import kr.moondeuk.api.content.exception.S3DownloadException;
 import software.amazon.awssdk.core.sync.RequestBody;

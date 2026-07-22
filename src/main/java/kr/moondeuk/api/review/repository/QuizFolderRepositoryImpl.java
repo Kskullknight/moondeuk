@@ -67,8 +67,8 @@ public class QuizFolderRepositoryImpl implements QuizFolderRepository {
         List<QuizJpaEntity> quizzes = folder.getQuizzes().stream()
                 .map(QuizFolderRepositoryImpl::toEntity)
                 .collect(Collectors.toCollection(ArrayList::new));
-        return new QuizFolderJpaEntity(folder.getId(), folder.getOwnerId(), folder.getSourceType(),
-                folder.getSourceId(), folder.getName(), folder.isActive(),
+        return new QuizFolderJpaEntity(folder.getId(), folder.getMemberId(), folder.getSourceType(),
+                folder.getFileId(), folder.getName(), folder.isActive(),
                 folder.getCreatedAt(), folder.getUpdatedAt(), quizzes);
     }
 
@@ -82,7 +82,7 @@ public class QuizFolderRepositoryImpl implements QuizFolderRepository {
                 .map(q -> Quiz.reconstitute(q.id, entity.id, q.question, q.answer,
                         q.active, q.createdAt, q.updatedAt))
                 .toList();
-        return QuizFolder.reconstitute(entity.id, entity.ownerId, entity.sourceType, entity.sourceId,
+        return QuizFolder.reconstitute(entity.id, entity.memberId, entity.sourceType, entity.fileId,
                 entity.name, entity.active, entity.createdAt, entity.updatedAt, quizzes);
     }
 }

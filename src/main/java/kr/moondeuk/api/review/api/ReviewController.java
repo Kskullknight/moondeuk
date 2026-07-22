@@ -1,6 +1,6 @@
 package kr.moondeuk.api.review.api;
 
-import kr.moondeuk.api.review.api.dto.GenerateFromNotionRequest;
+import kr.moondeuk.api.review.api.dto.GenerateReviewRequest;
 import kr.moondeuk.api.review.api.dto.JobResponse;
 import kr.moondeuk.api.review.api.dto.StartedJobsResponse;
 import kr.moondeuk.api.review.application.ReviewService;
@@ -21,7 +21,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-@Tag(name = "복습 생성", description = "노션 페이지로부터 퀴즈(복습) 비동기 생성 및 작업 상태 조회")
+@Tag(name = "복습 생성", description = "업로드된 콘텐츠(파일)로부터 퀴즈(복습) 비동기 생성 및 작업 상태 조회")
 @RestController
 @RequestMapping("/api/reviews")
 @RequiredArgsConstructor
@@ -29,20 +29,20 @@ public class ReviewController {
 
     private final ReviewService reviewService;
 
-    @Operation(summary = "노션 기반 복습 생성 시작",
-            description = "선택한 노션 페이지들에 대해 퀴즈 생성 작업을 비동기로 시작하고, 각 페이지의 작업 ID를 즉시 반환한다.")
+    @Operation(summary = "복습 생성 시작",
+            description = "업로드된 콘텐츠(파일) ID들에 대해 퀴즈 생성 작업을 비동기로 시작하고, 각 파일의 작업 ID를 즉시 반환한다.")
     @ApiResponses({
-            @ApiResponse(responseCode = "202", description = "작업 접수됨 — 각 페이지별 jobId 반환", useReturnTypeSchema = true),
-            @ApiResponse(responseCode = "400", description = "잘못된 요청(연동 없음/다중 연동 시 connectionId 누락 등)"),
-            @ApiResponse(responseCode = "404", description = "연동 또는 노션 페이지를 찾을 수 없음"),
-            @ApiResponse(responseCode = "409", description = "연동이 폐기됨/필요함")
+            @ApiResponse(responseCode = "202", description = "작업 접수됨 — 각 파일별 jobId 반환", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "잘못된 요청(fileIds 누락 등)"),
+            @ApiResponse(responseCode = "403", description = "콘텐츠 소유자가 아님"),
+            @ApiResponse(responseCode = "404", description = "콘텐츠를 찾을 수 없음")
     })
-    @PostMapping("/notion")
+    @PostMapping
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public StartedJobsResponse generateFromNotion(@AuthenticationPrincipal Jwt jwt,
-                                                  @RequestBody GenerateFromNotionRequest request) {
-        return StartedJobsResponse.from(reviewService.startNotionGeneration(
-                jwt.getSubject(), request.connectionId(), request.notionPageIds()));
+    public StartedJobsResponse generate(@AuthenticationPrincipal Jwt jwt,
+                                        @RequestBody GenerateReviewRequest request) {
+        return StartedJobsResponse.from(reviewService.startGeneration(
+                jwt.getSubject(), request.fileIds()));
     }
 
     @Operation(summary = "복습 생성 작업 조회", description = "작업 ID로 퀴즈 생성 진행 상태·진척도·결과 폴더 ID를 조회한다.")

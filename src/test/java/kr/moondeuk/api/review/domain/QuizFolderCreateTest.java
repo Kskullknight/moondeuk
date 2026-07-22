@@ -19,14 +19,14 @@ class QuizFolderCreateTest {
         );
 
         QuizFolderCreation creation = QuizFolder.create(
-                "owner-1", SourceType.NOTION, "source-1", "스프링 정리 노트", drafts);
+                "member-1", SourceType.FILE, "file-1", "스프링 정리 노트", drafts);
 
         QuizFolder folder = creation.folder();
         assertThat(creation.skippedCount()).isZero();
         assertThat(folder.getId()).isNotBlank();
-        assertThat(folder.getOwnerId()).isEqualTo("owner-1");
-        assertThat(folder.getSourceType()).isEqualTo(SourceType.NOTION);
-        assertThat(folder.getSourceId()).isEqualTo("source-1");
+        assertThat(folder.getMemberId()).isEqualTo("member-1");
+        assertThat(folder.getSourceType()).isEqualTo(SourceType.FILE);
+        assertThat(folder.getFileId()).isEqualTo("file-1");
         assertThat(folder.getName()).isEqualTo("스프링 정리 노트");
         assertThat(folder.isActive()).isTrue();
         assertThat(folder.getCreatedAt()).isNotNull();
@@ -56,7 +56,7 @@ class QuizFolderCreateTest {
         );
 
         QuizFolderCreation creation = QuizFolder.create(
-                "owner-1", SourceType.NOTION, "source-1", "노트", drafts);
+                "member-1", SourceType.FILE, "file-1", "노트", drafts);
 
         assertThat(creation.skippedCount()).isEqualTo(2);
         assertThat(creation.folder().getQuizzes())
@@ -72,7 +72,7 @@ class QuizFolderCreateTest {
         );
 
         assertThatThrownBy(() -> QuizFolder.create(
-                "owner-1", SourceType.NOTION, "source-1", "노트", drafts))
+                "member-1", SourceType.FILE, "file-1", "노트", drafts))
                 .isInstanceOf(NoValidQuizException.class);
     }
 }

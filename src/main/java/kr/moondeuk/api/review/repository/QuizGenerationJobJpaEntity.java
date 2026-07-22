@@ -7,6 +7,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import kr.moondeuk.api.review.domain.QuizGenerationStatus;
+import kr.moondeuk.api.review.domain.SourceType;
 
 import java.time.Instant;
 
@@ -21,8 +22,9 @@ class QuizGenerationJobJpaEntity {
     @Column(name = "member_id", nullable = false)
     String memberId;
 
-    @Column(name = "connection_id", nullable = false)
-    String connectionId;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "source_type", nullable = false)
+    SourceType sourceType;
 
     @Column(name = "source_reference", nullable = false)
     String sourceReference;
@@ -43,21 +45,25 @@ class QuizGenerationJobJpaEntity {
     @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
 
+    @Column(name = "updated_at")
+    Instant updatedAt;
+
     protected QuizGenerationJobJpaEntity() {
     }
 
-    QuizGenerationJobJpaEntity(String id, String memberId, String connectionId, String sourceReference,
+    QuizGenerationJobJpaEntity(String id, String memberId, SourceType sourceType, String sourceReference,
                                QuizGenerationStatus status, int progress, String folderId,
                                String errorMessage, Instant createdAt) {
         this.id = id;
         this.memberId = memberId;
-        this.connectionId = connectionId;
+        this.sourceType = sourceType;
         this.sourceReference = sourceReference;
         this.status = status;
         this.progress = progress;
         this.folderId = folderId;
         this.errorMessage = errorMessage;
         this.createdAt = createdAt;
+        this.updatedAt = createdAt;
     }
 
     /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. */
@@ -66,5 +72,6 @@ class QuizGenerationJobJpaEntity {
         this.progress = progress;
         this.folderId = folderId;
         this.errorMessage = errorMessage;
+        this.updatedAt = Instant.now();
     }
 }

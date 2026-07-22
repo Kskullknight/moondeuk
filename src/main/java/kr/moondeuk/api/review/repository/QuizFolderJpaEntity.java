@@ -22,21 +22,24 @@ class QuizFolderJpaEntity {
     @Column(name = "folder_id")
     String id;
 
-    @Column(name = "owner_id", nullable = false)
-    String ownerId;
+    @Column(name = "member_id", nullable = false)
+    String memberId;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "source_type", nullable = false)
     SourceType sourceType;
 
-    @Column(name = "source_id", nullable = false)
-    String sourceId;
+    @Column(name = "file_id", nullable = false)
+    String fileId;
 
     @Column(nullable = false, length = 1024)
     String name;
 
     @Column(nullable = false)
     boolean active;
+
+    @Column(name = "is_deleted", nullable = false)
+    boolean deleted;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
@@ -51,15 +54,16 @@ class QuizFolderJpaEntity {
     protected QuizFolderJpaEntity() {
     }
 
-    QuizFolderJpaEntity(String id, String ownerId, SourceType sourceType, String sourceId,
+    QuizFolderJpaEntity(String id, String memberId, SourceType sourceType, String fileId,
                         String name, boolean active, Instant createdAt, Instant updatedAt,
                         List<QuizJpaEntity> quizzes) {
         this.id = id;
-        this.ownerId = ownerId;
+        this.memberId = memberId;
         this.sourceType = sourceType;
-        this.sourceId = sourceId;
+        this.fileId = fileId;
         this.name = name;
         this.active = active;
+        this.deleted = false;
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
         this.quizzes = quizzes;

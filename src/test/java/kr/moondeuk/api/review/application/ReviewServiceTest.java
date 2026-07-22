@@ -1,17 +1,14 @@
 package kr.moondeuk.api.review.application;
 
-import kr.moondeuk.api.connection.domain.NotionConnection;
-import kr.moondeuk.api.connection.domain.NotionObjectType;
-import kr.moondeuk.api.connection.domain.NotionPage;
-import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
-import kr.moondeuk.api.connection.domain.repository.NotionPageRepository;
-import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
-import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
-import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
-import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
+import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.exception.ContentAccessDeniedException;
+import kr.moondeuk.api.content.exception.ContentNotFoundException;
+import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.application.dto.StartedJob;
 import kr.moondeuk.api.review.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.domain.QuizGenerationStatus;
+import kr.moondeuk.api.review.domain.SourceType;
 import kr.moondeuk.api.review.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.exception.QuizGenerationJobNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,95 +26,77 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ReviewServiceTest {
 
-    InMemoryConnectionRepository connectionRepository;
-    InMemoryPageRepository pageRepository;
+    InMemoryContentRepository contentRepository;
     InMemoryJobRepository jobRepository;
     RecordingGenerationService generationService;
     ReviewService reviewService;
 
-    NotionConnection connection;
+    Content file1;
+    Content file2;
 
     @BeforeEach
     void setUp() {
-        connectionRepository = new InMemoryConnectionRepository();
-        pageRepository = new InMemoryPageRepository();
+        contentRepository = new InMemoryContentRepository();
         jobRepository = new InMemoryJobRepository();
         generationService = new RecordingGenerationService();
-        reviewService = new ReviewService(
-                connectionRepository, pageRepository, jobRepository, generationService);
+        reviewService = new ReviewService(contentRepository, jobRepository, generationService);
 
-        connection = connectionRepository.save(
-                NotionConnection.connect("member-1", "ws-1", "워크스페이스", "bot-1", "token-1"));
-        pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                NotionPage.of(connection.getId(), "page-1", null, NotionObjectType.PAGE, "1주차"),
-                NotionPage.of(connection.getId(), "page-2", null, NotionObjectType.PAGE, "2주차")));
+        file1 = contentRepository.save(Content.create("file-1", "member-1", "1주차", FileType.MD, 10L, "https://s3/1.md"));
+        file2 = contentRepository.save(Content.create("file-2", "member-1", "2주차", FileType.PDF, 20L, "https://s3/2.pdf"));
     }
 
     @Nested
-    class 노션_퀴즈_생성_시작 {
+    class 퀴즈_생성_시작 {
 
         @Test
-        void 페이지마다_잡을_하나씩_만들고_비동기로_발사한다() {
+        void 파일마다_잡을_하나씩_만들고_비동기로_발사한다() {
             // when
-            List<StartedJob> started = reviewService.startNotionGeneration(
-                    "member-1", connection.getId(), List.of("page-1", "page-2"));
+            List<StartedJob> started = reviewService.startGeneration(
+                    "member-1", List.of(file1.getId(), file2.getId()));
 
             // then
             assertThat(started).hasSize(2);
-            assertThat(started).extracting(StartedJob::notionPageId)
-                    .containsExactly("page-1", "page-2");
+            assertThat(started).extracting(StartedJob::fileId)
+                    .containsExactly(file1.getId(), file2.getId());
             assertThat(started).extracting(StartedJob::status)
                     .containsOnly(QuizGenerationStatus.PENDING);
             started.forEach(job -> {
                 QuizGenerationJob saved = jobRepository.findById(job.jobId()).orElseThrow();
                 assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.PENDING);
                 assertThat(saved.getMemberId()).isEqualTo("member-1");
+                assertThat(saved.getSourceType()).isEqualTo(SourceType.FILE);
             });
             assertThat(generationService.firedJobIds)
                     .containsExactlyElementsOf(started.stream().map(StartedJob::jobId).toList());
         }
 
         @Test
-        void 없는_커넥션이면_ConnectionNotFoundException을_던진다() {
+        void 없는_파일이면_ContentNotFoundException을_던진다() {
             // when & then
-            assertThatThrownBy(() -> reviewService.startNotionGeneration(
-                    "member-1", "unknown", List.of("page-1")))
-                    .isInstanceOf(ConnectionNotFoundException.class);
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1", List.of("unknown")))
+                    .isInstanceOf(ContentNotFoundException.class);
         }
 
         @Test
-        void 타인의_커넥션이면_ConnectionAccessDeniedException을_던진다() {
+        void 타인의_파일이면_ContentAccessDeniedException을_던진다() {
             // when & then
-            assertThatThrownBy(() -> reviewService.startNotionGeneration(
-                    "member-2", connection.getId(), List.of("page-1")))
-                    .isInstanceOf(ConnectionAccessDeniedException.class);
+            assertThatThrownBy(() -> reviewService.startGeneration("member-2", List.of(file1.getId())))
+                    .isInstanceOf(ContentAccessDeniedException.class);
         }
 
         @Test
-        void REVOKED_커넥션이면_ConnectionRevokedException을_던진다() {
-            // given
-            connection.revoke();
-
+        void 파일_목록이_비면_IllegalArgumentException을_던진다() {
             // when & then
-            assertThatThrownBy(() -> reviewService.startNotionGeneration(
-                    "member-1", connection.getId(), List.of("page-1")))
-                    .isInstanceOf(ConnectionRevokedException.class);
-        }
-
-        @Test
-        void 페이지_목록이_비면_IllegalArgumentException을_던진다() {
-            // when & then
-            assertThatThrownBy(() -> reviewService.startNotionGeneration(
-                    "member-1", connection.getId(), List.of()))
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1", List.of()))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
         @Test
-        void 캐시에_없는_페이지가_하나라도_있으면_잡을_전혀_만들지_않는다() {
+        void 없는_파일이_하나라도_있으면_잡을_전혀_만들지_않는다() {
             // when & then
-            assertThatThrownBy(() -> reviewService.startNotionGeneration(
-                    "member-1", connection.getId(), List.of("page-1", "ghost-page")))
-                    .isInstanceOf(NotionPageNotFoundException.class);
+            assertThatThrownBy(() -> reviewService.startGeneration(
+                    "member-1", List.of(file1.getId(), "ghost")))
+                    .isInstanceOf(ContentNotFoundException.class);
             assertThat(jobRepository.count()).isZero();
             assertThat(generationService.firedJobIds).isEmpty();
         }
@@ -130,7 +109,7 @@ class ReviewServiceTest {
         void 소유한_잡을_조회한다() {
             // given
             QuizGenerationJob job = jobRepository.save(
-                    QuizGenerationJob.start("member-1", connection.getId(), "page-1"));
+                    QuizGenerationJob.start("member-1", SourceType.FILE, file1.getId()));
 
             // when
             QuizGenerationJob found = reviewService.getJob("member-1", job.getId());
@@ -147,23 +126,23 @@ class ReviewServiceTest {
         }
 
         @Test
-        void 타인의_잡이면_ConnectionAccessDeniedException을_던진다() {
+        void 타인의_잡이면_ContentAccessDeniedException을_던진다() {
             // given
             QuizGenerationJob job = jobRepository.save(
-                    QuizGenerationJob.start("member-1", connection.getId(), "page-1"));
+                    QuizGenerationJob.start("member-1", SourceType.FILE, file1.getId()));
 
             // when & then
             assertThatThrownBy(() -> reviewService.getJob("member-2", job.getId()))
-                    .isInstanceOf(ConnectionAccessDeniedException.class);
+                    .isInstanceOf(ContentAccessDeniedException.class);
         }
     }
 
-    static class RecordingGenerationService extends NotionQuizGenerationService {
+    static class RecordingGenerationService extends QuizGenerationService {
 
         final List<String> firedJobIds = new ArrayList<>();
 
         RecordingGenerationService() {
-            super(null, null, null, null, null, null, null);
+            super(null, null, null, null);
         }
 
         @Override
@@ -172,61 +151,19 @@ class ReviewServiceTest {
         }
     }
 
-    static class InMemoryConnectionRepository implements NotionConnectionRepository {
+    static class InMemoryContentRepository implements ContentRepository {
 
-        private final Map<String, NotionConnection> store = new HashMap<>();
+        private final Map<String, Content> store = new HashMap<>();
 
         @Override
-        public NotionConnection save(NotionConnection connection) {
-            store.put(connection.getId(), connection);
-            return connection;
+        public Content save(Content content) {
+            store.put(content.getId(), content);
+            return content;
         }
 
         @Override
-        public Optional<NotionConnection> findById(String connectionId) {
-            return Optional.ofNullable(store.get(connectionId));
-        }
-
-        @Override
-        public Optional<NotionConnection> findByMemberIdAndWorkspaceId(String memberId, String workspaceId) {
-            return Optional.empty();
-        }
-
-        @Override
-        public List<NotionConnection> findAllByMemberId(String memberId) {
-            return List.of();
-        }
-
-        @Override
-        public int markSyncing(String connectionId) {
-            return 0;
-        }
-
-        @Override
-        public int markAllSyncingAsFailed() {
-            return 0;
-        }
-    }
-
-    static class InMemoryPageRepository implements NotionPageRepository {
-
-        private final Map<String, List<NotionPage>> store = new HashMap<>();
-
-        @Override
-        public void replaceAllForConnection(String connectionId, List<NotionPage> pages) {
-            store.put(connectionId, new ArrayList<>(pages));
-        }
-
-        @Override
-        public List<NotionPage> findAllByConnectionId(String connectionId) {
-            return store.getOrDefault(connectionId, List.of());
-        }
-
-        @Override
-        public Optional<NotionPage> findByConnectionIdAndNotionPageId(String connectionId, String notionPageId) {
-            return findAllByConnectionId(connectionId).stream()
-                    .filter(p -> p.getNotionPageId().equals(notionPageId))
-                    .findFirst();
+        public Optional<Content> findById(String id) {
+            return Optional.ofNullable(store.get(id));
         }
     }
 

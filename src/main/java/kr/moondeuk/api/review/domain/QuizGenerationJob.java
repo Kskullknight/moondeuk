@@ -7,14 +7,15 @@ import lombok.NoArgsConstructor;
 import java.time.Instant;
 import java.util.UUID;
 
-// 노션 페이지 1개 → 퀴즈 폴더 1개를 만드는 비동기 잡. 진행률은 0→30(추출)→50(S3)→80(LLM)→100.
+// 파일(콘텐츠) 1개 → 퀴즈 폴더 1개를 만드는 비동기 잡. 진행률은 0→30(로드)→80(LLM)→100.
+// sourceReference는 content 도메인이 만든 fileId다.
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class QuizGenerationJob {
 
     private String id;
     private String memberId;
-    private String connectionId;
+    private SourceType sourceType;
     private String sourceReference;
     private QuizGenerationStatus status;
     private int progress;
@@ -22,11 +23,11 @@ public class QuizGenerationJob {
     private String errorMessage;
     private Instant createdAt;
 
-    public static QuizGenerationJob start(String memberId, String connectionId, String sourceReference) {
+    public static QuizGenerationJob start(String memberId, SourceType sourceType, String sourceReference) {
         QuizGenerationJob job = new QuizGenerationJob();
         job.id = UUID.randomUUID().toString();
         job.memberId = memberId;
-        job.connectionId = connectionId;
+        job.sourceType = sourceType;
         job.sourceReference = sourceReference;
         job.status = QuizGenerationStatus.PENDING;
         job.progress = 0;
@@ -34,14 +35,14 @@ public class QuizGenerationJob {
         return job;
     }
 
-    public static QuizGenerationJob reconstitute(String id, String memberId, String connectionId,
+    public static QuizGenerationJob reconstitute(String id, String memberId, SourceType sourceType,
                                                  String sourceReference, QuizGenerationStatus status,
                                                  int progress, String folderId, String errorMessage,
                                                  Instant createdAt) {
         QuizGenerationJob job = new QuizGenerationJob();
         job.id = id;
         job.memberId = memberId;
-        job.connectionId = connectionId;
+        job.sourceType = sourceType;
         job.sourceReference = sourceReference;
         job.status = status;
         job.progress = progress;

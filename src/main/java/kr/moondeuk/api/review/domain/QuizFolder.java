@@ -15,22 +15,22 @@ import java.util.UUID;
 public class QuizFolder {
 
     String id;
-    String ownerId;
+    String memberId;
     SourceType sourceType;
-    String sourceId;
+    String fileId;
     String name;
     boolean active;
     Instant createdAt;
     Instant updatedAt;
     List<Quiz> quizzes;
 
-    QuizFolder(String id, String ownerId, SourceType sourceType, String sourceId,
+    QuizFolder(String id, String memberId, SourceType sourceType, String fileId,
                String name, boolean active, Instant createdAt, Instant updatedAt,
                List<Quiz> quizzes) {
         this.id = id;
-        this.ownerId = ownerId;
+        this.memberId = memberId;
         this.sourceType = sourceType;
-        this.sourceId = sourceId;
+        this.fileId = fileId;
         this.name = name;
         this.active = active;
         this.createdAt = createdAt;
@@ -38,7 +38,7 @@ public class QuizFolder {
         this.quizzes = quizzes;
     }
 
-    public static QuizFolderCreation create(String ownerId, SourceType sourceType, String sourceId,
+    public static QuizFolderCreation create(String memberId, SourceType sourceType, String fileId,
                                             String name, List<QuizCommand> commands) {
 
         // TODO: UUID V7로 변경해야함
@@ -59,15 +59,15 @@ public class QuizFolder {
             throw new NoValidQuizException();
         }
 
-        QuizFolder folder = new QuizFolder(folderId, ownerId, sourceType, sourceId,
+        QuizFolder folder = new QuizFolder(folderId, memberId, sourceType, fileId,
                 name, true, now, now, quizzes);
         return new QuizFolderCreation(folder, skippedCount);
     }
 
-    public static QuizFolder reconstitute(String id, String ownerId, SourceType sourceType,
-                                          String sourceId, String name, boolean active,
+    public static QuizFolder reconstitute(String id, String memberId, SourceType sourceType,
+                                          String fileId, String name, boolean active,
                                           Instant createdAt, Instant updatedAt, List<Quiz> quizzes) {
-        return new QuizFolder(id, ownerId, sourceType, sourceId, name, active,
+        return new QuizFolder(id, memberId, sourceType, fileId, name, active,
                 createdAt, updatedAt, new ArrayList<>(quizzes));
     }
 

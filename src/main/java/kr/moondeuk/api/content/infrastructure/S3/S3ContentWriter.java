@@ -1,4 +1,4 @@
-package kr.moondeuk.api.review.infrastructure.S3;
+package kr.moondeuk.api.content.infrastructure.S3;
 
 public interface S3ContentWriter {
 

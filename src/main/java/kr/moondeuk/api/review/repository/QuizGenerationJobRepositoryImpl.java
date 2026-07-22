@@ -40,13 +40,13 @@ public class QuizGenerationJobRepositoryImpl implements QuizGenerationJobReposit
     }
 
     private static QuizGenerationJobJpaEntity toEntity(QuizGenerationJob job) {
-        return new QuizGenerationJobJpaEntity(job.getId(), job.getMemberId(), job.getConnectionId(),
+        return new QuizGenerationJobJpaEntity(job.getId(), job.getMemberId(), job.getSourceType(),
                 job.getSourceReference(), job.getStatus(), job.getProgress(), job.getFolderId(),
                 job.getErrorMessage(), job.getCreatedAt());
     }
 
     private static QuizGenerationJob toDomain(QuizGenerationJobJpaEntity entity) {
-        return QuizGenerationJob.reconstitute(entity.id, entity.memberId, entity.connectionId,
+        return QuizGenerationJob.reconstitute(entity.id, entity.memberId, entity.sourceType,
                 entity.sourceReference, entity.status, entity.progress, entity.folderId,
                 entity.errorMessage, entity.createdAt);
     }

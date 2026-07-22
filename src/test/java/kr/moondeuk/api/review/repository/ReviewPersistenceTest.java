@@ -33,7 +33,7 @@ class ReviewPersistenceTest {
         @Test
         void 폴더를_저장하면_퀴즈도_함께_저장된다() {
             // given
-            QuizFolder folder = QuizFolder.create("owner-1", SourceType.NOTION, "notion-page-1",
+            QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1",
                     "스프링 정리", List.of(
                             new QuizCommand("DDD란?", "도메인 주도 설계"),
                             new QuizCommand("TDD란?", "테스트 주도 개발"))).folder();
@@ -53,7 +53,7 @@ class ReviewPersistenceTest {
         @Test
         void 조회한_폴더는_도메인_상태가_온전히_복원된다() {
             // given
-            QuizFolder folder = QuizFolder.create("owner-1", SourceType.NOTION, "notion-page-1",
+            QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1",
                     "스프링 정리", List.of(new QuizCommand("DDD란?", "도메인 주도 설계"))).folder();
             folderRepository.save(folder);
 
@@ -61,9 +61,9 @@ class ReviewPersistenceTest {
             QuizFolder found = folderRepository.findById(folder.getId()).orElseThrow();
 
             // then
-            assertThat(found.getOwnerId()).isEqualTo("owner-1");
-            assertThat(found.getSourceType()).isEqualTo(SourceType.NOTION);
-            assertThat(found.getSourceId()).isEqualTo("notion-page-1");
+            assertThat(found.getMemberId()).isEqualTo("member-1");
+            assertThat(found.getSourceType()).isEqualTo(SourceType.FILE);
+            assertThat(found.getFileId()).isEqualTo("file-1");
             assertThat(found.getName()).isEqualTo("스프링 정리");
             assertThat(found.isActive()).isTrue();
             assertThat(found.getCreatedAt()).isNotNull();
@@ -77,7 +77,7 @@ class ReviewPersistenceTest {
     class 폴더_재저장 {
 
         private QuizFolder savedFolder() {
-            QuizFolder folder = QuizFolder.create("owner-1", SourceType.NOTION, "notion-page-1",
+            QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1",
                     "노트", List.of(
                             new QuizCommand("DDD란?", "도메인 주도 설계"),
                             new QuizCommand("TDD란?", "테스트 주도 개발"))).folder();
@@ -141,7 +141,7 @@ class ReviewPersistenceTest {
         @Test
         void 잡을_저장하고_조회한다() {
             // given
-            QuizGenerationJob job = QuizGenerationJob.start("member-1", "connection-1", "notion-page-1");
+            QuizGenerationJob job = QuizGenerationJob.start("member-1", SourceType.FILE,"notion-page-1");
 
             // when
             jobRepository.save(job);
@@ -153,7 +153,7 @@ class ReviewPersistenceTest {
         @Test
         void 잡_상태_변경을_저장하면_조회에_반영된다() {
             // given
-            QuizGenerationJob job = QuizGenerationJob.start("member-1", "connection-1", "notion-page-1");
+            QuizGenerationJob job = QuizGenerationJob.start("member-1", SourceType.FILE,"notion-page-1");
             jobRepository.save(job);
 
             // when
@@ -172,11 +172,11 @@ class ReviewPersistenceTest {
         void 끝나지_않은_잡을_전부_FAILED로_정리한다() {
             // given
             QuizGenerationJob pending = jobRepository.save(
-                    QuizGenerationJob.start("member-1", "connection-1", "page-1"));
-            QuizGenerationJob running = QuizGenerationJob.start("member-1", "connection-1", "page-2");
+                    QuizGenerationJob.start("member-1", SourceType.FILE,"page-1"));
+            QuizGenerationJob running = QuizGenerationJob.start("member-1", SourceType.FILE,"page-2");
             running.run();
             jobRepository.save(running);
-            QuizGenerationJob succeeded = QuizGenerationJob.start("member-1", "connection-1", "page-3");
+            QuizGenerationJob succeeded = QuizGenerationJob.start("member-1", SourceType.FILE,"page-3");
             succeeded.run();
             succeeded.succeed("folder-1");
             jobRepository.save(succeeded);
