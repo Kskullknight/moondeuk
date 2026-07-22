@@ -41,3 +41,8 @@ out/
 
 .env
 docker/.env
+
+### Local tooling ###
+.claude/
+.serena/
+.remember/
