@@ -1,4 +1,6 @@
 package kr.moondeuk.api.review.application.dto;
 
-public record StartedJob(String notionPageId, String jobId) {
+import kr.moondeuk.api.review.domain.QuizGenerationStatus;
+
+public record StartedJob(String notionPageId, String jobId, QuizGenerationStatus status) {
 }

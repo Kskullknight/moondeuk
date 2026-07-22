@@ -110,8 +110,8 @@
 ```json
 {
   "jobs": [
-    { "notionPageId": "notion-page-id-1", "jobId": "j8a2…(UUID)" },
-    { "notionPageId": "notion-page-id-2", "jobId": "j9b3…(UUID)" }
+    { "notionPageId": "notion-page-id-1", "jobId": "j8a2…(UUID)", "status": "PENDING" },
+    { "notionPageId": "notion-page-id-2", "jobId": "j9b3…(UUID)", "status": "PENDING" }
   ]
 }
 ```

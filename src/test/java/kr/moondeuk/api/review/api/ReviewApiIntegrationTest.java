@@ -144,6 +144,8 @@ class ReviewApiIntegrationTest {
                     .andExpect(status().isAccepted())
                     .andExpect(jsonPath("$.jobs.length()").value(2))
                     .andExpect(jsonPath("$.jobs[0].notionPageId").value("root-1"))
+                    .andExpect(jsonPath("$.jobs[0].status").value("PENDING"))
+                    .andExpect(jsonPath("$.jobs[1].status").value("PENDING"))
                     .andReturn();
 
             // then - 동기 실행이라 즉시 SUCCEEDED
@@ -172,6 +174,7 @@ class ReviewApiIntegrationTest {
                                     {"connectionId": "%s", "notionPageIds": ["root-1"]}
                                     """.formatted(connectionId)))
                     .andExpect(status().isAccepted())
+                    .andExpect(jsonPath("$.jobs[0].status").value("PENDING"))
                     .andReturn();
 
             // then
