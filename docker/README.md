@@ -47,21 +47,22 @@ cd docker
 docker compose up --build
 ```
 
-- MySQL 이 **최초 기동 시에만** `../src/main/resources/db/migration/V1__init_schema.sql` 을 실행해 테이블 8개를 만든다.
+- 스키마는 앱 부팅 시 **Flyway** 가 `src/main/resources/db/migration/` 의 마이그레이션으로 적용한다.
 - 앱은 `db` 호스트로 datasource 가 자동 주입된다(.env 의 `SPRING_DATASOURCE_*` 불필요).
+- 과거 initdb 방식으로 만든 볼륨이 남아 있으면 Flyway 가 "이력 없는 비어있지 않은 스키마"로 보고 기동을 거부한다 → `docker compose down -v` 후 재기동.
 
 정리:
 
 ```bash
 docker compose down      # 컨테이너만 정리 (DB 데이터 유지)
-docker compose down -v   # DB 볼륨까지 삭제 → 다음 기동에 initdb(스키마) 재실행
+docker compose down -v   # DB 볼륨까지 삭제 → 다음 기동에 Flyway 재적용
 ```
 
 ---
 
 ## 3. 앱만 실행 (외부 DB)
 
-외부 MySQL 에 스키마를 미리 적용한 뒤:
+외부 MySQL 에 빈 스키마(데이터베이스)만 만들어 두면 부팅 시 Flyway 가 테이블을 적용한다:
 
 ```bash
 cd docker
@@ -77,8 +78,8 @@ docker compose -f docker-compose.app-only.yml up --build
 ## 4. 동작 확인
 
 ```bash
-# 스키마 확인 (번들)
-docker compose exec db mysql -umoondeuk -p moondeuk -e "SHOW TABLES;"   # 테이블 8개
+# 스키마 확인 (번들) — 도메인 테이블 11개 + flyway_schema_history
+docker compose exec db mysql -umoondeuk -p moondeuk -e "SHOW TABLES;"
 
 # 앱 응답 (토큰 없이 보호 경로 → 401 이면 정상)
 curl -i http://localhost:8080/api/reviews
@@ -89,17 +90,12 @@ open http://localhost:8080/swagger-ui.html
 
 ---
 
-## 5. 나중에 Flyway 로 전환 (3단계)
+## 5. Flyway 운영 규칙
 
-지금 스키마 파일은 이미 Flyway 규칙(`src/main/resources/db/migration/V1__init_schema.sql`)에 맞춰 배치돼 있어, 전환 시 파일을 옮기거나 고칠 필요가 없다.
+Flyway 전환 완료(DEV-235). 부팅 시 자동 실행되며 `spring.jpa.hibernate.ddl-auto=validate` 로 엔티티-스키마 일치를 검증한다.
 
-1. `build.gradle` 에 의존성 추가 (Spring Boot 4 가 자동 구성·기동 시 실행):
-   ```gradle
-   implementation 'org.flywaydb:flyway-core'
-   runtimeOnly   'org.flywaydb:flyway-mysql'
-   ```
-2. `docker-compose.yml` 에서 initdb 마운트(`/docker-entrypoint-initdb.d/...`) 줄을 제거한다.
-   그리고 `docker compose down -v` 로 DB 볼륨을 재생성해 빈 상태에서 Flyway 가 스키마를 만들게 한다.
-   (기존 데이터를 유지해야 하면 `spring.flyway.baseline-on-migrate=true` 사용.)
-3. `V1__init_schema.sql` 은 그대로 자동 인식된다. 이후 스키마 변경은 `V2__...`, `V3__...` 로 추가한다.
-   (권장) `spring.jpa.hibernate.ddl-auto=validate` 로 JPA 가 Flyway 스키마와 일치하는지 검증.
+- 스키마 변경은 항상 새 파일로 추가: `V3__...`, `V4__...` (`src/main/resources/db/migration/`)
+- 이미 적용된 마이그레이션 파일은 수정 금지 (체크섬 불일치로 기동 실패)
+- ddl-auto 를 `update` 로 되돌리지 않는다
+- 기존에 ddl-auto/initdb 로 만들어진 DB(예: dev 서버)는 초기화 후 배포하거나,
+  데이터 유지가 필요하면 `spring.flyway.baseline-on-migrate=true` + `spring.flyway.baseline-version=2` 로 기존 스키마를 V2 로 간주시킨다.

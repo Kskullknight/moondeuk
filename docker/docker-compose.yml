@@ -1,10 +1,12 @@
 # ① 번들: app + mysql 을 함께 기동한다.
-#   - MySQL 은 최초 기동 시 db/migration/V1__init_schema.sql 을 자동 실행해 테이블 8개를 만든다.
+#   - 스키마는 앱 부팅 시 Flyway 가 db/migration 마이그레이션으로 적용한다. (initdb 사용 안 함)
+#   - 기존에 initdb 로 만든 볼륨이 있으면 `docker compose down -v` 로 비운 뒤 재기동한다.
+#     (Flyway 는 이력 없는 비어있지 않은 스키마에서 기동을 거부한다)
 #   - S3 / Bedrock 은 실 AWS(외부) 를 사용한다. .env 의 AWS_* / S3_BUCKET 으로 접근.
 #
 # 실행:  cd docker && docker compose up --build
 # 정리:  docker compose down          (데이터 유지)
-#        docker compose down -v       (DB 볼륨까지 삭제 → 다음 기동에 initdb 재실행)
+#        docker compose down -v       (DB 볼륨까지 삭제 → 다음 기동에 Flyway 재적용)
 
 services:
   db:
@@ -18,8 +20,6 @@ services:
       - "3306:3306"
     volumes:
       - mysql-data:/var/lib/mysql
-      # 최초 기동 시에만 실행됨 (mysql-data 볼륨이 비어 있을 때)
-      - ../src/main/resources/db/migration/V1__init_schema.sql:/docker-entrypoint-initdb.d/V1__init_schema.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
       interval: 5s

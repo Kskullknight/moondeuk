@@ -1,8 +1,7 @@
 -- 초기 스키마 (테이블 8개)
 --
--- 이 파일은 Flyway 기본 경로(classpath:db/migration) + 기본 네이밍(V<버전>__<설명>.sql)을 따른다.
--- 지금은 docker-compose 의 MySQL initdb(/docker-entrypoint-initdb.d) 가 최초 기동 시 실행하고,
--- 나중에 Flyway 를 도입하면 별도 이동/수정 없이 이 파일이 V1 마이그레이션으로 그대로 인식된다.
+-- 앱 부팅 시 Flyway 가 V1 마이그레이션으로 실행한다. (과거에는 docker-compose MySQL initdb 가 직접 실행)
+-- 적용된 DB 가 생기면 이 파일은 수정 금지 — 이후 변경은 새 V<n> 마이그레이션으로 추가한다.
 --
 -- 출처:
 --   - notion 계열 6개: docs/changes/2026-07-21-notion-connection.md 의 CREATE TABLE 원문
