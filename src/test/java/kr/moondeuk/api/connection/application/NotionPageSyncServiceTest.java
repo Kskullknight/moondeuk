@@ -137,8 +137,8 @@ class NotionPageSyncServiceTest {
             NotionConnection connection = activeConnection();
             syncService.tryMarkSyncing(connection.getId());
             notionApiClient.pages = List.of(
-                    new NotionPageNode("root-1", null, NotionObjectType.PAGE, "공부 노트"),
-                    new NotionPageNode("db-1", "root-1", NotionObjectType.DATABASE, "정리 표"));
+                    new NotionPageNode("root-1", null, NotionObjectType.PAGE, "공부 노트", null),
+                    new NotionPageNode("db-1", "root-1", NotionObjectType.DATABASE, "정리 표", null));
 
             // when
             syncService.syncAsync(connection.getId());

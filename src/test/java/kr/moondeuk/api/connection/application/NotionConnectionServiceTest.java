@@ -184,7 +184,7 @@ class NotionConnectionServiceTest {
             // given
             NotionConnection connection = activeConnection();
             notionApiClient.pages = List.of(
-                    new NotionPageNode("found-1", "root-1", NotionObjectType.PAGE, "3주차 정리"));
+                    new NotionPageNode("found-1", "root-1", NotionObjectType.PAGE, "3주차 정리", null));
 
             // when
             List<NotionPageNode> results =

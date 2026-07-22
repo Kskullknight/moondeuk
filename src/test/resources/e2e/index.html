@@ -502,12 +502,15 @@ function renderPageList() {
 async function runSearch() {
   const q = $("searchQuery").value.trim();
   if (!q) { setBadge("searchBadge", "검색어를 입력하세요", "err"); return; }
+  // 검색은 connectionId가 경로 변수라 생략할 수 없다 — 선택값이 없으면 목록의 첫 연결로 폴백
+  const connectionId = $("connId").value.trim() || connections[0]?.connectionId;
+  if (!connectionId) { setBadge("searchBadge", "연결을 먼저 선택하세요 (2단계)", "err"); return; }
   setBadge("searchBadge", "검색 중…", "wait");
-  const r = await call("GET", "/api/content/sources/notion/items/search?query="
-      + encodeURIComponent(q) + connQuery("&"));
-  if (r.status === 200 && Array.isArray(r.json)) {
-    setBadge("searchBadge", `성공 · ${r.json.length}건`, "ok");
-    renderSearchList(r.json);
+  const r = await call("GET", "/api/connections/" + encodeURIComponent(connectionId)
+      + "/pages/search?query=" + encodeURIComponent(q));
+  if (r.status === 200 && Array.isArray(r.json?.pages)) {
+    setBadge("searchBadge", `성공 · ${r.json.pages.length}건`, "ok");
+    renderSearchList(r.json.pages);
   } else if (r.status === 409) {
     setBadge("searchBadge", "409 연결 필요", "err");
     $("searchList").innerHTML = `<pre>${pretty(r.text)}</pre>
@@ -533,9 +536,6 @@ function renderSearchList(items) {
         <div>
           <div class="title">${esc(p.title) || "(제목 없음)"}</div>
           <div class="muted pid">${esc(p.id)}</div>
-        </div>
-        <div class="tree-meta">
-          <div class="muted">${p.lastEditedTime ? new Date(p.lastEditedTime).toLocaleString() : ""}</div>
         </div>
       </div>
     </div>`).join("");
