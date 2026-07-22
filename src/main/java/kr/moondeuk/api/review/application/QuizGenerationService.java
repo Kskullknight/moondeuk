@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
 import java.util.List;
 
 // 파일(콘텐츠) 1개 → 폴더 1개 파이프라인. review는 이미 S3에 저장된 file을 읽어 문제만 생성한다.
@@ -26,15 +27,18 @@ public class QuizGenerationService {
     private final QuizFolderRepository folderRepository;
     private final ContentRepository contentRepository;
     private final LlmClient llmClient;
+    private final ReviewCardService reviewCardService;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
                                  ContentRepository contentRepository,
-                                 @Qualifier("sdkBedrockLlmClient") LlmClient llmClient) {
+                                 @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+                                 ReviewCardService reviewCardService) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
         this.contentRepository = contentRepository;
         this.llmClient = llmClient;
+        this.reviewCardService = reviewCardService;
     }
 
     @Async
@@ -58,6 +62,9 @@ public class QuizGenerationService {
             QuizFolder folder = QuizFolder.create(job.getMemberId(), job.getSourceType(),
                     job.getSourceReference(), content.getName(), commands).folder();
             folderRepository.save(folder);
+
+            // 피처 1: 생성된 각 퀴즈에 복습 카드를 붙인다(생성 즉시 due).
+            reviewCardService.initializeCards(folder, Instant.now());
 
             job.succeed(folder.getId());
             jobRepository.save(job);

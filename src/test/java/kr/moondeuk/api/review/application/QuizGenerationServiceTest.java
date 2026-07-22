@@ -29,6 +29,7 @@ class QuizGenerationServiceTest {
     InMemoryFolderRepository folderRepository;
     InMemoryContentRepository contentRepository;
     StubLlmClient llmClient;
+    InMemoryReviewCardRepository reviewCardRepository;
     QuizGenerationService generationService;
 
     Content content;
@@ -40,8 +41,10 @@ class QuizGenerationServiceTest {
         folderRepository = new InMemoryFolderRepository();
         contentRepository = new InMemoryContentRepository();
         llmClient = new StubLlmClient();
+        reviewCardRepository = new InMemoryReviewCardRepository();
         generationService = new QuizGenerationService(
-                jobRepository, folderRepository, contentRepository, llmClient);
+                jobRepository, folderRepository, contentRepository, llmClient,
+                new ReviewCardService(reviewCardRepository));
 
         content = contentRepository.save(Content.create(
                 "file-1", "member-1", "공부 노트", FileType.MD, 42L,
@@ -70,6 +73,10 @@ class QuizGenerationServiceTest {
             assertThat(folder.getFileId()).isEqualTo(content.getId());
             assertThat(folder.getName()).isEqualTo("공부 노트");
             assertThat(folder.getQuizzes()).hasSize(1);
+            // 피처 1: 생성된 퀴즈마다 복습 카드가 붙는다 (생성 즉시 due)
+            String quizId = folder.getQuizzes().get(0).getId();
+            assertThat(reviewCardRepository.findByQuizId(quizId)).isPresent();
+            assertThat(reviewCardRepository.findByQuizId(quizId).orElseThrow().getDueAt()).isNotNull();
         }
 
         @Test
@@ -205,6 +212,22 @@ class QuizGenerationServiceTest {
         @Override
         public Optional<Content> findById(String id) {
             return Optional.ofNullable(store.get(id));
+        }
+    }
+
+    static class InMemoryReviewCardRepository implements kr.moondeuk.api.review.repository.ReviewCardRepository {
+
+        private final Map<String, kr.moondeuk.api.review.domain.ReviewCard> store = new HashMap<>();
+
+        @Override
+        public kr.moondeuk.api.review.domain.ReviewCard save(kr.moondeuk.api.review.domain.ReviewCard card) {
+            store.put(card.getQuizId(), card);
+            return card;
+        }
+
+        @Override
+        public Optional<kr.moondeuk.api.review.domain.ReviewCard> findByQuizId(String quizId) {
+            return Optional.ofNullable(store.get(quizId));
         }
     }
 

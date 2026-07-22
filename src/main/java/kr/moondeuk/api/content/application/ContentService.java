@@ -88,5 +88,5 @@ public class ContentService {
         Content content = Content.create(contentId, memberId, fileName, fileType,
                 uploaded.size(), uploaded.url());
         return contentRepository.save(content);
-    }
+}
 }
