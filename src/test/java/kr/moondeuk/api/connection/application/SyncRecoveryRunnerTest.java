@@ -5,7 +5,7 @@ import kr.moondeuk.api.connection.domain.SyncStatus;
 import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
 import kr.moondeuk.api.review.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.domain.QuizGenerationStatus;
-import kr.moondeuk.api.review.domain.repository.QuizGenerationJobRepository;
+import kr.moondeuk.api.review.repository.QuizGenerationJobRepository;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 

@@ -1,0 +1,196 @@
+package kr.moondeuk.api.review.repository;
+
+import kr.moondeuk.api.review.domain.Quiz;
+import kr.moondeuk.api.review.domain.QuizCommand;
+import kr.moondeuk.api.review.domain.QuizFolder;
+import kr.moondeuk.api.review.domain.QuizGenerationJob;
+import kr.moondeuk.api.review.domain.QuizGenerationStatus;
+import kr.moondeuk.api.review.domain.SourceType;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.context.annotation.Import;
+
+import java.util.List;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@DataJpaTest
+@Import({QuizFolderRepositoryImpl.class, QuizGenerationJobRepositoryImpl.class})
+class ReviewPersistenceTest {
+
+    @Autowired
+    QuizFolderRepository folderRepository;
+
+    @Autowired
+    QuizGenerationJobRepository jobRepository;
+
+    @Nested
+    class 폴더_저장과_조회 {
+
+        @Test
+        void 폴더를_저장하면_퀴즈도_함께_저장된다() {
+            // given
+            QuizFolder folder = QuizFolder.create("owner-1", SourceType.NOTION, "notion-page-1",
+                    "스프링 정리", List.of(
+                            new QuizCommand("DDD란?", "도메인 주도 설계"),
+                            new QuizCommand("TDD란?", "테스트 주도 개발"))).folder();
+
+            // when
+            folderRepository.save(folder);
+
+            // then
+            Optional<QuizFolder> found = folderRepository.findById(folder.getId());
+            assertThat(found).isPresent();
+            assertThat(found.get().getQuizzes()).hasSize(2);
+            assertThat(found.get().getQuizzes())
+                    .extracting(Quiz::getQuestion)
+                    .containsExactlyInAnyOrder("DDD란?", "TDD란?");
+        }
+
+        @Test
+        void 조회한_폴더는_도메인_상태가_온전히_복원된다() {
+            // given
+            QuizFolder folder = QuizFolder.create("owner-1", SourceType.NOTION, "notion-page-1",
+                    "스프링 정리", List.of(new QuizCommand("DDD란?", "도메인 주도 설계"))).folder();
+            folderRepository.save(folder);
+
+            // when
+            QuizFolder found = folderRepository.findById(folder.getId()).orElseThrow();
+
+            // then
+            assertThat(found.getOwnerId()).isEqualTo("owner-1");
+            assertThat(found.getSourceType()).isEqualTo(SourceType.NOTION);
+            assertThat(found.getSourceId()).isEqualTo("notion-page-1");
+            assertThat(found.getName()).isEqualTo("스프링 정리");
+            assertThat(found.isActive()).isTrue();
+            assertThat(found.getCreatedAt()).isNotNull();
+            Quiz quiz = found.getQuizzes().get(0);
+            assertThat(quiz.getFolderId()).isEqualTo(folder.getId());
+            assertThat(quiz.isActive()).isTrue();
+        }
+    }
+
+    @Nested
+    class 폴더_재저장 {
+
+        private QuizFolder savedFolder() {
+            QuizFolder folder = QuizFolder.create("owner-1", SourceType.NOTION, "notion-page-1",
+                    "노트", List.of(
+                            new QuizCommand("DDD란?", "도메인 주도 설계"),
+                            new QuizCommand("TDD란?", "테스트 주도 개발"))).folder();
+            folderRepository.save(folder);
+            return folderRepository.findById(folder.getId()).orElseThrow();
+        }
+
+        @Test
+        void 퀴즈_수정이_재저장에_반영된다() {
+            // given
+            QuizFolder folder = savedFolder();
+            String quizId = folder.getQuizzes().get(0).getId();
+
+            // when
+            folder.editQuizQuestion(quizId, "OOP란?");
+            folderRepository.save(folder);
+
+            // then
+            QuizFolder found = folderRepository.findById(folder.getId()).orElseThrow();
+            assertThat(found.getQuiz(quizId).orElseThrow().getQuestion()).isEqualTo("OOP란?");
+            assertThat(found.getQuizzes()).hasSize(2);
+        }
+
+        @Test
+        void 퀴즈_추가가_재저장에_반영된다() {
+            // given
+            QuizFolder folder = savedFolder();
+
+            // when
+            folder.addQuiz(new QuizCommand("OOP란?", "객체 지향 프로그래밍"));
+            folderRepository.save(folder);
+
+            // then
+            QuizFolder found = folderRepository.findById(folder.getId()).orElseThrow();
+            assertThat(found.getQuizzes()).hasSize(3);
+            assertThat(found.getQuizzes())
+                    .extracting(Quiz::getQuestion)
+                    .contains("OOP란?");
+        }
+
+        @Test
+        void 퀴즈_삭제가_재저장에_반영된다() {
+            // given
+            QuizFolder folder = savedFolder();
+            String removedId = folder.getQuizzes().get(0).getId();
+
+            // when
+            folder.removeQuiz(removedId);
+            folderRepository.save(folder);
+
+            // then
+            QuizFolder found = folderRepository.findById(folder.getId()).orElseThrow();
+            assertThat(found.getQuizzes()).hasSize(1);
+            assertThat(found.getQuiz(removedId)).isEmpty();
+        }
+    }
+
+    @Nested
+    class 잡_저장과_정리 {
+
+        @Test
+        void 잡을_저장하고_조회한다() {
+            // given
+            QuizGenerationJob job = QuizGenerationJob.start("member-1", "connection-1", "notion-page-1");
+
+            // when
+            jobRepository.save(job);
+
+            // then
+            assertThat(jobRepository.findById(job.getId())).isPresent();
+        }
+
+        @Test
+        void 잡_상태_변경을_저장하면_조회에_반영된다() {
+            // given
+            QuizGenerationJob job = QuizGenerationJob.start("member-1", "connection-1", "notion-page-1");
+            jobRepository.save(job);
+
+            // when
+            job.run();
+            job.succeed("folder-1");
+            jobRepository.save(job);
+
+            // then
+            QuizGenerationJob found = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(found.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(found.getProgress()).isEqualTo(100);
+            assertThat(found.getFolderId()).isEqualTo("folder-1");
+        }
+
+        @Test
+        void 끝나지_않은_잡을_전부_FAILED로_정리한다() {
+            // given
+            QuizGenerationJob pending = jobRepository.save(
+                    QuizGenerationJob.start("member-1", "connection-1", "page-1"));
+            QuizGenerationJob running = QuizGenerationJob.start("member-1", "connection-1", "page-2");
+            running.run();
+            jobRepository.save(running);
+            QuizGenerationJob succeeded = QuizGenerationJob.start("member-1", "connection-1", "page-3");
+            succeeded.run();
+            succeeded.succeed("folder-1");
+            jobRepository.save(succeeded);
+
+            // when
+            jobRepository.markAllUnfinishedAsFailed();
+
+            // then
+            assertThat(jobRepository.findById(pending.getId()).orElseThrow().getStatus())
+                    .isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(jobRepository.findById(running.getId()).orElseThrow().getStatus())
+                    .isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(jobRepository.findById(succeeded.getId()).orElseThrow().getStatus())
+                    .isEqualTo(QuizGenerationStatus.SUCCEEDED);
+        }
+    }
+}

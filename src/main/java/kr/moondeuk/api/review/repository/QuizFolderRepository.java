@@ -1,4 +1,4 @@
-package kr.moondeuk.api.review.domain.repository;
+package kr.moondeuk.api.review.repository;
 
 import kr.moondeuk.api.review.domain.QuizFolder;
 

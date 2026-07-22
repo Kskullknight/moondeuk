@@ -12,7 +12,7 @@ import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
 import kr.moondeuk.api.review.application.dto.StartedJob;
 import kr.moondeuk.api.review.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.domain.QuizGenerationStatus;
-import kr.moondeuk.api.review.domain.repository.QuizGenerationJobRepository;
+import kr.moondeuk.api.review.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.exception.QuizGenerationJobNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;

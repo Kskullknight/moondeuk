@@ -7,11 +7,9 @@ import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
 import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
 import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
-import kr.moondeuk.api.review.application.dto.GenerateReviewQuery;
-import kr.moondeuk.api.review.application.dto.ReviewResult;
 import kr.moondeuk.api.review.application.dto.StartedJob;
 import kr.moondeuk.api.review.domain.QuizGenerationJob;
-import kr.moondeuk.api.review.domain.repository.QuizGenerationJobRepository;
+import kr.moondeuk.api.review.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.exception.QuizGenerationJobNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -26,10 +24,6 @@ public class ReviewService {
     private final NotionPageRepository pageRepository;
     private final QuizGenerationJobRepository jobRepository;
     private final NotionQuizGenerationService generationService;
-
-    public ReviewResult generateReview(GenerateReviewQuery query) {
-        return null;
-    }
 
     // 검증은 원자적 — 하나라도 실패하면 잡을 전혀 만들지 않는다.
     // 트랜잭션을 걸지 않아 각 save가 즉시 커밋되고, 그 뒤에 비동기를 발사해도 잡 조회 레이스가 없다.

@@ -35,6 +35,8 @@ public class SecurityConfig {
                 .sessionManagement(session ->
                         session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(authorize -> authorize
+                        // ALB 헬스체크 경로 — 인증 없이 접근 가능해야 함
+                        .requestMatchers("/actuator/health").permitAll()
                         .requestMatchers("/api/auth/**").permitAll()
                         // 노션 OAuth redirect는 브라우저가 토큰 없이 도착한다
                         .requestMatchers("/api/connections/notion/callback").permitAll()

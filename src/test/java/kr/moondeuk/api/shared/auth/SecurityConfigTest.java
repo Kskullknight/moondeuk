@@ -1,4 +1,4 @@
-package kr.moondeuk.api.global.config;
+package kr.moondeuk.api.shared.auth;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
