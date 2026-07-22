@@ -3,7 +3,9 @@ package kr.moondeuk.api.review.api;
 import kr.moondeuk.api.review.api.dto.GenerateReviewRequest;
 import kr.moondeuk.api.review.api.dto.JobResponse;
 import kr.moondeuk.api.review.api.dto.StartedJobsResponse;
+import kr.moondeuk.api.review.api.dto.TodayReviewResponse;
 import kr.moondeuk.api.review.application.ReviewService;
+import kr.moondeuk.api.review.application.TodayReviewService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -28,6 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class ReviewController {
 
     private final ReviewService reviewService;
+    private final TodayReviewService todayReviewService;
 
     @Operation(summary = "복습 생성 시작",
             description = "업로드된 콘텐츠(파일) ID들에 대해 퀴즈 생성 작업을 비동기로 시작하고, 각 파일의 작업 ID를 즉시 반환한다.")
@@ -54,5 +57,15 @@ public class ReviewController {
     public JobResponse job(@AuthenticationPrincipal Jwt jwt,
                            @Parameter(description = "복습 생성 작업 ID", required = true) @PathVariable String jobId) {
         return JobResponse.from(reviewService.getJob(jwt.getSubject(), jobId));
+    }
+
+    @Operation(summary = "오늘의 복습 조회",
+            description = "오늘·내일(KST) 풀어야 하는 복습 카드를 due 오름차순 평면 리스트로 반환한다. 연체(지난 due) 카드는 제외된다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "오늘·내일 복습 카드 목록", useReturnTypeSchema = true)
+    })
+    @GetMapping("/today")
+    public TodayReviewResponse today(@AuthenticationPrincipal Jwt jwt) {
+        return TodayReviewResponse.from(todayReviewService.today(jwt.getSubject()));
     }
 }

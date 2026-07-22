@@ -43,6 +43,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
@@ -330,17 +331,45 @@ class ReviewApiIntegrationTest {
         }
     }
 
+    @Nested
+    class 오늘_복습_셋 {
+
+        @Test
+        void 오늘_due인_카드만_평면_리스트로_준다() throws Exception {
+            // given
+            String token = login("sub-today");
+            String memberId = subjectOf(token);
+            String todayQuiz = seedCardDue(memberId, Instant.now());              // 오늘 창 안
+            seedCardDue(memberId, Instant.now().plus(5, ChronoUnit.DAYS));         // 창 밖(모레 이후)
+
+            // when & then — 오늘 카드 1건, 질문·정답 포함
+            mockMvc.perform(get("/api/reviews/today")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.quizzes.length()").value(1))
+                    .andExpect(jsonPath("$.quizzes[0].quizId").value(todayQuiz))
+                    .andExpect(jsonPath("$.quizzes[0].question").isNotEmpty())
+                    .andExpect(jsonPath("$.quizzes[0].answer").isNotEmpty());
+        }
+    }
+
     // --- 헬퍼 ---
 
     static final Instant CARD_CREATED = Instant.parse("2026-07-20T00:00:00Z");
 
     // 활성 폴더+퀴즈와 그에 붙은 복습 카드를 직접 시드하고 quizId를 돌려준다.
     String seedCard(String memberId) {
+        return seedCardDue(memberId, CARD_CREATED);
+    }
+
+    // due를 지정해 활성 폴더+퀴즈+카드를 시드한다.
+    String seedCardDue(String memberId, Instant dueAt) {
         QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1", "폴더",
                 List.of(new QuizCommand("q", "a"))).folder();
         quizFolderRepository.save(folder);
         String quizId = folder.getQuizzes().get(0).getId();
-        reviewCardRepository.save(ReviewCard.createFor(quizId, CARD_CREATED));
+        reviewCardRepository.save(ReviewCard.reconstitute(quizId, null, null,
+                ReviewCardState.LEARNING, dueAt, null));
         return quizId;
     }
 
