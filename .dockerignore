@@ -1,0 +1,8 @@
+.git
+.gradle
+.idea
+.claude
+build
+*.iml
+Dockerfile
+.dockerignore
