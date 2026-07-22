@@ -88,7 +88,7 @@ class ConnectionPersistenceTest {
     class 수집_시작_마킹 {
 
         @Test
-        void 수집중이_아니면_SYNCING으로_바꾸고_1을_반환한다() {
+        void 수집중이_아니면_IN_PROGRESS으로_바꾸고_1을_반환한다() {
             // given
             NotionConnection saved = saveConnection("member-1", "ws-1");
 
@@ -98,11 +98,11 @@ class ConnectionPersistenceTest {
             // then
             assertThat(updated).isEqualTo(1);
             assertThat(connectionRepository.findById(saved.getId()).orElseThrow().getSyncStatus())
-                    .isEqualTo(SyncStatus.SYNCING);
+                    .isEqualTo(SyncStatus.IN_PROGRESS);
         }
 
         @Test
-        void 이미_SYNCING이면_0을_반환한다() {
+        void 이미_IN_PROGRESS이면_0을_반환한다() {
             // given
             NotionConnection saved = saveConnection("member-1", "ws-1");
             connectionRepository.markSyncing(saved.getId());
@@ -115,7 +115,7 @@ class ConnectionPersistenceTest {
         }
 
         @Test
-        void 잔류한_SYNCING을_전부_FAILED로_정리한다() {
+        void 잔류한_IN_PROGRESS을_전부_FAILED로_정리한다() {
             // given
             NotionConnection syncing = saveConnection("member-1", "ws-1");
             NotionConnection idle = saveConnection("member-1", "ws-2");

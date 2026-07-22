@@ -119,7 +119,7 @@ class ConnectionApiIntegrationTest {
     class 콜백과_연동_수립 {
 
         @Test
-        void 콜백이_성공하면_딥링크로_302하고_커넥션이_SYNCED로_수립된다() throws Exception {
+        void 콜백이_성공하면_딥링크로_302하고_커넥션이_COMPLETED로_수립된다() throws Exception {
             // given
             String accessToken = login("sub-conn-callback");
             String state = issueState(accessToken);
@@ -135,14 +135,18 @@ class ConnectionApiIntegrationTest {
             // then
             String location = callback.getResponse().getHeader("Location");
             assertThat(location).startsWith("moondeuk://connections/notion?status=success&connectionId=");
+            String connectionId = location.substring(location.indexOf("connectionId=") + "connectionId=".length());
 
             mockMvc.perform(get("/api/connections")
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$[0].workspaceId").value("ws-int-1"))
-                    .andExpect(jsonPath("$[0].status").value("ACTIVE"))
-                    .andExpect(jsonPath("$[0].syncStatus").value("SYNCED"))
-                    .andExpect(jsonPath("$[0].lastSyncedAt").isNotEmpty());
+                    .andExpect(jsonPath("$[0].connectionId").value(connectionId))
+                    .andExpect(jsonPath("$[0].workspaceId").value("ws-int-1"));
+
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(jsonPath("$.status").value("COMPLETED"));
         }
 
         @Test
@@ -188,25 +192,30 @@ class ConnectionApiIntegrationTest {
     class 페이지_목록과_재동기화 {
 
         @Test
-        void 캐시된_페이지를_2계층으로_반환한다() throws Exception {
+        void 캐시된_페이지를_2계층_트리로_반환한다() throws Exception {
             // given
             String accessToken = login("sub-conn-pages");
             String connectionId = connect(accessToken);
 
-            // when & then - 손자(grandchild-1)는 빠진다
-            mockMvc.perform(get("/api/connections/" + connectionId + "/pages")
+            // when & then - 손자(grandchild-1)는 빠지고 자식은 루트의 children으로 중첩된다
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.syncStatus").value("SYNCED"))
-                    .andExpect(jsonPath("$.pages.length()").value(2))
-                    .andExpect(jsonPath("$.pages[?(@.id=='root-1')].parentId").value(
-                            org.hamcrest.Matchers.contains((Object) null)))
-                    .andExpect(jsonPath("$.pages[?(@.id=='child-1')].parentId").value(
-                            org.hamcrest.Matchers.contains("root-1")));
+                    .andExpect(jsonPath("$.status").value("COMPLETED"))
+                    .andExpect(jsonPath("$.lastSyncedAt").doesNotExist())
+                    .andExpect(jsonPath("$.items.length()").value(1))
+                    .andExpect(jsonPath("$.items[0].id").value("root-1"))
+                    .andExpect(jsonPath("$.items[0].title").value("루트 페이지"))
+                    .andExpect(jsonPath("$.items[0].parentId").doesNotExist())
+                    .andExpect(jsonPath("$.items[0].objectType").doesNotExist())
+                    .andExpect(jsonPath("$.items[0].children.length()").value(1))
+                    .andExpect(jsonPath("$.items[0].children[0].id").value("child-1"))
+                    .andExpect(jsonPath("$.items[0].children[0].title").value("자식 페이지"));
         }
 
         @Test
-        void 수동_재동기화는_202를_반환하고_다시_SYNCED가_된다() throws Exception {
+        void 수동_재동기화는_202를_반환하고_다시_COMPLETED가_된다() throws Exception {
             // given
             String accessToken = login("sub-conn-resync");
             String connectionId = connect(accessToken);
@@ -217,9 +226,10 @@ class ConnectionApiIntegrationTest {
                     .andExpect(status().isAccepted());
 
             // then
-            mockMvc.perform(get("/api/connections")
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
                             .header("Authorization", "Bearer " + accessToken))
-                    .andExpect(jsonPath("$[0].syncStatus").value("SYNCED"));
+                    .andExpect(jsonPath("$.status").value("COMPLETED"));
         }
 
         @Test
@@ -228,7 +238,8 @@ class ConnectionApiIntegrationTest {
             String accessToken = login("sub-conn-404");
 
             // when & then
-            mockMvc.perform(get("/api/connections/unknown-id/pages")
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", "unknown-id")
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isNotFound());
         }
@@ -241,9 +252,55 @@ class ConnectionApiIntegrationTest {
             String strangerToken = login("sub-conn-stranger");
 
             // when & then
-            mockMvc.perform(get("/api/connections/" + connectionId + "/pages")
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
                             .header("Authorization", "Bearer " + strangerToken))
                     .andExpect(status().isForbidden());
+        }
+
+        @Test
+        void connectionId_없이_조회하면_단일_연결을_사용한다() throws Exception {
+            // given
+            String accessToken = login("sub-conn-sole");
+            connect(accessToken);
+
+            // when & then
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("COMPLETED"));
+        }
+
+        @Test
+        void connectionId_없이_조회할_때_연결이_없으면_409를_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-conn-none");
+
+            // when & then
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isConflict());
+        }
+
+        @Test
+        void connectionId_없이_조회할_때_연결이_여러_개면_400을_반환한다() throws Exception {
+            // given - 커넥션 유일성이 (member, workspace)라 워크스페이스가 달라야 둘이 된다
+            String accessToken = login("sub-conn-multi");
+            connect(accessToken);
+            NOTION.enqueueError("/v1/oauth/token", 200, """
+                    {
+                      "access_token": "notion-token-2",
+                      "workspace_id": "ws-int-2",
+                      "workspace_name": "두 번째 워크스페이스",
+                      "bot_id": "bot-int-2"
+                    }
+                    """);
+            connect(accessToken);
+
+            // when & then
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isBadRequest());
         }
     }
 
@@ -290,10 +347,11 @@ class ConnectionApiIntegrationTest {
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isConflict());
 
-            // then
-            mockMvc.perform(get("/api/connections")
+            // then - REVOKED가 커밋됐다면 두 번째 검색은 노션에 나가기 전에 409로 끊긴다
+            mockMvc.perform(get("/api/connections/" + connectionId + "/pages/search")
+                            .param("query", "루트")
                             .header("Authorization", "Bearer " + accessToken))
-                    .andExpect(jsonPath("$[0].status").value("REVOKED"));
+                    .andExpect(status().isConflict());
         }
     }
 

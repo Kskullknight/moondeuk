@@ -2,6 +2,7 @@ package kr.moondeuk.api.shared.exception;
 
 import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
+import kr.moondeuk.api.connection.exception.ConnectionRequiredException;
 import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
 import kr.moondeuk.api.connection.exception.ConnectionSyncInProgressException;
 import kr.moondeuk.api.connection.exception.NotionApiException;
@@ -38,7 +39,8 @@ public class GlobalExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }
 
-    @ExceptionHandler({ConnectionSyncInProgressException.class, ConnectionRevokedException.class})
+    @ExceptionHandler({ConnectionSyncInProgressException.class, ConnectionRevokedException.class,
+            ConnectionRequiredException.class})
     public ProblemDetail handleConflict(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }

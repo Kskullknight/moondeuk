@@ -53,7 +53,7 @@ class NotionPageSyncServiceTest {
     class 수동_재동기화_시작 {
 
         @Test
-        void 소유한_ACTIVE_커넥션이면_SYNCING으로_마킹한다() {
+        void 소유한_ACTIVE_커넥션이면_IN_PROGRESS으로_마킹한다() {
             // given
             NotionConnection connection = activeConnection();
 
@@ -61,7 +61,7 @@ class NotionPageSyncServiceTest {
             syncService.startManualSync("member-1", connection.getId());
 
             // then
-            assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.SYNCING);
+            assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.IN_PROGRESS);
         }
 
         @Test
@@ -114,7 +114,7 @@ class NotionPageSyncServiceTest {
 
             // when & then
             assertThat(syncService.tryMarkSyncing(connection.getId())).isTrue();
-            assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.SYNCING);
+            assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.IN_PROGRESS);
         }
 
         @Test
@@ -132,7 +132,7 @@ class NotionPageSyncServiceTest {
     class 비동기_수집_실행 {
 
         @Test
-        void 수집에_성공하면_캐시를_전체_교체하고_SYNCED가_된다() {
+        void 수집에_성공하면_캐시를_전체_교체하고_COMPLETED가_된다() {
             // given
             NotionConnection connection = activeConnection();
             syncService.tryMarkSyncing(connection.getId());
@@ -148,7 +148,7 @@ class NotionPageSyncServiceTest {
             assertThat(cached).hasSize(2);
             assertThat(cached).extracting(NotionPage::getNotionPageId)
                     .containsExactlyInAnyOrder("root-1", "db-1");
-            assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.SYNCED);
+            assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.COMPLETED);
             assertThat(connection.getLastSyncedAt()).isNotNull();
         }
 

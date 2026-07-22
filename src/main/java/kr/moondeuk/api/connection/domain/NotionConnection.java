@@ -77,11 +77,11 @@ public class NotionConnection {
     }
 
     public void startSync() {
-        this.syncStatus = SyncStatus.SYNCING;
+        this.syncStatus = SyncStatus.IN_PROGRESS;
     }
 
     public void completeSync() {
-        this.syncStatus = SyncStatus.SYNCED;
+        this.syncStatus = SyncStatus.COMPLETED;
         this.lastSyncedAt = Instant.now();
     }
 
@@ -102,6 +102,6 @@ public class NotionConnection {
     }
 
     public boolean isSyncing() {
-        return syncStatus == SyncStatus.SYNCING;
+        return syncStatus == SyncStatus.IN_PROGRESS;
     }
 }
