@@ -121,7 +121,8 @@ public class RestClientNotionApiClient implements NotionApiClient {
                         result.path("id").asText(),
                         mapPageParent(result.path("parent")),
                         NotionObjectType.PAGE,
-                        pageTitle(result)));
+                        pageTitle(result),
+                        emojiIcon(result.path("icon"))));
             } else if (object.equals("data_source")) {
                 String databaseId = result.path("parent").path("database_id").asText(null);
                 if (databaseId == null || !seenDatabases.add(databaseId)) {
@@ -131,10 +132,15 @@ public class RestClientNotionApiClient implements NotionApiClient {
                         databaseId,
                         fetchDatabaseParent(accessToken, databaseId),
                         NotionObjectType.DATABASE,
-                        joinPlainText(result.path("title"))));
+                        joinPlainText(result.path("title")),
+                        emojiIcon(result.path("icon"))));
             }
         }
         return nodes;
+    }
+
+    private String emojiIcon(JsonNode icon) {
+        return icon.path("type").asText().equals("emoji") ? icon.path("emoji").asText(null) : null;
     }
 
     private String mapPageParent(JsonNode parent) {

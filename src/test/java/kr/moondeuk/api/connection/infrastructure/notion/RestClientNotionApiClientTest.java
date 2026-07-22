@@ -102,11 +102,13 @@ class RestClientNotionApiClientTest {
                       "results": [
                         {
                           "object": "page", "id": "root-page",
+                          "icon": {"type": "emoji", "emoji": "📔"},
                           "parent": {"type": "workspace", "workspace": true},
                           "properties": {"Name": {"type": "title", "title": [{"plain_text": "공부 노트"}]}}
                         },
                         {
                           "object": "page", "id": "child-page",
+                          "icon": {"type": "external", "external": {"url": "https://img.example/i.png"}},
                           "parent": {"type": "page_id", "page_id": "root-page"},
                           "properties": {"제목": {"type": "title", "title": [{"plain_text": "1주차"}]}}
                         }
@@ -143,12 +145,12 @@ class RestClientNotionApiClientTest {
             // when
             List<NotionPageNode> nodes = client.searchAllPages("token-1");
 
-            // then
+            // then - emoji icon만 문자열로 오고, external icon이나 icon 없음은 null이다
             assertThat(nodes).containsExactlyInAnyOrder(
-                    new NotionPageNode("root-page", null, NotionObjectType.PAGE, "공부 노트"),
-                    new NotionPageNode("child-page", "root-page", NotionObjectType.PAGE, "1주차"),
-                    new NotionPageNode("row-page", "db-1", NotionObjectType.PAGE, "행 페이지"),
-                    new NotionPageNode("db-1", "root-page", NotionObjectType.DATABASE, "정리 표"));
+                    new NotionPageNode("root-page", null, NotionObjectType.PAGE, "공부 노트", "📔"),
+                    new NotionPageNode("child-page", "root-page", NotionObjectType.PAGE, "1주차", null),
+                    new NotionPageNode("row-page", "db-1", NotionObjectType.PAGE, "행 페이지", null),
+                    new NotionPageNode("db-1", "root-page", NotionObjectType.DATABASE, "정리 표", null));
 
             assertThat(server.lastRequest("/v1/search").body()).contains("\"start_cursor\":\"cursor-1\"");
             assertThat(server.lastRequest("/v1/search").authorization()).isEqualTo("Bearer token-1");
@@ -222,6 +224,7 @@ class RestClientNotionApiClientTest {
                       "results": [
                         {
                           "object": "page", "id": "found-page",
+                          "icon": {"type": "emoji", "emoji": "📌"},
                           "parent": {"type": "page_id", "page_id": "root-page"},
                           "properties": {"Name": {"type": "title", "title": [{"plain_text": "3주차 정리"}]}}
                         }
@@ -236,7 +239,7 @@ class RestClientNotionApiClientTest {
 
             // then - has_more=true여도 추가 요청 없음
             assertThat(nodes).containsExactly(
-                    new NotionPageNode("found-page", "root-page", NotionObjectType.PAGE, "3주차 정리"));
+                    new NotionPageNode("found-page", "root-page", NotionObjectType.PAGE, "3주차 정리", "📌"));
             assertThat(server.requestCount("/v1/search")).isEqualTo(1);
             assertThat(server.lastRequest("/v1/search").body()).contains("\"query\":\"3주차\"");
         }

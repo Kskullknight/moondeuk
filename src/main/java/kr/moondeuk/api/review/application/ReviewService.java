@@ -55,7 +55,7 @@ public class ReviewService {
                 .map(notionPageId -> {
                     QuizGenerationJob job = jobRepository.save(
                             QuizGenerationJob.start(memberId, connectionId, notionPageId));
-                    return new StartedJob(notionPageId, job.getId());
+                    return new StartedJob(notionPageId, job.getId(), job.getStatus());
                 })
                 .toList();
 

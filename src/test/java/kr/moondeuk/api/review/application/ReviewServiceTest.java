@@ -66,6 +66,8 @@ class ReviewServiceTest {
             assertThat(started).hasSize(2);
             assertThat(started).extracting(StartedJob::notionPageId)
                     .containsExactly("page-1", "page-2");
+            assertThat(started).extracting(StartedJob::status)
+                    .containsOnly(QuizGenerationStatus.PENDING);
             started.forEach(job -> {
                 QuizGenerationJob saved = jobRepository.findById(job.jobId()).orElseThrow();
                 assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.PENDING);

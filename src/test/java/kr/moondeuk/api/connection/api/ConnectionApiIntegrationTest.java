@@ -313,12 +313,18 @@ class ConnectionApiIntegrationTest {
             String accessToken = login("sub-conn-search");
             String connectionId = connect(accessToken);
 
-            // when & then - 검색은 평탄 목록이라 손자까지 3건 그대로 온다
+            // when & then - 검색은 평탄 목록이라 손자까지 3건 그대로 온다. 원소는 id·title·icon만 노출한다
             mockMvc.perform(get("/api/connections/" + connectionId + "/pages/search")
                             .param("query", "루트")
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.pages.length()").value(3));
+                    .andExpect(jsonPath("$.pages.length()").value(3))
+                    .andExpect(jsonPath("$.pages[0].id").value("root-1"))
+                    .andExpect(jsonPath("$.pages[0].title").value("루트 페이지"))
+                    .andExpect(jsonPath("$.pages[0].icon").value("📄"))
+                    .andExpect(jsonPath("$.pages[1].icon").value(org.hamcrest.Matchers.nullValue()))
+                    .andExpect(jsonPath("$.pages[0].parentId").doesNotExist())
+                    .andExpect(jsonPath("$.pages[0].objectType").doesNotExist());
         }
 
         @Test
@@ -449,6 +455,7 @@ class ConnectionApiIntegrationTest {
                   "results": [
                     {
                       "object": "page", "id": "root-1",
+                      "icon": {"type": "emoji", "emoji": "📄"},
                       "parent": {"type": "workspace", "workspace": true},
                       "properties": {"Name": {"type": "title", "title": [{"plain_text": "루트 페이지"}]}}
                     },
