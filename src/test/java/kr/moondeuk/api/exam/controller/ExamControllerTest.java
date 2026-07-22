@@ -24,7 +24,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @WebMvcTest(controllers = ExamController.class)
-@AutoConfigureMockMvc(addFilters = false) // 보안 인프라 미배선 → 필터 우회
+@AutoConfigureMockMvc(addFilters = false) // 슬라이스 테스트는 필터 없이 컨트롤러 계약만 검증 (보안 실배선은 ExamAuthIntegrationTest)
 class ExamControllerTest {
 
     @Autowired MockMvc mvc;
