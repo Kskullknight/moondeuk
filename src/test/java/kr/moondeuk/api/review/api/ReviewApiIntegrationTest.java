@@ -14,7 +14,13 @@ import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.domain.QuizCommand;
+import kr.moondeuk.api.review.domain.QuizFolder;
+import kr.moondeuk.api.review.domain.ReviewCard;
+import kr.moondeuk.api.review.domain.ReviewCardState;
+import kr.moondeuk.api.review.domain.SourceType;
 import kr.moondeuk.api.review.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.review.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.repository.ReviewCardRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -42,6 +48,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -108,6 +115,12 @@ class ReviewApiIntegrationTest {
 
     @Autowired
     ContentRepository contentRepository;
+
+    @Autowired
+    QuizFolderRepository quizFolderRepository;
+
+    @Autowired
+    ReviewCardRepository reviewCardRepository;
 
     @Autowired
     @Qualifier("sdkBedrockLlmClient")
@@ -265,7 +278,71 @@ class ReviewApiIntegrationTest {
         }
     }
 
+    @Nested
+    class 문제풀이_완료 {
+
+        @Test
+        void 채점하면_204를_반환하고_카드가_FSRS로_갱신된다() throws Exception {
+            // given
+            String token = login("sub-complete-ok");
+            String quizId = seedCard(subjectOf(token));
+
+            // when
+            mockMvc.perform(post("/api/reviews/cards/" + quizId + "/complete")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"grade\":\"GOOD\"}"))
+                    .andExpect(status().isNoContent());
+
+            // then — 카드가 실제로 갱신됨(복습시각 기록·다음 due 미래)
+            ReviewCard updated = reviewCardRepository.findByQuizId(quizId).orElseThrow();
+            assertThat(updated.getLastReviewedAt()).isNotNull();
+            assertThat(updated.getState()).isEqualTo(ReviewCardState.REVIEW);
+            assertThat(updated.getDueAt()).isAfter(CARD_CREATED);
+        }
+
+        @Test
+        void 없는_카드면_404를_반환한다() throws Exception {
+            // given
+            String token = login("sub-complete-404");
+
+            // when & then
+            mockMvc.perform(post("/api/reviews/cards/ghost-quiz/complete")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"grade\":\"GOOD\"}"))
+                    .andExpect(status().isNotFound());
+        }
+
+        @Test
+        void 타인의_카드면_403을_반환한다() throws Exception {
+            // given
+            String ownerToken = login("sub-complete-owner");
+            String quizId = seedCard(subjectOf(ownerToken));
+            String strangerToken = login("sub-complete-stranger");
+
+            // when & then
+            mockMvc.perform(post("/api/reviews/cards/" + quizId + "/complete")
+                            .header("Authorization", "Bearer " + strangerToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"grade\":\"GOOD\"}"))
+                    .andExpect(status().isForbidden());
+        }
+    }
+
     // --- 헬퍼 ---
+
+    static final Instant CARD_CREATED = Instant.parse("2026-07-20T00:00:00Z");
+
+    // 활성 폴더+퀴즈와 그에 붙은 복습 카드를 직접 시드하고 quizId를 돌려준다.
+    String seedCard(String memberId) {
+        QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1", "폴더",
+                List.of(new QuizCommand("q", "a"))).folder();
+        quizFolderRepository.save(folder);
+        String quizId = folder.getQuizzes().get(0).getId();
+        reviewCardRepository.save(ReviewCard.createFor(quizId, CARD_CREATED));
+        return quizId;
+    }
 
     String seedFile(String memberId, String name) {
         Content content = contentRepository.save(Content.create(

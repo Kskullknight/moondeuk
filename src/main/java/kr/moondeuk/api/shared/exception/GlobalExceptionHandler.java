@@ -13,6 +13,9 @@ import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.member.exception.InvalidIdTokenException;
 import kr.moondeuk.api.review.exception.QuizGenerationJobNotFoundException;
+import kr.moondeuk.api.review.exception.ReviewCardAccessDeniedException;
+import kr.moondeuk.api.review.exception.ReviewCardNotActiveException;
+import kr.moondeuk.api.review.exception.ReviewCardNotFoundException;
 import kr.moondeuk.api.member.exception.InvalidRefreshTokenException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
@@ -33,19 +36,21 @@ public class GlobalExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
     }
 
-    @ExceptionHandler({ConnectionAccessDeniedException.class, ContentAccessDeniedException.class})
+    @ExceptionHandler({ConnectionAccessDeniedException.class, ContentAccessDeniedException.class,
+            ReviewCardAccessDeniedException.class})
     public ProblemDetail handleForbidden(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
     }
 
     @ExceptionHandler({ConnectionNotFoundException.class, NotionPageNotFoundException.class,
-            QuizGenerationJobNotFoundException.class, ContentNotFoundException.class})
+            QuizGenerationJobNotFoundException.class, ContentNotFoundException.class,
+            ReviewCardNotFoundException.class})
     public ProblemDetail handleNotFound(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }
 
     @ExceptionHandler({ConnectionSyncInProgressException.class, ConnectionRevokedException.class,
-            ConnectionRequiredException.class})
+            ConnectionRequiredException.class, ReviewCardNotActiveException.class})
     public ProblemDetail handleConflict(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }
