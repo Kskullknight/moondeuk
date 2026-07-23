@@ -7,6 +7,7 @@ import kr.moondeuk.api.exam.domain.Shuffler;
 import kr.moondeuk.api.exam.exception.EmptyExamCreationException;
 import kr.moondeuk.api.exam.exception.ExamNotFoundException;
 import kr.moondeuk.api.exam.repository.ExamRepository;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -14,25 +15,24 @@ import java.util.List;
 
 @Service
 @Transactional
+@RequiredArgsConstructor
 public class ExamService {
     private final ExamRepository examRepository;
     private final SourceQuizPort sourceQuizPort;
     private final Shuffler shuffler;
 
-    public ExamService(ExamRepository examRepository, SourceQuizPort sourceQuizPort, Shuffler shuffler) {
-        this.examRepository = examRepository;
-        this.sourceQuizPort = sourceQuizPort;
-        this.shuffler = shuffler;
+    public Exam createExam(String ownerId, List<String> folderIds) {
+        validate(folderIds);
+        SourceQuizPort.ExamSource examSource = sourceQuizPort.fetchActiveQuizzes(ownerId, folderIds);
+        String examName = ExamNaming.generate(examSource.folderNames());
+        Exam exam = Exam.create(ownerId, examSource.folderNames().size(), examName, examSource.sourceQuizzes(), shuffler);
+        return examRepository.save(exam);
     }
 
-    public Exam createExam(String ownerId, List<String> folderIds) {
+    private static void validate(List<String> folderIds) {
         if (folderIds == null || folderIds.isEmpty()) {
             throw new EmptyExamCreationException();
         }
-        SourceQuizPort.ExamSource source = sourceQuizPort.fetchActiveQuizzes(ownerId, folderIds);
-        String name = ExamNaming.generate(source.folderNames());
-        Exam exam = Exam.create(ownerId, source.folderNames().size(), name, source.snapshots(), shuffler);
-        return examRepository.save(exam);
     }
 
     @Transactional(readOnly = true)
@@ -42,11 +42,11 @@ public class ExamService {
 
     @Transactional(readOnly = true)
     public Exam getExam(String ownerId, String examId) {
-        return loadOwned(ownerId, examId);
+        return findExamOwnedBy(ownerId, examId);
     }
 
     public ExamResult completeExam(String ownerId, String examId) {
-        Exam exam = loadOwned(ownerId, examId);
+        Exam exam = findExamOwnedBy(ownerId, examId);
         ExamResult result = exam.complete();
         examRepository.save(exam);
         return result;
@@ -54,31 +54,31 @@ public class ExamService {
 
     @Transactional(readOnly = true)
     public ExamResult getResult(String ownerId, String examId) {
-        return ExamResult.from(loadOwned(ownerId, examId));
+        return ExamResult.from(findExamOwnedBy(ownerId, examId));
     }
 
     public void submitAnswer(String ownerId, String examId, String quizId, String selectedChoice) {
-        Exam exam = loadOwned(ownerId, examId);
+        Exam exam = findExamOwnedBy(ownerId, examId);
         exam.answer(quizId, selectedChoice);
         examRepository.save(exam);
     }
 
     public Exam restartExam(String ownerId, String examId) {
-        Exam exam = loadOwned(ownerId, examId);
+        Exam exam = findExamOwnedBy(ownerId, examId);
         exam.restart();
         return examRepository.save(exam);
     }
 
     public void deleteExam(String ownerId, String examId) {
-        Exam exam = loadOwned(ownerId, examId);
+        Exam exam = findExamOwnedBy(ownerId, examId);
         examRepository.deleteById(exam.getId());
     }
 
-    Exam loadOwned(String ownerId, String examId) {
+    private Exam findExamOwnedBy(String ownerId, String examId) {
         Exam exam = examRepository.findById(examId)
                 .orElseThrow(() -> new ExamNotFoundException(examId));
         if (!exam.getOwnerId().equals(ownerId)) {
-            throw new ExamNotFoundException(examId); // 소유권 격리 (존재 노출 방지)
+            throw new ExamNotFoundException(examId);
         }
         return exam;
     }

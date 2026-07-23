@@ -26,7 +26,7 @@ public class ExamQuestion {
         this.selectedChoice = selectedChoice;
     }
 
-    static ExamQuestion snapshot(QuizSnapshot src, int order) {
+    static ExamQuestion create(SourceQuiz src, int order) {
         return new ExamQuestion(src.quizId(), order, src.question(),
                 src.choices(), src.answer(), src.sourceRef(), null);
     }
@@ -38,11 +38,15 @@ public class ExamQuestion {
     }
 
     void select(String selectedChoice) {
-        // null 먼저 거른다 — List.of 기반 choices는 contains(null)에서 NPE
+
+        validate(selectedChoice);
+        this.selectedChoice = selectedChoice;
+    }
+
+    private void validate(String selectedChoice) {
         if (selectedChoice == null || !choices.contains(selectedChoice)) {
             throw new InvalidChoiceException(quizId, selectedChoice);
         }
-        this.selectedChoice = selectedChoice;
     }
 
     void clearSelection() {

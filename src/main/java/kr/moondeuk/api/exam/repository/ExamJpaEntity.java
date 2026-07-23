@@ -2,6 +2,7 @@ package kr.moondeuk.api.exam.repository;
 
 import jakarta.persistence.*;
 import kr.moondeuk.api.exam.domain.ExamStatus;
+import org.hibernate.annotations.BatchSize;
 
 import java.time.Instant;
 import java.util.List;
@@ -19,9 +20,10 @@ class ExamJpaEntity {
     Instant createdAt;
     Instant lastActivityAt;
 
-    @OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
+    @OneToMany(cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     @JoinColumn(name = "exam_id")
     @OrderBy("questionOrder ASC")
+    @BatchSize(size = 100)
     List<ExamQuestionJpaEntity> questions;
 
     protected ExamJpaEntity() {}

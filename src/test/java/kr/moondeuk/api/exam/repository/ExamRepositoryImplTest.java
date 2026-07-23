@@ -24,15 +24,15 @@ class ExamRepositoryImplTest extends AbstractIntegrationTest {
 
     private static Exam sample(String owner) {
         return Exam.create(owner, 1, "테스트 모의고사",
-                List.of(new QuizSnapshot("q1", "질문", List.of("보기 A", "보기 B"), "보기 A", "출처")),
+                List.of(new SourceQuiz("q1", "질문", List.of("보기 A", "보기 B"), "보기 A", "출처")),
                 new DefaultShuffler());
     }
 
     private static Exam sampleWithTwoQuestions(String owner) {
         return Exam.create(owner, 1, "문항2 모의고사",
                 List.of(
-                        new QuizSnapshot("q1", "질문1", List.of("보기 A", "보기 B"), "보기 A", "출처1"),
-                        new QuizSnapshot("q2", "질문2", List.of("보기 C", "보기 D"), "보기 D", "출처2")
+                        new SourceQuiz("q1", "질문1", List.of("보기 A", "보기 B"), "보기 A", "출처1"),
+                        new SourceQuiz("q2", "질문2", List.of("보기 C", "보기 D"), "보기 D", "출처2")
                 ), new DefaultShuffler());
     }
 

@@ -8,6 +8,7 @@ import kr.moondeuk.api.exam.controller.dto.*;
 import kr.moondeuk.api.exam.domain.Exam;
 import kr.moondeuk.api.exam.service.CurrentMemberProvider;
 import kr.moondeuk.api.exam.service.ExamService;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -17,14 +18,10 @@ import java.util.List;
 @Tag(name = "모의시험", description = "선택한 폴더의 퀴즈를 스냅샷·셔플해 모의시험을 만들고 풀이·채점한다")
 @RestController
 @RequestMapping("/api/exams")
+@RequiredArgsConstructor
 public class ExamController {
     private final ExamService examService;
     private final CurrentMemberProvider currentMember;
-
-    public ExamController(ExamService examService, CurrentMemberProvider currentMember) {
-        this.examService = examService;
-        this.currentMember = currentMember;
-    }
 
     @Operation(summary = "모의시험 생성",
             description = "선택한 폴더들의 활성 퀴즈를 스냅샷해 문제 순서를 셔플한 새 시험을 만든다. 생성 시점 이후 원본 퀴즈가 바뀌어도 시험에는 영향 없음.")

@@ -2,6 +2,7 @@ package kr.moondeuk.api.exam.repository;
 
 import kr.moondeuk.api.exam.domain.Exam;
 import kr.moondeuk.api.exam.domain.ExamQuestion;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -11,34 +12,35 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Repository
+@RequiredArgsConstructor
 public class ExamRepositoryImpl implements ExamRepository {
     private final ExamJpaRepository jpa;
 
-    public ExamRepositoryImpl(ExamJpaRepository jpa) {
-        this.jpa = jpa;
-    }
-
     @Override
     public Exam save(Exam exam) {
-        Optional<ExamJpaEntity> existing = jpa.findById(exam.getId());
-        if (existing.isPresent()) {
-            // in-place 업데이트: 컬렉션 행을 유지하고 스칼라 필드 + selectedChoice만 변경
-            ExamJpaEntity managed = existing.get();
-            managed.updateFrom(exam.getStatus(), exam.getLastActivityAt());
-
-            Map<String, ExamQuestion> domainByQuizId = exam.getQuestions().stream()
-                    .collect(Collectors.toMap(ExamQuestion::getQuizId, Function.identity()));
-            for (ExamQuestionJpaEntity q : managed.questions) {
-                ExamQuestion domainQ = domainByQuizId.get(q.quizId);
-                if (domainQ != null) {
-                    q.applySelectedChoice(domainQ.getSelectedChoice());
-                }
-            }
-            jpa.save(managed);
-        } else {
-            jpa.save(toEntity(exam));
-        }
+        jpa.findById(exam.getId())
+                .ifPresentOrElse(
+                        examEntity -> applyChanges(examEntity, exam),
+                        () -> jpa.save(toEntity(exam)));
         return exam;
+    }
+
+    // in-place 업데이트: 컬렉션 행을 유지하고 스칼라 필드 + selectedChoice만 변경
+    private void applyChanges(ExamJpaEntity examEntity, Exam exam) {
+        examEntity.updateFrom(exam.getStatus(), exam.getLastActivityAt());
+        applyAnswers(examEntity, exam);
+        jpa.save(examEntity);
+    }
+
+    private void applyAnswers(ExamJpaEntity examEntity, Exam exam) {
+        Map<String, ExamQuestion> domainByQuizId = exam.getQuestions().stream()
+                .collect(Collectors.toMap(ExamQuestion::getQuizId, Function.identity()));
+        for (ExamQuestionJpaEntity questionEntity : examEntity.questions) {
+            ExamQuestion domainQuestion = domainByQuizId.get(questionEntity.quizId);
+            if (domainQuestion != null) {
+                questionEntity.applySelectedChoice(domainQuestion.getSelectedChoice());
+            }
+        }
     }
 
     @Override

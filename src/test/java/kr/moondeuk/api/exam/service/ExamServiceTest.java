@@ -24,22 +24,22 @@ class ExamServiceTest {
     }
 
     // --- fake port ---
-    static SourceQuizPort portReturning(List<String> folderNames, QuizSnapshot... snaps) {
-        return (ownerId, folderIds) -> new SourceQuizPort.ExamSource(folderNames, List.of(snaps));
+    static SourceQuizPort portReturning(List<String> folderNames, SourceQuiz... sourceQuizzes) {
+        return (ownerId, folderIds) -> new SourceQuizPort.ExamSource(folderNames, List.of(sourceQuizzes));
     }
 
     private ExamService service(SourceQuizPort port, ExamRepository repo) {
         return new ExamService(repo, port, new DefaultShuffler());
     }
 
-    private static QuizSnapshot snap(String id) {
-        return new QuizSnapshot(id, "q" + id, List.of("보기 A", "보기 B"), "보기 A", "src" + id);
+    private static SourceQuiz sourceQuiz(String id) {
+        return new SourceQuiz(id, "q" + id, List.of("보기 A", "보기 B"), "보기 A", "src" + id);
     }
 
     @Test
     void 폴더선택으로_모의고사를_생성하고_저장한다() {
         FakeExamRepository repo = new FakeExamRepository();
-        ExamService svc = service(portReturning(List.of("CS 정리"), snap("1"), snap("2")), repo);
+        ExamService svc = service(portReturning(List.of("CS 정리"), sourceQuiz("1"), sourceQuiz("2")), repo);
 
         Exam exam = svc.createExam("owner-1", List.of("f1"));
 
@@ -58,7 +58,7 @@ class ExamServiceTest {
 
     @Test
     void 폴더가_비면_생성_실패() {
-        ExamService svc = service(portReturning(List.of("A"), snap("1")), new FakeExamRepository());
+        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), new FakeExamRepository());
 
         // null folderIds
         assertThatThrownBy(() -> svc.createExam("owner-1", null))
@@ -72,7 +72,7 @@ class ExamServiceTest {
     @Test
     void 목록은_소유자의_모의고사만_반환한다() {
         FakeExamRepository repo = new FakeExamRepository();
-        ExamService svc = service(portReturning(List.of("A"), snap("1")), repo);
+        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
         Exam mine = svc.createExam("owner-1", List.of("f1"));
         svc.createExam("owner-2", List.of("f2"));
 
@@ -84,7 +84,7 @@ class ExamServiceTest {
     @Test
     void 다른소유자_모의고사_조회시_ExamNotFound() {
         FakeExamRepository repo = new FakeExamRepository();
-        ExamService svc = service(portReturning(List.of("A"), snap("1")), repo);
+        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
         Exam other = svc.createExam("owner-2", List.of("f1"));
 
         assertThatThrownBy(() -> svc.getExam("owner-1", other.getId()))
@@ -93,7 +93,7 @@ class ExamServiceTest {
 
     @Test
     void 없는_id_조회시_ExamNotFound() {
-        ExamService svc = service(portReturning(List.of("A"), snap("1")), new FakeExamRepository());
+        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), new FakeExamRepository());
         assertThatThrownBy(() -> svc.getExam("owner-1", "nope"))
                 .isInstanceOf(ExamNotFoundException.class);
     }
@@ -101,7 +101,7 @@ class ExamServiceTest {
     @Test
     void 완료하면_저장되고_결과를_반환한다() {
         FakeExamRepository repo = new FakeExamRepository();
-        ExamService svc = service(portReturning(List.of("A"), snap("1")), repo);
+        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
         Exam exam = svc.createExam("owner-1", List.of("f1"));
 
         kr.moondeuk.api.exam.domain.ExamResult r = svc.completeExam("owner-1", exam.getId());
@@ -114,7 +114,7 @@ class ExamServiceTest {
     @Test
     void 결과조회는_상태를_바꾸지_않는다() {
         FakeExamRepository repo = new FakeExamRepository();
-        ExamService svc = service(portReturning(List.of("A"), snap("1")), repo);
+        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
         Exam exam = svc.createExam("owner-1", List.of("f1"));
 
         svc.getResult("owner-1", exam.getId());
@@ -126,7 +126,7 @@ class ExamServiceTest {
     @Test
     void 답안제출하면_저장되고_정답이면_correctCount에_반영된다() {
         FakeExamRepository repo = new FakeExamRepository();
-        ExamService svc = service(portReturning(List.of("A"), snap("1")), repo);
+        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
         Exam exam = svc.createExam("owner-1", List.of("f1"));
         String quizId = exam.getQuestions().get(0).getQuizId();
 
@@ -140,7 +140,7 @@ class ExamServiceTest {
     @Test
     void 오답을_제출하면_incorrectCount에_반영된다() {
         FakeExamRepository repo = new FakeExamRepository();
-        ExamService svc = service(portReturning(List.of("A"), snap("1")), repo);
+        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
         Exam exam = svc.createExam("owner-1", List.of("f1"));
         String quizId = exam.getQuestions().get(0).getQuizId();
 
@@ -154,7 +154,7 @@ class ExamServiceTest {
     @Test
     void 재시작하면_초기화되어_저장된다() {
         FakeExamRepository repo = new FakeExamRepository();
-        ExamService svc = service(portReturning(List.of("A"), snap("1")), repo);
+        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
         Exam exam = svc.createExam("owner-1", List.of("f1"));
         svc.submitAnswer("owner-1", exam.getId(), exam.getQuestions().get(0).getQuizId(), "보기 A");
 
@@ -166,7 +166,7 @@ class ExamServiceTest {
     @Test
     void 삭제하면_목록에서_사라진다() {
         FakeExamRepository repo = new FakeExamRepository();
-        ExamService svc = service(portReturning(List.of("A"), snap("1")), repo);
+        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
         Exam exam = svc.createExam("owner-1", List.of("f1"));
 
         svc.deleteExam("owner-1", exam.getId());
@@ -177,7 +177,7 @@ class ExamServiceTest {
     @Test
     void 남의것_삭제시도_ExamNotFound_그리고_안지워진다() {
         FakeExamRepository repo = new FakeExamRepository();
-        ExamService svc = service(portReturning(List.of("A"), snap("1")), repo);
+        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
         Exam other = svc.createExam("owner-2", List.of("f1"));
 
         assertThatThrownBy(() -> svc.deleteExam("owner-1", other.getId()))

@@ -7,15 +7,15 @@ import static org.assertj.core.api.Assertions.*;
 
 class ExamCreateTest {
 
-    private static QuizSnapshot snap(String id) {
-        return new QuizSnapshot(id, "q-" + id, List.of("a", "b", "c", "d"), "a", "Notion · " + id);
+    private static SourceQuiz sourceQuiz(String id) {
+        return new SourceQuiz(id, "q-" + id, List.of("a", "b", "c", "d"), "a", "Notion · " + id);
     }
 
     @Test
     void 스냅샷_목록으로_모의고사를_생성한다() {
-        List<QuizSnapshot> snaps = List.of(snap("1"), snap("2"), snap("3"));
+        List<SourceQuiz> sourceQuizzes = List.of(sourceQuiz("1"), sourceQuiz("2"), sourceQuiz("3"));
 
-        Exam exam = Exam.create("owner-1", 2, "CS 정리 모의고사", snaps, new FixedShuffler());
+        Exam exam = Exam.create("owner-1", 2, "CS 정리 모의고사", sourceQuizzes, new FixedShuffler());
 
         assertThat(exam.getId()).isNotBlank();
         assertThat(exam.getOwnerId()).isEqualTo("owner-1");
@@ -30,9 +30,9 @@ class ExamCreateTest {
 
     @Test
     void 생성시_셔플러_순서대로_order를_0부터_부여한다() {
-        List<QuizSnapshot> snaps = List.of(snap("1"), snap("2"), snap("3"));
+        List<SourceQuiz> sourceQuizzes = List.of(sourceQuiz("1"), sourceQuiz("2"), sourceQuiz("3"));
 
-        Exam exam = Exam.create("owner-1", 1, "n", snaps, new FixedShuffler());
+        Exam exam = Exam.create("owner-1", 1, "n", sourceQuizzes, new FixedShuffler());
 
         // FixedShuffler = 뒤집기 → 3,2,1 순서, order 0,1,2
         assertThat(exam.getQuestions())
@@ -45,7 +45,7 @@ class ExamCreateTest {
 
     @Test
     void 문항_스냅샷_내용을_그대로_복사한다() {
-        Exam exam = Exam.create("o", 1, "n", List.of(snap("1")), new FixedShuffler());
+        Exam exam = Exam.create("o", 1, "n", List.of(sourceQuiz("1")), new FixedShuffler());
         ExamQuestion q = exam.getQuestions().get(0);
         assertThat(q.getQuestion()).isEqualTo("q-1");
         assertThat(q.getChoices()).containsExactly("a", "b", "c", "d");

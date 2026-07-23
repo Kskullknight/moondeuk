@@ -35,18 +35,30 @@ public class Exam {
 
     // TODO: UUID V7로 변경해야함
     public static Exam create(String ownerId, int folderCount, String name,
-                              List<QuizSnapshot> snapshots, Shuffler shuffler) {
-        if (snapshots.isEmpty()) {
-            throw new EmptyExamCreationException();
-        }
-        List<QuizSnapshot> shuffled = shuffler.shuffle(snapshots);
-        List<ExamQuestion> questions = new ArrayList<>();
-        for (int order = 0; order < shuffled.size(); order++) {
-            questions.add(ExamQuestion.snapshot(shuffled.get(order), order));
-        }
+                              List<SourceQuiz> sourceQuizzes, Shuffler shuffler) {
+
+        validateNotEmpty(sourceQuizzes);
+
+        List<ExamQuestion> questions = createShuffledQuestions(sourceQuizzes, shuffler);
+
         Instant now = Instant.now();
         return new Exam(UUID.randomUUID().toString(), ownerId, name,
                 ExamStatus.IN_PROGRESS, folderCount, now, now, questions);
+    }
+
+    private static void validateNotEmpty(List<SourceQuiz> sourceQuizzes) {
+        if (sourceQuizzes.isEmpty()) {
+            throw new EmptyExamCreationException();
+        }
+    }
+
+    private static List<ExamQuestion> createShuffledQuestions(List<SourceQuiz> sourceQuizzes, Shuffler shuffler) {
+        List<SourceQuiz> shuffled = shuffler.shuffle(sourceQuizzes);
+        List<ExamQuestion> questions = new ArrayList<>();
+        for (int order = 0; order < shuffled.size(); order++) {
+            questions.add(ExamQuestion.create(shuffled.get(order), order));
+        }
+        return questions;
     }
 
     public static Exam reconstitute(String id, String ownerId, String name, ExamStatus status,
@@ -61,25 +73,45 @@ public class Exam {
 
     public ExamResult complete() {
         this.status = ExamStatus.COMPLETED;
-        this.lastActivityAt = Instant.now();
+        updateLastActivity();
         return ExamResult.from(this);
     }
 
     public void answer(String quizId, String selectedChoice) {
+
+        validateExamInProgress();
+
+        recordAnswer(quizId, selectedChoice);
+
+        updateLastActivity();
+    }
+
+    private void updateLastActivity() {
+        this.lastActivityAt = Instant.now();
+    }
+
+    private void validateExamInProgress() {
         if (status == ExamStatus.COMPLETED) {
             throw new ExamAlreadyCompletedException(id);
         }
+    }
+
+    private void recordAnswer(String quizId, String selectedChoice) {
         ExamQuestion question = questions.stream()
                 .filter(q -> q.getQuizId().equals(quizId))
                 .findFirst()
                 .orElseThrow(() -> new ExamQuestionNotFoundException(quizId));
         question.select(selectedChoice);
-        this.lastActivityAt = Instant.now();
     }
 
     public void restart() {
-        questions.forEach(ExamQuestion::clearSelection);
+        clearQuestionSelection();
         this.status = ExamStatus.IN_PROGRESS;
-        this.lastActivityAt = Instant.now();
+        updateLastActivity();
     }
+
+    private void clearQuestionSelection() {
+        questions.forEach(ExamQuestion::clearSelection);
+    }
+
 }

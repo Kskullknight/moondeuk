@@ -8,8 +8,8 @@ class ExamRestartTest {
 
     private Exam sample() {
         return Exam.create("o", 1, "n", List.of(
-                new QuizSnapshot("1", "q1", List.of("보기 A", "보기 B"), "보기 A", "s"),
-                new QuizSnapshot("2", "q2", List.of("보기 A", "보기 B"), "보기 B", "s")), new FixedShuffler());
+                new SourceQuiz("1", "q1", List.of("보기 A", "보기 B"), "보기 A", "s"),
+                new SourceQuiz("2", "q2", List.of("보기 A", "보기 B"), "보기 B", "s")), new FixedShuffler());
     }
 
     @Test

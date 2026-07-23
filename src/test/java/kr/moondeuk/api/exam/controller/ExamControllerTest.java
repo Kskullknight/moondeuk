@@ -40,7 +40,7 @@ class ExamControllerTest {
 
     private Exam exam() {
         return Exam.create("owner-1", 1, "CS 정리 모의고사",
-                List.of(new QuizSnapshot("q1", "질문", List.of("보기 A", "보기 B"), "보기 A", "출처")),
+                List.of(new SourceQuiz("q1", "질문", List.of("보기 A", "보기 B"), "보기 A", "출처")),
                 new DefaultShuffler());
     }
 

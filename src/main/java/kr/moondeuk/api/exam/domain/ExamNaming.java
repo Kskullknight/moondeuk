@@ -6,7 +6,7 @@ public final class ExamNaming {
     private ExamNaming() {}
 
     public static String generate(List<String> folderNames) {
-        String first = folderNames.get(0);
+        String first = folderNames.getFirst();
         if (folderNames.size() == 1) {
             return first + " 모의고사";
         }

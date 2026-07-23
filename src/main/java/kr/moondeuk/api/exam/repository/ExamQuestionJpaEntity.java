@@ -1,6 +1,7 @@
 package kr.moondeuk.api.exam.repository;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.BatchSize;
 
 import java.util.List;
 
@@ -21,6 +22,7 @@ class ExamQuestionJpaEntity {
             joinColumns = @JoinColumn(name = "exam_question_id"))
     @OrderColumn(name = "choice_order")
     @Column(name = "choice", length = 2000)
+    @BatchSize(size = 100) // 문항별 보기 컬렉션 N+1 방지
     List<String> choices;
 
     @Column(length = 2000)
