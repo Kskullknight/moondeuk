@@ -1,7 +1,6 @@
 package kr.moondeuk.api.review.generation.infrastructure.S3;
 
-import kr.moondeuk.api.content.domain.Content;
-import kr.moondeuk.api.content.exception.S3DownloadException;
+import kr.moondeuk.api.review.generation.exception.S3DownloadException;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Uri;
 import software.amazon.awssdk.services.s3.S3Utilities;

@@ -1,6 +1,6 @@
 package kr.moondeuk.api.review.generation.infrastructure.ai.bedrock;
 
-import kr.moondeuk.api.content.exception.S3DownloadException;
+import kr.moondeuk.api.review.generation.exception.S3DownloadException;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;

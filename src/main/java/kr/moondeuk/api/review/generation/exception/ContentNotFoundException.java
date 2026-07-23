@@ -1,4 +1,4 @@
-package kr.moondeuk.api.content.exception;
+package kr.moondeuk.api.review.generation.exception;
 
 public class ContentNotFoundException extends RuntimeException {
 

@@ -2,8 +2,8 @@ package kr.moondeuk.api.review.generation.infrastructure.S3;
 
 import org.springframework.stereotype.Component;
 
-import kr.moondeuk.api.content.exception.AiResponseException;
-import kr.moondeuk.api.content.exception.S3DownloadException;
+import kr.moondeuk.api.review.generation.exception.AiResponseException;
+import kr.moondeuk.api.review.generation.exception.S3DownloadException;
 
 import java.io.IOException;
 import java.net.URI;

@@ -31,6 +31,7 @@ public class ContentService {
 
     // 노션 페이지를 서버가 직접 fetch해 마크다운으로 S3에 저장한다.
     public Content uploadNotionPage(String memberId, String connectionId, String notionPageId) {
+        // TODO: 노션 페이지가 서버의 힙에 저장됨
         NotionPageReader.NotionPageContent page = notionPageReader.fetchPageMarkdown(memberId, connectionId, notionPageId);
 
         String contentId = UUID.randomUUID().toString();

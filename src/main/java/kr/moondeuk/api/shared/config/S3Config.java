@@ -1,5 +1,9 @@
-package kr.moondeuk.api.content.infrastructure.S3;
+package kr.moondeuk.api.shared.config;
 
+import kr.moondeuk.api.content.infrastructure.S3.PresignedS3UploadUrlIssuer;
+import kr.moondeuk.api.content.infrastructure.S3.PrivateS3ContentWriter;
+import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
+import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;

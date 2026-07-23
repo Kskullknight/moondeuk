@@ -1,8 +1,8 @@
 package kr.moondeuk.api.review.generation.application;
 
 import kr.moondeuk.api.content.domain.Content;
-import kr.moondeuk.api.content.exception.ContentAccessDeniedException;
-import kr.moondeuk.api.content.exception.ContentNotFoundException;
+import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
+import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.dto.StartedJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;

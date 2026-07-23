@@ -1,4 +1,4 @@
-package kr.moondeuk.api.content.exception;
+package kr.moondeuk.api.review.generation.exception;
 
 public class S3DownloadException extends RuntimeException {
     public S3DownloadException(Throwable cause) {

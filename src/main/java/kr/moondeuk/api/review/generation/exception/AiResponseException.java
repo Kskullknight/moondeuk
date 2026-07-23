@@ -1,4 +1,4 @@
-package kr.moondeuk.api.content.exception;
+package kr.moondeuk.api.review.generation.exception;
 
 public class AiResponseException extends RuntimeException {
     public AiResponseException(int statusCode) {
