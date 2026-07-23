@@ -6,12 +6,20 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import kr.moondeuk.api.review.api.dto.QuizFolderResponse;
+import kr.moondeuk.api.review.api.dto.QuizFoldersResponse;
 import kr.moondeuk.api.review.api.dto.UpdateQuizFolderRequest;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 // Swagger 문서 전용 인터페이스 — HTTP 매핑·바인딩은 구현체(QuizFolderController)가 담당한다
 @Tag(name = "퀴즈 폴더", description = "퀴즈 폴더 수정·삭제")
 public interface QuizFolderApi {
+
+    @Operation(summary = "내 폴더 목록 조회",
+            description = "회원의 퀴즈 폴더 목록을 최근 수정순으로 반환한다. 삭제된 폴더는 제외되며, 홈 화면 표시와 모의고사 폴더 선택에 사용한다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "폴더 목록 반환", useReturnTypeSchema = true)
+    })
+    QuizFoldersResponse list(Jwt jwt);
 
     @Operation(summary = "폴더 수정 (이름·활성 상태)",
             description = "퀴즈 폴더를 부분 수정한다. 포함된 필드만 변경되며, "

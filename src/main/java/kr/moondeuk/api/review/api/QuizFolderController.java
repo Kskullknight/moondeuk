@@ -1,6 +1,7 @@
 package kr.moondeuk.api.review.api;
 
 import kr.moondeuk.api.review.api.dto.QuizFolderResponse;
+import kr.moondeuk.api.review.api.dto.QuizFoldersResponse;
 import kr.moondeuk.api.review.api.dto.UpdateQuizFolderRequest;
 import kr.moondeuk.api.review.application.QuizFolderService;
 import lombok.RequiredArgsConstructor;
@@ -8,6 +9,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -21,6 +23,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class QuizFolderController implements QuizFolderApi {
 
     private final QuizFolderService folderService;
+
+    @Override
+    @GetMapping
+    public QuizFoldersResponse list(@AuthenticationPrincipal Jwt jwt) {
+        return QuizFoldersResponse.from(folderService.list(jwt.getSubject()));
+    }
 
     @Override
     @PatchMapping("/{folderId}")

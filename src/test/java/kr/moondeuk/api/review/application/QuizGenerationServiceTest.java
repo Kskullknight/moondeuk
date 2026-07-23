@@ -195,6 +195,13 @@ class QuizGenerationServiceTest {
         }
 
         @Override
+        public java.util.List<QuizFolder> findAllByMemberId(String memberId) {
+            return store.values().stream()
+                    .filter(folder -> folder.isOwnedBy(memberId))
+                    .toList();
+        }
+
+        @Override
         public Optional<QuizFolder> findById(String folderId) {
             return Optional.ofNullable(store.get(folderId));
         }

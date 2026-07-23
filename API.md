@@ -615,6 +615,33 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 > **삭제는 전부 soft-delete** 다(복습 이력 보존). 삭제된 폴더/퀴즈는 이 API들과 오늘의 복습(3.4)에서 즉시 사라지지만 서버에는 행이 남는다. **폴더 비활성화**는 삭제와 달리 되돌릴 수 있으며, 포함된 퀴즈 전체를 복습 대기열에서 제외한다.
 
+#### GET /api/quiz-folders
+내 퀴즈 폴더 목록을 **최근 수정순**으로 반환한다. 홈 화면 폴더 표시와 모의고사(3.6) 폴더 선택에 사용한다. (삭제된 폴더 제외)
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드 (`QuizFoldersResponse`)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| folders[].folderId | string | 폴더 ID |
+| folders[].name | string | 폴더 이름 |
+| folders[].active | boolean | 활성 여부 |
+| folders[].quizCount | int | 폴더 내 퀴즈 수(삭제된 퀴즈 제외) |
+| folders[].progress | int | **진척도(0~100)** — 마지막 채점이 `EASY`(쉬움)인 퀴즈의 비율. 채점 이력 없는 퀴즈는 분자에서 제외 |
+| folders[].updatedAt | string(ISO-8601) | 마지막 수정 시각 |
+
+응답 예시 (200)
+```json
+{
+  "folders": [
+    { "folderId": "folder-1", "name": "스프링 노트", "active": true, "quizCount": 12, "progress": 42, "updatedAt": "2026-07-23T09:00:00Z" }
+  ]
+}
+```
+
+---
+
 #### PATCH /api/quiz-folders/{folderId}
 폴더를 **부분 수정**한다 — 포함된 필드만 변경되고, 생략(null)한 필드는 유지된다.
 - 인증: **필요**
@@ -1011,7 +1038,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 5. `POST /api/reviews` → `jobId` 획득 → `GET /api/reviews/jobs/{jobId}` 폴링
 
 **퀴즈·폴더 관리**
-- `GET /api/quiz-folders/{folderId}/quizzes` 로 폴더 내 퀴즈 조회 → `POST`(수동 추가) / `PATCH`(질문·정답 수정) / `DELETE`(삭제).
+- `GET /api/quiz-folders` 로 내 폴더 목록 조회(홈 화면·모의고사 폴더 선택) → `GET /api/quiz-folders/{folderId}/quizzes` 로 폴더 내 퀴즈 조회 → `POST`(수동 추가) / `PATCH`(질문·정답 수정) / `DELETE`(삭제).
 - `PATCH /api/quiz-folders/{folderId}` (`{ "name": ... }` / `{ "active": false }`) 로 폴더 이름 수정·활성 토글, `DELETE /api/quiz-folders/{folderId}` 로 폴더 삭제(포함 퀴즈 연쇄).
 
 **복습·시험**

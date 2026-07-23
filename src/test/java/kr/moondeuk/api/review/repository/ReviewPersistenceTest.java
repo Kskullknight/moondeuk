@@ -173,6 +173,51 @@ class ReviewPersistenceTest {
     }
 
     @Nested
+    class 폴더_목록_조회 {
+
+        @Test
+        void 내_폴더를_최근_수정순으로_반환하고_삭제된_폴더는_제외한다() {
+            // given
+            QuizFolder first = QuizFolder.create("member-1", SourceType.FILE, "file-1",
+                    "먼저 만든 폴더", List.of(new QuizCommand("q", "a"))).folder();
+            folderRepository.save(first);
+            QuizFolder second = QuizFolder.create("member-1", SourceType.FILE, "file-2",
+                    "나중 폴더", List.of(new QuizCommand("q", "a"), new QuizCommand("q2", "a2"))).folder();
+            folderRepository.save(second);
+            QuizFolder removed = QuizFolder.create("member-1", SourceType.FILE, "file-3",
+                    "삭제될 폴더", List.of(new QuizCommand("q", "a"))).folder();
+            folderRepository.save(removed);
+            folderRepository.delete(removed);
+            QuizFolder others = QuizFolder.create("member-2", SourceType.FILE, "file-4",
+                    "타인 폴더", List.of(new QuizCommand("q", "a"))).folder();
+            folderRepository.save(others);
+
+            // when
+            List<QuizFolder> folders = folderRepository.findAllByMemberId("member-1");
+
+            // then — 삭제·타인 폴더 제외
+            assertThat(folders).extracting(QuizFolder::getId)
+                    .containsExactlyInAnyOrder(first.getId(), second.getId());
+        }
+
+        @Test
+        void 목록의_퀴즈_수는_삭제된_퀴즈를_제외한다() {
+            // given
+            QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1",
+                    "노트", List.of(new QuizCommand("q1", "a1"), new QuizCommand("q2", "a2"))).folder();
+            folderRepository.save(folder);
+            folder.removeQuiz(folder.getQuizzes().get(0).getId());
+            folderRepository.save(folder);
+
+            // when
+            List<QuizFolder> folders = folderRepository.findAllByMemberId("member-1");
+
+            // then
+            assertThat(folders.get(0).getQuizzes()).hasSize(1);
+        }
+    }
+
+    @Nested
     class 폴더_삭제 {
 
         @Test

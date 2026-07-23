@@ -246,5 +246,12 @@ class QuizServiceTest {
         public void delete(QuizFolder folder) {
             store.remove(folder.getId());
         }
+
+        @Override
+        public java.util.List<QuizFolder> findAllByMemberId(String memberId) {
+            return store.values().stream()
+                    .filter(folder -> folder.isOwnedBy(memberId))
+                    .toList();
+        }
     }
 }

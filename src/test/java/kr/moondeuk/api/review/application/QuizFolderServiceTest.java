@@ -20,12 +20,61 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class QuizFolderServiceTest {
 
     InMemoryQuizFolderRepository folderRepository = new InMemoryQuizFolderRepository();
-    QuizFolderService folderService = new QuizFolderService(folderRepository);
+    FakeFolderProgressReader progressReader = new FakeFolderProgressReader();
+    QuizFolderService folderService = new QuizFolderService(folderRepository, progressReader);
 
     private QuizFolder savedFolder(String memberId) {
         QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1", "원래 이름",
                 List.of(new QuizCommand("DDD란?", "도메인 주도 설계"))).folder();
         return folderRepository.save(folder);
+    }
+
+    @Nested
+    class 폴더_목록_조회 {
+
+        @Test
+        void 내_폴더만_반환한다() {
+            // given
+            QuizFolder mine = savedFolder("member-1");
+            savedFolder("member-2");
+
+            // when
+            var folders = folderService.list("member-1");
+
+            // then
+            assertThat(folders).hasSize(1);
+            assertThat(folders.get(0).folder().getId()).isEqualTo(mine.getId());
+        }
+
+        @Test
+        void 폴더별_완전_기억_퀴즈_수를_함께_반환한다() {
+            // given
+            QuizFolder folder = savedFolder("member-1");
+            progressReader.rows.add(new kr.moondeuk.api.review.repository.FolderMasteredRow(folder.getId(), 1L));
+
+            // when
+            var folders = folderService.list("member-1");
+
+            // then
+            assertThat(folders.get(0).masteredCount()).isEqualTo(1L);
+        }
+
+        @Test
+        void 채점_이력이_없는_폴더는_masteredCount가_0이다() {
+            // given
+            savedFolder("member-1");
+
+            // when
+            var folders = folderService.list("member-1");
+
+            // then
+            assertThat(folders.get(0).masteredCount()).isZero();
+        }
+
+        @Test
+        void 폴더가_없으면_빈_목록을_반환한다() {
+            assertThat(folderService.list("member-1")).isEmpty();
+        }
     }
 
     @Nested
@@ -159,6 +208,16 @@ class QuizFolderServiceTest {
         }
     }
 
+    static class FakeFolderProgressReader implements kr.moondeuk.api.review.repository.FolderProgressReader {
+
+        final List<kr.moondeuk.api.review.repository.FolderMasteredRow> rows = new java.util.ArrayList<>();
+
+        @Override
+        public List<kr.moondeuk.api.review.repository.FolderMasteredRow> masteredCountsByMember(String memberId) {
+            return rows;
+        }
+    }
+
     static class InMemoryQuizFolderRepository implements QuizFolderRepository {
 
         final Map<String, QuizFolder> store = new HashMap<>();
@@ -177,6 +236,14 @@ class QuizFolderServiceTest {
         @Override
         public void delete(QuizFolder folder) {
             store.remove(folder.getId());
+        }
+
+        @Override
+        public List<QuizFolder> findAllByMemberId(String memberId) {
+            return store.values().stream()
+                    .filter(folder -> folder.isOwnedBy(memberId))
+                    .sorted(java.util.Comparator.comparing(QuizFolder::getUpdatedAt).reversed())
+                    .toList();
         }
     }
 }

@@ -66,6 +66,78 @@ class QuizFolderApiIntegrationTest {
     QuizFolderRepository folderRepository;
 
     @Nested
+    class 폴더_목록_조회 {
+
+        @Test
+        void 내_폴더_목록을_퀴즈_수와_함께_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-folder-list");
+            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+            String strangerToken = login("sub-folder-listother");
+            seedFolder(memberIdOf(strangerToken));
+
+            // when & then — 내 폴더 1개만, 퀴즈 2개
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .get("/api/quiz-folders")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.folders.length()").value(1))
+                    .andExpect(jsonPath("$.folders[0].folderId").value(folder.getId()))
+                    .andExpect(jsonPath("$.folders[0].name").value("원래 이름"))
+                    .andExpect(jsonPath("$.folders[0].active").value(true))
+                    .andExpect(jsonPath("$.folders[0].quizCount").value(2))
+                    .andExpect(jsonPath("$.folders[0].progress").value(0));
+        }
+
+        @Test
+        void 마지막_채점이_EASY인_퀴즈_비율이_진척도로_반환된다() throws Exception {
+            // given — 시드 퀴즈 2개(카드 없음) + 수동 추가 1개(카드 생성됨)
+            String accessToken = login("sub-folder-progress");
+            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+            MvcResult added = mockMvc.perform(post("/api/quiz-folders/" + folder.getId() + "/quizzes")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"question\": \"OOP란?\", \"answer\": \"객체 지향\"}"))
+                    .andExpect(status().isCreated())
+                    .andReturn();
+            String quizId = com.jayway.jsonpath.JsonPath.read(
+                    added.getResponse().getContentAsString(), "$.quizId");
+
+            // when — 추가한 퀴즈를 EASY로 채점
+            mockMvc.perform(post("/api/reviews/cards/" + quizId + "/complete")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"grade\": \"EASY\"}"))
+                    .andExpect(status().isNoContent());
+
+            // then — 퀴즈 3개 중 1개 EASY → 33%
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .get("/api/quiz-folders")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.folders[0].quizCount").value(3))
+                    .andExpect(jsonPath("$.folders[0].progress").value(33));
+        }
+
+        @Test
+        void 삭제한_폴더는_목록에서_빠진다() throws Exception {
+            // given
+            String accessToken = login("sub-folder-listdel");
+            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+            mockMvc.perform(delete("/api/quiz-folders/" + folder.getId())
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isNoContent());
+
+            // when & then
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .get("/api/quiz-folders")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.folders.length()").value(0));
+        }
+    }
+
+    @Nested
     class 폴더_이름_수정 {
 
         @Test

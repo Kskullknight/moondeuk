@@ -1,17 +1,34 @@
 package kr.moondeuk.api.review.application;
 
+import kr.moondeuk.api.review.application.dto.FolderSummary;
 import kr.moondeuk.api.review.domain.QuizFolder;
 import kr.moondeuk.api.review.exception.QuizFolderAccessDeniedException;
 import kr.moondeuk.api.review.exception.QuizFolderNotFoundException;
+import kr.moondeuk.api.review.repository.FolderMasteredRow;
+import kr.moondeuk.api.review.repository.FolderProgressReader;
 import kr.moondeuk.api.review.repository.QuizFolderRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class QuizFolderService {
 
     private final QuizFolderRepository folderRepository;
+    private final FolderProgressReader progressReader;
+
+    public List<FolderSummary> list(String memberId) {
+        Map<String, Long> masteredByFolder = progressReader.masteredCountsByMember(memberId).stream()
+                .collect(Collectors.toMap(FolderMasteredRow::folderId, FolderMasteredRow::masteredCount));
+        return folderRepository.findAllByMemberId(memberId).stream()
+                .map(folder -> new FolderSummary(folder,
+                        masteredByFolder.getOrDefault(folder.getId(), 0L)))
+                .toList();
+    }
 
     // 부분 수정: 포함된 필드만 반영한다. name·active 둘 다 없으면 400
     public QuizFolder update(String memberId, String folderId, String name, Boolean active) {

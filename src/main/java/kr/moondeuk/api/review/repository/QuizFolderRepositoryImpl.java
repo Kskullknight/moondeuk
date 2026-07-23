@@ -5,6 +5,7 @@ import kr.moondeuk.api.review.domain.QuizFolder;
 import org.springframework.stereotype.Repository;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -39,6 +40,13 @@ public class QuizFolderRepositoryImpl implements QuizFolderRepository {
         return jpa.findById(folderId)
                 .filter(folderEntity -> !folderEntity.deleted)
                 .map(QuizFolderJpaEntity::toQuizFolder);
+    }
+
+    @Override
+    public List<QuizFolder> findAllByMemberId(String memberId) {
+        return jpa.findAllActiveByMemberId(memberId).stream()
+                .map(QuizFolderJpaEntity::toQuizFolder)
+                .toList();
     }
 
     @Override
