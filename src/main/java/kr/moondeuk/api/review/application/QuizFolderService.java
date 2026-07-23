@@ -13,9 +13,22 @@ public class QuizFolderService {
 
     private final QuizFolderRepository folderRepository;
 
-    public QuizFolder rename(String memberId, String folderId, String name) {
+    // 부분 수정: 포함된 필드만 반영한다. name·active 둘 다 없으면 400
+    public QuizFolder update(String memberId, String folderId, String name, Boolean active) {
+        if (name == null && active == null) {
+            throw new IllegalArgumentException("name과 active 중 최소 하나는 포함해야 합니다.");
+        }
         QuizFolder folder = loadOwnedFolder(memberId, folderId);
-        folder.rename(name);
+        if (name != null) {
+            folder.rename(name);
+        }
+        if (active != null) {
+            if (active) {
+                folder.activate();
+            } else {
+                folder.deactivate();
+            }
+        }
         folderRepository.save(folder);
         return folder;
     }

@@ -134,6 +134,71 @@ class QuizFolderApiIntegrationTest {
     }
 
     @Nested
+    class 폴더_활성_비활성 {
+
+        @Test
+        void 비활성화하면_200과_active_false를_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-folder-deactivate");
+            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+
+            // when & then
+            mockMvc.perform(patch("/api/quiz-folders/" + folder.getId())
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"active\": false}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.active").value(false));
+
+            // 재조회 — 하위 퀴즈에도 전파
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .get("/api/quiz-folders/" + folder.getId() + "/quizzes")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(jsonPath("$.quizzes[0].active").value(false))
+                    .andExpect(jsonPath("$.quizzes[1].active").value(false));
+        }
+
+        @Test
+        void 다시_활성화하면_하위_퀴즈도_활성화된다() throws Exception {
+            // given
+            String accessToken = login("sub-folder-reactivate");
+            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+            mockMvc.perform(patch("/api/quiz-folders/" + folder.getId())
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"active\": false}"))
+                    .andExpect(status().isOk());
+
+            // when & then
+            mockMvc.perform(patch("/api/quiz-folders/" + folder.getId())
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"active\": true}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.active").value(true));
+
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .get("/api/quiz-folders/" + folder.getId() + "/quizzes")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(jsonPath("$.quizzes[0].active").value(true));
+        }
+
+        @Test
+        void 빈_본문이면_400을_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-folder-emptybody");
+            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+
+            // when & then
+            mockMvc.perform(patch("/api/quiz-folders/" + folder.getId())
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{}"))
+                    .andExpect(status().isBadRequest());
+        }
+    }
+
+    @Nested
     class 폴더_삭제 {
 
         @Test

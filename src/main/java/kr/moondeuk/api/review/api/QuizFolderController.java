@@ -24,11 +24,11 @@ public class QuizFolderController implements QuizFolderApi {
 
     @Override
     @PatchMapping("/{folderId}")
-    public QuizFolderResponse rename(@AuthenticationPrincipal Jwt jwt,
+    public QuizFolderResponse update(@AuthenticationPrincipal Jwt jwt,
                                      @PathVariable String folderId,
                                      @RequestBody UpdateQuizFolderRequest request) {
         return QuizFolderResponse.from(
-                folderService.rename(jwt.getSubject(), folderId, request.name()));
+                folderService.update(jwt.getSubject(), folderId, request.name(), request.active()));
     }
 
     @Override

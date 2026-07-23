@@ -139,6 +139,21 @@ class ReviewPersistenceTest {
         }
 
         @Test
+        void 폴더_비활성화_전파가_재저장에_반영된다() {
+            // given
+            QuizFolder folder = savedFolder();
+
+            // when
+            folder.deactivate();
+            folderRepository.save(folder);
+
+            // then
+            QuizFolder found = folderRepository.findById(folder.getId()).orElseThrow();
+            assertThat(found.isActive()).isFalse();
+            assertThat(found.getQuizzes()).allSatisfy(quiz -> assertThat(quiz.isActive()).isFalse());
+        }
+
+        @Test
         void 퀴즈_삭제는_soft_delete로_행을_보존한다() {
             // given
             QuizFolder folder = savedFolder();

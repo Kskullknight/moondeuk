@@ -37,7 +37,7 @@ class QuizFolderServiceTest {
             QuizFolder folder = savedFolder("member-1");
 
             // when
-            QuizFolder renamed = folderService.rename("member-1", folder.getId(), "새 이름");
+            QuizFolder renamed = folderService.update("member-1", folder.getId(), "새 이름", null);
 
             // then
             assertThat(renamed.getName()).isEqualTo("새 이름");
@@ -47,7 +47,7 @@ class QuizFolderServiceTest {
 
         @Test
         void 없는_폴더면_QuizFolderNotFoundException을_던진다() {
-            assertThatThrownBy(() -> folderService.rename("member-1", "no-such-folder", "이름"))
+            assertThatThrownBy(() -> folderService.update("member-1", "no-such-folder", "이름", null))
                     .isInstanceOf(QuizFolderNotFoundException.class);
         }
 
@@ -57,7 +57,7 @@ class QuizFolderServiceTest {
             QuizFolder folder = savedFolder("member-1");
 
             // when & then
-            assertThatThrownBy(() -> folderService.rename("stranger", folder.getId(), "이름"))
+            assertThatThrownBy(() -> folderService.update("stranger", folder.getId(), "이름", null))
                     .isInstanceOf(QuizFolderAccessDeniedException.class);
         }
 
@@ -67,8 +67,62 @@ class QuizFolderServiceTest {
             QuizFolder folder = savedFolder("member-1");
 
             // when & then
-            assertThatThrownBy(() -> folderService.rename("member-1", folder.getId(), " "))
+            assertThatThrownBy(() -> folderService.update("member-1", folder.getId(), " ", null))
                     .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        void 수정할_필드가_없으면_IllegalArgumentException을_던진다() {
+            // given
+            QuizFolder folder = savedFolder("member-1");
+
+            // when & then
+            assertThatThrownBy(() -> folderService.update("member-1", folder.getId(), null, null))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Nested
+    class 폴더_활성_비활성 {
+
+        @Test
+        void 비활성화하면_폴더와_하위_퀴즈_전체가_비활성화된다() {
+            // given
+            QuizFolder folder = savedFolder("member-1");
+
+            // when
+            QuizFolder updated = folderService.update("member-1", folder.getId(), null, false);
+
+            // then
+            assertThat(updated.isActive()).isFalse();
+            assertThat(updated.getQuizzes()).allSatisfy(quiz -> assertThat(quiz.isActive()).isFalse());
+        }
+
+        @Test
+        void 다시_활성화하면_하위_퀴즈도_전부_활성화된다() {
+            // given
+            QuizFolder folder = savedFolder("member-1");
+            folderService.update("member-1", folder.getId(), null, false);
+
+            // when
+            QuizFolder updated = folderService.update("member-1", folder.getId(), null, true);
+
+            // then
+            assertThat(updated.isActive()).isTrue();
+            assertThat(updated.getQuizzes()).allSatisfy(quiz -> assertThat(quiz.isActive()).isTrue());
+        }
+
+        @Test
+        void 이름과_활성_상태를_한_번에_수정할_수_있다() {
+            // given
+            QuizFolder folder = savedFolder("member-1");
+
+            // when
+            QuizFolder updated = folderService.update("member-1", folder.getId(), "새 이름", false);
+
+            // then
+            assertThat(updated.getName()).isEqualTo("새 이름");
+            assertThat(updated.isActive()).isFalse();
         }
     }
 

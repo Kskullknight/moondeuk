@@ -89,6 +89,21 @@ public class QuizFolder {
         this.updatedAt = Instant.now();
     }
 
+    // 폴더 활성/비활성은 하위 퀴즈 전체에 전파된다 (FR-QUIZ-14/15, NFR-08)
+    public void activate() {
+        changeActive(true);
+    }
+
+    public void deactivate() {
+        changeActive(false);
+    }
+
+    private void changeActive(boolean active) {
+        this.active = active;
+        quizzes.forEach(quiz -> quiz.changeActive(active));
+        this.updatedAt = Instant.now();
+    }
+
     public void editQuizQuestion(String quizId, String newQuestion) {
         Quiz quiz = this.getQuiz(quizId)
                 .orElseThrow(() -> new QuizNotFoundException(quizId));

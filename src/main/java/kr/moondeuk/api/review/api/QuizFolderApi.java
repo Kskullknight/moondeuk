@@ -13,14 +13,16 @@ import org.springframework.security.oauth2.jwt.Jwt;
 @Tag(name = "퀴즈 폴더", description = "퀴즈 폴더 수정·삭제")
 public interface QuizFolderApi {
 
-    @Operation(summary = "폴더 이름 수정", description = "퀴즈 폴더의 이름을 수정한다.")
+    @Operation(summary = "폴더 수정 (이름·활성 상태)",
+            description = "퀴즈 폴더를 부분 수정한다. 포함된 필드만 변경되며, "
+                    + "active 변경은 하위 퀴즈 전체에 전파되어 복습 대기열 포함/제외를 일괄 처리한다.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "수정된 폴더 반환", useReturnTypeSchema = true),
-            @ApiResponse(responseCode = "400", description = "빈 폴더 이름"),
+            @ApiResponse(responseCode = "400", description = "수정할 필드 없음 또는 빈 폴더 이름"),
             @ApiResponse(responseCode = "403", description = "본인 소유가 아닌 폴더"),
             @ApiResponse(responseCode = "404", description = "폴더를 찾을 수 없음")
     })
-    QuizFolderResponse rename(Jwt jwt,
+    QuizFolderResponse update(Jwt jwt,
                               @Parameter(description = "퀴즈 폴더 ID", required = true) String folderId,
                               UpdateQuizFolderRequest request);
 

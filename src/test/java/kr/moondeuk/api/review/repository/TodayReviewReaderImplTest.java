@@ -83,6 +83,24 @@ class TodayReviewReaderImplTest {
     }
 
     @Test
+    void 비활성화된_폴더의_카드는_제외한다() {
+        // given — 오늘 due 카드가 있는 폴더를 비활성화
+        QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-5", "비활성폴더",
+                List.of(new QuizCommand("q", "a"))).folder();
+        folderRepository.save(folder);
+        saveCard(folder.getQuizzes().get(0).getId(), Instant.parse("2026-07-23T09:00:00Z"));
+
+        folder.deactivate();
+        folderRepository.save(folder);
+
+        // when
+        List<TodayReviewRow> rows = reader.findDueBetween("member-1", START, END);
+
+        // then
+        assertThat(rows).isEmpty();
+    }
+
+    @Test
     void 삭제된_퀴즈의_카드는_제외한다() {
         // given — 퀴즈 2개 중 1개를 soft-delete, 카드는 둘 다 오늘 due
         QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-4", "폴더",

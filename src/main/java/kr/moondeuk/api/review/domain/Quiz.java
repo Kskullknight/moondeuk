@@ -56,4 +56,10 @@ public class Quiz {
         this.answer = answer;
         this.updatedAt = Instant.now();
     }
+
+    // 파생 플래그 — 폴더 활성/비활성 전파 전용(package-private). 사용자가 퀴즈 단위로 직접 제어할 수 없다.
+    void changeActive(boolean active) {
+        this.active = active;
+        this.updatedAt = Instant.now();
+    }
 }
