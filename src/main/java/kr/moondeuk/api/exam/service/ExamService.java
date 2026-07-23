@@ -1,11 +1,13 @@
 package kr.moondeuk.api.exam.service;
 
+import kr.moondeuk.api.exam.domain.AnswerFeedback;
 import kr.moondeuk.api.exam.domain.Exam;
 import kr.moondeuk.api.exam.domain.ExamNaming;
 import kr.moondeuk.api.exam.domain.ExamResult;
 import kr.moondeuk.api.exam.domain.Shuffler;
 import kr.moondeuk.api.exam.exception.EmptyExamCreationException;
 import kr.moondeuk.api.exam.exception.ExamNotFoundException;
+import kr.moondeuk.api.exam.exception.ExamNotCompletedException;
 import kr.moondeuk.api.exam.repository.ExamRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -45,22 +47,29 @@ public class ExamService {
         return findExamOwnedBy(ownerId, examId);
     }
 
-    public ExamResult completeExam(String ownerId, String examId) {
-        Exam exam = findExamOwnedBy(ownerId, examId);
-        ExamResult result = exam.complete();
-        examRepository.save(exam);
-        return result;
-    }
-
     @Transactional(readOnly = true)
     public ExamResult getResult(String ownerId, String examId) {
         return ExamResult.from(findExamOwnedBy(ownerId, examId));
     }
 
-    public void submitAnswer(String ownerId, String examId, String quizId, String selectedChoice) {
+    @Transactional(readOnly = true)
+    public Exam getReview(String ownerId, String examId) {
         Exam exam = findExamOwnedBy(ownerId, examId);
-        exam.answer(quizId, selectedChoice);
+        validateCompleted(exam);
+        return exam;
+    }
+
+    private static void validateCompleted(Exam exam) {
+        if (!exam.isCompleted()) {
+            throw new ExamNotCompletedException(exam.getId());
+        }
+    }
+
+    public AnswerFeedback submitAnswer(String ownerId, String examId, String quizId, String selectedChoice) {
+        Exam exam = findExamOwnedBy(ownerId, examId);
+        AnswerFeedback feedback = exam.answer(quizId, selectedChoice);
         examRepository.save(exam);
+        return feedback;
     }
 
     public Exam restartExam(String ownerId, String examId) {

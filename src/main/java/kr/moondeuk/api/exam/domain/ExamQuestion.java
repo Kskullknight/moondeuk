@@ -1,6 +1,7 @@
 package kr.moondeuk.api.exam.domain;
 
 import kr.moondeuk.api.exam.exception.InvalidChoiceException;
+import kr.moondeuk.api.exam.exception.QuestionAlreadyAnsweredException;
 import lombok.Getter;
 
 import java.util.List;
@@ -38,7 +39,9 @@ public class ExamQuestion {
     }
 
     void select(String selectedChoice) {
-
+        if (isAnswered()) {
+            throw new QuestionAlreadyAnsweredException(quizId);
+        }
         validate(selectedChoice);
         this.selectedChoice = selectedChoice;
     }

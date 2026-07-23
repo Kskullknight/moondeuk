@@ -20,8 +20,8 @@ public class ExamExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
     }
 
-    @ExceptionHandler(ExamAlreadyCompletedException.class)
-    ProblemDetail conflict(ExamAlreadyCompletedException e) {
+    @ExceptionHandler({ExamAlreadyCompletedException.class, ExamNotCompletedException.class, QuestionAlreadyAnsweredException.class})
+    ProblemDetail conflict(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }
 

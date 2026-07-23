@@ -45,7 +45,7 @@ public class ExamController {
     }
 
     @Operation(summary = "시험 세션 조회",
-            description = "문제 목록을 포함한 시험 세션을 조회한다. 정답은 내려주지 않는다.")
+            description = "문제 목록을 포함한 시험 세션을 조회한다. 답한 문항에만 내 선택·정오·정답이 실리고, 미답 문항엔 정답을 내려주지 않는다(재진입 복원용).")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "조회 성공", useReturnTypeSchema = true),
             @ApiResponse(responseCode = "404", description = "시험이 없거나 내 시험이 아님")
@@ -53,17 +53,6 @@ public class ExamController {
     @GetMapping("/{id}")
     public ExamSessionResponse get(@PathVariable String id) {
         return ExamSessionResponse.from(examService.getExam(currentMember.currentMemberId(), id));
-    }
-
-    @Operation(summary = "시험 완료(채점)",
-            description = "시험을 COMPLETED로 전환하고 채점 결과를 반환한다. 미답 문항은 정답·오답 어느 쪽에도 집계되지 않는다. 멱등 — 이미 완료된 시험에 다시 호출해도 결과만 반환한다.")
-    @ApiResponses({
-            @ApiResponse(responseCode = "200", description = "채점 결과", useReturnTypeSchema = true),
-            @ApiResponse(responseCode = "404", description = "시험이 없거나 내 시험이 아님")
-    })
-    @PostMapping("/{id}/complete")
-    public ExamResultResponse complete(@PathVariable String id) {
-        return ExamResultResponse.from(examService.completeExam(currentMember.currentMemberId(), id));
     }
 
     @Operation(summary = "시험 결과 조회",
@@ -77,17 +66,30 @@ public class ExamController {
         return ExamResultResponse.from(examService.getResult(currentMember.currentMemberId(), id));
     }
 
-    @Operation(summary = "답안 제출",
-            description = "문항에 선택지를 기록한다. 같은 문항에 다시 제출하면 답이 교체된다.")
+    @Operation(summary = "모의고사 복습",
+            description = "완료된 시험의 문항별 상세(문제·보기·내 선택·정답·정오)를 조회한다. 전체/틀린 문항 필터는 클라이언트에서 correct로 거른다.")
     @ApiResponses({
-            @ApiResponse(responseCode = "204", description = "답안 저장됨"),
+            @ApiResponse(responseCode = "200", description = "조회 성공", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "404", description = "시험이 없거나 내 시험이 아님"),
+            @ApiResponse(responseCode = "409", description = "아직 완료되지 않은 시험")
+    })
+    @GetMapping("/{id}/review")
+    public ExamReviewResponse review(@PathVariable String id) {
+        return ExamReviewResponse.from(examService.getReview(currentMember.currentMemberId(), id));
+    }
+
+    @Operation(summary = "답안 제출",
+            description = "문항에 선택지를 기록하고 즉시 정오·정답을 반환한다. 한 번 답한 문항은 잠겨 변경 불가. 마지막 문항에 답하면 시험이 자동 완료되며 examCompleted로 표시된다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "정오·정답·완료 여부 피드백", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "보기에 없는 선택지 또는 null"),
             @ApiResponse(responseCode = "404", description = "시험 또는 문항을 찾을 수 없음"),
-            @ApiResponse(responseCode = "409", description = "이미 완료된 시험")
+            @ApiResponse(responseCode = "409", description = "이미 답한 문항(잠금) 또는 완료된 시험")
     })
     @PatchMapping("/{id}/answers")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void submitAnswer(@PathVariable String id, @RequestBody SubmitAnswerRequest request) {
-        examService.submitAnswer(currentMember.currentMemberId(), id, request.quizId(), request.selectedChoice());
+    public AnswerFeedbackResponse submitAnswer(@PathVariable String id, @RequestBody SubmitAnswerRequest request) {
+        return AnswerFeedbackResponse.from(
+                examService.submitAnswer(currentMember.currentMemberId(), id, request.quizId(), request.selectedChoice()));
     }
 
     @Operation(summary = "시험 다시 풀기",

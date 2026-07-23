@@ -3,7 +3,9 @@ package kr.moondeuk.api.exam.controller;
 import tools.jackson.databind.ObjectMapper;
 import kr.moondeuk.api.exam.domain.*;
 import kr.moondeuk.api.exam.exception.EmptyExamCreationException;
+import kr.moondeuk.api.exam.exception.ExamNotCompletedException;
 import kr.moondeuk.api.exam.exception.InvalidChoiceException;
+import kr.moondeuk.api.exam.exception.QuestionAlreadyAnsweredException;
 import kr.moondeuk.api.exam.service.CurrentMemberProvider;
 import kr.moondeuk.api.exam.service.ExamService;
 import org.junit.jupiter.api.BeforeEach;
@@ -91,17 +93,6 @@ class ExamControllerTest {
     }
 
     @Test
-    void 완료_200과_결과() throws Exception {
-        given(examService.completeExam("owner-1", "e1"))
-                .willReturn(new kr.moondeuk.api.exam.domain.ExamResult("e1", "이름", 2, 2, 1, 1));
-        mvc.perform(post("/api/exams/e1/complete"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalCount").value(2))
-                .andExpect(jsonPath("$.correctCount").value(1))
-                .andExpect(jsonPath("$.incorrectCount").value(1));
-    }
-
-    @Test
     void 결과조회_200() throws Exception {
         given(examService.getResult("owner-1", "e1"))
                 .willReturn(new kr.moondeuk.api.exam.domain.ExamResult("e1", "이름", 2, 2, 2, 0));
@@ -112,11 +103,28 @@ class ExamControllerTest {
     }
 
     @Test
-    void 답안제출_204() throws Exception {
+    void 답안제출_200과_피드백() throws Exception {
+        given(examService.submitAnswer("owner-1", "e1", "q1", "보기 A"))
+                .willReturn(new AnswerFeedback("q1", true, "보기 A", false));
+
         mvc.perform(patch("/api/exams/e1/answers")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"quizId\":\"q1\",\"selectedChoice\":\"보기 A\"}"))
-                .andExpect(status().isNoContent());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.correct").value(true))
+                .andExpect(jsonPath("$.correctChoice").value("보기 A"))
+                .andExpect(jsonPath("$.examCompleted").value(false));
+    }
+
+    @Test
+    void 이미_답한_문항_답안제출_409() throws Exception {
+        willThrow(new QuestionAlreadyAnsweredException("q1"))
+                .given(examService).submitAnswer("owner-1", "e1", "q1", "보기 A");
+
+        mvc.perform(patch("/api/exams/e1/answers")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"quizId\":\"q1\",\"selectedChoice\":\"보기 A\"}"))
+                .andExpect(status().isConflict());
     }
 
     @Test
@@ -128,6 +136,30 @@ class ExamControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"quizId\":\"q1\",\"selectedChoice\":\"없는 보기\"}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void 세션조회_답한_문항만_선택과_정답이_실린다() throws Exception {
+        Exam exam = exam(); // 문항 q1, 정답 "보기 A"
+        exam.answer("q1", "보기 B"); // 오답 — 1문항이라 자동완료돼도 조회는 가능
+        given(examService.getExam("owner-1", "e1")).willReturn(exam);
+
+        mvc.perform(get("/api/exams/e1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.questions[0].selectedChoice").value("보기 B"))
+                .andExpect(jsonPath("$.questions[0].correct").value(false))
+                .andExpect(jsonPath("$.questions[0].correctChoice").value("보기 A"));
+    }
+
+    @Test
+    void 세션조회_미답_문항엔_정답이_없다() throws Exception {
+        given(examService.getExam("owner-1", "e1")).willReturn(exam());
+
+        mvc.perform(get("/api/exams/e1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.questions[0].selectedChoice").doesNotExist())
+                .andExpect(jsonPath("$.questions[0].correct").doesNotExist())
+                .andExpect(jsonPath("$.questions[0].correctChoice").doesNotExist());
     }
 
     @Test
@@ -143,5 +175,24 @@ class ExamControllerTest {
     void 삭제_204() throws Exception {
         mvc.perform(delete("/api/exams/e1"))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void 복습조회_200_문항별_선택과_정답() throws Exception {
+        Exam exam = exam(); // q1 정답 "보기 A"
+        exam.answer("q1", "보기 B");
+        given(examService.getReview("owner-1", "e1")).willReturn(exam);
+
+        mvc.perform(get("/api/exams/e1/review"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.questions[0].selectedChoice").value("보기 B"))
+                .andExpect(jsonPath("$.questions[0].correctChoice").value("보기 A"))
+                .andExpect(jsonPath("$.questions[0].correct").value(false));
+    }
+
+    @Test
+    void 미완료_시험_복습조회_409() throws Exception {
+        willThrow(new ExamNotCompletedException("e1")).given(examService).getReview("owner-1", "e1");
+        mvc.perform(get("/api/exams/e1/review")).andExpect(status().isConflict());
     }
 }

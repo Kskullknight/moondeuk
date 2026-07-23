@@ -71,19 +71,35 @@ public class Exam {
         return (int) questions.stream().filter(ExamQuestion::isAnswered).count();
     }
 
-    public ExamResult complete() {
-        this.status = ExamStatus.COMPLETED;
+    public AnswerFeedback answer(String quizId, String selectedChoice) {
+        validateExamInProgress();
+        ExamQuestion question = recordAnswer(quizId, selectedChoice);
+        completeIfAllAnswered();
         updateLastActivity();
-        return ExamResult.from(this);
+        return AnswerFeedback.of(question, isCompleted());
     }
 
-    public void answer(String quizId, String selectedChoice) {
+    private ExamQuestion recordAnswer(String quizId, String selectedChoice) {
+        ExamQuestion question = findQuestion(quizId);
+        question.select(selectedChoice);
+        return question;
+    }
 
-        validateExamInProgress();
+    private ExamQuestion findQuestion(String quizId) {
+        return questions.stream()
+                .filter(q -> q.getQuizId().equals(quizId))
+                .findFirst()
+                .orElseThrow(() -> new ExamQuestionNotFoundException(quizId));
+    }
 
-        recordAnswer(quizId, selectedChoice);
+    private void completeIfAllAnswered() {
+        if (answeredCount() == questions.size()) {
+            this.status = ExamStatus.COMPLETED;
+        }
+    }
 
-        updateLastActivity();
+    public boolean isCompleted() {
+        return status == ExamStatus.COMPLETED;
     }
 
     private void updateLastActivity() {
@@ -94,14 +110,6 @@ public class Exam {
         if (status == ExamStatus.COMPLETED) {
             throw new ExamAlreadyCompletedException(id);
         }
-    }
-
-    private void recordAnswer(String quizId, String selectedChoice) {
-        ExamQuestion question = questions.stream()
-                .filter(q -> q.getQuizId().equals(quizId))
-                .findFirst()
-                .orElseThrow(() -> new ExamQuestionNotFoundException(quizId));
-        question.select(selectedChoice);
     }
 
     public void restart() {

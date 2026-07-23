@@ -3,6 +3,7 @@ package kr.moondeuk.api.exam.service;
 import kr.moondeuk.api.exam.domain.*;
 import kr.moondeuk.api.exam.exception.EmptyExamCreationException;
 import kr.moondeuk.api.exam.exception.ExamNotFoundException;
+import kr.moondeuk.api.exam.exception.ExamNotCompletedException;
 import kr.moondeuk.api.exam.repository.ExamRepository;
 import org.junit.jupiter.api.Test;
 
@@ -99,19 +100,6 @@ class ExamServiceTest {
     }
 
     @Test
-    void 완료하면_저장되고_결과를_반환한다() {
-        FakeExamRepository repo = new FakeExamRepository();
-        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
-        Exam exam = svc.createExam("owner-1", List.of("f1"));
-
-        kr.moondeuk.api.exam.domain.ExamResult r = svc.completeExam("owner-1", exam.getId());
-
-        assertThat(r.totalCount()).isEqualTo(1);
-        assertThat(repo.findById(exam.getId()).get().getStatus())
-                .isEqualTo(kr.moondeuk.api.exam.domain.ExamStatus.COMPLETED);
-    }
-
-    @Test
     void 결과조회는_상태를_바꾸지_않는다() {
         FakeExamRepository repo = new FakeExamRepository();
         ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
@@ -130,8 +118,9 @@ class ExamServiceTest {
         Exam exam = svc.createExam("owner-1", List.of("f1"));
         String quizId = exam.getQuestions().get(0).getQuizId();
 
-        svc.submitAnswer("owner-1", exam.getId(), quizId, "보기 A"); // 정답
+        AnswerFeedback feedback = svc.submitAnswer("owner-1", exam.getId(), quizId, "보기 A"); // 정답
 
+        assertThat(feedback.correct()).isTrue();
         Exam saved = repo.findById(exam.getId()).get();
         assertThat(saved.answeredCount()).isEqualTo(1);
         assertThat(ExamResult.from(saved).correctCount()).isEqualTo(1);
@@ -144,8 +133,9 @@ class ExamServiceTest {
         Exam exam = svc.createExam("owner-1", List.of("f1"));
         String quizId = exam.getQuestions().get(0).getQuizId();
 
-        svc.submitAnswer("owner-1", exam.getId(), quizId, "보기 B"); // 오답
+        AnswerFeedback feedback = svc.submitAnswer("owner-1", exam.getId(), quizId, "보기 B"); // 오답
 
+        assertThat(feedback.correct()).isFalse();
         ExamResult r = ExamResult.from(repo.findById(exam.getId()).get());
         assertThat(r.correctCount()).isZero();
         assertThat(r.incorrectCount()).isEqualTo(1);
@@ -183,5 +173,28 @@ class ExamServiceTest {
         assertThatThrownBy(() -> svc.deleteExam("owner-1", other.getId()))
                 .isInstanceOf(ExamNotFoundException.class);
         assertThat(repo.findById(other.getId())).isPresent();
+    }
+
+    @Test
+    void 진행중_시험_복습조회는_ExamNotCompleted를_던진다() {
+        FakeExamRepository repo = new FakeExamRepository();
+        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
+        Exam exam = svc.createExam("owner-1", List.of("f1"));
+
+        assertThatThrownBy(() -> svc.getReview("owner-1", exam.getId()))
+                .isInstanceOf(ExamNotCompletedException.class);
+    }
+
+    @Test
+    void 완료된_시험_복습조회_성공() {
+        FakeExamRepository repo = new FakeExamRepository();
+        ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
+        Exam exam = svc.createExam("owner-1", List.of("f1"));
+        svc.submitAnswer("owner-1", exam.getId(), exam.getQuestions().get(0).getQuizId(), "보기 A");
+
+        Exam result = svc.getReview("owner-1", exam.getId());
+
+        assertThat(result.getId()).isEqualTo(exam.getId());
+        assertThat(result.isCompleted()).isTrue();
     }
 }

@@ -16,7 +16,7 @@ class ExamRestartTest {
     void 재시작하면_모든_선택이_초기화되고_진행중이_된다() {
         Exam exam = sample();
         exam.answer("1", "보기 A");
-        exam.complete();
+        exam.answer("2", "보기 B");  // 전부 답 → 자동 완료
 
         exam.restart();
 
@@ -29,7 +29,7 @@ class ExamRestartTest {
     void 재시작한_모의고사에는_다시_답안을_제출할_수_있다() {
         Exam exam = sample();
         exam.answer("1", "보기 A");
-        exam.complete();
+        exam.answer("2", "보기 B");  // 전부 답 → 자동 완료
         exam.restart();
 
         exam.answer("1", "보기 B");
@@ -52,7 +52,8 @@ class ExamRestartTest {
     void 재시작해도_문항_구성과_순서는_유지된다() {
         Exam exam = sample();
         List<String> before = exam.getQuestions().stream().map(ExamQuestion::getQuizId).toList();
-        exam.complete();
+        exam.answer("1", "보기 A");
+        exam.answer("2", "보기 B");  // 전부 답 → 자동 완료
 
         exam.restart();
 
