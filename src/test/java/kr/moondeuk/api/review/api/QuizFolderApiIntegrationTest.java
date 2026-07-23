@@ -18,6 +18,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import kr.moondeuk.api.support.AbstractIntegrationTest;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
@@ -42,7 +43,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 // 퀴즈 폴더 수정·삭제 API 통합 테스트 — 폴더는 리포지토리로 직접 시드한다
 @SpringBootTest
 @AutoConfigureMockMvc
-class QuizFolderApiIntegrationTest {
+class QuizFolderApiIntegrationTest extends AbstractIntegrationTest {
 
     static final String CLIENT_ID = "test-client-id.apps.googleusercontent.com";
     static final RSAKey GOOGLE_KEY = generateGoogleKey();

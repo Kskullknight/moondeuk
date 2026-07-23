@@ -8,6 +8,8 @@ import kr.moondeuk.api.review.domain.SourceType;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import kr.moondeuk.api.support.AbstractIntegrationTest;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.context.annotation.Import;
 
@@ -18,7 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @DataJpaTest
 @Import({TodayReviewReaderImpl.class, QuizFolderRepositoryImpl.class, ReviewCardRepositoryImpl.class})
-class TodayReviewReaderImplTest {
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+class TodayReviewReaderImplTest extends AbstractIntegrationTest {
 
     // 조회 창: 7/23 0시 ~ 7/25 0시(모레, 배타적) = "오늘·내일"
     static final Instant START = Instant.parse("2026-07-23T00:00:00Z");

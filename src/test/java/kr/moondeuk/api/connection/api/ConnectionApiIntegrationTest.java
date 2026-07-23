@@ -15,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import kr.moondeuk.api.support.AbstractIntegrationTest;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -47,7 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 // @Nested 클래스는 감싸는 클래스의 @TestConfiguration 자동 감지를 상속하지 못해(7.0) 명시적으로 import한다
 @Import(ConnectionApiIntegrationTest.SyncExecutorConfig.class)
-class ConnectionApiIntegrationTest {
+class ConnectionApiIntegrationTest extends AbstractIntegrationTest {
 
     static final String CLIENT_ID = "test-client-id.apps.googleusercontent.com";
     static final RSAKey GOOGLE_KEY = generateGoogleKey();

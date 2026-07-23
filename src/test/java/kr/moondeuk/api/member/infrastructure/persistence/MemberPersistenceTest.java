@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import kr.moondeuk.api.support.AbstractIntegrationTest;
 import org.springframework.context.annotation.Import;
 
 import java.time.Instant;
@@ -17,7 +19,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @DataJpaTest
 @Import({JpaMemberRepository.class, JpaRefreshTokenRepository.class})
-class MemberPersistenceTest {
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+class MemberPersistenceTest extends AbstractIntegrationTest {
 
     @Autowired
     JpaMemberRepository memberRepository;

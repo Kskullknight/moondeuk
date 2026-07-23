@@ -7,7 +7,9 @@ import kr.moondeuk.api.review.domain.SourceType;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
+import kr.moondeuk.api.support.AbstractIntegrationTest;
 import org.springframework.context.annotation.Import;
 
 import java.time.Instant;
@@ -18,7 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @DataJpaTest
 @Import({FolderProgressReaderImpl.class, QuizFolderRepositoryImpl.class})
-class FolderProgressReaderImplTest {
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+class FolderProgressReaderImplTest extends AbstractIntegrationTest {
 
     @Autowired
     FolderProgressReader reader;

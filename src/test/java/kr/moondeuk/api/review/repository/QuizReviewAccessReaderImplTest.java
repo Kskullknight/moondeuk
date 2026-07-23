@@ -6,6 +6,8 @@ import kr.moondeuk.api.review.domain.SourceType;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import kr.moondeuk.api.support.AbstractIntegrationTest;
 import org.springframework.context.annotation.Import;
 
 import java.util.List;
@@ -14,7 +16,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @DataJpaTest
 @Import({QuizReviewAccessReaderImpl.class, QuizFolderRepositoryImpl.class})
-class QuizReviewAccessReaderImplTest {
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+class QuizReviewAccessReaderImplTest extends AbstractIntegrationTest {
 
     @Autowired
     QuizReviewAccessReader reader;

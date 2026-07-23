@@ -19,6 +19,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import kr.moondeuk.api.support.AbstractIntegrationTest;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -37,13 +38,15 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 // 퀴즈 CRUD API 통합 테스트 — 폴더는 리포지토리로 직접 시드한다 (노션 연동 불필요)
 @SpringBootTest
 @AutoConfigureMockMvc
-class QuizApiIntegrationTest {
+class QuizApiIntegrationTest extends AbstractIntegrationTest {
 
     static final String CLIENT_ID = "test-client-id.apps.googleusercontent.com";
     static final RSAKey GOOGLE_KEY = generateGoogleKey();
@@ -86,8 +89,9 @@ class QuizApiIntegrationTest {
                     .andExpect(jsonPath("$.name").value("스프링 노트"))
                     .andExpect(jsonPath("$.quizzes.length()").value(2))
                     .andExpect(jsonPath("$.quizzes[0].quizId").isNotEmpty())
-                    .andExpect(jsonPath("$.quizzes[0].question").value("DDD란?"))
-                    .andExpect(jsonPath("$.quizzes[0].answer").value("도메인 주도 설계"))
+                    // 목록 순서는 DB 구현에 의존하므로(운영 쿼리에 ORDER BY 없음) 순서 무관하게 검증한다
+                    .andExpect(jsonPath("$.quizzes[*].question", containsInAnyOrder("DDD란?", "TDD란?")))
+                    .andExpect(jsonPath("$.quizzes[*].answer", containsInAnyOrder("도메인 주도 설계", "테스트 주도 개발")))
                     .andExpect(jsonPath("$.quizzes[0].active").value(true));
         }
 
@@ -203,10 +207,10 @@ class QuizApiIntegrationTest {
                     .andExpect(jsonPath("$.question").value("OOP란?"))
                     .andExpect(jsonPath("$.answer").value("도메인 주도 설계"));
 
-            // 재조회에도 반영
+            // 재조회에도 반영 (목록 순서는 DB 구현에 의존하므로 quizId로 특정해 검증)
             mockMvc.perform(get("/api/quiz-folders/" + folder.getId() + "/quizzes")
                             .header("Authorization", "Bearer " + accessToken))
-                    .andExpect(jsonPath("$.quizzes[0].question").value("OOP란?"));
+                    .andExpect(jsonPath("$.quizzes[?(@.quizId == '" + quizId + "')].question", hasItem("OOP란?")));
         }
 
         @Test

@@ -5,6 +5,8 @@ import kr.moondeuk.api.review.domain.ReviewLog;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import kr.moondeuk.api.support.AbstractIntegrationTest;
 import org.springframework.context.annotation.Import;
 
 import java.time.Instant;
@@ -13,7 +15,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @DataJpaTest
 @Import(ReviewLogRepositoryImpl.class)
-class ReviewLogRepositoryImplTest {
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+class ReviewLogRepositoryImplTest extends AbstractIntegrationTest {
 
     @Autowired
     ReviewLogRepository repository;
