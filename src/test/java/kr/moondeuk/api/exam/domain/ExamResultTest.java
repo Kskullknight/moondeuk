@@ -34,4 +34,17 @@ class ExamResultTest {
         ExamResult.from(exam);
         assertThat(exam.getStatus()).isEqualTo(ExamStatus.IN_PROGRESS);
     }
+
+    @Test
+    void 문항이_없으면_모든_집계가_0이다() {
+        Exam exam = Exam.reconstitute("e1", "o", "이름", ExamStatus.IN_PROGRESS, 1,
+                Instant.now(), Instant.now(), List.of());
+
+        ExamResult r = ExamResult.from(exam);
+
+        assertThat(r.totalCount()).isZero();
+        assertThat(r.answeredCount()).isZero();
+        assertThat(r.correctCount()).isZero();
+        assertThat(r.incorrectCount()).isZero();
+    }
 }

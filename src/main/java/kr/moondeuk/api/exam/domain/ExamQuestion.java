@@ -1,5 +1,6 @@
 package kr.moondeuk.api.exam.domain;
 
+import kr.moondeuk.api.exam.exception.InvalidChoiceException;
 import lombok.Getter;
 
 import java.util.List;
@@ -37,6 +38,10 @@ public class ExamQuestion {
     }
 
     void select(String selectedChoice) {
+        // null 먼저 거른다 — List.of 기반 choices는 contains(null)에서 NPE
+        if (selectedChoice == null || !choices.contains(selectedChoice)) {
+            throw new InvalidChoiceException(quizId, selectedChoice);
+        }
         this.selectedChoice = selectedChoice;
     }
 

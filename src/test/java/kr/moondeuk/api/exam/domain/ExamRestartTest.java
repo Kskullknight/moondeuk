@@ -24,4 +24,49 @@ class ExamRestartTest {
         assertThat(exam.getStatus()).isEqualTo(ExamStatus.IN_PROGRESS);
         assertThat(exam.getQuestions()).allSatisfy(q -> assertThat(q.getSelectedChoice()).isNull());
     }
+
+    @Test
+    void 재시작한_모의고사에는_다시_답안을_제출할_수_있다() {
+        Exam exam = sample();
+        exam.answer("1", "보기 A");
+        exam.complete();
+        exam.restart();
+
+        exam.answer("1", "보기 B");
+
+        assertThat(exam.answeredCount()).isEqualTo(1);
+    }
+
+    @Test
+    void 진행중인_모의고사도_재시작하면_답안이_초기화된다() {
+        Exam exam = sample();
+        exam.answer("1", "보기 A");
+
+        exam.restart();
+
+        assertThat(exam.answeredCount()).isZero();
+        assertThat(exam.getStatus()).isEqualTo(ExamStatus.IN_PROGRESS);
+    }
+
+    @Test
+    void 재시작해도_문항_구성과_순서는_유지된다() {
+        Exam exam = sample();
+        List<String> before = exam.getQuestions().stream().map(ExamQuestion::getQuizId).toList();
+        exam.complete();
+
+        exam.restart();
+
+        assertThat(exam.getQuestions().stream().map(ExamQuestion::getQuizId).toList())
+                .isEqualTo(before);
+    }
+
+    @Test
+    void 재시작하면_lastActivityAt가_갱신된다() {
+        Exam exam = sample();
+        java.time.Instant before = exam.getLastActivityAt();
+
+        exam.restart();
+
+        assertThat(exam.getLastActivityAt()).isAfterOrEqualTo(before);
+    }
 }

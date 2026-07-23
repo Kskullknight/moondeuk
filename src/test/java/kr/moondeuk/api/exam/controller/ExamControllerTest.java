@@ -3,6 +3,7 @@ package kr.moondeuk.api.exam.controller;
 import tools.jackson.databind.ObjectMapper;
 import kr.moondeuk.api.exam.domain.*;
 import kr.moondeuk.api.exam.exception.EmptyExamCreationException;
+import kr.moondeuk.api.exam.exception.InvalidChoiceException;
 import kr.moondeuk.api.exam.service.CurrentMemberProvider;
 import kr.moondeuk.api.exam.service.ExamService;
 import org.junit.jupiter.api.BeforeEach;
@@ -116,6 +117,17 @@ class ExamControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"quizId\":\"q1\",\"selectedChoice\":\"보기 A\"}"))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void 보기에_없는_선택지_답안제출_400() throws Exception {
+        willThrow(new InvalidChoiceException("q1", "없는 보기"))
+                .given(examService).submitAnswer("owner-1", "e1", "q1", "없는 보기");
+
+        mvc.perform(patch("/api/exams/e1/answers")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"quizId\":\"q1\",\"selectedChoice\":\"없는 보기\"}"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

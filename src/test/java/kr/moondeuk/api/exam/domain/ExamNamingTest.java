@@ -15,4 +15,10 @@ class ExamNamingTest {
         assertThat(ExamNaming.generate(List.of("CS 정리", "OS", "네트워크")))
                 .isEqualTo("CS 정리 외 2개 모의고사");
     }
+
+    @Test
+    void 폴더_두개면_외_1개_모의고사() {
+        assertThat(ExamNaming.generate(List.of("CS 정리", "OS")))
+                .isEqualTo("CS 정리 외 1개 모의고사");
+    }
 }

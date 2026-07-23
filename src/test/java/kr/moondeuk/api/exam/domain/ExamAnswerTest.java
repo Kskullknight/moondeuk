@@ -2,6 +2,7 @@ package kr.moondeuk.api.exam.domain;
 
 import kr.moondeuk.api.exam.exception.ExamAlreadyCompletedException;
 import kr.moondeuk.api.exam.exception.ExamQuestionNotFoundException;
+import kr.moondeuk.api.exam.exception.InvalidChoiceException;
 import org.junit.jupiter.api.Test;
 import java.util.List;
 import static org.assertj.core.api.Assertions.*;
@@ -56,5 +57,48 @@ class ExamAnswerTest {
         java.time.Instant before = exam.getLastActivityAt();
         exam.answer("1", "보기 A");
         assertThat(exam.getLastActivityAt()).isAfterOrEqualTo(before);
+    }
+
+    @Test
+    void 같은_문항에_다시_제출하면_답이_교체되고_answeredCount는_그대로다() {
+        Exam exam = sample();
+        exam.answer("1", "보기 A");
+        exam.answer("1", "보기 B");
+        assertThat(question(exam, "1").getSelectedChoice()).isEqualTo("보기 B");
+        assertThat(exam.answeredCount()).isEqualTo(1);
+    }
+
+    @Test
+    void null_선택지를_제출하면_InvalidChoice예외를_던지고_기존_답이_유지된다() {
+        // 답 선택 해제 기능 없음 — null도 잘못된 입력으로 거부 (2026-07-23 iOS 확인)
+        Exam exam = sample();
+        exam.answer("1", "보기 A");
+
+        assertThatThrownBy(() -> exam.answer("1", null))
+                .isInstanceOf(InvalidChoiceException.class);
+
+        assertThat(question(exam, "1").getSelectedChoice()).isEqualTo("보기 A");
+        assertThat(exam.answeredCount()).isEqualTo(1);
+    }
+
+    @Test
+    void 보기에_없는_선택지를_제출하면_InvalidChoice예외를_던진다() {
+        Exam exam = sample();
+        assertThatThrownBy(() -> exam.answer("1", "없는 보기"))
+                .isInstanceOf(InvalidChoiceException.class);
+    }
+
+    @Test
+    void 잘못된_선택지_제출은_기존_답과_lastActivityAt를_바꾸지_않는다() {
+        Exam exam = sample();
+        exam.answer("1", "보기 A");
+        java.time.Instant before = exam.getLastActivityAt();
+
+        assertThatThrownBy(() -> exam.answer("1", "없는 보기"))
+                .isInstanceOf(InvalidChoiceException.class);
+
+        assertThat(question(exam, "1").getSelectedChoice()).isEqualTo("보기 A");
+        assertThat(exam.answeredCount()).isEqualTo(1);
+        assertThat(exam.getLastActivityAt()).isEqualTo(before);
     }
 }

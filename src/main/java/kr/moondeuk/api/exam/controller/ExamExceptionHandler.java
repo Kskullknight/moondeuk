@@ -15,8 +15,8 @@ public class ExamExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }
 
-    @ExceptionHandler({EmptyExamCreationException.class})
-    ProblemDetail badRequest(EmptyExamCreationException e) {
+    @ExceptionHandler({EmptyExamCreationException.class, InvalidChoiceException.class})
+    ProblemDetail badRequest(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
     }
 
