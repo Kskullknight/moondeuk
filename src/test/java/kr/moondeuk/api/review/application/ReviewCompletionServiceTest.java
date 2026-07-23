@@ -8,10 +8,10 @@ import kr.moondeuk.api.review.domain.ReviewScheduler;
 import kr.moondeuk.api.review.exception.ReviewCardAccessDeniedException;
 import kr.moondeuk.api.review.exception.ReviewCardNotActiveException;
 import kr.moondeuk.api.review.exception.ReviewCardNotFoundException;
-import kr.moondeuk.api.review.repository.QuizReviewAccess;
-import kr.moondeuk.api.review.repository.QuizReviewAccessReader;
-import kr.moondeuk.api.review.repository.ReviewCardRepository;
-import kr.moondeuk.api.review.repository.ReviewLogRepository;
+import kr.moondeuk.api.review.repository.quiz.QuizReviewAccess;
+import kr.moondeuk.api.review.repository.quiz.QuizReviewAccessReader;
+import kr.moondeuk.api.review.repository.reviewcard.ReviewCardRepository;
+import kr.moondeuk.api.review.repository.reviewlog.ReviewLogRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

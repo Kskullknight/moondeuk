@@ -5,7 +5,7 @@ import kr.moondeuk.api.review.domain.QuizFolder;
 import kr.moondeuk.api.review.domain.SourceType;
 import kr.moondeuk.api.review.exception.QuizFolderAccessDeniedException;
 import kr.moondeuk.api.review.exception.QuizFolderNotFoundException;
-import kr.moondeuk.api.review.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.repository.quiz.QuizFolderRepository;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -50,7 +50,7 @@ class QuizFolderServiceTest {
         void 폴더별_완전_기억_퀴즈_수를_함께_반환한다() {
             // given
             QuizFolder folder = savedFolder("member-1");
-            progressReader.rows.add(new kr.moondeuk.api.review.repository.FolderMasteredRow(folder.getId(), 1L));
+            progressReader.rows.add(new kr.moondeuk.api.review.repository.quiz.FolderMasteredRow(folder.getId(), 1L));
 
             // when
             var folders = folderService.list("member-1");
@@ -208,12 +208,12 @@ class QuizFolderServiceTest {
         }
     }
 
-    static class FakeFolderProgressReader implements kr.moondeuk.api.review.repository.FolderProgressReader {
+    static class FakeFolderProgressReader implements kr.moondeuk.api.review.repository.quiz.FolderProgressReader {
 
-        final List<kr.moondeuk.api.review.repository.FolderMasteredRow> rows = new java.util.ArrayList<>();
+        final List<kr.moondeuk.api.review.repository.quiz.FolderMasteredRow> rows = new java.util.ArrayList<>();
 
         @Override
-        public List<kr.moondeuk.api.review.repository.FolderMasteredRow> masteredCountsByMember(String memberId) {
+        public List<kr.moondeuk.api.review.repository.quiz.FolderMasteredRow> masteredCountsByMember(String memberId) {
             return rows;
         }
     }

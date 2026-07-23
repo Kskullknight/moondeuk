@@ -8,8 +8,8 @@ import kr.moondeuk.api.review.domain.QuizFolder;
 import kr.moondeuk.api.review.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.domain.SourceType;
-import kr.moondeuk.api.review.repository.QuizFolderRepository;
-import kr.moondeuk.api.review.repository.QuizGenerationJobRepository;
+import kr.moondeuk.api.review.repository.quiz.QuizFolderRepository;
+import kr.moondeuk.api.review.repository.generation.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.infrastructure.ai.LlmClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -227,7 +227,7 @@ class QuizGenerationServiceTest {
         }
     }
 
-    static class InMemoryReviewCardRepository implements kr.moondeuk.api.review.repository.ReviewCardRepository {
+    static class InMemoryReviewCardRepository implements kr.moondeuk.api.review.repository.reviewcard.ReviewCardRepository {
 
         private final Map<String, kr.moondeuk.api.review.domain.ReviewCard> store = new HashMap<>();
 

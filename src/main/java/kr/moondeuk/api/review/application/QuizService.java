@@ -6,7 +6,7 @@ import kr.moondeuk.api.review.domain.QuizFolder;
 import kr.moondeuk.api.review.exception.QuizFolderAccessDeniedException;
 import kr.moondeuk.api.review.exception.QuizFolderNotFoundException;
 import kr.moondeuk.api.review.exception.QuizNotFoundException;
-import kr.moondeuk.api.review.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.repository.quiz.QuizFolderRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 

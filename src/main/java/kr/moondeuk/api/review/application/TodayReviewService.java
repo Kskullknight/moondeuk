@@ -1,7 +1,7 @@
 package kr.moondeuk.api.review.application;
 
 import kr.moondeuk.api.review.application.dto.TodayReviewQuiz;
-import kr.moondeuk.api.review.repository.TodayReviewReader;
+import kr.moondeuk.api.review.repository.reviewcard.TodayReviewReader;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 

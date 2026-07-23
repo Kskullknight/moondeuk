@@ -4,9 +4,9 @@ import kr.moondeuk.api.review.application.dto.FolderSummary;
 import kr.moondeuk.api.review.domain.QuizFolder;
 import kr.moondeuk.api.review.exception.QuizFolderAccessDeniedException;
 import kr.moondeuk.api.review.exception.QuizFolderNotFoundException;
-import kr.moondeuk.api.review.repository.FolderMasteredRow;
-import kr.moondeuk.api.review.repository.FolderProgressReader;
-import kr.moondeuk.api.review.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.repository.quiz.FolderMasteredRow;
+import kr.moondeuk.api.review.repository.quiz.FolderProgressReader;
+import kr.moondeuk.api.review.repository.quiz.QuizFolderRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 

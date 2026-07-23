@@ -7,8 +7,8 @@ import kr.moondeuk.api.review.domain.SourceType;
 import kr.moondeuk.api.review.exception.EmptyQuizQuestionException;
 import kr.moondeuk.api.review.exception.QuizFolderAccessDeniedException;
 import kr.moondeuk.api.review.exception.QuizFolderNotFoundException;
-import kr.moondeuk.api.review.repository.QuizFolderRepository;
-import kr.moondeuk.api.review.repository.ReviewCardRepository;
+import kr.moondeuk.api.review.repository.quiz.QuizFolderRepository;
+import kr.moondeuk.api.review.repository.reviewcard.ReviewCardRepository;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 

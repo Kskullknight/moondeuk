@@ -1,0 +1,9 @@
+package kr.moondeuk.api.review.repository.quiz;
+
+import java.util.List;
+
+// 폴더별 진척도 읽기 모델 — 진척도 = 마지막 채점이 EASY(가장 높은 기억 등급)인 퀴즈의 비율
+public interface FolderProgressReader {
+
+    List<FolderMasteredRow> masteredCountsByMember(String memberId);
+}

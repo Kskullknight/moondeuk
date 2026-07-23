@@ -7,7 +7,7 @@ import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.application.dto.StartedJob;
 import kr.moondeuk.api.review.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.domain.SourceType;
-import kr.moondeuk.api.review.repository.QuizGenerationJobRepository;
+import kr.moondeuk.api.review.repository.generation.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.exception.QuizGenerationJobNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;

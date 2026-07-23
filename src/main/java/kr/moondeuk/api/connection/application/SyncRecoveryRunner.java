@@ -1,7 +1,7 @@
 package kr.moondeuk.api.connection.application;
 
 import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
-import kr.moondeuk.api.review.repository.QuizGenerationJobRepository;
+import kr.moondeuk.api.review.repository.generation.QuizGenerationJobRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;

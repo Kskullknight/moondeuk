@@ -13,7 +13,7 @@ import com.sun.net.httpserver.HttpServer;
 import kr.moondeuk.api.review.domain.QuizCommand;
 import kr.moondeuk.api.review.domain.QuizFolder;
 import kr.moondeuk.api.review.domain.SourceType;
-import kr.moondeuk.api.review.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.repository.quiz.QuizFolderRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;

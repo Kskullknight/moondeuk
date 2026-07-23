@@ -3,7 +3,7 @@ package kr.moondeuk.api.review.application;
 import kr.moondeuk.api.review.domain.Quiz;
 import kr.moondeuk.api.review.domain.QuizFolder;
 import kr.moondeuk.api.review.domain.ReviewCard;
-import kr.moondeuk.api.review.repository.ReviewCardRepository;
+import kr.moondeuk.api.review.repository.reviewcard.ReviewCardRepository;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;

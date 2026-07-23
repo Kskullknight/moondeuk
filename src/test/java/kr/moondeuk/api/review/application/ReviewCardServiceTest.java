@@ -6,7 +6,7 @@ import kr.moondeuk.api.review.domain.QuizFolder;
 import kr.moondeuk.api.review.domain.ReviewCard;
 import kr.moondeuk.api.review.domain.ReviewCardState;
 import kr.moondeuk.api.review.domain.SourceType;
-import kr.moondeuk.api.review.repository.ReviewCardRepository;
+import kr.moondeuk.api.review.repository.reviewcard.ReviewCardRepository;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
