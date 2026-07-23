@@ -1,14 +1,6 @@
 package kr.moondeuk.api.content.application;
 
-import kr.moondeuk.api.connection.domain.NotionConnection;
-import kr.moondeuk.api.connection.domain.NotionPage;
-import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
-import kr.moondeuk.api.connection.domain.repository.NotionPageRepository;
-import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
-import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
-import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
-import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
-import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
+import kr.moondeuk.api.connection.application.NotionPageReader;
 import kr.moondeuk.api.content.application.dto.PresignedUpload;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileSource;
@@ -35,33 +27,19 @@ public class ContentService {
     private final ContentRepository contentRepository;
     private final S3ContentWriter s3ContentWriter;
     private final S3UploadUrlIssuer uploadUrlIssuer;
-    private final NotionConnectionRepository connectionRepository;
-    private final NotionPageRepository notionPageRepository;
-    private final NotionApiClient notionApiClient;
+    private final NotionPageReader notionPageReader;
 
     // 노션 페이지를 서버가 직접 fetch해 마크다운으로 S3에 저장한다.
     public Content uploadNotionPage(String memberId, String connectionId, String notionPageId) {
-        NotionConnection connection = connectionRepository.findById(connectionId)
-                .orElseThrow(() -> new ConnectionNotFoundException(connectionId));
-
-        if (!connection.isOwnedBy(memberId)) {
-            throw new ConnectionAccessDeniedException();
-        }
-        if (!connection.isActive()) {
-            throw new ConnectionRevokedException();
-        }
-
-        NotionPage page = notionPageRepository.findByConnectionIdAndNotionPageId(connectionId, notionPageId)
-                .orElseThrow(() -> new NotionPageNotFoundException(notionPageId));
-
-        String markdown = notionApiClient.fetchPageMarkdown(connection.getAccessToken(), notionPageId);
+        NotionPageReader.NotionPageContent page = notionPageReader.fetchPageMarkdown(memberId, connectionId, notionPageId);
 
         String contentId = UUID.randomUUID().toString();
-        String key = Content.generateKey(memberId, contentId, FileSource.NOTION, page.getTitle(), FileType.MD);
-        String url = s3ContentWriter.upload(key, markdown, MARKDOWN_CONTENT_TYPE);
-        long size = markdown.getBytes(StandardCharsets.UTF_8).length;
+        String key = Content.generateKey(memberId, contentId, FileSource.NOTION, page.title(), FileType.MD);
+        long size = page.markdown().getBytes(StandardCharsets.UTF_8).length;
 
-        Content content = Content.create(contentId, memberId, page.getTitle(), FileType.MD, size, url);
+        String url = s3ContentWriter.upload(key, page.markdown(), MARKDOWN_CONTENT_TYPE);
+
+        Content content = Content.create(contentId, memberId, page.title(), FileType.MD, size, url);
         return contentRepository.save(content);
     }
 
@@ -72,6 +50,7 @@ public class ContentService {
 
         String contentId = UUID.randomUUID().toString();
         String key = Content.generateKey(memberId, contentId, FileSource.FILE, baseName, fileType);
+
         String uploadUrl = uploadUrlIssuer.presignPut(key, contentType, UPLOAD_URL_EXPIRY);
 
         return new PresignedUpload(contentId, uploadUrl, UPLOAD_URL_EXPIRY.toSeconds());
@@ -88,5 +67,5 @@ public class ContentService {
         Content content = Content.create(contentId, memberId, fileName, fileType,
                 uploaded.size(), uploaded.url());
         return contentRepository.save(content);
-}
+    }
 }

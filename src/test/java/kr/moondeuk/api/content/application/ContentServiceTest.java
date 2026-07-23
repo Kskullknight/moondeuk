@@ -1,5 +1,6 @@
 package kr.moondeuk.api.content.application;
 
+import kr.moondeuk.api.connection.application.NotionPageReader;
 import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.NotionObjectType;
 import kr.moondeuk.api.connection.domain.NotionPage;
@@ -43,6 +44,7 @@ class ContentServiceTest {
     InMemoryPageRepository pageRepository;
     StubNotionApiClient notionApiClient;
     ContentService contentService;
+    NotionPageReader notionPageReader;
 
     NotionConnection connection;
 
@@ -54,8 +56,8 @@ class ContentServiceTest {
         pageRepository = new InMemoryPageRepository();
         notionApiClient = new StubNotionApiClient();
         uploadUrlIssuer = new FakeS3UploadUrlIssuer();
-        contentService = new ContentService(contentRepository, s3ContentWriter, uploadUrlIssuer,
-                connectionRepository, pageRepository, notionApiClient);
+        notionPageReader = new NotionPageReader(connectionRepository, pageRepository, notionApiClient);
+        contentService = new ContentService(contentRepository, s3ContentWriter, uploadUrlIssuer, notionPageReader);
 
         connection = connectionRepository.save(
                 NotionConnection.connect("member-1", "ws-1", "워크스페이스", "bot-1", "token-1"));

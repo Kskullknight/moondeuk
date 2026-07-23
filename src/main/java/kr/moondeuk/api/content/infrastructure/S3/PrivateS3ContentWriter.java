@@ -1,6 +1,6 @@
 package kr.moondeuk.api.content.infrastructure.S3;
 
-import kr.moondeuk.api.content.exception.S3DownloadException;
+import kr.moondeuk.api.content.exception.S3UploadException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetUrlRequest;
@@ -32,7 +32,7 @@ public class PrivateS3ContentWriter implements S3ContentWriter {
                     .getUrl(GetUrlRequest.builder().bucket(bucket).key(key).build())
                     .toString();
         } catch (Exception e) {
-            throw new S3DownloadException(e);
+            throw new S3UploadException(key, e);
         }
     }
 }
