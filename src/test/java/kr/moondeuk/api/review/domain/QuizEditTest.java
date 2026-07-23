@@ -121,5 +121,28 @@ class QuizEditTest {
             assertThat(folder.getQuiz(targetId)).isEmpty();
             assertThat(folder.getQuizzes()).hasSize(1);
         }
+
+        @Test
+        void 존재하지_않는_퀴즈를_삭제하면_QuizNotFoundException을_던진다() {
+            // given
+            QuizFolder folder = folder();
+
+            // when & then
+            assertThatThrownBy(() -> folder.removeQuiz("no-such-id"))
+                    .isInstanceOf(QuizNotFoundException.class);
+        }
+
+        @Test
+        void 마지막_퀴즈를_삭제해도_정상_삭제된다() {
+            // given
+            QuizFolder folder = folder();
+            String targetId = folder.getQuizzes().get(0).getId();
+
+            // when
+            folder.removeQuiz(targetId);
+
+            // then
+            assertThat(folder.getQuizzes()).isEmpty();
+        }
     }
 }

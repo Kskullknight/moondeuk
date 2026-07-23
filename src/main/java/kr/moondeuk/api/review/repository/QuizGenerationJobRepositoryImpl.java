@@ -19,35 +19,23 @@ public class QuizGenerationJobRepositoryImpl implements QuizGenerationJobReposit
     public QuizGenerationJob save(QuizGenerationJob job) {
         Optional<QuizGenerationJobJpaEntity> existing = jpa.findById(job.getId());
         if (existing.isPresent()) {
-            QuizGenerationJobJpaEntity managed = existing.get();
-            managed.updateFrom(job.getStatus(), job.getProgress(), job.getFolderId(), job.getErrorMessage());
-            jpa.save(managed);
+            QuizGenerationJobJpaEntity jobEntity = existing.get();
+            jobEntity.updateFrom(job.getStatus(), job.getProgress(), job.getFolderId(), job.getErrorMessage());
+            jpa.save(jobEntity);
         } else {
-            jpa.save(toEntity(job));
+            jpa.save(QuizGenerationJobJpaEntity.from(job));
         }
         return job;
     }
 
     @Override
     public Optional<QuizGenerationJob> findById(String jobId) {
-        return jpa.findById(jobId).map(QuizGenerationJobRepositoryImpl::toDomain);
+        return jpa.findById(jobId).map(QuizGenerationJobJpaEntity::toQuizGenerationJob);
     }
 
     @Override
     @Transactional
     public int markAllUnfinishedAsFailed() {
         return jpa.markAllUnfinishedAsFailed();
-    }
-
-    private static QuizGenerationJobJpaEntity toEntity(QuizGenerationJob job) {
-        return new QuizGenerationJobJpaEntity(job.getId(), job.getMemberId(), job.getSourceType(),
-                job.getSourceReference(), job.getStatus(), job.getProgress(), job.getFolderId(),
-                job.getErrorMessage(), job.getCreatedAt());
-    }
-
-    private static QuizGenerationJob toDomain(QuizGenerationJobJpaEntity entity) {
-        return QuizGenerationJob.reconstitute(entity.id, entity.memberId, entity.sourceType,
-                entity.sourceReference, entity.status, entity.progress, entity.folderId,
-                entity.errorMessage, entity.createdAt);
     }
 }

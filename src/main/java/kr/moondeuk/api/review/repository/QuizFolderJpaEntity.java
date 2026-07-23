@@ -9,10 +9,14 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
+import kr.moondeuk.api.review.domain.Quiz;
+import kr.moondeuk.api.review.domain.QuizFolder;
 import kr.moondeuk.api.review.domain.SourceType;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 @Entity
 @Table(name = "quiz_folder")
@@ -67,6 +71,24 @@ class QuizFolderJpaEntity {
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
         this.quizzes = quizzes;
+    }
+
+    static QuizFolderJpaEntity from(QuizFolder folder) {
+        List<QuizJpaEntity> quizEntities = folder.getQuizzes().stream()
+                .map(QuizJpaEntity::from)
+                .collect(Collectors.toCollection(ArrayList::new));
+        return new QuizFolderJpaEntity(folder.getId(), folder.getMemberId(), folder.getSourceType(),
+                folder.getFileId(), folder.getName(), folder.isActive(),
+                folder.getCreatedAt(), folder.getUpdatedAt(), quizEntities);
+    }
+
+    QuizFolder toQuizFolder() {
+        List<Quiz> activeQuizzes = quizzes.stream()
+                .filter(quizEntity -> !quizEntity.deleted)
+                .map(quizEntity -> quizEntity.toQuiz(id))
+                .toList();
+        return QuizFolder.reconstitute(id, memberId, sourceType, fileId, name, active,
+                createdAt, updatedAt, activeQuizzes);
     }
 
     /** 관리 엔티티의 스칼라 필드를 in-place 업데이트한다. 퀴즈 컬렉션은 Impl에서 diff로 반영한다. */

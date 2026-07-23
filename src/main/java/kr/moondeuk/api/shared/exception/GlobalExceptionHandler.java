@@ -12,7 +12,12 @@ import kr.moondeuk.api.content.exception.ContentNotFoundException;
 import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.member.exception.InvalidIdTokenException;
+import kr.moondeuk.api.review.exception.EmptyQuizAnswerException;
+import kr.moondeuk.api.review.exception.EmptyQuizQuestionException;
+import kr.moondeuk.api.review.exception.QuizFolderAccessDeniedException;
+import kr.moondeuk.api.review.exception.QuizFolderNotFoundException;
 import kr.moondeuk.api.review.exception.QuizGenerationJobNotFoundException;
+import kr.moondeuk.api.review.exception.QuizNotFoundException;
 import kr.moondeuk.api.review.exception.ReviewCardAccessDeniedException;
 import kr.moondeuk.api.review.exception.ReviewCardNotActiveException;
 import kr.moondeuk.api.review.exception.ReviewCardNotFoundException;
@@ -30,20 +35,22 @@ public class GlobalExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.UNAUTHORIZED, e.getMessage());
     }
 
-    @ExceptionHandler({IllegalArgumentException.class, UnsupportedFileTypeException.class,
+    @ExceptionHandler({IllegalArgumentException.class, EmptyQuizQuestionException.class,
+            EmptyQuizAnswerException.class, UnsupportedFileTypeException.class,
             FileNotUploadedException.class})
     public ProblemDetail handleBadRequest(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
     }
 
-    @ExceptionHandler({ConnectionAccessDeniedException.class, ContentAccessDeniedException.class,
-            ReviewCardAccessDeniedException.class})
+    @ExceptionHandler({ConnectionAccessDeniedException.class, QuizFolderAccessDeniedException.class,
+            ContentAccessDeniedException.class, ReviewCardAccessDeniedException.class})
     public ProblemDetail handleForbidden(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
     }
 
     @ExceptionHandler({ConnectionNotFoundException.class, NotionPageNotFoundException.class,
-            QuizGenerationJobNotFoundException.class, ContentNotFoundException.class,
+            QuizGenerationJobNotFoundException.class, QuizFolderNotFoundException.class,
+            QuizNotFoundException.class, ContentNotFoundException.class,
             ReviewCardNotFoundException.class})
     public ProblemDetail handleNotFound(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());

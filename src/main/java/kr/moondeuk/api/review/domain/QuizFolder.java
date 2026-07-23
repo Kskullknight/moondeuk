@@ -77,6 +77,10 @@ public class QuizFolder {
     }
 
 
+    public boolean isOwnedBy(String memberId) {
+        return this.memberId.equals(memberId);
+    }
+
     public void editQuizQuestion(String quizId, String newQuestion) {
         Quiz quiz = this.getQuiz(quizId)
                 .orElseThrow(() -> new QuizNotFoundException(quizId));
@@ -114,8 +118,10 @@ public class QuizFolder {
         quizzes.add(quiz);
     }
 
-    public Optional<String> removeQuiz(String quizId) {
-        quizzes.removeIf(q -> q.getId().equals(quizId));
-        return  quizzes.isEmpty() ? Optional.empty() : Optional.of(quizId);
+    public void removeQuiz(String quizId) {
+        boolean removed = quizzes.removeIf(q -> q.getId().equals(quizId));
+        if (!removed) {
+            throw new QuizNotFoundException(quizId);
+        }
     }
 }

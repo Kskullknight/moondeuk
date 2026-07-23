@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.context.annotation.Import;
 
 import java.util.List;
@@ -26,6 +27,9 @@ class ReviewPersistenceTest {
 
     @Autowired
     QuizGenerationJobRepository jobRepository;
+
+    @Autowired
+    TestEntityManager em;
 
     @Nested
     class 폴더_저장과_조회 {
@@ -132,6 +136,24 @@ class ReviewPersistenceTest {
             QuizFolder found = folderRepository.findById(folder.getId()).orElseThrow();
             assertThat(found.getQuizzes()).hasSize(1);
             assertThat(found.getQuiz(removedId)).isEmpty();
+        }
+
+        @Test
+        void 퀴즈_삭제는_soft_delete로_행을_보존한다() {
+            // given
+            QuizFolder folder = savedFolder();
+            String removedId = folder.getQuizzes().get(0).getId();
+
+            // when
+            folder.removeQuiz(removedId);
+            folderRepository.save(folder);
+            em.flush();
+            em.clear();
+
+            // then - 행은 남고 is_deleted만 true (복습 이력 보존, FR-QUIZ-11)
+            QuizJpaEntity row = em.find(QuizJpaEntity.class, removedId);
+            assertThat(row).isNotNull();
+            assertThat(row.deleted).isTrue();
         }
     }
 

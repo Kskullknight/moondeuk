@@ -6,6 +6,7 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import kr.moondeuk.api.review.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.domain.SourceType;
 
@@ -64,6 +65,17 @@ class QuizGenerationJobJpaEntity {
         this.errorMessage = errorMessage;
         this.createdAt = createdAt;
         this.updatedAt = createdAt;
+    }
+
+    static QuizGenerationJobJpaEntity from(QuizGenerationJob job) {
+        return new QuizGenerationJobJpaEntity(job.getId(), job.getMemberId(), job.getSourceType(),
+                job.getSourceReference(), job.getStatus(), job.getProgress(), job.getFolderId(),
+                job.getErrorMessage(), job.getCreatedAt());
+    }
+
+    QuizGenerationJob toQuizGenerationJob() {
+        return QuizGenerationJob.reconstitute(id, memberId, sourceType, sourceReference,
+                status, progress, folderId, errorMessage, createdAt);
     }
 
     /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. */
