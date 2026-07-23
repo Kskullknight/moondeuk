@@ -10,12 +10,14 @@
 - **Base URL**: 환경별 호스트 (예: `http://localhost:8080`)
 - **공통 Content-Type**: `application/json` (요청/응답 모두). 에러는 `application/problem+json`
 - **인증**: 자체 발급 JWT를 `Authorization: Bearer <accessToken>` 헤더로 전달
-- **도메인 3개**
+- **도메인 5개**
   - **Auth** (`/api/auth/*`) — 구글 로그인, 토큰 재발급/로그아웃
   - **Connections** (`/api/connections/*`, `/api/content/sources/notion/*`) — 노션 워크스페이스 연동·페이지 조회
-  - **Reviews** (`/api/reviews/*`) — 노션 페이지 기반 퀴즈(복습) 비동기 생성·조회
+  - **Content** (`/api/content/*`) — 노션 페이지·파일을 S3에 저장해 복습 생성에 쓸 **콘텐츠(파일)** 를 만든다
+  - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점
+  - **Exam** (`/api/exams/*`) — 폴더(복습 묶음)로 시험 세션을 만들어 풀이·채점
 
-> 노션 페이지·퀴즈 생성은 **비동기 잡(job) 모델**입니다. 생성 요청은 `202 Accepted`로 즉시 `jobId`를 돌려주고, 클라이언트가 `GET /api/reviews/jobs/{jobId}`로 폴링해 완료를 확인합니다.
+> 퀴즈(복습) 생성은 **비동기 잡(job) 모델**입니다. 생성 요청은 `202 Accepted`로 즉시 파일별 `jobId`를 돌려주고, 클라이언트가 `GET /api/reviews/jobs/{jobId}`로 폴링해 완료를 확인합니다. 생성의 입력은 노션 페이지가 아니라 **업로드된 콘텐츠(파일) ID**(`Content` 도메인이 발급)입니다.
 
 ---
 
@@ -325,10 +327,134 @@
 
 ---
 
-### 3.3 복습/퀴즈 생성 (Reviews)
+### 3.3 콘텐츠 업로드 (Content)
 
-#### POST /api/reviews/notion
-선택한 노션 페이지들로 퀴즈 생성 잡을 시작한다. **페이지당 잡 1개**를 만들고 즉시 반환한다(비동기).
+노션 페이지 또는 파일(MD/PDF)을 S3에 저장하고, 복습 생성(`POST /api/reviews`)의 입력이 되는 **콘텐츠(파일)** 를 만든다. 세 엔드포인트 모두 성공 시 **201 Created**.
+
+#### POST /api/content/notion
+선택한 노션 페이지의 마크다운을 서버가 가져와 S3에 저장하고 콘텐츠를 생성한다.
+- 인증: **필요**
+- 성공 상태코드: **201 Created**
+
+요청 필드
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| connectionId | string | O | 노션 연동 ID |
+| notionPageId | string | O | 업로드할 노션 페이지 ID (`items`/`search` 응답의 `id`) |
+
+요청 예시
+```json
+{ "connectionId": "conn-1", "notionPageId": "root-1" }
+```
+
+응답 필드: `ContentResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| fileId | string | 저장된 콘텐츠(파일) ID — 복습 생성 요청의 `fileIds` 에 사용 |
+| name | string | 콘텐츠 이름(노션 페이지 제목 또는 원본 파일명) |
+| fileType | `FileType` | 파일 형식 (`MD` / `PDF`) |
+| url | string | S3 저장 URL |
+
+응답 예시 (201)
+```json
+{ "fileId": "file-1", "name": "루트 페이지", "fileType": "MD", "url": "https://.../file-1.md" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 남의 연동 접근 |
+| 404 | 연동 또는 노션 페이지를 찾을 수 없음 |
+| 409 | 연동이 폐기됨 |
+
+---
+
+#### POST /api/content/files/presign
+MD/PDF 파일을 S3에 **직접 PUT** 할 수 있는 프리사인드 URL을 발급한다. 이 시점엔 DB에 저장하지 않고, `complete` 호출 때 확정한다.
+- 인증: **필요**
+- 성공 상태코드: **201 Created**
+
+요청 필드
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| fileName | string | O | 원본 파일명. 확장자로 형식 검증(MD/PDF만 허용) |
+| contentType | string | O | 업로드할 파일의 Content-Type. 서명에 바인딩되므로 실제 PUT 시 헤더가 일치해야 함 |
+
+요청 예시
+```json
+{ "fileName": "lecture.pdf", "contentType": "application/pdf" }
+```
+
+응답 필드: `PresignUploadResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| contentId | string | 발급된 콘텐츠 ID — `complete` 호출 시 그대로 전달 |
+| uploadUrl | string | 이 URL로 파일 바이트를 PUT (요청 시 준 `contentType` 을 `Content-Type` 헤더로) |
+| expiresInSeconds | long | URL 만료까지 남은 초(기본 300초) |
+
+응답 예시 (201)
+```json
+{ "contentId": "content-1", "uploadUrl": "https://s3.../content-1?X-Amz-...", "expiresInSeconds": 300 }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | 지원하지 않는 파일 형식(MD/PDF 외) |
+
+> **클라이언트 흐름**: `presign` → 받은 `uploadUrl` 로 파일을 **S3에 직접 `PUT`**(같은 `Content-Type` 헤더) → `complete` 로 확정.
+
+---
+
+#### POST /api/content/files/{contentId}/complete
+S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한다.
+- 인증: **필요**
+- 성공 상태코드: **201 Created**
+
+경로/요청 필드
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| contentId | path | string | O | `presign` 이 발급한 콘텐츠 ID |
+| fileName | body | string | O | `presign` 때와 동일한 원본 파일명 |
+
+요청 예시
+```json
+{ "fileName": "lecture.pdf" }
+```
+
+응답 필드: `ContentResponse` (위 `POST /api/content/notion` 과 동일 구조)
+
+응답 예시 (201)
+```json
+{ "fileId": "content-1", "name": "lecture.pdf", "fileType": "PDF", "url": "https://.../content-1.pdf" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | 업로드된 파일을 S3에서 찾을 수 없음(PUT 누락/만료) |
+
+`FileType` 값 — 지원 파일 형식
+
+| 값 | 확장자 |
+|---|---|
+| `MD` | `.md` |
+| `PDF` | `.pdf` |
+
+---
+
+### 3.4 복습/퀴즈 생성 (Reviews)
+
+#### POST /api/reviews
+업로드된 콘텐츠(파일) ID들로 퀴즈 생성 잡을 시작한다. **파일당 잡 1개**를 만들고 즉시 반환한다(비동기).
 - 인증: **필요**
 - 성공 상태코드: **202 Accepted**
 
@@ -336,28 +462,27 @@
 
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
-| connectionId | string | O | 커넥션 식별자 |
-| notionPageIds | string[] | O | 노션 페이지 id 목록. `items`/`search` 응답의 `id` 를 그대로 사용. 빈 배열 불가 |
+| fileIds | string[] | O | 퀴즈를 생성할 콘텐츠(파일) ID 목록. `Content` 응답의 `fileId` 를 그대로 사용. 빈 배열 불가 |
 
 요청 예시
 ```json
-{ "connectionId": "conn-1", "notionPageIds": ["root-1", "child-1"] }
+{ "fileIds": ["file-1", "content-1"] }
 ```
 
 응답 필드: `{ jobs: [...] }`
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
-| jobs[].notionPageId | string | 요청한 노션 페이지 id |
+| jobs[].fileId | string | 요청한 콘텐츠(파일) ID |
 | jobs[].jobId | string | 생성된 잡 식별자(폴링에 사용) |
-| jobs[].status | `QuizGenerationStatus` | 접수 직후 상태(항상 `PENDING`) |
+| jobs[].status | `QuizGenerationStatus` | 접수 직후 상태(`PENDING`) |
 
 응답 예시 (202)
 ```json
 {
   "jobs": [
-    { "notionPageId": "root-1", "jobId": "job-1", "status": "PENDING" },
-    { "notionPageId": "child-1", "jobId": "job-2", "status": "PENDING" }
+    { "fileId": "file-1", "jobId": "job-1", "status": "PENDING" },
+    { "fileId": "content-1", "jobId": "job-2", "status": "PENDING" }
   ]
 }
 ```
@@ -366,8 +491,9 @@
 
 | 상태 | 상황 |
 |---|---|
-| 400 | `notionPageIds` 가 빈 배열 |
-| 404 | 캐시에 없는 노션 페이지 id 포함 |
+| 400 | `fileIds` 누락/빈 배열 |
+| 403 | 콘텐츠 소유자가 아님 |
+| 404 | 콘텐츠를 찾을 수 없음 |
 
 ---
 
@@ -408,7 +534,7 @@
 | 403 | 남의 잡 접근 |
 | 404 | 존재하지 않는 잡 |
 
-`status` 값 (`QuizGenerationStatus`) — 퀴즈 생성 잡 상태 (위 `POST /api/reviews/notion` 응답도 동일 enum 사용)
+`status` 값 (`QuizGenerationStatus`) — 퀴즈 생성 잡 상태 (위 `POST /api/reviews` 응답도 동일 enum 사용)
 
 | 값 | 의미 |
 |---|---|
@@ -419,36 +545,290 @@
 
 ---
 
-## 4. 미구현 · 계약 예정 엔드포인트
+#### GET /api/reviews/today
+오늘·내일(KST 기준) 풀어야 하는 복습 카드를 **due 오름차순 평면 리스트**로 반환한다. 연체(지난 due)된 카드는 제외된다.
+- 인증: **필요**
+- 성공 상태코드: **200**
 
-> ⚠️ **아래 엔드포인트는 E2E 계약(`src/test/resources/e2e/index.html`, `README.md`)에 정의돼 있으나 현재 백엔드에 구현되어 있지 않거나, 3장의 실제 구현과 경로·모델이 다릅니다.** 3장은 지금 호출 가능한 실제 API이고, 이 4장은 앞으로 맞춰갈 목표 계약입니다. 클라이언트 구현 시 **현재는 3장을 사용**하세요.
->
-> 노션 페이지 기반 생성은 비동기 모델(`POST /api/reviews/notion`, 3.3)로 확정되었습니다. 과거 계약의 동기 `POST /api/reviews`(201)는 이 모델로 대체되어 제외합니다.
+응답 필드: `{ quizzes: [...] }`
 
-### 파일 기반 흐름 (⚠️ 미구현)
-파일 업로드 → 파일 기반 문제 생성. 아직 대응 컨트롤러가 없어 **경로만** 확정 상태로 표기합니다.
-
-| 메서드/경로 | 상태 | 인증 | 계약 상태코드 | 설명 |
-|---|---|---|---|---|
-| `POST /api/content/files` | ⚠️ 미구현 | 필요 | 201 | `multipart/form-data`(파트 `file`, txt/md/pdf, 10MB)로 파일 업로드 → `fileId` 반환 |
-| `POST /api/reviews/file` | ⚠️ 미구현 | 필요 | 201 | `fileId`로 문제 **동기 생성**(노션 연결 불필요) |
-
-### 경로·모델이 다른 항목 (구현됨, 계약과 명칭만 상이)
-아래 기능은 **구현되어 있으나** E2E 계약과 경로/메서드/필드명이 다릅니다. 계약을 정본으로 맞출지 여부는 미결정입니다.
-
-| E2E 계약 | 현재 구현 (3장) | 차이 |
+| 필드 | 타입 | 설명 |
 |---|---|---|
-| `POST /api/connections/notion/init` → `{ url }` | `GET /api/connections/notion/authorize-url` → `{ authorizeUrl }` | 메서드(POST→GET)·응답 필드명(`url`→`authorizeUrl`) |
-| `POST /api/content/sources/notion/items/sync?connectionId=` → 202 | `POST /api/connections/{connectionId}/sync` → 202 | connectionId 위치(query→path) |
-| `GET /api/content/sources/notion/items/search?query=` | `GET /api/connections/{connectionId}/pages/search?query=` | 검색 경로 |
+| quizzes[].quizId | string | 퀴즈(복습 카드) ID — 채점(`.../cards/{quizId}/complete`)에 사용 |
+| quizzes[].question | string | 문제 |
+| quizzes[].answer | string | 정답 |
+| quizzes[].dueAt | string(ISO-8601) | 다음 복습 예정 시각(Instant, UTC) |
+
+응답 예시 (200)
+```json
+{
+  "quizzes": [
+    { "quizId": "quiz-1", "question": "FSRS의 R은?", "answer": "Retrievability", "dueAt": "2026-07-23T09:00:00Z" }
+  ]
+}
+```
+
+---
+
+#### POST /api/reviews/cards/{quizId}/complete
+퀴즈를 `grade`로 채점해 FSRS로 다음 복습일을 갱신하고 복습 로그를 남긴다. due 도래 여부와 무관하게 채점할 수 있다.
+- 인증: **필요**
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+경로/요청 필드
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| quizId | path | string | O | 복습 카드가 붙은 퀴즈 ID(`GET /api/reviews/today` 의 `quizId`) |
+| grade | body | `Grade` | O | 회상 성공도 평가(FSRS Rating) |
+
+요청 예시
+```json
+{ "grade": "GOOD" }
+```
+
+응답: body 없음 (204)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 해당 복습 카드 소유자가 아님 |
+| 404 | 복습 카드를 찾을 수 없음 |
+| 409 | 비활성이거나 삭제된 복습 카드 |
+
+`grade` 값 (`Grade`) — 회상 성공도(FSRS Rating, 사용자가 스스로 매기는 4단계)
+
+| 값 | 의미 |
+|---|---|
+| `AGAIN` | 실패(다시) |
+| `HARD` | 어렵게 회상 |
+| `GOOD` | 무난히 회상 |
+| `EASY` | 쉽게 회상 |
+
+---
+
+### 3.5 시험 (Exam)
+
+복습 콘텐츠 폴더(들)를 묶어 **시험 세션**을 만들고, 문항을 풀며 답안을 제출하고 채점한다. 인증(Bearer JWT) 필요. 응답의 필드명은 모두 record 컴포넌트명 그대로다.
+
+#### POST /api/exams
+선택한 폴더(들)의 문항으로 시험 세션을 생성한다.
+- 인증: **필요**
+- 성공 상태코드: **201 Created**
+
+요청 필드
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| folderIds | string[] | O | 시험에 포함할 복습 폴더 ID 목록 |
+
+응답 필드: `ExamSessionResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| id | string | 시험 세션 ID |
+| name | string | 시험 이름(서버가 부여) |
+| questions[].id | string | 문항(퀴즈) ID |
+| questions[].question | string | 문제 |
+| questions[].choices | string[] | 보기 목록 |
+| questions[].sourceRef | string | 출처 참조(원본 위치) |
+| answeredCount | int | 현재까지 답한 문항 수 |
+
+응답 예시 (201)
+```json
+{
+  "id": "exam-1",
+  "name": "2026-07-23 시험",
+  "questions": [
+    { "id": "quiz-1", "question": "FSRS의 R은?", "choices": ["Recall", "Retrievability", "Rating"], "sourceRef": "folder-1/1" }
+  ],
+  "answeredCount": 0
+}
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | 문항이 없어 시험을 만들 수 없음 |
+
+---
+
+#### GET /api/exams
+로그인한 회원의 시험 세션 목록(요약)을 반환한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답: `ExamSummaryResponse` 배열
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| id | string | 시험 세션 ID |
+| name | string | 시험 이름 |
+| folderCount | int | 포함된 폴더 수 |
+| lastActivityAt | string(ISO-8601) | 마지막 활동 시각(Instant) |
+| answeredCount | int | 답한 문항 수 |
+| totalCount | int | 전체 문항 수 |
+| status | string | 진행 상태 (`IN_PROGRESS` / `COMPLETED`) |
+
+---
+
+#### GET /api/exams/{id}
+시험 세션 상세(문항 포함)를 조회한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+경로 파라미터: `id`(path, 시험 세션 ID)
+
+응답: `ExamSessionResponse` (위 `POST /api/exams` 와 동일 구조)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 존재하지 않는 시험 |
+
+---
+
+#### PATCH /api/exams/{id}/answers
+한 문항의 답안을 제출(갱신)한다.
+- 인증: **필요**
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+경로/요청 필드
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| id | path | string | O | 시험 세션 ID |
+| quizId | body | string | O | 답할 문항(퀴즈) ID |
+| selectedChoice | body | string | O | 선택한 보기 |
+
+요청 예시
+```json
+{ "quizId": "quiz-1", "selectedChoice": "Retrievability" }
+```
+
+응답: body 없음 (204)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 존재하지 않는 시험 / 해당 시험에 없는 문항 |
+| 409 | 이미 완료된 시험 |
+
+---
+
+#### POST /api/exams/{id}/complete
+시험을 종료(채점)하고 결과를 반환한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+경로 파라미터: `id`(path, 시험 세션 ID)
+
+응답 필드: `ExamResultResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| examId | string | 시험 세션 ID |
+| name | string | 시험 이름 |
+| totalCount | int | 전체 문항 수 |
+| answeredCount | int | 답한 문항 수 |
+| correctCount | int | 정답 수 |
+| incorrectCount | int | 오답 수 |
+
+응답 예시 (200)
+```json
+{ "examId": "exam-1", "name": "2026-07-23 시험", "totalCount": 10, "answeredCount": 10, "correctCount": 7, "incorrectCount": 3 }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 존재하지 않는 시험 |
+| 409 | 이미 완료된 시험 |
+
+---
+
+#### GET /api/exams/{id}/result
+완료된 시험의 결과를 조회한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+경로 파라미터: `id`(path, 시험 세션 ID)
+
+응답: `ExamResultResponse` (위 `POST /api/exams/{id}/complete` 와 동일 구조)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 존재하지 않는 시험 |
+
+---
+
+#### POST /api/exams/{id}/restart
+시험을 다시 시작(답안 초기화)하고 새 세션 상태를 반환한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+경로 파라미터: `id`(path, 시험 세션 ID)
+
+응답: `ExamSessionResponse`
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 존재하지 않는 시험 |
+
+---
+
+#### DELETE /api/exams/{id}
+시험 세션을 삭제한다.
+- 인증: **필요**
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+경로 파라미터: `id`(path, 시험 세션 ID)
+
+응답: body 없음 (204)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 존재하지 않는 시험 |
+
+---
+
+## 4. 참고 · 문서 범위
+
+- 3장의 엔드포인트는 모두 **현재 호출 가능한 실제 구현**이며, 경로·상태코드·필드명은 컨트롤러/DTO(`record`) 정의를 근거로 한다. DTO에 `@JsonProperty` 가 없어 **JSON 필드명 = record 컴포넌트명** 이다.
+- 수동 E2E 하네스(`src/test/resources/e2e/index.html`, `README.md`)는 3장의 실제 API와 정렬되어 있어, 브라우저에서 전체 흐름을 직접 호출·검증할 수 있다.
+- Swagger UI(springdoc)는 **dev 프로파일 한정**으로 노출된다(`--spring.profiles.active=dev`, `GET /v3/api-docs`, `/swagger-ui.html`). 단, `Exam` 도메인은 아직 OpenAPI 주석이 없어 Swagger에는 나타나지 않으므로 exam 계약은 본 문서를 정본으로 본다.
 
 ---
 
 ## 부록 · 전형적인 사용 순서
 
+**노션 페이지 기반**
 1. `POST /api/auth/google` → 토큰쌍 획득
 2. `GET /api/connections/notion/authorize-url` → 브라우저로 노션 인가 → 콜백 딥링크에서 `connectionId` 획득
 3. (선택) `POST /api/connections/{connectionId}/sync` 로 재수집
 4. `GET /api/content/sources/notion/items` 로 수집된 페이지 트리 조회 (또는 `.../pages/search?query=` 로 검색)
-5. `POST /api/reviews/notion` 으로 퀴즈 생성 시작 → 각 `jobId` 획득
-6. `GET /api/reviews/jobs/{jobId}` 폴링 → `SUCCEEDED` 시 `folderId` 로 결과 접근
+5. `POST /api/content/notion` (`connectionId` + `notionPageId`) → 콘텐츠 `fileId` 획득
+6. `POST /api/reviews` (`{ "fileIds": [...] }`) 로 퀴즈 생성 시작 → 각 `jobId` 획득
+7. `GET /api/reviews/jobs/{jobId}` 폴링 → `SUCCEEDED` 시 `folderId` 로 결과 접근
+
+**파일 업로드 기반**
+1. `POST /api/auth/google` → 토큰쌍 획득
+2. `POST /api/content/files/presign` (`fileName` + `contentType`) → `contentId` + `uploadUrl`
+3. `uploadUrl` 로 파일을 **S3에 직접 `PUT`**(동일 `Content-Type` 헤더)
+4. `POST /api/content/files/{contentId}/complete` (`fileName`) → 콘텐츠 `fileId` 확정
+5. `POST /api/reviews` → `jobId` 획득 → `GET /api/reviews/jobs/{jobId}` 폴링
+
+**복습·시험**
+- `GET /api/reviews/today` 로 오늘의 복습 카드 조회 → 각 카드를 `POST /api/reviews/cards/{quizId}/complete` (`{ "grade": ... }`) 로 채점(FSRS 갱신).
+- `POST /api/exams` (`folderIds`) 로 시험 생성 → `PATCH /api/exams/{id}/answers` 로 답안 제출 → `POST /api/exams/{id}/complete` 로 채점 결과 확인.
