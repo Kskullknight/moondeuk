@@ -1,0 +1,149 @@
+package kr.moondeuk.api.review.quiz.domain;
+
+import kr.moondeuk.api.review.quiz.exception.EmptyQuizAnswerException;
+import kr.moondeuk.api.review.quiz.exception.EmptyQuizQuestionException;
+import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
+import kr.moondeuk.api.review.quiz.exception.QuizNotFoundException;
+import lombok.Getter;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+
+@Getter
+public class QuizFolder {
+
+    String id;
+    String memberId;
+    SourceType sourceType;
+    String fileId;
+    String name;
+    boolean active;
+    Instant createdAt;
+    Instant updatedAt;
+    List<Quiz> quizzes;
+
+    QuizFolder(String id, String memberId, SourceType sourceType, String fileId,
+               String name, boolean active, Instant createdAt, Instant updatedAt,
+               List<Quiz> quizzes) {
+        this.id = id;
+        this.memberId = memberId;
+        this.sourceType = sourceType;
+        this.fileId = fileId;
+        this.name = name;
+        this.active = active;
+        this.createdAt = createdAt;
+        this.updatedAt = updatedAt;
+        this.quizzes = quizzes;
+    }
+
+    public static QuizFolderCreation create(String memberId, SourceType sourceType, String fileId,
+                                            String name, List<QuizCommand> commands) {
+
+        // TODO: UUID V7로 변경해야함
+        String folderId = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+
+        List<Quiz> quizzes = new ArrayList<>();
+        int skippedCount = 0;
+        for (QuizCommand command : commands) {
+            if (!command.isValid()) {
+                skippedCount++;
+                continue;
+            }
+            quizzes.add(QuizFolder.draftToQuiz(command, folderId, now));
+        }
+
+        if (quizzes.isEmpty()) {
+            throw new NoValidQuizException();
+        }
+
+        QuizFolder folder = new QuizFolder(folderId, memberId, sourceType, fileId,
+                name, true, now, now, quizzes);
+        return new QuizFolderCreation(folder, skippedCount);
+    }
+
+    public static QuizFolder reconstitute(String id, String memberId, SourceType sourceType,
+                                          String fileId, String name, boolean active,
+                                          Instant createdAt, Instant updatedAt, List<Quiz> quizzes) {
+        return new QuizFolder(id, memberId, sourceType, fileId, name, active,
+                createdAt, updatedAt, new ArrayList<>(quizzes));
+    }
+
+    public static Quiz draftToQuiz(QuizCommand command, String folderId, Instant now) {
+        return new Quiz(UUID.randomUUID().toString(), folderId,
+                command.question(), command.answer(), true, now, now);
+    }
+
+
+    public boolean isOwnedBy(String memberId) {
+        return this.memberId.equals(memberId);
+    }
+
+    public void rename(String name) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("폴더 이름은 비어 있을 수 없습니다.");
+        }
+        this.name = name;
+        this.updatedAt = Instant.now();
+    }
+
+    // 폴더 활성/비활성은 하위 퀴즈 전체에 전파된다 (FR-QUIZ-14/15, NFR-08)
+    public void activate() {
+        changeActive(true);
+    }
+
+    public void deactivate() {
+        changeActive(false);
+    }
+
+    private void changeActive(boolean active) {
+        this.active = active;
+        quizzes.forEach(quiz -> quiz.changeActive(active));
+        this.updatedAt = Instant.now();
+    }
+
+    public void editQuizQuestion(String quizId, String newQuestion) {
+        Quiz quiz = this.getQuiz(quizId)
+                .orElseThrow(() -> new QuizNotFoundException(quizId));
+        quiz.editQuestion(newQuestion);
+    }
+
+    public void editQuizAnswer(String quizId, String newAnswer) {
+        Quiz quiz = this.getQuiz(quizId)
+                .orElseThrow(() -> new QuizNotFoundException(quizId));
+        quiz.editAnswer(newAnswer);
+    }
+
+    public Optional<Quiz> getQuiz(String quizId){
+        return quizzes.stream()
+                .filter(q -> q.getId().equals(quizId))
+                .findFirst();
+    }
+
+    public Quiz addQuiz(QuizCommand draft) {
+        if (!Quiz.isValidQuestion(draft.question())) {
+            throw new EmptyQuizQuestionException();
+        }
+        if (!Quiz.isValidAnswer(draft.answer())) {
+            throw new EmptyQuizAnswerException();
+        }
+        Quiz quiz = QuizFolder.draftToQuiz(draft, this.id, Instant.now());
+        // quiz.active는 폴더 활성 상태의 파생 플래그 — 비활성 폴더의 새 퀴즈는 비활성으로 시작
+        if (!this.active) {
+            quiz.changeActive(false);
+        }
+        quizzes.add(quiz);
+        return quiz;
+    }
+
+    public void removeQuiz(String quizId) {
+        boolean removed = quizzes.removeIf(q -> q.getId().equals(quizId));
+        if (!removed) {
+            throw new QuizNotFoundException(quizId);
+        }
+    }
+}

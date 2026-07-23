@@ -1,0 +1,78 @@
+package kr.moondeuk.api.review.quiz.domain;
+
+import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.groups.Tuple.tuple;
+
+class QuizFolderCreateTest {
+
+    @Test
+    void draft_목록으로_폴더와_퀴즈들을_생성한다() {
+        List<QuizCommand> drafts = List.of(
+                new QuizCommand("DDD란?", "도메인 주도 설계"),
+                new QuizCommand("TDD란?", "테스트 주도 개발")
+        );
+
+        QuizFolderCreation creation = QuizFolder.create(
+                "member-1", SourceType.FILE, "file-1", "스프링 정리 노트", drafts);
+
+        QuizFolder folder = creation.folder();
+        assertThat(creation.skippedCount()).isZero();
+        assertThat(folder.getId()).isNotBlank();
+        assertThat(folder.getMemberId()).isEqualTo("member-1");
+        assertThat(folder.getSourceType()).isEqualTo(SourceType.FILE);
+        assertThat(folder.getFileId()).isEqualTo("file-1");
+        assertThat(folder.getName()).isEqualTo("스프링 정리 노트");
+        assertThat(folder.isActive()).isTrue();
+        assertThat(folder.getCreatedAt()).isNotNull();
+
+        assertThat(folder.getQuizzes()).hasSize(2);
+        assertThat(folder.getQuizzes())
+                .extracting(Quiz::getQuestion, Quiz::getAnswer)
+                .containsExactly(
+                        tuple("DDD란?", "도메인 주도 설계"),
+                        tuple("TDD란?", "테스트 주도 개발"));
+        assertThat(folder.getQuizzes())
+                .allSatisfy(quiz -> {
+                    assertThat(quiz.getId()).isNotBlank();
+                    assertThat(quiz.getFolderId()).isEqualTo(folder.getId());
+                });
+        assertThat(folder.getQuizzes().get(0).getId())
+                .isNotEqualTo(folder.getQuizzes().get(1).getId());
+    }
+
+    @Test
+    void 빈_질문이나_정답을_가진_draft는_건너뛰고_건너뛴_수를_보고한다() {
+        List<QuizCommand> drafts = List.of(
+                new QuizCommand("DDD란?", "도메인 주도 설계"),
+                new QuizCommand("", "정답만 있음"),
+                new QuizCommand("질문만 있음", "   "),
+                new QuizCommand("TDD란?", "테스트 주도 개발")
+        );
+
+        QuizFolderCreation creation = QuizFolder.create(
+                "member-1", SourceType.FILE, "file-1", "노트", drafts);
+
+        assertThat(creation.skippedCount()).isEqualTo(2);
+        assertThat(creation.folder().getQuizzes())
+                .extracting(Quiz::getQuestion)
+                .containsExactly("DDD란?", "TDD란?");
+    }
+
+    @Test
+    void 유효한_draft가_하나도_없으면_NoValidQuizException을_던진다() {
+        List<QuizCommand> drafts = List.of(
+                new QuizCommand("", "정답만 있음"),
+                new QuizCommand("질문만 있음", null)
+        );
+
+        assertThatThrownBy(() -> QuizFolder.create(
+                "member-1", SourceType.FILE, "file-1", "노트", drafts))
+                .isInstanceOf(NoValidQuizException.class);
+    }
+}

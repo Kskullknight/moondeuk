@@ -1,0 +1,132 @@
+package kr.moondeuk.api.review.generation.infrastructure.ai.bedrock;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import kr.moondeuk.api.review.quiz.domain.QuizCommand;
+import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
+import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
+import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
+import software.amazon.awssdk.services.bedrockruntime.model.ContentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseResponse;
+import software.amazon.awssdk.services.bedrockruntime.model.DocumentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.DocumentFormat;
+import software.amazon.awssdk.services.bedrockruntime.model.DocumentSource;
+import software.amazon.awssdk.services.bedrockruntime.model.Message;
+import software.amazon.awssdk.services.bedrockruntime.model.OutputFormatStructure;
+import software.amazon.awssdk.services.bedrockruntime.model.OutputFormatType;
+import software.amazon.awssdk.services.bedrockruntime.model.SystemContentBlock;
+
+import java.util.List;
+import java.util.Map;
+
+@Component("sdkBedrockLlmClient")
+public class SdkBedrockLlmClient implements LlmClient {
+
+    // Bedrock 네이티브 구조화 출력(constrained decoding)용 스키마. Claude 4.5 계열 이상에서만 지원된다.
+    // s3Location 문서 참조는 Nova 전용이라 문서는 S3에서 바이트로 내려받아 첨부한다.
+    private static final String QUIZZES_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "quizzes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "question": {"type": "string", "description": "퀴즈 질문"},
+                      "answer": {"type": "string", "description": "정답"}
+                    },
+                    "required": ["question", "answer"],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": ["quizzes"],
+              "additionalProperties": false
+            }
+            """;
+
+    private final BedrockRuntimeClient bedrockClient;
+    private final QuizPromptProvider promptProvider;
+    private final S3ContentReader s3ContentReader;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final String modelId;
+    private final int maxTokens;
+
+    public SdkBedrockLlmClient(BedrockRuntimeClient bedrockClient,
+                               QuizPromptProvider promptProvider,
+                               S3ContentReader s3ContentReader,
+                               @Value("${app.ai.bedrock.sdk.model-id}") String modelId,
+                               @Value("${app.ai.bedrock.sdk.max-tokens}") int maxTokens) {
+        this.bedrockClient = bedrockClient;
+        this.promptProvider = promptProvider;
+        this.s3ContentReader = s3ContentReader;
+        this.modelId = modelId;
+        this.maxTokens = maxTokens;
+    }
+
+    @Override
+    public List<QuizCommand> generateQuizCommands(String documentUrl, String query) {
+        byte[] documentBytes = s3ContentReader.download(documentUrl);
+
+        Message message = Message.builder()
+                .role(ConversationRole.USER)
+                .content(
+                        ContentBlock.fromDocument(DocumentBlock.builder()
+                                .format(inferFormat(documentUrl))
+                                .name("study-material")
+                                .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(documentBytes)))
+                                .build()),
+                        ContentBlock.fromText(promptProvider.userPrompt(query)))
+                .build();
+
+        ConverseResponse response = bedrockClient.converse(request -> request
+                .modelId(modelId)
+                .system(SystemContentBlock.fromText(promptProvider.systemPrompt()))
+                .messages(message)
+                .outputConfig(output -> output.textFormat(format -> format
+                        .type(OutputFormatType.JSON_SCHEMA)
+                        .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
+                                .name("quizzes")
+                                .description("생성된 퀴즈 목록")
+                                .schema(QUIZZES_SCHEMA)))))
+                .inferenceConfig(config -> config.maxTokens(maxTokens)));
+
+        return extractQuizCommands(response);
+    }
+
+    // 확장자로 문서 포맷을 추론한다 (쿼리스트링 무시). 모르면 기존 동작대로 PDF.
+    private static DocumentFormat inferFormat(String documentUrl) {
+        String path = documentUrl.split("[?#]")[0].toLowerCase();
+        if (path.endsWith(".md")) {
+            return DocumentFormat.MD;
+        }
+        if (path.endsWith(".txt")) {
+            return DocumentFormat.TXT;
+        }
+        return DocumentFormat.PDF;
+    }
+
+    private List<QuizCommand> extractQuizCommands(ConverseResponse response) {
+        String json = response.output().message().content().stream()
+                .map(ContentBlock::text)
+                .filter(text -> text != null && !text.isBlank())
+                .findFirst()
+                .orElseThrow(NoValidQuizException::new);
+
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(json, new TypeReference<>() {});
+            return objectMapper.convertValue(
+                    parsed.get("quizzes"), new TypeReference<List<QuizCommand>>() {});
+        } catch (Exception e) {
+            throw new QuizJsonParseException(e);
+        }
+    }
+}

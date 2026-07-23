@@ -1,0 +1,77 @@
+package kr.moondeuk.api.review.generation.repository;
+
+import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
+import kr.moondeuk.api.review.quiz.domain.SourceType;
+import kr.moondeuk.api.support.AbstractIntegrationTest;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.context.annotation.Import;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@DataJpaTest
+@Import(QuizGenerationJobRepositoryImpl.class)
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+class QuizGenerationJobPersistenceTest extends AbstractIntegrationTest {
+
+    @Autowired
+    QuizGenerationJobRepository jobRepository;
+
+    @Test
+    void 잡을_저장하고_조회한다() {
+        // given
+        QuizGenerationJob job = QuizGenerationJob.start("member-1", SourceType.FILE, "notion-page-1");
+
+        // when
+        jobRepository.save(job);
+
+        // then
+        assertThat(jobRepository.findById(job.getId())).isPresent();
+    }
+
+    @Test
+    void 잡_상태_변경을_저장하면_조회에_반영된다() {
+        // given
+        QuizGenerationJob job = QuizGenerationJob.start("member-1", SourceType.FILE, "notion-page-1");
+        jobRepository.save(job);
+
+        // when
+        job.run();
+        job.succeed("folder-1");
+        jobRepository.save(job);
+
+        // then
+        QuizGenerationJob found = jobRepository.findById(job.getId()).orElseThrow();
+        assertThat(found.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+        assertThat(found.getProgress()).isEqualTo(100);
+        assertThat(found.getFolderId()).isEqualTo("folder-1");
+    }
+
+    @Test
+    void 끝나지_않은_잡을_전부_FAILED로_정리한다() {
+        // given
+        QuizGenerationJob pending = jobRepository.save(
+                QuizGenerationJob.start("member-1", SourceType.FILE, "page-1"));
+        QuizGenerationJob running = QuizGenerationJob.start("member-1", SourceType.FILE, "page-2");
+        running.run();
+        jobRepository.save(running);
+        QuizGenerationJob succeeded = QuizGenerationJob.start("member-1", SourceType.FILE, "page-3");
+        succeeded.run();
+        succeeded.succeed("folder-1");
+        jobRepository.save(succeeded);
+
+        // when
+        jobRepository.markAllUnfinishedAsFailed();
+
+        // then
+        assertThat(jobRepository.findById(pending.getId()).orElseThrow().getStatus())
+                .isEqualTo(QuizGenerationStatus.FAILED);
+        assertThat(jobRepository.findById(running.getId()).orElseThrow().getStatus())
+                .isEqualTo(QuizGenerationStatus.FAILED);
+        assertThat(jobRepository.findById(succeeded.getId()).orElseThrow().getStatus())
+                .isEqualTo(QuizGenerationStatus.SUCCEEDED);
+    }
+}

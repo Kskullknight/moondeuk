@@ -1,0 +1,46 @@
+package kr.moondeuk.api.review.reviewcard.repository;
+
+import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
+import org.springframework.stereotype.Repository;
+
+import java.util.Optional;
+
+@Repository
+public class ReviewCardRepositoryImpl implements ReviewCardRepository {
+
+    private final ReviewCardJpaRepository jpa;
+
+    public ReviewCardRepositoryImpl(ReviewCardJpaRepository jpa) {
+        this.jpa = jpa;
+    }
+
+    @Override
+    public ReviewCard save(ReviewCard card) {
+        Optional<ReviewCardJpaEntity> existing = jpa.findById(card.getQuizId());
+        if (existing.isPresent()) {
+            // 카드는 quizId 1:1이므로 재저장은 in-place 갱신(스칼라 필드만 변경)
+            ReviewCardJpaEntity managed = existing.get();
+            managed.updateFrom(card.getStability(), card.getDifficulty(), card.getState(),
+                    card.getDueAt(), card.getLastReviewedAt());
+            jpa.save(managed);
+        } else {
+            jpa.save(toEntity(card));
+        }
+        return card;
+    }
+
+    @Override
+    public Optional<ReviewCard> findByQuizId(String quizId) {
+        return jpa.findById(quizId).map(ReviewCardRepositoryImpl::toDomain);
+    }
+
+    private static ReviewCardJpaEntity toEntity(ReviewCard c) {
+        return new ReviewCardJpaEntity(c.getQuizId(), c.getStability(), c.getDifficulty(),
+                c.getState(), c.getDueAt(), c.getLastReviewedAt());
+    }
+
+    private static ReviewCard toDomain(ReviewCardJpaEntity e) {
+        return ReviewCard.reconstitute(e.quizId, e.stability, e.difficulty, e.state,
+                e.dueAt, e.lastReviewedAt);
+    }
+}

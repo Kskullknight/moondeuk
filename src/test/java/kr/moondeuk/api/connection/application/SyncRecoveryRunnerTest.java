@@ -3,10 +3,10 @@ package kr.moondeuk.api.connection.application;
 import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.SyncStatus;
 import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
-import kr.moondeuk.api.review.domain.QuizGenerationJob;
-import kr.moondeuk.api.review.domain.QuizGenerationStatus;
-import kr.moondeuk.api.review.domain.SourceType;
-import kr.moondeuk.api.review.repository.generation.QuizGenerationJobRepository;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
+import kr.moondeuk.api.review.quiz.domain.SourceType;
+import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
