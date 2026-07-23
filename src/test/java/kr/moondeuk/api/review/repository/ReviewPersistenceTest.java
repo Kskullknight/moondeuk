@@ -158,6 +158,48 @@ class ReviewPersistenceTest {
     }
 
     @Nested
+    class 폴더_삭제 {
+
+        @Test
+        void 폴더를_삭제하면_조회되지_않는다() {
+            // given
+            QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1",
+                    "노트", List.of(new QuizCommand("q", "a"))).folder();
+            folderRepository.save(folder);
+
+            // when
+            folderRepository.delete(folder);
+
+            // then
+            assertThat(folderRepository.findById(folder.getId())).isEmpty();
+        }
+
+        @Test
+        void 폴더_삭제는_soft_delete로_폴더와_퀴즈_행을_보존한다() {
+            // given
+            QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1",
+                    "노트", List.of(new QuizCommand("q1", "a1"), new QuizCommand("q2", "a2"))).folder();
+            folderRepository.save(folder);
+            List<String> quizIds = folder.getQuizzes().stream().map(Quiz::getId).toList();
+
+            // when
+            folderRepository.delete(folder);
+            em.flush();
+            em.clear();
+
+            // then - 폴더·퀴즈 행 모두 남고 is_deleted만 true (복습 이력 보존, FR-QUIZ-13/NFR-08)
+            QuizFolderJpaEntity folderRow = em.find(QuizFolderJpaEntity.class, folder.getId());
+            assertThat(folderRow).isNotNull();
+            assertThat(folderRow.deleted).isTrue();
+            for (String quizId : quizIds) {
+                QuizJpaEntity quizRow = em.find(QuizJpaEntity.class, quizId);
+                assertThat(quizRow).isNotNull();
+                assertThat(quizRow.deleted).isTrue();
+            }
+        }
+    }
+
+    @Nested
     class 잡_저장과_정리 {
 
         @Test

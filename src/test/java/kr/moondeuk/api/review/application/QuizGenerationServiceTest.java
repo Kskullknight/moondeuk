@@ -190,6 +190,11 @@ class QuizGenerationServiceTest {
         }
 
         @Override
+        public void delete(QuizFolder folder) {
+            store.remove(folder.getId());
+        }
+
+        @Override
         public Optional<QuizFolder> findById(String folderId) {
             return Optional.ofNullable(store.get(folderId));
         }

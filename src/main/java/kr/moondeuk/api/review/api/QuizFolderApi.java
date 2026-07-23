@@ -1,0 +1,36 @@
+package kr.moondeuk.api.review.api;
+
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import kr.moondeuk.api.review.api.dto.QuizFolderResponse;
+import kr.moondeuk.api.review.api.dto.UpdateQuizFolderRequest;
+import org.springframework.security.oauth2.jwt.Jwt;
+
+// Swagger 문서 전용 인터페이스 — HTTP 매핑·바인딩은 구현체(QuizFolderController)가 담당한다
+@Tag(name = "퀴즈 폴더", description = "퀴즈 폴더 수정·삭제")
+public interface QuizFolderApi {
+
+    @Operation(summary = "폴더 이름 수정", description = "퀴즈 폴더의 이름을 수정한다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "수정된 폴더 반환", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "빈 폴더 이름"),
+            @ApiResponse(responseCode = "403", description = "본인 소유가 아닌 폴더"),
+            @ApiResponse(responseCode = "404", description = "폴더를 찾을 수 없음")
+    })
+    QuizFolderResponse rename(Jwt jwt,
+                              @Parameter(description = "퀴즈 폴더 ID", required = true) String folderId,
+                              UpdateQuizFolderRequest request);
+
+    @Operation(summary = "폴더 삭제",
+            description = "폴더와 포함된 퀴즈 전체를 삭제한다. (soft-delete — 복습 이력 보존, 복습 대기열에서 제외)")
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "삭제 완료"),
+            @ApiResponse(responseCode = "403", description = "본인 소유가 아닌 폴더"),
+            @ApiResponse(responseCode = "404", description = "폴더를 찾을 수 없음")
+    })
+    void delete(Jwt jwt,
+                @Parameter(description = "퀴즈 폴더 ID", required = true) String folderId);
+}

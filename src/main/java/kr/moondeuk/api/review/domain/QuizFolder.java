@@ -81,6 +81,14 @@ public class QuizFolder {
         return this.memberId.equals(memberId);
     }
 
+    public void rename(String name) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("폴더 이름은 비어 있을 수 없습니다.");
+        }
+        this.name = name;
+        this.updatedAt = Instant.now();
+    }
+
     public void editQuizQuestion(String quizId, String newQuestion) {
         Quiz quiz = this.getQuiz(quizId)
                 .orElseThrow(() -> new QuizNotFoundException(quizId));

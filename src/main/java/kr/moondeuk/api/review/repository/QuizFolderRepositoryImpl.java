@@ -36,7 +36,17 @@ public class QuizFolderRepositoryImpl implements QuizFolderRepository {
 
     @Override
     public Optional<QuizFolder> findById(String folderId) {
-        return jpa.findById(folderId).map(QuizFolderJpaEntity::toQuizFolder);
+        return jpa.findById(folderId)
+                .filter(folderEntity -> !folderEntity.deleted)
+                .map(QuizFolderJpaEntity::toQuizFolder);
+    }
+
+    @Override
+    public void delete(QuizFolder folder) {
+        jpa.findById(folder.getId()).ifPresent(folderEntity -> {
+            folderEntity.markDeleted();
+            jpa.save(folderEntity);
+        });
     }
 
     // 퀴즈 컬렉션을 도메인 상태에 맞춰 in-place 반영한다(수정·삭제·추가).

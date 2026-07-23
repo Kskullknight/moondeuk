@@ -182,5 +182,10 @@ class QuizServiceTest {
         public Optional<QuizFolder> findById(String folderId) {
             return Optional.ofNullable(store.get(folderId));
         }
+
+        @Override
+        public void delete(QuizFolder folder) {
+            store.remove(folder.getId());
+        }
     }
 }

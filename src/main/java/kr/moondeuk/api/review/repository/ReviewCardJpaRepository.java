@@ -14,7 +14,8 @@ interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEntity, Str
             + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q "
             + "WHERE c.quizId = q.id "
             + "AND f.memberId = :memberId "
-            + "AND q.active = true AND f.active = true AND f.deleted = false "
+            + "AND q.active = true AND q.deleted = false "
+            + "AND f.active = true AND f.deleted = false "
             + "AND c.dueAt >= :start AND c.dueAt < :end "
             + "ORDER BY c.dueAt ASC")
     List<TodayReviewRow> findDueBetween(@Param("memberId") String memberId,

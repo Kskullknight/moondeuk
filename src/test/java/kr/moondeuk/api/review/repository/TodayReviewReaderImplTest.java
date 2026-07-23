@@ -82,6 +82,27 @@ class TodayReviewReaderImplTest {
         assertThat(rows).isEmpty();
     }
 
+    @Test
+    void 삭제된_퀴즈의_카드는_제외한다() {
+        // given — 퀴즈 2개 중 1개를 soft-delete, 카드는 둘 다 오늘 due
+        QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-4", "폴더",
+                List.of(new QuizCommand("남는 퀴즈", "a"), new QuizCommand("지운 퀴즈", "a"))).folder();
+        folderRepository.save(folder);
+        String keptId = folder.getQuizzes().get(0).getId();
+        String removedId = folder.getQuizzes().get(1).getId();
+        saveCard(keptId, Instant.parse("2026-07-23T09:00:00Z"));
+        saveCard(removedId, Instant.parse("2026-07-23T09:00:00Z"));
+
+        folder.removeQuiz(removedId);
+        folderRepository.save(folder);
+
+        // when
+        List<TodayReviewRow> rows = reader.findDueBetween("member-1", START, END);
+
+        // then — 삭제된 퀴즈의 카드는 대기열에서 빠진다
+        assertThat(rows).extracting(TodayReviewRow::quizId).containsExactly(keptId);
+    }
+
     private void saveCard(String quizId, Instant dueAt) {
         cardRepository.save(ReviewCard.reconstitute(quizId, null, null,
                 ReviewCardState.LEARNING, dueAt, null));

@@ -91,6 +91,12 @@ class QuizFolderJpaEntity {
                 createdAt, updatedAt, activeQuizzes);
     }
 
+    /** 폴더와 포함된 퀴즈 전체를 soft-delete 한다. 복습 대기열 쿼리가 deleted를 필터링한다. */
+    void markDeleted() {
+        this.deleted = true;
+        quizzes.forEach(QuizJpaEntity::markDeleted);
+    }
+
     /** 관리 엔티티의 스칼라 필드를 in-place 업데이트한다. 퀴즈 컬렉션은 Impl에서 diff로 반영한다. */
     void updateFrom(String name, boolean active, Instant updatedAt) {
         this.name = name;
