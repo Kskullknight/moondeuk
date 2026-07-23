@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.api;
 
+import kr.moondeuk.api.review.api.dto.CreateQuizRequest;
 import kr.moondeuk.api.review.api.dto.QuizResponse;
 import kr.moondeuk.api.review.api.dto.QuizzesResponse;
 import kr.moondeuk.api.review.api.dto.UpdateQuizRequest;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -29,6 +31,16 @@ public class QuizController implements QuizApi {
     public QuizzesResponse quizzes(@AuthenticationPrincipal Jwt jwt,
                                    @PathVariable String folderId) {
         return QuizzesResponse.from(quizService.getQuizzes(jwt.getSubject(), folderId));
+    }
+
+    @Override
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    public QuizResponse add(@AuthenticationPrincipal Jwt jwt,
+                            @PathVariable String folderId,
+                            @RequestBody CreateQuizRequest request) {
+        return QuizResponse.from(quizService.addQuiz(jwt.getSubject(), folderId,
+                request.question(), request.answer()));
     }
 
     @Override

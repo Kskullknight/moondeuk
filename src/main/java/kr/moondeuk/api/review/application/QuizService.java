@@ -1,6 +1,7 @@
 package kr.moondeuk.api.review.application;
 
 import kr.moondeuk.api.review.domain.Quiz;
+import kr.moondeuk.api.review.domain.QuizCommand;
 import kr.moondeuk.api.review.domain.QuizFolder;
 import kr.moondeuk.api.review.exception.QuizFolderAccessDeniedException;
 import kr.moondeuk.api.review.exception.QuizFolderNotFoundException;
@@ -9,11 +10,23 @@ import kr.moondeuk.api.review.repository.QuizFolderRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
+
 @Service
 @RequiredArgsConstructor
 public class QuizService {
 
     private final QuizFolderRepository folderRepository;
+    private final ReviewCardService reviewCardService;
+
+    public Quiz addQuiz(String memberId, String folderId, String question, String answer) {
+        QuizFolder folder = loadOwnedFolder(memberId, folderId);
+        Quiz quiz = folder.addQuiz(new QuizCommand(question, answer));
+        folderRepository.save(folder);
+        // 추가된 퀴즈는 즉시 복습 대상 — 카드 생성 연계 (UC-15, FR-QUIZ-07)
+        reviewCardService.initializeCard(quiz.getId(), Instant.now());
+        return quiz;
+    }
 
     public QuizFolder getQuizzes(String memberId, String folderId) {
         return loadOwnedFolder(memberId, folderId);

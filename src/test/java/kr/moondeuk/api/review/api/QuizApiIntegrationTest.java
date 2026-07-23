@@ -14,6 +14,7 @@ import kr.moondeuk.api.review.domain.QuizCommand;
 import kr.moondeuk.api.review.domain.QuizFolder;
 import kr.moondeuk.api.review.domain.SourceType;
 import kr.moondeuk.api.review.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.repository.ReviewCardRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -65,6 +66,9 @@ class QuizApiIntegrationTest {
     @Autowired
     QuizFolderRepository folderRepository;
 
+    @Autowired
+    ReviewCardRepository cardRepository;
+
     @Nested
     class 퀴즈_목록_조회 {
 
@@ -115,6 +119,67 @@ class QuizApiIntegrationTest {
         void 토큰이_없으면_401을_반환한다() throws Exception {
             mockMvc.perform(get("/api/quiz-folders/any/quizzes"))
                     .andExpect(status().isUnauthorized());
+        }
+    }
+
+    @Nested
+    class 퀴즈_수동_추가 {
+
+        @Test
+        void 추가하면_201과_생성된_퀴즈를_반환하고_복습_카드가_생성된다() throws Exception {
+            // given
+            String accessToken = login("sub-quiz-add");
+            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+
+            // when
+            MvcResult result = mockMvc.perform(post("/api/quiz-folders/" + folder.getId() + "/quizzes")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                            .content("{\"question\": \"OOP란?\", \"answer\": \"객체 지향 프로그래밍\"}"))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.quizId").isNotEmpty())
+                    .andExpect(jsonPath("$.question").value("OOP란?"))
+                    .andExpect(jsonPath("$.answer").value("객체 지향 프로그래밍"))
+                    .andExpect(jsonPath("$.active").value(true))
+                    .andReturn();
+
+            // then — 목록 반영 + 복습 카드 생성
+            mockMvc.perform(get("/api/quiz-folders/" + folder.getId() + "/quizzes")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(jsonPath("$.quizzes.length()").value(3));
+
+            String quizId = com.jayway.jsonpath.JsonPath.read(
+                    result.getResponse().getContentAsString(), "$.quizId");
+            org.assertj.core.api.Assertions.assertThat(cardRepository.findByQuizId(quizId)).isPresent();
+        }
+
+        @Test
+        void 빈_질문이면_400을_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-quiz-addblank");
+            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+
+            // when & then
+            mockMvc.perform(post("/api/quiz-folders/" + folder.getId() + "/quizzes")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                            .content("{\"question\": \"  \", \"answer\": \"정답\"}"))
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        void 타인의_폴더면_403을_반환한다() throws Exception {
+            // given
+            String ownerToken = login("sub-quiz-addowner");
+            QuizFolder folder = seedFolder(memberIdOf(ownerToken));
+            String strangerToken = login("sub-quiz-addstranger");
+
+            // when & then
+            mockMvc.perform(post("/api/quiz-folders/" + folder.getId() + "/quizzes")
+                            .header("Authorization", "Bearer " + strangerToken)
+                            .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                            .content("{\"question\": \"질문\", \"answer\": \"정답\"}"))
+                    .andExpect(status().isForbidden());
         }
     }
 

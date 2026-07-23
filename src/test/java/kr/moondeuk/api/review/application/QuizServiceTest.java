@@ -2,10 +2,13 @@ package kr.moondeuk.api.review.application;
 
 import kr.moondeuk.api.review.domain.QuizCommand;
 import kr.moondeuk.api.review.domain.QuizFolder;
+import kr.moondeuk.api.review.domain.ReviewCard;
 import kr.moondeuk.api.review.domain.SourceType;
+import kr.moondeuk.api.review.exception.EmptyQuizQuestionException;
 import kr.moondeuk.api.review.exception.QuizFolderAccessDeniedException;
 import kr.moondeuk.api.review.exception.QuizFolderNotFoundException;
 import kr.moondeuk.api.review.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.repository.ReviewCardRepository;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -20,7 +23,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class QuizServiceTest {
 
     InMemoryQuizFolderRepository folderRepository = new InMemoryQuizFolderRepository();
-    QuizService quizService = new QuizService(folderRepository);
+    InMemoryReviewCardRepository cardRepository = new InMemoryReviewCardRepository();
+    QuizService quizService = new QuizService(folderRepository, new ReviewCardService(cardRepository));
 
     private QuizFolder savedFolder(String memberId) {
         QuizFolder folder = QuizFolder.create(memberId, SourceType.NOTION, "source-1", "노트",
@@ -58,6 +62,45 @@ class QuizServiceTest {
 
             // when & then
             assertThatThrownBy(() -> quizService.getQuizzes("stranger", folder.getId()))
+                    .isInstanceOf(QuizFolderAccessDeniedException.class);
+        }
+    }
+
+    @Nested
+    class 퀴즈_수동_추가 {
+
+        @Test
+        void 퀴즈를_추가하면_폴더에_반영되고_복습_카드가_생성된다() {
+            // given
+            QuizFolder folder = savedFolder("member-1");
+
+            // when
+            var added = quizService.addQuiz("member-1", folder.getId(), "OOP란?", "객체 지향 프로그래밍");
+
+            // then
+            assertThat(added.getQuestion()).isEqualTo("OOP란?");
+            assertThat(folderRepository.findById(folder.getId()).orElseThrow().getQuizzes()).hasSize(3);
+            assertThat(cardRepository.findByQuizId(added.getId())).isPresent();
+        }
+
+        @Test
+        void 빈_질문이면_EmptyQuizQuestionException을_던지고_카드를_만들지_않는다() {
+            // given
+            QuizFolder folder = savedFolder("member-1");
+
+            // when & then
+            assertThatThrownBy(() -> quizService.addQuiz("member-1", folder.getId(), "  ", "정답"))
+                    .isInstanceOf(EmptyQuizQuestionException.class);
+            assertThat(cardRepository.store).isEmpty();
+        }
+
+        @Test
+        void 타인의_폴더면_QuizFolderAccessDeniedException을_던진다() {
+            // given
+            QuizFolder folder = savedFolder("member-1");
+
+            // when & then
+            assertThatThrownBy(() -> quizService.addQuiz("stranger", folder.getId(), "질문", "정답"))
                     .isInstanceOf(QuizFolderAccessDeniedException.class);
         }
     }
@@ -165,6 +208,22 @@ class QuizServiceTest {
             // when & then
             assertThatThrownBy(() -> quizService.deleteQuiz("stranger", folder.getId(), quizId))
                     .isInstanceOf(QuizFolderAccessDeniedException.class);
+        }
+    }
+
+    static class InMemoryReviewCardRepository implements ReviewCardRepository {
+
+        final Map<String, ReviewCard> store = new HashMap<>();
+
+        @Override
+        public ReviewCard save(ReviewCard card) {
+            store.put(card.getQuizId(), card);
+            return card;
+        }
+
+        @Override
+        public Optional<ReviewCard> findByQuizId(String quizId) {
+            return Optional.ofNullable(store.get(quizId));
         }
     }
 

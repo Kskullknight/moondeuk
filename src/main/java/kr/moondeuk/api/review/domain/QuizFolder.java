@@ -1,5 +1,7 @@
 package kr.moondeuk.api.review.domain;
 
+import kr.moondeuk.api.review.exception.EmptyQuizAnswerException;
+import kr.moondeuk.api.review.exception.EmptyQuizQuestionException;
 import kr.moondeuk.api.review.exception.NoValidQuizException;
 import kr.moondeuk.api.review.exception.QuizNotFoundException;
 import lombok.Getter;
@@ -122,23 +124,20 @@ public class QuizFolder {
                 .findFirst();
     }
 
-    public boolean isValidQuiz(Quiz quiz) {
-        return Quiz.isValidAnswer(quiz.getAnswer()) && Quiz.isValidQuestion(quiz.getQuestion());
-    }
-
-    public String addQuiz(Quiz quiz) {
-        quizzes.add(quiz);
-        return quiz.getId();
-    }
-
-    public int addQuiz(List<Quiz> quizzes) {
-        this.quizzes.addAll(quizzes);
-        return quizzes.size();
-    }
-
-    public void addQuiz(QuizCommand draft) {
+    public Quiz addQuiz(QuizCommand draft) {
+        if (!Quiz.isValidQuestion(draft.question())) {
+            throw new EmptyQuizQuestionException();
+        }
+        if (!Quiz.isValidAnswer(draft.answer())) {
+            throw new EmptyQuizAnswerException();
+        }
         Quiz quiz = QuizFolder.draftToQuiz(draft, this.id, Instant.now());
+        // quiz.active는 폴더 활성 상태의 파생 플래그 — 비활성 폴더의 새 퀴즈는 비활성으로 시작
+        if (!this.active) {
+            quiz.changeActive(false);
+        }
         quizzes.add(quiz);
+        return quiz;
     }
 
     public void removeQuiz(String quizId) {

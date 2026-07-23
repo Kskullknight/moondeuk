@@ -96,11 +96,38 @@ class QuizEditTest {
             QuizFolder folder = folder();
 
             // when
-            folder.addQuiz(new QuizCommand("TDD란?", "테스트 주도 개발"));
+            Quiz added = folder.addQuiz(new QuizCommand("TDD란?", "테스트 주도 개발"));
 
             // then
             assertThat(folder.getQuizzes()).hasSize(2);
-            assertThat(folder.getQuizzes().get(1).getFolderId()).isEqualTo(folder.getId());
+            assertThat(added.getFolderId()).isEqualTo(folder.getId());
+            assertThat(added.isActive()).isTrue();
+        }
+
+        @Test
+        void 빈_질문이나_정답이면_예외를_던지고_추가하지_않는다() {
+            // given
+            QuizFolder folder = folder();
+
+            // when & then
+            assertThatThrownBy(() -> folder.addQuiz(new QuizCommand("  ", "정답")))
+                    .isInstanceOf(EmptyQuizQuestionException.class);
+            assertThatThrownBy(() -> folder.addQuiz(new QuizCommand("질문", null)))
+                    .isInstanceOf(EmptyQuizAnswerException.class);
+            assertThat(folder.getQuizzes()).hasSize(1);
+        }
+
+        @Test
+        void 비활성_폴더에_추가하면_새_퀴즈도_비활성으로_시작한다() {
+            // given
+            QuizFolder folder = folder();
+            folder.deactivate();
+
+            // when
+            Quiz added = folder.addQuiz(new QuizCommand("TDD란?", "테스트 주도 개발"));
+
+            // then
+            assertThat(added.isActive()).isFalse();
         }
     }
 
