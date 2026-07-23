@@ -10,11 +10,12 @@
 - **Base URL**: 환경별 호스트 (예: `http://localhost:8080`)
 - **공통 Content-Type**: `application/json` (요청/응답 모두). 에러는 `application/problem+json`
 - **인증**: 자체 발급 JWT를 `Authorization: Bearer <accessToken>` 헤더로 전달
-- **도메인 5개**
+- **도메인 6개**
   - **Auth** (`/api/auth/*`) — 구글 로그인, 토큰 재발급/로그아웃
   - **Connections** (`/api/connections/*`, `/api/content/sources/notion/*`) — 노션 워크스페이스 연동·페이지 조회
   - **Content** (`/api/content/*`) — 노션 페이지·파일을 S3에 저장해 복습 생성에 쓸 **콘텐츠(파일)** 를 만든다
   - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점
+  - **Quiz Folders** (`/api/quiz-folders/*`) — 생성된 퀴즈 폴더·퀴즈의 관리(조회·수동 추가·수정·삭제·활성/비활성)
   - **Exam** (`/api/exams/*`) — 폴더(복습 묶음)로 시험 세션을 만들어 풀이·채점
 
 > 퀴즈(복습) 생성은 **비동기 잡(job) 모델**입니다. 생성 요청은 `202 Accepted`로 즉시 파일별 `jobId`를 돌려주고, 클라이언트가 `GET /api/reviews/jobs/{jobId}`로 폴링해 완료를 확인합니다. 생성의 입력은 노션 페이지가 아니라 **업로드된 콘텐츠(파일) ID**(`Content` 도메인이 발급)입니다.
@@ -608,7 +609,187 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ---
 
-### 3.5 시험 (Exam)
+### 3.5 퀴즈·폴더 관리 (Quiz Folders)
+
+퀴즈 생성(3.4)이 만든 **폴더와 퀴즈를 관리**한다. 모든 엔드포인트는 인증(Bearer JWT)이 필요하고, 폴더 소유자가 아니면 **403**, 폴더가 없거나 삭제되었으면 **404** 를 반환한다.
+
+> **삭제는 전부 soft-delete** 다(복습 이력 보존). 삭제된 폴더/퀴즈는 이 API들과 오늘의 복습(3.4)에서 즉시 사라지지만 서버에는 행이 남는다. **폴더 비활성화**는 삭제와 달리 되돌릴 수 있으며, 포함된 퀴즈 전체를 복습 대기열에서 제외한다.
+
+#### PATCH /api/quiz-folders/{folderId}
+폴더를 **부분 수정**한다 — 포함된 필드만 변경되고, 생략(null)한 필드는 유지된다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+요청 필드 (최소 하나는 포함)
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| name | string | - | 새 폴더 이름. 빈 문자열 불가 |
+| active | boolean | - | 활성 여부. **포함된 퀴즈 전체에 전파**되어 복습 대기열 포함/제외가 일괄 처리됨 |
+
+요청 예시
+```json
+{ "active": false }
+```
+
+응답 필드 (`QuizFolderResponse`)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| folderId | string | 폴더 ID |
+| name | string | 폴더 이름 |
+| active | boolean | 활성 여부 |
+| updatedAt | string(ISO-8601) | 마지막 수정 시각 |
+
+응답 예시 (200)
+```json
+{ "folderId": "folder-1", "name": "스프링 노트", "active": false, "updatedAt": "2026-07-23T09:00:00Z" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | `name`·`active` 둘 다 생략 / 빈 폴더 이름 |
+| 403 | 남의 폴더 |
+| 404 | 존재하지 않거나 삭제된 폴더 |
+
+---
+
+#### DELETE /api/quiz-folders/{folderId}
+폴더와 포함된 퀴즈 전체를 삭제한다(soft-delete). 관련 복습 카드는 오늘의 복습 대기열에서 제외된다.
+- 인증: **필요**
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 남의 폴더 |
+| 404 | 존재하지 않거나 이미 삭제된 폴더 |
+
+---
+
+#### GET /api/quiz-folders/{folderId}/quizzes
+폴더 정보와 폴더에 속한 퀴즈 목록을 반환한다. (삭제된 퀴즈는 제외)
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드 (`QuizzesResponse`)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| folderId | string | 폴더 ID |
+| name | string | 폴더 이름 |
+| quizzes[].quizId | string | 퀴즈 ID (수정/삭제에 사용) |
+| quizzes[].question | string | 질문 |
+| quizzes[].answer | string | 정답 |
+| quizzes[].active | boolean | 복습 대상 여부 (폴더 활성/비활성에 따라 일괄 변경됨) |
+| quizzes[].updatedAt | string(ISO-8601) | 마지막 수정 시각 |
+
+응답 예시 (200)
+```json
+{
+  "folderId": "folder-1",
+  "name": "스프링 노트",
+  "quizzes": [
+    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계", "active": true, "updatedAt": "2026-07-23T09:00:00Z" }
+  ]
+}
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 남의 폴더 |
+| 404 | 존재하지 않거나 삭제된 폴더 |
+
+---
+
+#### POST /api/quiz-folders/{folderId}/quizzes
+질문/정답을 직접 입력해 폴더에 퀴즈를 추가한다. **추가 즉시 복습 카드가 생성**되어 오늘의 복습 대상이 된다. 비활성 폴더에 추가하면 새 퀴즈도 비활성으로 시작한다.
+- 인증: **필요**
+- 성공 상태코드: **201 Created**
+
+요청 필드
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| question | string | O | 질문. 빈 문자열 불가 |
+| answer | string | O | 정답. 빈 문자열 불가 |
+
+요청 예시
+```json
+{ "question": "OOP란?", "answer": "객체 지향 프로그래밍" }
+```
+
+응답: 추가된 퀴즈 (`QuizResponse` — `GET .../quizzes` 의 `quizzes[]` 원소와 동일 구조)
+
+응답 예시 (201)
+```json
+{ "quizId": "quiz-2", "question": "OOP란?", "answer": "객체 지향 프로그래밍", "active": true, "updatedAt": "2026-07-23T09:00:00Z" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | 빈 질문/정답 |
+| 403 | 남의 폴더 |
+| 404 | 존재하지 않거나 삭제된 폴더 |
+
+---
+
+#### PATCH /api/quiz-folders/{folderId}/quizzes/{quizId}
+퀴즈의 질문/정답을 **부분 수정**한다 — 포함된 필드만 변경되고, 생략(null)한 필드는 유지된다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+요청 필드 (최소 하나는 포함)
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| question | string | - | 수정할 질문. 빈 문자열 불가 |
+| answer | string | - | 수정할 정답. 빈 문자열 불가 |
+
+요청 예시
+```json
+{ "question": "JPA 영속성 컨텍스트란?" }
+```
+
+응답: 수정된 퀴즈 (`QuizResponse`)
+
+응답 예시 (200)
+```json
+{ "quizId": "quiz-1", "question": "JPA 영속성 컨텍스트란?", "answer": "도메인 주도 설계", "active": true, "updatedAt": "2026-07-23T10:00:00Z" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | `question`·`answer` 둘 다 생략 / 빈 값 |
+| 403 | 남의 폴더 |
+| 404 | 폴더 또는 퀴즈를 찾을 수 없음 |
+
+---
+
+#### DELETE /api/quiz-folders/{folderId}/quizzes/{quizId}
+퀴즈를 삭제한다(soft-delete). 해당 퀴즈의 복습 카드는 오늘의 복습 대기열에서 제외된다.
+- 인증: **필요**
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 남의 폴더 |
+| 404 | 폴더 또는 퀴즈를 찾을 수 없음 |
+
+---
+
+### 3.6 시험 (Exam)
 
 복습 콘텐츠 폴더(들)를 묶어 **시험 세션**을 만들고, 문항을 풀며 답안을 제출하고 채점한다. 인증(Bearer JWT) 필요. 응답의 필드명은 모두 record 컴포넌트명 그대로다.
 
@@ -807,7 +988,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 - 3장의 엔드포인트는 모두 **현재 호출 가능한 실제 구현**이며, 경로·상태코드·필드명은 컨트롤러/DTO(`record`) 정의를 근거로 한다. DTO에 `@JsonProperty` 가 없어 **JSON 필드명 = record 컴포넌트명** 이다.
 - 수동 E2E 하네스(`src/test/resources/e2e/index.html`, `README.md`)는 3장의 실제 API와 정렬되어 있어, 브라우저에서 전체 흐름을 직접 호출·검증할 수 있다.
-- Swagger UI(springdoc)는 **dev 프로파일 한정**으로 노출된다(`--spring.profiles.active=dev`, `GET /v3/api-docs`, `/swagger-ui.html`). 단, `Exam` 도메인은 아직 OpenAPI 주석이 없어 Swagger에는 나타나지 않으므로 exam 계약은 본 문서를 정본으로 본다.
+- Swagger UI(springdoc)는 **dev 프로파일 한정**으로 노출된다(`--spring.profiles.active=dev`, `GET /v3/api-docs`, `/swagger-ui.html`). 모든 도메인(Exam 포함)이 OpenAPI 주석을 갖추고 있다.
 
 ---
 
@@ -828,6 +1009,10 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 3. `uploadUrl` 로 파일을 **S3에 직접 `PUT`**(동일 `Content-Type` 헤더)
 4. `POST /api/content/files/{contentId}/complete` (`fileName`) → 콘텐츠 `fileId` 확정
 5. `POST /api/reviews` → `jobId` 획득 → `GET /api/reviews/jobs/{jobId}` 폴링
+
+**퀴즈·폴더 관리**
+- `GET /api/quiz-folders/{folderId}/quizzes` 로 폴더 내 퀴즈 조회 → `POST`(수동 추가) / `PATCH`(질문·정답 수정) / `DELETE`(삭제).
+- `PATCH /api/quiz-folders/{folderId}` (`{ "name": ... }` / `{ "active": false }`) 로 폴더 이름 수정·활성 토글, `DELETE /api/quiz-folders/{folderId}` 로 폴더 삭제(포함 퀴즈 연쇄).
 
 **복습·시험**
 - `GET /api/reviews/today` 로 오늘의 복습 카드 조회 → 각 카드를 `POST /api/reviews/cards/{quizId}/complete` (`{ "grade": ... }`) 로 채점(FSRS 갱신).
