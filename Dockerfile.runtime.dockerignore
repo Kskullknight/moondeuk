@@ -1,0 +1,6 @@
+# Dockerfile.runtime 전용 컨텍스트: build/libs 의 jar 만 필요.
+# (기본 .dockerignore 는 build 전체를 제외하므로, BuildKit 이 이 파일을 우선 적용하도록 둔다.)
+*
+!build
+build/*
+!build/libs
