@@ -60,7 +60,7 @@ class QuizJpaEntity {
         this.id = id;
         this.question = question;
         this.answer = answer;
-        this.choices = choices == null ? new ArrayList<>() : new ArrayList<>(choices);
+        this.choices = new ArrayList<>(choices);
         this.active = active;
         this.deleted = false;
         this.createdAt = createdAt;

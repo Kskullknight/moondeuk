@@ -149,7 +149,8 @@ class QuizFolderPersistenceTest extends AbstractIntegrationTest {
             QuizFolder folder = savedFolder();
 
             // when
-            folder.addQuiz(new QuizCommand("OOP란?", "객체 지향 프로그래밍"));
+            folder.addQuiz(new QuizCommand("OOP란?", "객체 지향 프로그래밍",
+                    List.of("객체 지향 프로그래밍", "절차 지향 프로그래밍", "함수형 프로그래밍", "논리형 프로그래밍")));
             folderRepository.save(folder);
 
             // then

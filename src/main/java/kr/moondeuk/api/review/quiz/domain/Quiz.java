@@ -26,7 +26,7 @@ public class Quiz {
         this.folderId = folderId;
         this.question = question;
         this.answer = answer;
-        this.choices = choices == null ? List.of() : List.copyOf(choices);
+        this.choices = List.copyOf(choices);
         this.active = active;
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;

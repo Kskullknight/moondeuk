@@ -37,13 +37,21 @@ public class SdkBedrockLlmClient implements LlmClient {
               "properties": {
                 "quizzes": {
                   "type": "array",
+                  "maxItems": 15,
                   "items": {
                     "type": "object",
                     "properties": {
                       "question": {"type": "string", "description": "퀴즈 질문"},
-                      "answer": {"type": "string", "description": "정답"}
+                      "answer": {"type": "string", "description": "정답. choices 중 정확히 하나와 완전히 동일한 문자열"},
+                      "choices": {
+                        "type": "array",
+                        "description": "객관식 보기 4개. 정확히 하나가 answer 와 동일해야 하며 나머지 3개는 서로 겹치지 않는 오답",
+                        "items": {"type": "string"},
+                        "minItems": 4,
+                        "maxItems": 4
+                      }
                     },
-                    "required": ["question", "answer"],
+                    "required": ["question", "answer", "choices"],
                     "additionalProperties": false
                   }
                 }

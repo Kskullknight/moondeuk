@@ -66,6 +66,9 @@ class QuizFolderApiIntegrationTest extends AbstractIntegrationTest {
     @Autowired
     QuizFolderRepository folderRepository;
 
+    @Autowired
+    kr.moondeuk.api.review.reviewcard.application.ReviewCardService reviewCardService;
+
     @Nested
     class 폴더_목록_조회 {
 
@@ -92,32 +95,26 @@ class QuizFolderApiIntegrationTest extends AbstractIntegrationTest {
 
         @Test
         void 마지막_채점이_EASY인_퀴즈_비율이_진척도로_반환된다() throws Exception {
-            // given — 시드 퀴즈 2개(카드 없음) + 수동 추가 1개(카드 생성됨)
+            // given — 시드 퀴즈 2개 중 1개에만 복습 카드를 붙여 EASY로 채점
             String accessToken = login("sub-folder-progress");
             QuizFolder folder = seedFolder(memberIdOf(accessToken));
-            MvcResult added = mockMvc.perform(post("/api/quiz-folders/" + folder.getId() + "/quizzes")
-                            .header("Authorization", "Bearer " + accessToken)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"question\": \"OOP란?\", \"answer\": \"객체 지향\"}"))
-                    .andExpect(status().isCreated())
-                    .andReturn();
-            String quizId = com.jayway.jsonpath.JsonPath.read(
-                    added.getResponse().getContentAsString(), "$.quizId");
+            String quizId = folder.getQuizzes().get(0).getId();
+            reviewCardService.initializeCard(quizId, java.time.Instant.now());
 
-            // when — 추가한 퀴즈를 EASY로 채점
+            // when — 카드가 있는 퀴즈를 EASY로 채점
             mockMvc.perform(post("/api/reviews/cards/" + quizId + "/complete")
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"grade\": \"EASY\"}"))
                     .andExpect(status().isNoContent());
 
-            // then — 퀴즈 3개 중 1개 EASY → 33%
+            // then — 퀴즈 2개 중 1개 EASY → 50%
             mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                             .get("/api/quiz-folders")
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.folders[0].quizCount").value(3))
-                    .andExpect(jsonPath("$.folders[0].progress").value(33));
+                    .andExpect(jsonPath("$.folders[0].quizCount").value(2))
+                    .andExpect(jsonPath("$.folders[0].progress").value(50));
         }
 
         @Test

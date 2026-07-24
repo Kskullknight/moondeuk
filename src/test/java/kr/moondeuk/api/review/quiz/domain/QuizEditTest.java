@@ -96,7 +96,8 @@ class QuizEditTest {
             QuizFolder folder = folder();
 
             // when
-            Quiz added = folder.addQuiz(new QuizCommand("TDD란?", "테스트 주도 개발"));
+            Quiz added = folder.addQuiz(new QuizCommand("TDD란?", "테스트 주도 개발",
+                    List.of("테스트 주도 개발", "도메인 주도 설계", "행위 주도 개발", "타입 주도 개발")));
 
             // then
             assertThat(folder.getQuizzes()).hasSize(2);
@@ -124,7 +125,8 @@ class QuizEditTest {
             folder.deactivate();
 
             // when
-            Quiz added = folder.addQuiz(new QuizCommand("TDD란?", "테스트 주도 개발"));
+            Quiz added = folder.addQuiz(new QuizCommand("TDD란?", "테스트 주도 개발",
+                    List.of("테스트 주도 개발", "도메인 주도 설계", "행위 주도 개발", "타입 주도 개발")));
 
             // then
             assertThat(added.isActive()).isFalse();

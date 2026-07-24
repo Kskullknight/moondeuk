@@ -1,6 +1,7 @@
 package kr.moondeuk.api.review.quiz.domain;
 
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizAnswerException;
+import kr.moondeuk.api.review.quiz.exception.EmptyQuizChoicesException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizQuestionException;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import kr.moondeuk.api.review.quiz.exception.QuizNotFoundException;
@@ -133,6 +134,10 @@ public class QuizFolder {
         }
         if (!Quiz.isValidAnswer(draft.answer())) {
             throw new EmptyQuizAnswerException();
+        }
+        // 비즈니스 정책: 퀴즈는 유효한 객관식 보기를 가져야 한다(보기 없음은 오류).
+        if (!draft.hasValidChoices()) {
+            throw new EmptyQuizChoicesException();
         }
         Quiz quiz = QuizFolder.draftToQuiz(draft, this.id, Instant.now());
         // quiz.active는 폴더 활성 상태의 파생 플래그 — 비활성 폴더의 새 퀴즈는 비활성으로 시작

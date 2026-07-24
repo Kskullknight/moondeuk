@@ -55,13 +55,19 @@ class QuizGenerationServiceTest {
                         List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()))));
     }
 
+    // 유효한 객관식 퀴즈 커맨드(정답 포함 보기 4개)
+    private static QuizCommand mcq(String question, String answer) {
+        return new QuizCommand(question, answer,
+                List.of(answer, answer + "-오답1", answer + "-오답2", answer + "-오답3"));
+    }
+
     @Nested
     class 생성_성공 {
 
         @Test
         void 파일을_로드해_LLM을_거쳐_폴더를_만들고_잡이_SUCCEEDED가_된다() {
             // given
-            llmClient.commands = List.of(new QuizCommand("DDD란?", "도메인 주도 설계"));
+            llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
 
             // when
             generationService.generateAsync(job.getId());
@@ -84,7 +90,7 @@ class QuizGenerationServiceTest {
         @Test
         void 파일의_S3_URL과_빈_query로_LLM을_부른다() {
             // given
-            llmClient.commands = List.of(new QuizCommand("q", "a"));
+            llmClient.commands = List.of(mcq("q", "a"));
 
             // when
             generationService.generateAsync(job.getId());
@@ -121,7 +127,7 @@ class QuizGenerationServiceTest {
                             List.of(
                                     new QuizGenerationJob.JobFile(failContent.getId(), failContent.getName()),
                                     new QuizGenerationJob.JobFile(okContent.getId(), okContent.getName()))));
-            llmClient.commands = List.of(new QuizCommand("DDD란?", "도메인 주도 설계"));
+            llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
             llmClient.failOnce = true;  // 첫 번째 LLM 호출만 실패
 
             // when
@@ -171,6 +177,34 @@ class QuizGenerationServiceTest {
         }
 
         @Test
+        void 객관식_보기가_누락되면_잡이_FAILED가_되고_폴더는_만들어지지_않는다() {
+            // given - 문제/정답은 있으나 보기가 없는 응답
+            llmClient.commands = List.of(new QuizCommand("질문", "정답"));
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(job.getErrorMessage()).isNotBlank();
+            assertThat(folderRepository.count()).isZero();
+        }
+
+        @Test
+        void 정답이_보기에_없으면_잡이_FAILED가_된다() {
+            // given - 보기 4개지만 정답(answer)이 보기 중에 없음
+            llmClient.commands = List.of(new QuizCommand("질문", "정답",
+                    List.of("오답1", "오답2", "오답3", "오답4")));
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(folderRepository.count()).isZero();
+        }
+
+        @Test
         void 실패한_잡은_다른_잡에_영향을_주지_않는다() {
             // given
             Content other = contentRepository.save(Content.create(
@@ -179,7 +213,7 @@ class QuizGenerationServiceTest {
             QuizGenerationJob failing = jobRepository.save(
                     QuizGenerationJob.start("member-1", "두번째 폴더",
                             List.of(new QuizGenerationJob.JobFile(other.getId(), other.getName()))));
-            llmClient.commands = List.of(new QuizCommand("q", "a"));
+            llmClient.commands = List.of(mcq("q", "a"));
             llmClient.failOnce = true;
 
             // when

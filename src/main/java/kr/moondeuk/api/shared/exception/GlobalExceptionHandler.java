@@ -13,6 +13,7 @@ import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.member.exception.InvalidIdTokenException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizAnswerException;
+import kr.moondeuk.api.review.quiz.exception.EmptyQuizChoicesException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizQuestionException;
 import kr.moondeuk.api.review.quiz.exception.QuizFolderAccessDeniedException;
 import kr.moondeuk.api.review.quiz.exception.QuizFolderNotFoundException;
@@ -36,8 +37,8 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler({IllegalArgumentException.class, EmptyQuizQuestionException.class,
-            EmptyQuizAnswerException.class, UnsupportedFileTypeException.class,
-            FileNotUploadedException.class})
+            EmptyQuizAnswerException.class, EmptyQuizChoicesException.class,
+            UnsupportedFileTypeException.class, FileNotUploadedException.class})
     public ProblemDetail handleBadRequest(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
     }

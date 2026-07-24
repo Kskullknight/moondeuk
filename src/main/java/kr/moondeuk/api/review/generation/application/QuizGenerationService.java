@@ -4,6 +4,7 @@ import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
 
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
+import kr.moondeuk.api.review.generation.exception.InvalidQuizChoicesException;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
@@ -80,6 +81,8 @@ public class QuizGenerationService {
         }
 
         try {
+            // 생성된 전 문항이 유효한 객관식 보기를 가져야 한다(정책) — 하나라도 불량이면 폴더 생성 실패로 처리(재시도).
+            requireValidChoices(commands);
             List<QuizFolderSource> sources = job.succeededFileIds().stream()
                     .map(fileId -> new QuizFolderSource(fileId, SourceType.FILE))
                     .toList();
@@ -94,5 +97,12 @@ public class QuizGenerationService {
             job.fail(e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
         }
         jobRepository.save(job);
+    }
+
+    // 생성 결과는 전 문항이 유효한 객관식 보기를 가져야 한다 — 하나라도 누락/불량이면 잡을 실패시켜 재시도한다.
+    private void requireValidChoices(List<QuizCommand> commands) {
+        if (commands.isEmpty() || commands.stream().anyMatch(command -> !command.hasValidChoices())) {
+            throw new InvalidQuizChoicesException();
+        }
     }
 }

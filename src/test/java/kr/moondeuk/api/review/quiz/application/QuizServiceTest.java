@@ -6,6 +6,7 @@ import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
+import kr.moondeuk.api.review.quiz.exception.EmptyQuizChoicesException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizQuestionException;
 import kr.moondeuk.api.review.quiz.exception.QuizFolderAccessDeniedException;
 import kr.moondeuk.api.review.quiz.exception.QuizFolderNotFoundException;
@@ -72,17 +73,14 @@ class QuizServiceTest {
     class 퀴즈_수동_추가 {
 
         @Test
-        void 퀴즈를_추가하면_폴더에_반영되고_복습_카드가_생성된다() {
-            // given
+        void 보기_없는_수동_추가는_EmptyQuizChoicesException을_던지고_카드를_만들지_않는다() {
+            // given - 수동 추가 API는 아직 객관식 보기를 받지 않는다(outdated). 정책상 보기 없음은 오류.
             QuizFolder folder = savedFolder("member-1");
 
-            // when
-            var added = quizService.addQuiz("member-1", folder.getId(), "OOP란?", "객체 지향 프로그래밍");
-
-            // then
-            assertThat(added.getQuestion()).isEqualTo("OOP란?");
-            assertThat(folderRepository.findById(folder.getId()).orElseThrow().getQuizzes()).hasSize(3);
-            assertThat(cardRepository.findByQuizId(added.getId())).isPresent();
+            // when & then
+            assertThatThrownBy(() -> quizService.addQuiz("member-1", folder.getId(), "OOP란?", "객체 지향 프로그래밍"))
+                    .isInstanceOf(EmptyQuizChoicesException.class);
+            assertThat(cardRepository.store).isEmpty();
         }
 
         @Test

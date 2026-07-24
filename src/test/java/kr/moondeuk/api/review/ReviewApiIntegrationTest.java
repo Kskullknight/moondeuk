@@ -94,7 +94,8 @@ class ReviewApiIntegrationTest extends AbstractIntegrationTest {
 
     static class FakeLlmClient implements LlmClient {
 
-        List<QuizCommand> commands = List.of(new QuizCommand("DDD란?", "도메인 주도 설계"));
+        List<QuizCommand> commands = List.of(new QuizCommand("DDD란?", "도메인 주도 설계",
+                List.of("도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계")));
         boolean failNext;
 
         @Override
@@ -131,7 +132,8 @@ class ReviewApiIntegrationTest extends AbstractIntegrationTest {
     @BeforeEach
     void reset() {
         FakeLlmClient fake = (FakeLlmClient) llmClient;
-        fake.commands = List.of(new QuizCommand("DDD란?", "도메인 주도 설계"));
+        fake.commands = List.of(new QuizCommand("DDD란?", "도메인 주도 설계",
+                List.of("도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계")));
         fake.failNext = false;
     }
 
