@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<title>moondeuk 노션 가져오기 E2E 테스트</title>
+<title>moondeuk 전체 API E2E 테스트</title>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <style>
   :root { --ok: #0a7d33; --err: #c0392b; --wait: #b7791f; --line: #e2e2e2; }
@@ -11,7 +11,7 @@
          margin: 2rem auto 6rem; padding: 0 1rem; color: #1a1a1a; }
   h1 { font-size: 1.4rem; }
   .card { border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.2rem; margin: 1rem 0; }
-  .card h2 { font-size: 1.05rem; margin: 0 0 .8rem; display: flex; align-items: center; gap: .5rem; }
+  .card h2 { font-size: 1.05rem; margin: 0 0 .8rem; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
   .badge { font-size: .72rem; padding: .15rem .55rem; border-radius: 99px; background: #eee; color: #555; }
   .badge.ok { background: #e2f5e9; color: var(--ok); }
   .badge.err { background: #fdeaea; color: var(--err); }
@@ -22,9 +22,10 @@
            background: #fff; cursor: pointer; }
   button.primary { background: #1a73e8; border-color: #1a73e8; color: #fff; }
   button:disabled { opacity: .45; cursor: default; }
-  input[type=text], input[type=number], select { font-size: .88rem; padding: .4rem .5rem;
+  input[type=text], input[type=number], select, textarea { font-size: .88rem; padding: .4rem .5rem;
            border: 1px solid #ccc; border-radius: 6px; }
   input[type=text] { width: 100%; }
+  textarea { width: 100%; font-family: ui-monospace, monospace; font-size: .82rem; }
   label.inline { margin-right: 1rem; font-size: .88rem; }
   .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin: .5rem 0; }
   .muted { color: #777; font-size: .82rem; }
@@ -33,6 +34,8 @@
   .q ul { margin: .4rem 0 0 1.1rem; padding: 0; }
   .q li.answer { color: var(--ok); font-weight: 700; }
   .q .ans { margin-top: .4rem; font-size: .85rem; color: var(--ok); }
+  .choices { margin: .4rem 0; }
+  .choices label { display: inline-block; margin: .15rem .8rem .15rem 0; font-size: .88rem; }
   details { margin: .4rem 0; }
   details summary { cursor: pointer; font-size: .84rem; }
   .log-meta { font-family: ui-monospace, monospace; font-size: .8rem; }
@@ -57,9 +60,10 @@
 </style>
 </head>
 <body>
-<h1>moondeuk 노션 가져오기 E2E 테스트</h1>
+<h1>moondeuk 전체 API E2E 테스트</h1>
 <p class="muted">이 페이지(<code>localhost:8765</code>)는 같은 오리진 프록시를 거쳐
-<code>localhost:8080</code> API를 호출합니다. 모든 요청/응답 원문은 맨 아래 로그에 쌓입니다.
+<code>localhost:8080</code> API를 호출합니다. 프로젝트의 모든 REST 엔드포인트를 단계별 카드 또는
+맨 아래 <strong>만능 요청 콘솔</strong>로 테스트할 수 있고, 모든 요청/응답 원문은 맨 아래 로그에 쌓입니다.
 API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
 
 <!-- STEP 1 -->
@@ -139,62 +143,106 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
 
 <!-- STEP 4 -->
 <div class="card">
-  <h2>4단계 · 노션 페이지 가져오기 → AI 복습 문제 생성 <span id="s3" class="badge">대기</span></h2>
+  <h2>4단계 · 콘텐츠 확보 (→ fileId) <span id="s4" class="badge">대기</span></h2>
+  <p class="muted">리뷰(퀴즈) 생성의 입력은 <strong>fileId(콘텐츠)</strong>입니다. 아래 두 경로 중 하나로
+  fileId를 만드세요 — ① 노션 페이지를 콘텐츠로 변환하거나 ② 파일을 업로드합니다.
+  확보된 fileId는 5단계 입력란에 자동으로 쌓입니다.</p>
+
+  <h3 style="font-size:.92rem;margin:.6rem 0 .3rem">① 노션 페이지 → 콘텐츠</h3>
   <div class="row">
-    <input id="pageInput" type="text" placeholder="3단계 목록에서 클릭하거나, 노션 페이지 URL/ID 직접 붙여넣기">
+    <input id="pageInput" type="text" placeholder="3단계 목록/검색 클릭 또는 노션 URL/ID 붙여넣기">
   </div>
   <p class="muted">추출된 페이지 ID: <code id="pageId">-</code></p>
-  <p class="muted">생성은 <strong>비동기</strong>입니다 — 요청 즉시 <code>202</code>와 페이지별
-  <code>jobId</code>가 반환되고, 이 페이지가 <code>GET /api/reviews/jobs/{jobId}</code>를
-  2초 간격으로 자동 폴링해 진척도를 보여줍니다. <code>SUCCEEDED</code>면 생성된 퀴즈
-  <code>folderId</code>가 표시됩니다. 문항 수·유형·난이도는 서버가 정합니다(요청 옵션 없음).</p>
   <div class="row">
-    <button id="btnImport" class="primary" disabled>가져오기 실행 (POST /api/reviews/notion → 202)</button>
-    <span id="importTimer" class="muted"></span>
+    <button id="btnNotionContent" class="primary" disabled>노션 페이지 → 콘텐츠 (POST /api/content/notion → 201)</button>
   </div>
-  <div id="result"></div>
+  <p class="muted"><code>connectionId</code>는 2단계 선택값을 쓰고, 비면 서버가 단일 연결을 자동 해석합니다
+  (다중 연결이면 400/404 에러 계약).</p>
+
+  <hr style="border:none;border-top:1px dashed var(--line);margin:1rem 0">
+
+  <h3 style="font-size:.92rem;margin:.6rem 0 .3rem">② 파일 업로드 (presign → S3 PUT → complete)</h3>
+  <div class="row">
+    <input type="file" id="fileInput" accept=".md,.markdown,.pdf">
+    <button id="btnUpload" class="primary" disabled>업로드 (presign → S3 직접 PUT → complete → 201)</button>
+    <span id="uploadBadge" class="badge">대기</span>
+  </div>
+  <p class="muted">presign으로 업로드 URL을 받아 브라우저가 <strong>S3로 직접 PUT</strong>합니다
+  (이 PUT은 프록시를 거치지 않습니다). 따라서 로컬에서 성공하려면 <strong>S3 버킷 CORS가
+  <code>PUT</code>·오리진 <code>http://localhost:8765</code>를 허용</strong>해야 합니다. 지원 형식: md · pdf.</p>
+
+  <div id="contentList"><p class="muted">아직 확보된 콘텐츠 없음</p></div>
 </div>
 
 <!-- STEP 5 -->
 <div class="card">
-  <h2>5단계 · 파일 업로드 (txt/md/pdf) <span id="s5" class="badge err">⚠️ 백엔드 미구현</span></h2>
+  <h2>5단계 · 리뷰(퀴즈) 생성 <span id="s5" class="badge">대기</span></h2>
   <div class="row">
-    <input id="fileInput" type="file" accept=".txt,.md,.markdown,.pdf">
-    <button id="btnUpload" class="primary" disabled>업로드 (POST /api/content/files)</button>
+    <input id="fileIdsInput" type="text" placeholder="fileId 목록 (쉼표 구분) — 4단계에서 자동 채움, 직접 편집 가능">
   </div>
-  <p class="muted"><strong>⚠️ 백엔드에 <code>POST /api/content/files</code>가 아직 없어 비활성화했습니다.</strong>
-  구현되면 <code>updateFileButtons()</code>의 강제 비활성만 제거하세요.
-  (원 계약: 파일은 <code>FILE_STORAGE_DIR</code>에 저장, 10MB 초과 400/413, txt·md·pdf 외 422,
-  성공 시 6단계에 fileId 자동 입력. 노션 연결 불필요.)</p>
-  <pre id="uploadInfo">-</pre>
+  <div class="row">
+    <button id="btnGenReview" class="primary" disabled>생성 실행 (POST /api/reviews → 202)</button>
+    <span id="reviewTimer" class="muted"></span>
+  </div>
+  <p class="muted">생성은 <strong>비동기</strong>입니다 — fileId별 <code>jobId</code>가 202로 접수되고,
+  이 페이지가 <code>GET /api/reviews/jobs/{jobId}</code>를 2초 간격으로 폴링해 진척도를 보여줍니다.
+  <code>SUCCEEDED</code>면 생성된 <code>folderId</code>가 표시되고 7단계(시험 생성) 입력에 자동 추가됩니다.
+  문항 수·유형·난이도는 서버가 정합니다(요청 옵션 없음).</p>
+  <div id="reviewResult"></div>
 </div>
 
 <!-- STEP 6 -->
 <div class="card">
-  <h2>6단계 · 업로드 파일로 AI 복습 문제 생성 <span id="s6" class="badge err">⚠️ 백엔드 미구현</span></h2>
+  <h2>6단계 · 오늘의 복습 (FSRS) <span id="s6" class="badge">대기</span></h2>
   <div class="row">
-    <input id="fileIdInput" type="text" placeholder="5단계에서 자동 입력되거나, fileId 직접 붙여넣기">
+    <button id="btnToday" disabled>오늘의 퀴즈 조회 (GET /api/reviews/today)</button>
+  </div>
+  <p class="muted">복습 대기열(오늘 due인 퀴즈)을 조회합니다. 각 퀴즈의 등급 버튼
+  (<code>AGAIN</code>/<code>HARD</code>/<code>GOOD</code>/<code>EASY</code>)을 누르면
+  <code>POST /api/reviews/cards/{quizId}/complete</code>로 복습을 완료(204)하고 다음 일정이 재계산됩니다.</p>
+  <div id="todayList"></div>
+</div>
+
+<!-- STEP 7 -->
+<div class="card">
+  <h2>7단계 · 시험(Exam) 라이프사이클 <span id="s7" class="badge">대기</span></h2>
+  <div class="row">
+    <input id="folderIdsInput" type="text" placeholder="folderId 목록 (쉼표 구분) — 5단계 성공 시 자동 채움" style="width:24rem">
+    <button id="btnExamCreate" class="primary" disabled>시험 생성 (POST /api/exams → 201)</button>
+    <button id="btnExamList" disabled>시험 목록 (GET /api/exams)</button>
   </div>
   <div class="row">
-    <label class="inline">문항 수 <input id="qCountFile" type="number" min="1" max="20" value="5" style="width:4.5rem"></label>
-    <label class="inline"><input type="checkbox" class="qtype-file" value="MCQ" checked> 객관식(MCQ)</label>
-    <label class="inline"><input type="checkbox" class="qtype-file" value="SHORT_ANSWER" checked> 단답형</label>
-    <label class="inline"><input type="checkbox" class="qtype-file" value="CLOZE"> 빈칸</label>
-    <label class="inline">난이도
-      <select id="difficultyFile"><option>EASY</option><option selected>MEDIUM</option><option>HARD</option></select>
-    </label>
-    <label class="inline">언어
-      <select id="languageFile"><option selected>ko</option><option>en</option></select>
-    </label>
+    <input id="examIdInput" type="text" placeholder="examId — 생성/목록 클릭으로 채움" style="width:24rem">
   </div>
   <div class="row">
-    <button id="btnFromFile" class="primary" disabled>생성 실행 (POST /api/reviews/from-file)</button>
-    <span id="fromFileTimer" class="muted"></span>
+    <button id="btnExamGet" disabled>세션 조회 (GET …/{id})</button>
+    <button id="btnExamComplete" disabled>제출·채점 (POST …/complete)</button>
+    <button id="btnExamResult" disabled>결과 (GET …/result)</button>
+    <button id="btnExamRestart" disabled>재시작 (POST …/restart)</button>
+    <button id="btnExamDelete" disabled>삭제 (DELETE …/{id} → 204)</button>
   </div>
-  <p class="muted"><strong>⚠️ 백엔드에 <code>POST /api/reviews/from-file</code>이 아직 없어 비활성화했습니다</strong>
-  (계획상 경로가 <code>/api/reviews/file</code>로 바뀔 수 있음).
-  (원 계약: 남의 fileId나 없는 fileId는 <code>404</code> — 소유 여부 비노출.)</p>
-  <div id="resultFile"></div>
+  <p class="muted">시험은 <code>folderId</code>(5단계 생성 결과)들로 생성합니다. 세션 조회 후 각 문항의
+  보기를 라디오로 선택하면 <code>PATCH /api/exams/{id}/answers</code>로 즉시 제출(204)됩니다.
+  제출·채점을 누르면 정답/오답 집계가 나옵니다. 목록의 항목을 클릭하면 examId가 채워집니다.</p>
+  <div id="examSummaries"></div>
+  <div id="examSession"></div>
+  <div id="examResult"></div>
+</div>
+
+<!-- RAW CONSOLE -->
+<div class="card">
+  <h2>만능 요청 콘솔 <span class="muted" style="font-size:.78rem;font-weight:400">전용 UI 없는 경로도 직접 호출</span></h2>
+  <div class="row">
+    <select id="rawMethod">
+      <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option>
+    </select>
+    <input id="rawPath" type="text" placeholder="/api/exams  또는  /api/exams/{id}" style="width:22rem">
+    <label class="inline"><input type="checkbox" id="rawAuth" checked> 인증 헤더(Bearer)</label>
+    <button id="btnRaw" class="primary">보내기</button>
+  </div>
+  <textarea id="rawBody" placeholder='요청 본문 JSON (GET/DELETE는 비워두세요). 예: {"fileIds":["..."]}' style="min-height:5rem;padding:.5rem"></textarea>
+  <p class="muted">상대경로(<code>/api/…</code> · <code>/auth/…</code>)만 프록시를 통과합니다.
+  본문이 비면 body 없이 전송합니다. 응답은 아래 로그에 상태코드별 색으로 쌓입니다.</p>
 </div>
 
 <!-- LOG -->
@@ -262,9 +310,10 @@ function decodeJwt(t) {
 function renderTokens() {
   const loggedIn = !!tokens?.accessToken;
   ["btnRefresh", "btnLogout", "btnConnList", "btnConnInit", "btnSync", "btnPages",
-   "connId", "searchQuery", "btnSearch"].forEach(id => $(id).disabled = !loggedIn);
-  updateImportButton();
-  updateFileButtons();
+   "connId", "searchQuery", "btnSearch", "btnToday", "btnExamList"].forEach(id => $(id).disabled = !loggedIn);
+  updateContentButtons();
+  updateReviewButton();
+  updateExamButtons();
   if (!loggedIn) { $("tokenInfo").textContent = "로그인 전"; setBadge("s1", "미완료"); return; }
   const p = decodeJwt(tokens.accessToken) || {};
   const expLeft = p.exp ? Math.round(p.exp - Date.now() / 1000) : "?";
@@ -337,12 +386,10 @@ async function refreshConnections(quiet = false) {
     if (connections.length > 0) {
       setBadge("s2", `연결됨 · ${connections.length}개 워크스페이스`, "ok");
       $("connInfo").textContent = "연결된 워크스페이스:\n" + pretty(connections);
-      updateImportButton(true);
       return connections.length;
     }
     setBadge("s2", "연결 없음", "wait");
     $("connInfo").textContent = "연결 없음 — [워크스페이스 연결·추가]를 누르세요.";
-    updateImportButton(false);
     return 0;
   }
   setBadge("s2", "조회 실패 " + r.status, "err");
@@ -550,56 +597,132 @@ function renderSearchList(items) {
     $("pageInput").scrollIntoView({ behavior: "smooth", block: "center" });
   });
 }
+function esc(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
 
-/* ---------- 4단계: 가져오기 (비동기 잡 + 폴링) ---------- */
-let connected = false;
-function updateImportButton(c) {
-  if (c !== undefined) connected = c;
-  $("btnImport").disabled = !(tokens?.accessToken && connected && extractPageId($("pageInput").value));
-}
+/* ---------- 4단계: 콘텐츠 확보 (fileId 생성) ---------- */
+let contents = [];   // 확보한 콘텐츠 {fileId, name, fileType, url}
 function extractPageId(s) {
   const m = (s || "").replace(/-/g, "").match(/[0-9a-f]{32}/i);
   if (!m) return null;
   return m[0].replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5").toLowerCase();
 }
+function updateContentButtons() {
+  const li = !!tokens?.accessToken;
+  $("btnNotionContent").disabled = !(li && extractPageId($("pageInput").value));
+  $("btnUpload").disabled = !(li && $("fileInput").files.length);
+}
 $("pageInput").oninput = () => {
   $("pageId").textContent = extractPageId($("pageInput").value) || "- (32자리 16진수 ID를 찾지 못함)";
-  updateImportButton();
+  updateContentButtons();
 };
-let jobPollHandle = null;
-$("btnImport").onclick = async () => {
-  const body = {
-    // 비어 있으면 서버가 단일 연동을 자동 해석한다 — 다중 연동이면 400 에러 계약.
-    connectionId: $("connId").value.trim() || null,
-    notionPageIds: [extractPageId($("pageInput").value)]
-  };
-  $("btnImport").disabled = true;
-  setBadge("s3", "작업 접수 중…", "wait");
-  const r = await call("POST", "/api/reviews/notion", body);
-  $("btnImport").disabled = false;
-  if (r.status === 202 && Array.isArray(r.json?.jobs) && r.json.jobs.length > 0) {
-    setBadge("s3", `202 접수됨 · ${r.json.jobs.length}개 작업`, "wait");
-    pollJobs(r.json.jobs);
+$("fileInput").onchange = updateContentButtons;
+
+function addContent(c) {
+  contents.push(c);
+  renderContents();
+  // 5단계 입력에 fileId 자동 축적
+  $("fileIdsInput").value = contents.map(x => x.fileId).join(", ");
+  updateReviewButton();
+}
+function renderContents() {
+  if (!contents.length) { $("contentList").innerHTML = '<p class="muted">아직 확보된 콘텐츠 없음</p>'; return; }
+  $("contentList").innerHTML = contents.map(c => `
+    <div class="q">
+      <span class="qtype">${esc(c.fileType)}</span> <strong>${esc(c.name)}</strong>
+      <div class="muted">fileId: <code>${esc(c.fileId)}</code>${c.url ? ` · url: ${esc(c.url)}` : ""}</div>
+    </div>`).join("");
+}
+
+// ① 노션 페이지 → 콘텐츠
+$("btnNotionContent").onclick = async () => {
+  const notionPageId = extractPageId($("pageInput").value);
+  if (!notionPageId) { setBadge("s4", "노션 페이지 ID를 찾지 못함", "err"); return; }
+  // 비면 서버가 단일 연결을 자동 해석 (다중이면 400/404 계약).
+  const connectionId = resolveConnectionId();
+  setBadge("s4", "콘텐츠 생성 중…", "wait");
+  const r = await call("POST", "/api/content/notion", { connectionId, notionPageId });
+  if (r.status === 201 && r.json?.fileId) {
+    setBadge("s4", "콘텐츠 생성됨", "ok");
+    addContent(r.json);
   } else {
-    setBadge("s3", "실패 " + r.status, "err");
-    $("result").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+    setBadge("s4", "실패 " + r.status, "err");
+    $("contentList").innerHTML = `<pre>${pretty(r.text)}</pre>` + $("contentList").innerHTML;
   }
 };
-function renderJobs(jobs) {
-  $("result").innerHTML = jobs.map(j => `
+
+// ② 파일 업로드 — presign → S3 직접 PUT → complete
+$("btnUpload").onclick = async () => {
+  const file = $("fileInput").files[0];
+  if (!file) { setBadge("uploadBadge", "파일을 선택하세요", "err"); return; }
+  // .md는 브라우저가 MIME을 비워 보내는 경우가 많다 — 확장자로 보정 (presign/PUT content-type 일치용).
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  const contentType = file.type || (ext === "pdf" ? "application/pdf"
+    : (ext === "md" || ext === "markdown") ? "text/markdown" : "application/octet-stream");
+  // 1) presign
+  setBadge("uploadBadge", "presign 요청 중…", "wait");
+  const p = await call("POST", "/api/content/files/presign", { fileName: file.name, contentType });
+  if (p.status !== 201 || !p.json?.uploadUrl) { setBadge("uploadBadge", "presign 실패 " + p.status, "err"); return; }
+  const contentId = p.json.contentId, uploadUrl = p.json.uploadUrl;
+  // 2) S3 직접 PUT (프록시 미경유 — S3 CORS 필요)
+  setBadge("uploadBadge", "S3 업로드 중…", "wait");
+  let putStatus = 0, putErr = null;
+  const t0 = performance.now();
+  try {
+    const put = await fetch(uploadUrl, { method: "PUT", headers: { "Content-Type": contentType }, body: file });
+    putStatus = put.status;
+  } catch (e) { putErr = String(e); }
+  addLog({ method: "PUT", path: "(S3 직접) " + uploadUrl.split("?")[0], status: putStatus,
+    ms: Math.round(performance.now() - t0),
+    resText: putErr || (putStatus >= 200 && putStatus < 300 ? "(성공 — S3는 본문 없음)" : "(CORS로 응답이 가려졌을 수 있음)") });
+  if (putErr || putStatus < 200 || putStatus >= 300) {
+    setBadge("uploadBadge", "S3 PUT 실패 (버킷 CORS 확인) " + (putStatus || ""), "err");
+    return;
+  }
+  // 3) complete
+  setBadge("uploadBadge", "complete 요청 중…", "wait");
+  const c = await call("POST", "/api/content/files/" + encodeURIComponent(contentId) + "/complete", { fileName: file.name });
+  if (c.status === 201 && c.json?.fileId) {
+    setBadge("uploadBadge", "업로드 완료", "ok");
+    addContent(c.json);
+  } else {
+    setBadge("uploadBadge", "complete 실패 " + c.status, "err");
+  }
+};
+
+/* ---------- 5단계: 리뷰(퀴즈) 생성 (비동기 잡 + 폴링) ---------- */
+let reviewPollHandle = null;
+function updateReviewButton() {
+  $("btnGenReview").disabled = !(tokens?.accessToken && $("fileIdsInput").value.trim());
+}
+$("fileIdsInput").oninput = updateReviewButton;
+$("btnGenReview").onclick = async () => {
+  const fileIds = $("fileIdsInput").value.split(",").map(s => s.trim()).filter(Boolean);
+  if (!fileIds.length) { setBadge("s5", "fileId를 입력하세요", "err"); return; }
+  setBadge("s5", "작업 접수 중…", "wait");
+  const r = await call("POST", "/api/reviews", { fileIds });
+  if (r.status === 202 && Array.isArray(r.json?.jobs) && r.json.jobs.length > 0) {
+    setBadge("s5", `202 접수됨 · ${r.json.jobs.length}개 잡`, "wait");
+    pollReviewJobs(r.json.jobs);
+  } else {
+    setBadge("s5", "실패 " + r.status, "err");
+    $("reviewResult").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+  }
+};
+function renderReviewJobs(jobs) {
+  $("reviewResult").innerHTML = jobs.map(j => `
     <div class="q">
       <span class="qtype">${esc(j.status)}</span> <strong>job</strong> <code>${esc(j.jobId)}</code>
-      <div class="muted">notionPageId: ${esc(j.notionPageId)} · 진척도 ${j.progress ?? 0}%</div>
-      ${j.folderId ? `<div class="ans">생성된 퀴즈 폴더 ID: ${esc(j.folderId)}</div>` : ""}
+      <div class="muted">fileId: ${esc(j.fileId)} · 진척도 ${j.progress ?? 0}%</div>
+      ${j.folderId ? `<div class="ans">생성된 폴더 ID: ${esc(j.folderId)}</div>` : ""}
       ${j.errorMessage ? `<div style="color:var(--err);font-size:.85rem;margin-top:.3rem">오류: ${esc(j.errorMessage)}</div>` : ""}
     </div>`).join("");
 }
-function pollJobs(started) {
-  clearInterval(jobPollHandle);
+function pollReviewJobs(started) {
+  clearInterval(reviewPollHandle);
   const jobs = started.map(j => ({ ...j, progress: 0 }));
-  renderJobs(jobs);
+  renderReviewJobs(jobs);
   const t0 = Date.now();
-  jobPollHandle = setInterval(async () => {
+  reviewPollHandle = setInterval(async () => {
     let done = true;
     for (const j of jobs) {
       if (j.status === "SUCCEEDED" || j.status === "FAILED") continue;
@@ -608,84 +731,189 @@ function pollJobs(started) {
       else { j.status = "FAILED"; j.errorMessage = "작업 조회 실패 " + r.status; }
       if (j.status !== "SUCCEEDED" && j.status !== "FAILED") done = false;
     }
-    $("importTimer").textContent = `경과 ${Math.round((Date.now() - t0) / 1000)}초 (노션 조회 + LLM 생성, 수십 초 걸릴 수 있음)`;
-    renderJobs(jobs);
+    $("reviewTimer").textContent = `경과 ${Math.round((Date.now() - t0) / 1000)}초 (텍스트 추출 + LLM 생성, 수십 초 걸릴 수 있음)`;
+    renderReviewJobs(jobs);
     if (done) {
-      clearInterval(jobPollHandle);
-      const ok = jobs.filter(j => j.status === "SUCCEEDED").length;
-      setBadge("s3", ok === jobs.length ? `성공 · ${ok}개 작업 완료` : `완료 · 성공 ${ok}/${jobs.length}`,
-          ok === jobs.length ? "ok" : "err");
-      $("importTimer").textContent = `완료: ${Math.round((Date.now() - t0) / 1000)}초`;
+      clearInterval(reviewPollHandle);
+      const ok = jobs.filter(j => j.status === "SUCCEEDED");
+      setBadge("s5", ok.length === jobs.length ? `성공 · ${ok.length}개 완료` : `완료 · 성공 ${ok.length}/${jobs.length}`,
+          ok.length === jobs.length ? "ok" : "err");
+      $("reviewTimer").textContent = `완료: ${Math.round((Date.now() - t0) / 1000)}초`;
+      addFolders(ok.map(j => j.folderId).filter(Boolean));  // 7단계 입력에 folderId 축적
     }
   }, 2000);
 }
-function renderQuestions(data, location, targetId = "result") {
-  const qs = data.questions.map((q, i) => `
-    <div class="q">
-      <span class="qtype">${q.type}</span> <strong>Q${i + 1}.</strong> ${esc(q.prompt)}
-      ${q.choices?.length ? `<ul>${q.choices.map(c =>
-        `<li class="${c === q.answer ? "answer" : ""}">${esc(c)}${c === q.answer ? " ✔" : ""}</li>`).join("")}</ul>`
-        : `<div class="ans">정답: ${esc(q.answer)}</div>`}
-    </div>`).join("");
-  $(targetId).innerHTML =
-    `<p class="muted">reviewSetId: <code>${data.reviewSetId}</code>${location ? ` · Location: <code>${location}</code>` : ""}</p>` + qs;
-}
-function esc(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
 
-/* ---------- 5단계: 파일 업로드 ---------- */
-function updateFileButtons() {
-  // 백엔드 미구현(/api/content/files · /api/reviews/from-file 없음) — 구현되면 아래 두 줄을
-  // 원래 조건으로 되돌리세요: 업로드=로그인+파일선택, 생성=로그인+fileId (노션 연결 불필요).
-  $("btnUpload").disabled = true;
-  $("btnFromFile").disabled = true;
-}
-$("fileInput").onchange = updateFileButtons;
-$("fileIdInput").oninput = updateFileButtons;
-$("btnUpload").onclick = async () => {
-  const file = $("fileInput").files[0];
-  const form = new FormData();
-  form.append("file", file);
-  setBadge("s5", "업로드 중…", "wait");
-  const r = await call("POST", "/api/content/files", form);
-  if (r.status === 201 && r.json?.fileId) {
-    setBadge("s5", "업로드됨", "ok");
-    $("uploadInfo").textContent =
-      `fileId: ${r.json.fileId}\nfilename: ${r.json.filename}\nformat: ${r.json.format} · ${r.json.size}B` +
-      (r.location ? `\nLocation: ${r.location}` : "");
-    $("fileIdInput").value = r.json.fileId;
-    updateFileButtons();
-  } else {
-    setBadge("s5", "실패 " + r.status, "err");
-    $("uploadInfo").textContent = pretty(r.text);
-  }
-};
-
-/* ---------- 6단계: 파일로 문제 생성 ---------- */
-$("btnFromFile").onclick = async () => {
-  const types = [...document.querySelectorAll(".qtype-file:checked")].map(c => c.value);
-  if (types.length === 0) { alert("문제 유형을 1개 이상 선택하세요"); return; }
-  const body = {
-    fileId: $("fileIdInput").value.trim(),
-    questionCount: Number($("qCountFile").value),
-    types,
-    difficulty: $("difficultyFile").value,
-    language: $("languageFile").value
-  };
-  $("btnFromFile").disabled = true;
-  setBadge("s6", "생성 중…", "wait");
-  const t0 = Date.now();
-  const timer = setInterval(() => { $("fromFileTimer").textContent = `경과 ${Math.round((Date.now() - t0) / 1000)}초 (텍스트 추출 + LLM 생성)`; }, 500);
-  const r = await call("POST", "/api/reviews/from-file", body);
-  clearInterval(timer);
-  $("fromFileTimer").textContent = `완료: ${Math.round((Date.now() - t0) / 1000)}초`;
-  updateFileButtons();
-  if (r.status === 201 && r.json?.questions) {
-    setBadge("s6", `성공 · ${r.json.questions.length}문항`, "ok");
-    renderQuestions(r.json, r.location, "resultFile");
+/* ---------- 6단계: 오늘의 복습 (FSRS) ---------- */
+const GRADES = ["AGAIN", "HARD", "GOOD", "EASY"];
+$("btnToday").onclick = async () => {
+  setBadge("s6", "조회 중…", "wait");
+  const r = await call("GET", "/api/reviews/today");
+  if (r.status === 200 && Array.isArray(r.json?.quizzes)) {
+    setBadge("s6", `성공 · ${r.json.quizzes.length}개`, "ok");
+    renderToday(r.json.quizzes);
   } else {
     setBadge("s6", "실패 " + r.status, "err");
-    $("resultFile").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+    $("todayList").innerHTML = `<pre>${pretty(r.text)}</pre>`;
   }
+};
+function renderToday(quizzes) {
+  if (!quizzes.length) { $("todayList").innerHTML = '<p class="muted">오늘 복습할 퀴즈가 없습니다.</p>'; return; }
+  $("todayList").innerHTML = quizzes.map(q => `
+    <div class="q" data-quiz="${esc(q.quizId)}">
+      <strong>${esc(q.question)}</strong>
+      <div class="ans">정답: ${esc(q.answer)}</div>
+      <div class="muted">quizId: ${esc(q.quizId)} · dueAt: ${esc(q.dueAt)}</div>
+      <div class="row">
+        ${GRADES.map(g => `<button data-grade="${g}">${g}</button>`).join("")}
+        <span class="badge grade-badge">대기</span>
+      </div>
+    </div>`).join("");
+  document.querySelectorAll("#todayList .q").forEach(card => {
+    const quizId = card.dataset.quiz;
+    const badge = card.querySelector(".grade-badge");
+    card.querySelectorAll("[data-grade]").forEach(btn => btn.onclick = async () => {
+      badge.textContent = "전송 중…"; badge.className = "badge grade-badge wait";
+      const r = await call("POST", "/api/reviews/cards/" + encodeURIComponent(quizId) + "/complete", { grade: btn.dataset.grade });
+      if (r.status === 204) { badge.textContent = btn.dataset.grade + " 완료"; badge.className = "badge grade-badge ok"; }
+      else { badge.textContent = "실패 " + r.status; badge.className = "badge grade-badge err"; }
+    });
+  });
+}
+
+/* ---------- 7단계: 시험(Exam) 라이프사이클 ---------- */
+let folders = [];   // 리뷰 잡에서 나온 folderId 축적
+let exams = [];     // GET /api/exams 요약 목록
+function addFolders(ids) {
+  ids.forEach(id => { if (!folders.includes(id)) folders.push(id); });
+  if (folders.length) $("folderIdsInput").value = folders.join(", ");
+  updateExamButtons();
+}
+function updateExamButtons() {
+  const li = !!tokens?.accessToken;
+  $("btnExamCreate").disabled = !(li && $("folderIdsInput").value.trim());
+  const hasId = li && $("examIdInput").value.trim();
+  ["btnExamGet", "btnExamComplete", "btnExamResult", "btnExamRestart", "btnExamDelete"]
+    .forEach(id => $(id).disabled = !hasId);
+}
+$("folderIdsInput").oninput = updateExamButtons;
+$("examIdInput").oninput = updateExamButtons;
+
+$("btnExamCreate").onclick = async () => {
+  const folderIds = $("folderIdsInput").value.split(",").map(s => s.trim()).filter(Boolean);
+  if (!folderIds.length) { setBadge("s7", "folderId를 입력하세요", "err"); return; }
+  setBadge("s7", "시험 생성 중…", "wait");
+  const r = await call("POST", "/api/exams", { folderIds });
+  if (r.status === 201 && r.json?.id) {
+    setBadge("s7", "201 생성됨", "ok");
+    $("examIdInput").value = r.json.id;
+    updateExamButtons();
+    renderExamSession(r.json);
+  } else {
+    setBadge("s7", "실패 " + r.status, "err");
+    $("examSession").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+  }
+};
+$("btnExamList").onclick = async () => {
+  const r = await call("GET", "/api/exams");
+  if (r.status === 200 && Array.isArray(r.json)) { exams = r.json; renderExamSummaries(); }
+  else $("examSummaries").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+};
+$("btnExamGet").onclick = async () => {
+  const id = $("examIdInput").value.trim();
+  const r = await call("GET", "/api/exams/" + encodeURIComponent(id));
+  if (r.status === 200 && r.json?.id) { setBadge("s7", "세션 조회됨", "ok"); $("examResult").innerHTML = ""; renderExamSession(r.json); }
+  else { setBadge("s7", "실패 " + r.status, "err"); $("examSession").innerHTML = `<pre>${pretty(r.text)}</pre>`; }
+};
+$("btnExamComplete").onclick = async () => {
+  const id = $("examIdInput").value.trim();
+  const r = await call("POST", "/api/exams/" + encodeURIComponent(id) + "/complete");
+  if (r.status === 200 && r.json) { setBadge("s7", "채점 완료", "ok"); renderExamResult(r.json); }
+  else { setBadge("s7", "실패 " + r.status, "err"); $("examResult").innerHTML = `<pre>${pretty(r.text)}</pre>`; }
+};
+$("btnExamResult").onclick = async () => {
+  const id = $("examIdInput").value.trim();
+  const r = await call("GET", "/api/exams/" + encodeURIComponent(id) + "/result");
+  if (r.status === 200 && r.json) renderExamResult(r.json);
+  else $("examResult").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+};
+$("btnExamRestart").onclick = async () => {
+  const id = $("examIdInput").value.trim();
+  const r = await call("POST", "/api/exams/" + encodeURIComponent(id) + "/restart");
+  if (r.status === 200 && r.json?.id) { setBadge("s7", "재시작됨", "ok"); $("examResult").innerHTML = ""; renderExamSession(r.json); }
+  else { setBadge("s7", "실패 " + r.status, "err"); $("examSession").innerHTML = `<pre>${pretty(r.text)}</pre>`; }
+};
+$("btnExamDelete").onclick = async () => {
+  const id = $("examIdInput").value.trim();
+  const r = await call("DELETE", "/api/exams/" + encodeURIComponent(id));
+  if (r.status === 204) { setBadge("s7", "삭제됨 (204)", "ok"); $("examSession").innerHTML = ""; $("examResult").innerHTML = ""; }
+  else setBadge("s7", "실패 " + r.status, "err");
+};
+
+function renderExamSummaries() {
+  if (!exams.length) { $("examSummaries").innerHTML = '<p class="muted">시험 없음</p>'; return; }
+  $("examSummaries").innerHTML = exams.map(e => `
+    <div class="tree-root">
+      <div class="tree-row parent exam-item" data-id="${esc(e.id)}">
+        <span class="tree-toggle">·</span><span>📝</span>
+        <div>
+          <div class="title">${esc(e.name)}</div>
+          <div class="muted pid">${esc(e.id)} · ${esc(e.status)} · 응답 ${e.answeredCount}/${e.totalCount} · 폴더 ${e.folderCount}</div>
+        </div>
+      </div>
+    </div>`).join("");
+  document.querySelectorAll(".exam-item").forEach(el => el.onclick = () => {
+    $("examIdInput").value = el.dataset.id;
+    updateExamButtons();
+    $("examIdInput").scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+}
+function renderExamSession(s) {
+  const questions = s.questions || [];
+  const qs = questions.map((q, i) => `
+    <div class="q" data-quiz="${esc(q.id)}">
+      <strong>Q${i + 1}.</strong> ${esc(q.question)}
+      ${q.sourceRef ? `<div class="muted">source: ${esc(q.sourceRef)}</div>` : ""}
+      <div class="choices">
+        ${(q.choices || []).map(c => `<label class="inline"><input type="radio" name="exq-${esc(q.id)}" value="${esc(c)}"> ${esc(c)}</label>`).join("")}
+      </div>
+      <span class="badge ans-badge">미응답</span>
+    </div>`).join("");
+  $("examSession").innerHTML =
+    `<p class="muted">examId: <code>${esc(s.id)}</code> · ${esc(s.name)} · 응답 ${s.answeredCount}/${questions.length}</p>` + qs;
+  document.querySelectorAll("#examSession .q").forEach(card => {
+    const quizId = card.dataset.quiz;
+    const badge = card.querySelector(".ans-badge");
+    card.querySelectorAll("input[type=radio]").forEach(radio => radio.onchange = async () => {
+      badge.textContent = "제출 중…"; badge.className = "badge ans-badge wait";
+      const r = await call("PATCH", "/api/exams/" + encodeURIComponent(s.id) + "/answers", { quizId, selectedChoice: radio.value });
+      if (r.status === 204) { badge.textContent = "제출됨"; badge.className = "badge ans-badge ok"; }
+      else { badge.textContent = "실패 " + r.status; badge.className = "badge ans-badge err"; }
+    });
+  });
+}
+function renderExamResult(res) {
+  $("examResult").innerHTML = `
+    <div class="q">
+      <strong>${esc(res.name)}</strong> 결과 · examId <code>${esc(res.examId)}</code>
+      <div class="muted">총 ${res.totalCount} · 응답 ${res.answeredCount} ·
+        정답 <span style="color:var(--ok)">${res.correctCount}</span> ·
+        오답 <span style="color:var(--err)">${res.incorrectCount}</span></div>
+    </div>`;
+}
+
+/* ---------- 만능 요청 콘솔 ---------- */
+$("btnRaw").onclick = async () => {
+  const method = $("rawMethod").value;
+  const path = $("rawPath").value.trim();
+  if (!path) { alert("경로를 입력하세요 (예: /api/exams)"); return; }
+  const raw = $("rawBody").value.trim();
+  let body;
+  if (raw) {
+    try { body = JSON.parse(raw); }
+    catch (e) { alert("본문 JSON 파싱 실패: " + e); return; }
+  }
+  await call(method, path, body, { auth: $("rawAuth").checked });
 };
 
 /* ---------- 초기화 ---------- */
