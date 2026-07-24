@@ -24,7 +24,7 @@ class QuizReviewAccessReaderImplTest extends AbstractPersistenceTest {
     void 존재하는_퀴즈의_소유자와_활성상태를_조회한다() {
         // given — 활성 폴더에 활성 퀴즈 하나 저장
         QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1", "폴더",
-                List.of(new QuizCommand("q", "a"))).folder();
+                List.of(new QuizCommand("q", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
         folderRepository.save(folder);
         String quizId = folder.getQuizzes().get(0).getId();
 

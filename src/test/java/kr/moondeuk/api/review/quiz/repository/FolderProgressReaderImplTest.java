@@ -34,8 +34,8 @@ class FolderProgressReaderImplTest extends AbstractPersistenceTest {
     void 마지막_채점이_EASY인_퀴즈만_폴더별로_센다() {
         // given — 퀴즈 3개: ① 최신 EASY ② EASY 후 AGAIN(최신) ③ 미복습
         QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1", "노트",
-                List.of(new QuizCommand("q1", "a1"), new QuizCommand("q2", "a2"),
-                        new QuizCommand("q3", "a3"))).folder();
+                List.of(new QuizCommand("q1", "a1", java.util.List.of("a1", "a1-b2", "a1-b3", "a1-b4")), new QuizCommand("q2", "a2", java.util.List.of("a2", "a2-b2", "a2-b3", "a2-b4")),
+                        new QuizCommand("q3", "a3", java.util.List.of("a3", "a3-b2", "a3-b3", "a3-b4")))).folder();
         folderRepository.save(folder);
         String mastered = folder.getQuizzes().get(0).getId();
         String regressed = folder.getQuizzes().get(1).getId();
@@ -56,7 +56,7 @@ class FolderProgressReaderImplTest extends AbstractPersistenceTest {
     void 삭제된_퀴즈는_진척도_계산에서_제외한다() {
         // given — EASY 채점 후 퀴즈 삭제
         QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1", "노트",
-                List.of(new QuizCommand("q1", "a1"), new QuizCommand("q2", "a2"))).folder();
+                List.of(new QuizCommand("q1", "a1", java.util.List.of("a1", "a1-b2", "a1-b3", "a1-b4")), new QuizCommand("q2", "a2", java.util.List.of("a2", "a2-b2", "a2-b3", "a2-b4")))).folder();
         folderRepository.save(folder);
         String removedId = folder.getQuizzes().get(0).getId();
         log(removedId, Grade.EASY, "2026-07-22T09:00:00Z");
@@ -75,7 +75,7 @@ class FolderProgressReaderImplTest extends AbstractPersistenceTest {
     void 타인의_폴더는_포함하지_않는다() {
         // given
         QuizFolder others = QuizFolder.create("member-2", SourceType.FILE, "file-2", "타인",
-                List.of(new QuizCommand("q", "a"))).folder();
+                List.of(new QuizCommand("q", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
         folderRepository.save(others);
         log(others.getQuizzes().get(0).getId(), Grade.EASY, "2026-07-22T09:00:00Z");
 

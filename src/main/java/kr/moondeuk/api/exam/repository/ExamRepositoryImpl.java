@@ -38,7 +38,7 @@ public class ExamRepositoryImpl implements ExamRepository {
         for (ExamQuestionJpaEntity questionEntity : examEntity.questions) {
             ExamQuestion domainQuestion = domainByQuizId.get(questionEntity.quizId);
             if (domainQuestion != null) {
-                questionEntity.applySelectedChoice(domainQuestion.getSelectedChoice());
+                questionEntity.applySelectedNumber(domainQuestion.getSelectedNumber());
             }
         }
     }
@@ -61,7 +61,7 @@ public class ExamRepositoryImpl implements ExamRepository {
     private static ExamJpaEntity toEntity(Exam e) {
         List<ExamQuestionJpaEntity> qs = e.getQuestions().stream()
                 .map(q -> new ExamQuestionJpaEntity(q.getQuizId(), q.getOrder(), q.getQuestion(),
-                        q.getChoices(), q.getAnswer(), q.getSourceRef(), q.getSelectedChoice()))
+                        q.getChoices(), q.getAnswerNumber(), q.getSourceRef(), q.getSelectedNumber()))
                 .toList();
         return new ExamJpaEntity(e.getId(), e.getOwnerId(), e.getName(), e.getStatus(),
                 e.getFolderCount(), e.getCreatedAt(), e.getLastActivityAt(), qs);
@@ -70,7 +70,7 @@ public class ExamRepositoryImpl implements ExamRepository {
     private static Exam toDomain(ExamJpaEntity e) {
         List<ExamQuestion> qs = e.questions.stream()
                 .map(q -> ExamQuestion.reconstitute(q.quizId, q.questionOrder, q.question,
-                        q.choices, q.answer, q.sourceRef, q.selectedChoice))
+                        q.choices, q.answerNumber, q.sourceRef, q.selectedNumber))
                 .toList();
         return Exam.reconstitute(e.id, e.ownerId, e.name, e.status, e.folderCount,
                 e.createdAt, e.lastActivityAt, qs);

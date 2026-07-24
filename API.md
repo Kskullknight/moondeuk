@@ -917,11 +917,11 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|---|---|---|
 | id | path | string | O | 시험 세션 ID |
 | quizId | body | string | O | 답할 문항(퀴즈) ID |
-| selectedChoice | body | string | O | 선택한 보기 |
+| selectedNumber | body | int | O | 선택한 보기 번호(choices 의 0-based 인덱스) |
 
 요청 예시
 ```json
-{ "quizId": "quiz-1", "selectedChoice": "Retrievability" }
+{ "quizId": "quiz-1", "selectedNumber": 1 }
 ```
 
 응답: body 없음 (204)

@@ -79,7 +79,7 @@ public class QuizFolderRepositoryImpl implements QuizFolderRepository {
                 quizEntity.markDeleted();
                 continue;
             }
-            quizEntity.updateFrom(quiz.getQuestion(), quiz.getAnswer(),
+            quizEntity.updateFrom(quiz.getQuestion(), quiz.getAnswerNumber(),
                     quiz.isActive(), quiz.getUpdatedAt());
         }
 

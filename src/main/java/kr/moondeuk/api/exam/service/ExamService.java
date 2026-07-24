@@ -65,9 +65,9 @@ public class ExamService {
         }
     }
 
-    public AnswerFeedback submitAnswer(String ownerId, String examId, String quizId, String selectedChoice) {
+    public AnswerFeedback submitAnswer(String ownerId, String examId, String quizId, int selectedNumber) {
         Exam exam = findExamOwnedBy(ownerId, examId);
-        AnswerFeedback feedback = exam.answer(quizId, selectedChoice);
+        AnswerFeedback feedback = exam.answer(quizId, selectedNumber);
         examRepository.save(exam);
         return feedback;
     }

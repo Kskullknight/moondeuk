@@ -89,7 +89,7 @@ public class ExamController {
     @PatchMapping("/{id}/answers")
     public AnswerFeedbackResponse submitAnswer(@PathVariable String id, @RequestBody SubmitAnswerRequest request) {
         return AnswerFeedbackResponse.from(
-                examService.submitAnswer(currentMember.currentMemberId(), id, request.quizId(), request.selectedChoice()));
+                examService.submitAnswer(currentMember.currentMemberId(), id, request.quizId(), request.selectedNumber()));
     }
 
     @Operation(summary = "시험 다시 풀기",

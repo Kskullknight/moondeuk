@@ -25,7 +25,7 @@ class ReviewCardServiceTest {
         ReviewCardService service = new ReviewCardService(repo);
         Instant now = Instant.parse("2026-07-22T00:00:00Z");
         QuizFolder folder = QuizFolder.create("owner-1", SourceType.NOTION, "src-1", "폴더",
-                List.of(new QuizCommand("질문1", "정답1"), new QuizCommand("질문2", "정답2"))).folder();
+                List.of(new QuizCommand("질문1", "정답1", java.util.List.of("정답1", "정답1-b2", "정답1-b3", "정답1-b4")), new QuizCommand("질문2", "정답2", java.util.List.of("정답2", "정답2-b2", "정답2-b3", "정답2-b4")))).folder();
 
         // when
         List<String> quizIds = folder.getQuizzes().stream().map(Quiz::getId).toList();

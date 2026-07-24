@@ -260,8 +260,8 @@ class QuizApiIntegrationTest extends AbstractApiIntegrationTest {
     QuizFolder seedFolder(String memberId) {
         QuizFolder folder = QuizFolder.create(memberId, SourceType.NOTION, "notion-page-1",
                 "스프링 노트", List.of(
-                        new QuizCommand("DDD란?", "도메인 주도 설계"),
-                        new QuizCommand("TDD란?", "테스트 주도 개발"))).folder();
+                        new QuizCommand("DDD란?", "도메인 주도 설계", java.util.List.of("도메인 주도 설계", "도메인 주도 설계-b2", "도메인 주도 설계-b3", "도메인 주도 설계-b4")),
+                        new QuizCommand("TDD란?", "테스트 주도 개발", java.util.List.of("테스트 주도 개발", "테스트 주도 개발-b2", "테스트 주도 개발-b3", "테스트 주도 개발-b4")))).folder();
         return folderRepository.save(folder);
     }
 

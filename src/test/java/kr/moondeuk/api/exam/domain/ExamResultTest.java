@@ -9,10 +9,10 @@ class ExamResultTest {
 
     private Exam mixedSample() {
         List<ExamQuestion> qs = List.of(
-                ExamQuestion.reconstitute("1", 0, "q", List.of("a", "b"), "a", "s", "a"),    // 정답
-                ExamQuestion.reconstitute("2", 1, "q", List.of("a", "b"), "a", "s", "a"),    // 정답
-                ExamQuestion.reconstitute("3", 2, "q", List.of("a", "b"), "a", "s", "b"),    // 오답
-                ExamQuestion.reconstitute("4", 3, "q", List.of("a", "b"), "a", "s", null));  // 미응답
+                ExamQuestion.reconstitute("1", 0, "q", List.of("a", "b"), 0, "s", 0),    // 정답
+                ExamQuestion.reconstitute("2", 1, "q", List.of("a", "b"), 0, "s", 0),    // 정답
+                ExamQuestion.reconstitute("3", 2, "q", List.of("a", "b"), 0, "s", 1),    // 오답
+                ExamQuestion.reconstitute("4", 3, "q", List.of("a", "b"), 0, "s", null));  // 미응답
         return Exam.reconstitute("e1", "o", "이름", ExamStatus.IN_PROGRESS, 1,
                 Instant.now(), Instant.now(), qs);
     }

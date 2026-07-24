@@ -42,7 +42,7 @@ class ExamControllerTest {
 
     private Exam exam() {
         return Exam.create("owner-1", 1, "CS 정리 모의고사",
-                List.of(new SourceQuiz("q1", "질문", List.of("보기 A", "보기 B"), "보기 A", "출처")),
+                List.of(new SourceQuiz("q1", "질문", List.of("보기 A", "보기 B"), 0, "출처")),
                 new DefaultShuffler());
     }
 
@@ -104,12 +104,12 @@ class ExamControllerTest {
 
     @Test
     void 답안제출_200과_피드백() throws Exception {
-        given(examService.submitAnswer("owner-1", "e1", "q1", "보기 A"))
+        given(examService.submitAnswer("owner-1", "e1", "q1", 0))
                 .willReturn(new AnswerFeedback("q1", true, "보기 A", false));
 
         mvc.perform(patch("/api/exams/e1/answers")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"quizId\":\"q1\",\"selectedChoice\":\"보기 A\"}"))
+                        .content("{\"quizId\":\"q1\",\"selectedNumber\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.correct").value(true))
                 .andExpect(jsonPath("$.correctChoice").value("보기 A"))
@@ -119,29 +119,29 @@ class ExamControllerTest {
     @Test
     void 이미_답한_문항_답안제출_409() throws Exception {
         willThrow(new QuestionAlreadyAnsweredException("q1"))
-                .given(examService).submitAnswer("owner-1", "e1", "q1", "보기 A");
+                .given(examService).submitAnswer("owner-1", "e1", "q1", 0);
 
         mvc.perform(patch("/api/exams/e1/answers")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"quizId\":\"q1\",\"selectedChoice\":\"보기 A\"}"))
+                        .content("{\"quizId\":\"q1\",\"selectedNumber\":0}"))
                 .andExpect(status().isConflict());
     }
 
     @Test
     void 보기에_없는_선택지_답안제출_400() throws Exception {
         willThrow(new InvalidChoiceException("q1", "없는 보기"))
-                .given(examService).submitAnswer("owner-1", "e1", "q1", "없는 보기");
+                .given(examService).submitAnswer("owner-1", "e1", "q1", 5);
 
         mvc.perform(patch("/api/exams/e1/answers")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"quizId\":\"q1\",\"selectedChoice\":\"없는 보기\"}"))
+                        .content("{\"quizId\":\"q1\",\"selectedNumber\":5}"))
                 .andExpect(status().isBadRequest());
     }
 
     @Test
     void 세션조회_답한_문항만_선택과_정답이_실린다() throws Exception {
         Exam exam = exam(); // 문항 q1, 정답 "보기 A"
-        exam.answer("q1", "보기 B"); // 오답 — 1문항이라 자동완료돼도 조회는 가능
+        exam.answer("q1", 1); // 오답 — 1문항이라 자동완료돼도 조회는 가능
         given(examService.getExam("owner-1", "e1")).willReturn(exam);
 
         mvc.perform(get("/api/exams/e1"))
@@ -180,7 +180,7 @@ class ExamControllerTest {
     @Test
     void 복습조회_200_문항별_선택과_정답() throws Exception {
         Exam exam = exam(); // q1 정답 "보기 A"
-        exam.answer("q1", "보기 B");
+        exam.answer("q1", 1);
         given(examService.getReview("owner-1", "e1")).willReturn(exam);
 
         mvc.perform(get("/api/exams/e1/review"))

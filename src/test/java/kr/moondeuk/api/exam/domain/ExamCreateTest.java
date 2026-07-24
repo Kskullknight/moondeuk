@@ -8,7 +8,7 @@ import static org.assertj.core.api.Assertions.*;
 class ExamCreateTest {
 
     private static SourceQuiz sourceQuiz(String id) {
-        return new SourceQuiz(id, "q-" + id, List.of("a", "b", "c", "d"), "a", "Notion · " + id);
+        return new SourceQuiz(id, "q-" + id, List.of("a", "b", "c", "d"), 0, "Notion · " + id);
     }
 
     @Test

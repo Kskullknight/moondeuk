@@ -34,7 +34,7 @@ class ExamServiceTest {
     }
 
     private static SourceQuiz sourceQuiz(String id) {
-        return new SourceQuiz(id, "q" + id, List.of("보기 A", "보기 B"), "보기 A", "src" + id);
+        return new SourceQuiz(id, "q" + id, List.of("보기 A", "보기 B"), 0, "src" + id);
     }
 
     @Test
@@ -118,7 +118,7 @@ class ExamServiceTest {
         Exam exam = svc.createExam("owner-1", List.of("f1"));
         String quizId = exam.getQuestions().get(0).getQuizId();
 
-        AnswerFeedback feedback = svc.submitAnswer("owner-1", exam.getId(), quizId, "보기 A"); // 정답
+        AnswerFeedback feedback = svc.submitAnswer("owner-1", exam.getId(), quizId, 0); // 정답
 
         assertThat(feedback.correct()).isTrue();
         Exam saved = repo.findById(exam.getId()).get();
@@ -133,7 +133,7 @@ class ExamServiceTest {
         Exam exam = svc.createExam("owner-1", List.of("f1"));
         String quizId = exam.getQuestions().get(0).getQuizId();
 
-        AnswerFeedback feedback = svc.submitAnswer("owner-1", exam.getId(), quizId, "보기 B"); // 오답
+        AnswerFeedback feedback = svc.submitAnswer("owner-1", exam.getId(), quizId, 1); // 오답
 
         assertThat(feedback.correct()).isFalse();
         ExamResult r = ExamResult.from(repo.findById(exam.getId()).get());
@@ -146,7 +146,7 @@ class ExamServiceTest {
         FakeExamRepository repo = new FakeExamRepository();
         ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
         Exam exam = svc.createExam("owner-1", List.of("f1"));
-        svc.submitAnswer("owner-1", exam.getId(), exam.getQuestions().get(0).getQuizId(), "보기 A");
+        svc.submitAnswer("owner-1", exam.getId(), exam.getQuestions().get(0).getQuizId(), 0);
 
         svc.restartExam("owner-1", exam.getId());
 
@@ -190,7 +190,7 @@ class ExamServiceTest {
         FakeExamRepository repo = new FakeExamRepository();
         ExamService svc = service(portReturning(List.of("A"), sourceQuiz("1")), repo);
         Exam exam = svc.createExam("owner-1", List.of("f1"));
-        svc.submitAnswer("owner-1", exam.getId(), exam.getQuestions().get(0).getQuizId(), "보기 A");
+        svc.submitAnswer("owner-1", exam.getId(), exam.getQuestions().get(0).getQuizId(), 0);
 
         Exam result = svc.getReview("owner-1", exam.getId());
 

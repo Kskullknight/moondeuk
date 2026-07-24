@@ -71,17 +71,17 @@ public class Exam {
         return (int) questions.stream().filter(ExamQuestion::isAnswered).count();
     }
 
-    public AnswerFeedback answer(String quizId, String selectedChoice) {
+    public AnswerFeedback answer(String quizId, int selectedNumber) {
         validateExamInProgress();
-        ExamQuestion question = recordAnswer(quizId, selectedChoice);
+        ExamQuestion question = recordAnswer(quizId, selectedNumber);
         completeIfAllAnswered();
         updateLastActivity();
         return AnswerFeedback.of(question, isCompleted());
     }
 
-    private ExamQuestion recordAnswer(String quizId, String selectedChoice) {
+    private ExamQuestion recordAnswer(String quizId, int selectedNumber) {
         ExamQuestion question = findQuestion(quizId);
-        question.select(selectedChoice);
+        question.select(selectedNumber);
         return question;
     }
 

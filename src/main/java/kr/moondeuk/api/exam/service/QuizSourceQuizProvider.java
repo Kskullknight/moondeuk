@@ -40,6 +40,6 @@ public class QuizSourceQuizProvider implements SourceQuizPort {
                 .filter(quiz -> quiz.isActive() && !quiz.getChoices().isEmpty())
                 .forEach(quiz -> sourceQuizzes.add(new SourceQuiz(
                         quiz.getId(), quiz.getQuestion(), quiz.getChoices(),
-                        quiz.getAnswer(), folder.getName())));
+                        quiz.getAnswerNumber(), folder.getName())));
     }
 }

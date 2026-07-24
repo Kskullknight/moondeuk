@@ -548,7 +548,7 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
     // due를 지정해 활성 폴더+퀴즈+카드를 시드한다.
     String seedCardDue(String memberId, Instant dueAt) {
         QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1", "폴더",
-                List.of(new QuizCommand("q", "a"))).folder();
+                List.of(new QuizCommand("q", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
         quizFolderRepository.save(folder);
         String quizId = folder.getQuizzes().get(0).getId();
         reviewCardRepository.save(ReviewCard.reconstitute(quizId, null, null,
@@ -559,7 +559,7 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
     // due를 지정해 활성 폴더+퀴즈+카드를 시드하고 folderId·quizId를 함께 돌려준다.
     SeededCard seedFolderCard(String memberId, Instant dueAt) {
         QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1", "폴더",
-                List.of(new QuizCommand("q", "a"))).folder();
+                List.of(new QuizCommand("q", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
         quizFolderRepository.save(folder);
         String quizId = folder.getQuizzes().get(0).getId();
         reviewCardRepository.save(ReviewCard.reconstitute(quizId, null, null,
@@ -570,7 +570,7 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
     // 비활성 폴더+퀴즈+카드를 시드한다.
     SeededCard seedFolderCardDeactivated(String memberId, Instant dueAt) {
         QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1", "폴더",
-                List.of(new QuizCommand("q", "a"))).folder();
+                List.of(new QuizCommand("q", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
         folder.deactivate();
         quizFolderRepository.save(folder);
         String quizId = folder.getQuizzes().get(0).getId();
@@ -582,7 +582,7 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
     // 폴더+퀴즈+카드를 시드한 후 폴더를 soft-delete한다.
     SeededCard seedFolderCardThenDelete(String memberId, Instant dueAt) {
         QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1", "폴더",
-                List.of(new QuizCommand("q", "a"))).folder();
+                List.of(new QuizCommand("q", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
         quizFolderRepository.save(folder);
         String quizId = folder.getQuizzes().get(0).getId();
         reviewCardRepository.save(ReviewCard.reconstitute(quizId, null, null,

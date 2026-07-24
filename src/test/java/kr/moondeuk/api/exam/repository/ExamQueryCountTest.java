@@ -20,8 +20,8 @@ class ExamQueryCountTest extends AbstractPersistenceTest {
     private static Exam sample(String owner, String tag) {
         return Exam.create(owner, 1, "시험-" + tag,
                 List.of(
-                        new SourceQuiz("q1-" + tag, "질문1", List.of("보기 A", "보기 B"), "보기 A", "출처1"),
-                        new SourceQuiz("q2-" + tag, "질문2", List.of("보기 C", "보기 D"), "보기 D", "출처2")
+                        new SourceQuiz("q1-" + tag, "질문1", List.of("보기 A", "보기 B"), 0, "출처1"),
+                        new SourceQuiz("q2-" + tag, "질문2", List.of("보기 C", "보기 D"), 1, "출처2")
                 ), new DefaultShuffler());
     }
 

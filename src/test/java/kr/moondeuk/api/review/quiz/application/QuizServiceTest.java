@@ -31,8 +31,8 @@ class QuizServiceTest {
 
     private QuizFolder savedFolder(String memberId) {
         QuizFolder folder = QuizFolder.create(memberId, SourceType.NOTION, "source-1", "노트",
-                List.of(new QuizCommand("DDD란?", "도메인 주도 설계"),
-                        new QuizCommand("TDD란?", "테스트 주도 개발"))).folder();
+                List.of(new QuizCommand("DDD란?", "도메인 주도 설계", java.util.List.of("도메인 주도 설계", "도메인 주도 설계-b2", "도메인 주도 설계-b3", "도메인 주도 설계-b4")),
+                        new QuizCommand("TDD란?", "테스트 주도 개발", java.util.List.of("테스트 주도 개발", "테스트 주도 개발-b2", "테스트 주도 개발-b3", "테스트 주도 개발-b4")))).folder();
         return folderRepository.save(folder);
     }
 
@@ -127,14 +127,15 @@ class QuizServiceTest {
             // given
             QuizFolder folder = savedFolder("owner-1");
             var target = folder.getQuizzes().get(0);
+            String newAnswer = target.getChoices().get(1); // 정답은 기존 보기 중 하나여야 한다
 
             // when
             var edited = quizService.editQuiz("owner-1", folder.getId(), target.getId(),
-                    "OOP란?", "객체 지향 프로그래밍");
+                    "OOP란?", newAnswer);
 
             // then
             assertThat(edited.getQuestion()).isEqualTo("OOP란?");
-            assertThat(edited.getAnswer()).isEqualTo("객체 지향 프로그래밍");
+            assertThat(edited.getAnswer()).isEqualTo(newAnswer);
         }
 
         @Test

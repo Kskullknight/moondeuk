@@ -14,8 +14,8 @@ class QuizFolderCreateTest {
     @Test
     void draft_목록으로_폴더와_퀴즈들을_생성한다() {
         List<QuizCommand> drafts = List.of(
-                new QuizCommand("DDD란?", "도메인 주도 설계"),
-                new QuizCommand("TDD란?", "테스트 주도 개발")
+                new QuizCommand("DDD란?", "도메인 주도 설계", java.util.List.of("도메인 주도 설계", "도메인 주도 설계-b2", "도메인 주도 설계-b3", "도메인 주도 설계-b4")),
+                new QuizCommand("TDD란?", "테스트 주도 개발", java.util.List.of("테스트 주도 개발", "테스트 주도 개발-b2", "테스트 주도 개발-b3", "테스트 주도 개발-b4"))
         );
 
         QuizFolderCreation creation = QuizFolder.create(
@@ -50,10 +50,10 @@ class QuizFolderCreateTest {
     @Test
     void 빈_질문이나_정답을_가진_draft는_건너뛰고_건너뛴_수를_보고한다() {
         List<QuizCommand> drafts = List.of(
-                new QuizCommand("DDD란?", "도메인 주도 설계"),
-                new QuizCommand("", "정답만 있음"),
-                new QuizCommand("질문만 있음", "   "),
-                new QuizCommand("TDD란?", "테스트 주도 개발")
+                new QuizCommand("DDD란?", "도메인 주도 설계", java.util.List.of("도메인 주도 설계", "도메인 주도 설계-b2", "도메인 주도 설계-b3", "도메인 주도 설계-b4")),
+                new QuizCommand("", "정답만 있음", java.util.List.of("정답만 있음", "정답만 있음-b2", "정답만 있음-b3", "정답만 있음-b4")),
+                new QuizCommand("질문만 있음", "   ", java.util.List.of("   ", "   -b2", "   -b3", "   -b4")),
+                new QuizCommand("TDD란?", "테스트 주도 개발", java.util.List.of("테스트 주도 개발", "테스트 주도 개발-b2", "테스트 주도 개발-b3", "테스트 주도 개발-b4"))
         );
 
         QuizFolderCreation creation = QuizFolder.create(
@@ -68,7 +68,7 @@ class QuizFolderCreateTest {
     @Test
     void 유효한_draft가_하나도_없으면_NoValidQuizException을_던진다() {
         List<QuizCommand> drafts = List.of(
-                new QuizCommand("", "정답만 있음"),
+                new QuizCommand("", "정답만 있음", java.util.List.of("정답만 있음", "정답만 있음-b2", "정답만 있음-b3", "정답만 있음-b4")),
                 new QuizCommand("질문만 있음", null)
         );
 

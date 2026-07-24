@@ -47,7 +47,8 @@ class QuizSourceQuizProviderTest {
         assertThat(src.folderNames()).containsExactly("CS");
         assertThat(src.sourceQuizzes()).hasSize(2);
         SourceQuiz first = src.sourceQuizzes().get(0);
-        assertThat(first.choices()).hasSize(4).contains(first.answer());
+        assertThat(first.choices()).hasSize(4);
+        assertThat(first.answerNumber()).isZero(); // mcq 는 정답을 첫 보기로 둔다
         assertThat(first.sourceRef()).isEqualTo("CS");
     }
 

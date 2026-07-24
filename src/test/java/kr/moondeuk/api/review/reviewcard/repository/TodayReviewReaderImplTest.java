@@ -38,8 +38,8 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
     void 창_안의_카드만_due_오름차순으로_돌려주고_질문과_정답을_함께_준다() {
         // given — member-1 폴더에 퀴즈 4개, 카드 due: 어제/오늘/내일/모레(창 밖)
         QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1", "폴더",
-                List.of(new QuizCommand("q0", "a0"), new QuizCommand("q1", "a1"),
-                        new QuizCommand("q2", "a2"), new QuizCommand("q3", "a3"))).folder();
+                List.of(new QuizCommand("q0", "a0", java.util.List.of("a0", "a0-b2", "a0-b3", "a0-b4")), new QuizCommand("q1", "a1", java.util.List.of("a1", "a1-b2", "a1-b3", "a1-b4")),
+                        new QuizCommand("q2", "a2", java.util.List.of("a2", "a2-b2", "a2-b3", "a2-b4")), new QuizCommand("q3", "a3", java.util.List.of("a3", "a3-b2", "a3-b3", "a3-b4")))).folder();
         folderRepository.save(folder);
         List<String> ids = folder.getQuizzes().stream().map(q -> q.getId()).toList();
         saveCard(ids.get(0), Instant.parse("2026-07-22T12:00:00Z")); // 어제 — 제외(연체)
@@ -62,13 +62,13 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
     void 타인의_카드와_삭제된_폴더의_카드는_제외한다() {
         // given — 타인(member-2) 카드: 오늘 due
         QuizFolder others = QuizFolder.create("member-2", SourceType.FILE, "file-2", "타인폴더",
-                List.of(new QuizCommand("q", "a"))).folder();
+                List.of(new QuizCommand("q", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
         folderRepository.save(others);
         saveCard(others.getQuizzes().get(0).getId(), Instant.parse("2026-07-23T09:00:00Z"));
 
         // 내(member-1) 카드지만 폴더가 삭제됨: 오늘 due
         QuizFolder mine = QuizFolder.create("member-1", SourceType.FILE, "file-3", "삭제될폴더",
-                List.of(new QuizCommand("q", "a"))).folder();
+                List.of(new QuizCommand("q", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
         folderRepository.save(mine);
         saveCard(mine.getQuizzes().get(0).getId(), Instant.parse("2026-07-23T09:00:00Z"));
         markFolderDeleted(mine.getId());
@@ -84,7 +84,7 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
     void 비활성화된_폴더의_카드는_제외한다() {
         // given — 오늘 due 카드가 있는 폴더를 비활성화
         QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-5", "비활성폴더",
-                List.of(new QuizCommand("q", "a"))).folder();
+                List.of(new QuizCommand("q", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
         folderRepository.save(folder);
         saveCard(folder.getQuizzes().get(0).getId(), Instant.parse("2026-07-23T09:00:00Z"));
 
@@ -102,7 +102,7 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
     void 삭제된_퀴즈의_카드는_제외한다() {
         // given — 퀴즈 2개 중 1개를 soft-delete, 카드는 둘 다 오늘 due
         QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-4", "폴더",
-                List.of(new QuizCommand("남는 퀴즈", "a"), new QuizCommand("지운 퀴즈", "a"))).folder();
+                List.of(new QuizCommand("남는 퀴즈", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")), new QuizCommand("지운 퀴즈", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
         folderRepository.save(folder);
         String keptId = folder.getQuizzes().get(0).getId();
         String removedId = folder.getQuizzes().get(1).getId();

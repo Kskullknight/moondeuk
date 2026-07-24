@@ -16,7 +16,7 @@ class QuizEditTest {
 
     private QuizFolder folder() {
         return QuizFolder.create("owner-1", SourceType.NOTION, "source-1", "노트",
-                List.of(new QuizCommand("DDD란?", "도메인 주도 설계"))).folder();
+                List.of(new QuizCommand("DDD란?", "도메인 주도 설계", java.util.List.of("도메인 주도 설계", "도메인 주도 설계-b2", "도메인 주도 설계-b3", "도메인 주도 설계-b4")))).folder();
     }
 
     @Nested
@@ -67,12 +67,13 @@ class QuizEditTest {
             // given
             QuizFolder folder = folder();
             Quiz quiz = folder.getQuizzes().get(0);
+            String newAnswer = quiz.getChoices().get(1); // 기존 보기 중 하나로 정답 변경
 
             // when
-            folder.editQuizAnswer(quiz.getId(), "객체 지향 프로그래밍");
+            folder.editQuizAnswer(quiz.getId(), newAnswer);
 
             // then
-            assertThat(quiz.getAnswer()).isEqualTo("객체 지향 프로그래밍");
+            assertThat(quiz.getAnswer()).isEqualTo(newAnswer);
         }
 
         @Test
@@ -111,7 +112,7 @@ class QuizEditTest {
             QuizFolder folder = folder();
 
             // when & then
-            assertThatThrownBy(() -> folder.addQuiz(new QuizCommand("  ", "정답")))
+            assertThatThrownBy(() -> folder.addQuiz(new QuizCommand("  ", "정답", java.util.List.of("정답", "정답-b2", "정답-b3", "정답-b4"))))
                     .isInstanceOf(EmptyQuizQuestionException.class);
             assertThatThrownBy(() -> folder.addQuiz(new QuizCommand("질문", null)))
                     .isInstanceOf(EmptyQuizAnswerException.class);
@@ -140,7 +141,7 @@ class QuizEditTest {
         void 퀴즈를_삭제하면_목록에서_제거된다() {
             // given
             QuizFolder folder = QuizFolder.create("owner-1", SourceType.NOTION, "source-1", "노트",
-                    List.of(new QuizCommand("q1", "a1"), new QuizCommand("q2", "a2"))).folder();
+                    List.of(new QuizCommand("q1", "a1", java.util.List.of("a1", "a1-b2", "a1-b3", "a1-b4")), new QuizCommand("q2", "a2", java.util.List.of("a2", "a2-b2", "a2-b3", "a2-b4")))).folder();
             String targetId = folder.getQuizzes().get(0).getId();
 
             // when
