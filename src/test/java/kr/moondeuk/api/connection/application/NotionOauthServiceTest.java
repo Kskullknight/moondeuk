@@ -220,6 +220,11 @@ class NotionOauthServiceTest {
             return syncing.size();
         }
 
+        @Override
+        public void delete(NotionConnection connection) {
+            store.remove(connection.getId());
+        }
+
         int count() {
             return store.size();
         }

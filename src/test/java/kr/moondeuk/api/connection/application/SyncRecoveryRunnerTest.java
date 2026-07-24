@@ -121,5 +121,10 @@ class SyncRecoveryRunnerTest {
             syncing.forEach(NotionConnection::failSync);
             return syncing.size();
         }
+
+        @Override
+        public void delete(NotionConnection connection) {
+            store.remove(connection.getId());
+        }
     }
 }

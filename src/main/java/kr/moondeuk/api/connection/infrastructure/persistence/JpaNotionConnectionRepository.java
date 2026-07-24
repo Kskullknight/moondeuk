@@ -46,4 +46,9 @@ public class JpaNotionConnectionRepository implements NotionConnectionRepository
     public int markAllSyncingAsFailed() {
         return jpaRepository.markAllSyncingAsFailed();
     }
+
+    @Override
+    public void delete(NotionConnection connection) {
+        jpaRepository.delete(connection);
+    }
 }

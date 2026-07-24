@@ -31,4 +31,10 @@ public class JpaNotionPageRepository implements NotionPageRepository {
     public Optional<NotionPage> findByConnectionIdAndNotionPageId(String connectionId, String notionPageId) {
         return jpaRepository.findByConnectionIdAndNotionPageId(connectionId, notionPageId);
     }
+
+    @Override
+    @Transactional
+    public void deleteAllForConnection(String connectionId) {
+        jpaRepository.deleteAllByConnectionId(connectionId);
+    }
 }

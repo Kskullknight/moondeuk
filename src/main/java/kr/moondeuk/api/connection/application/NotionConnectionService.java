@@ -81,6 +81,19 @@ public class NotionConnectionService {
         return connections.get(0);
     }
 
+    // 연동 해제 — 페이지 캐시와 커넥션 행을 하드 삭제한다. 콘텐츠·퀴즈 폴더는 유지(iOS UX 전제).
+    // 소유권 위장: 없는 ID·남의 커넥션 모두 404 (exam 삭제 규칙과 동일).
+    @Transactional
+    public void disconnect(String memberId, String connectionId) {
+        NotionConnection connection = connectionRepository.findById(connectionId)
+                .orElseThrow(() -> new ConnectionNotFoundException(connectionId));
+        if (!connection.isOwnedBy(memberId)) {
+            throw new ConnectionNotFoundException(connectionId);
+        }
+        pageRepository.deleteAllForConnection(connectionId);
+        connectionRepository.delete(connection);
+    }
+
     private NotionConnection findOwned(String memberId, String connectionId) {
         NotionConnection connection = connectionRepository.findById(connectionId)
                 .orElseThrow(() -> new ConnectionNotFoundException(connectionId));

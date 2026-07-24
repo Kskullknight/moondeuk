@@ -273,6 +273,11 @@ class NotionConnectionServiceTest {
         public int markAllSyncingAsFailed() {
             return 0;
         }
+
+        @Override
+        public void delete(NotionConnection connection) {
+            store.remove(connection.getId());
+        }
     }
 
     static class InMemoryPageRepository implements NotionPageRepository {
@@ -294,6 +299,11 @@ class NotionConnectionServiceTest {
             return findAllByConnectionId(connectionId).stream()
                     .filter(p -> p.getNotionPageId().equals(notionPageId))
                     .findFirst();
+        }
+
+        @Override
+        public void deleteAllForConnection(String connectionId) {
+            store.remove(connectionId);
         }
     }
 

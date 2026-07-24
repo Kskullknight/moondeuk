@@ -132,6 +132,47 @@ class NotionPageSyncServiceTest {
     class 비동기_수집_실행 {
 
         @Test
+        void 수집_중_커넥션이_삭제되면_페이지를_저장하지_않고_종료한다() {
+            // given — 첫 findById는 connection 반환, searchAllPages 성공, 두 번째 findById는 empty
+            NotionConnection connection = activeConnection();
+            syncService.tryMarkSyncing(connection.getId());
+            notionApiClient.pages = List.of(
+                    new NotionPageNode("root-1", null, NotionObjectType.PAGE, "공부 노트", null));
+
+            // searchAllPages 호출 후 커넥션이 삭제된 상황을 시뮬레이션
+            int[] saveCallCount = {0};
+            connectionRepository = new InMemoryConnectionRepository() {
+                private int findByIdCallCount = 0;
+
+                @Override
+                public Optional<NotionConnection> findById(String connectionId) {
+                    findByIdCallCount++;
+                    if (findByIdCallCount == 1) {
+                        return Optional.of(connection);
+                    }
+                    return Optional.empty(); // 두 번째 호출 시 커넥션 삭제된 상태
+                }
+
+                @Override
+                public NotionConnection save(NotionConnection conn) {
+                    saveCallCount[0]++;
+                    return super.save(conn);
+                }
+            };
+            InMemoryPageRepository spyPageRepository = pageRepository;
+            syncService = new NotionPageSyncService(connectionRepository, spyPageRepository, notionApiClient);
+
+            // when
+            syncService.syncAsync(connection.getId());
+
+            // then — 페이지 저장 미호출, 커넥션 부활 미호출
+            assertThat(spyPageRepository.findAllByConnectionId(connection.getId())).isEmpty();
+            assertThat(saveCallCount[0])
+                    .as("guard가 save보다 먼저 발동해야 하므로 save 호출 횟수는 0이어야 한다")
+                    .isZero();
+        }
+
+        @Test
         void 수집에_성공하면_캐시를_전체_교체하고_COMPLETED가_된다() {
             // given
             NotionConnection connection = activeConnection();
@@ -230,6 +271,11 @@ class NotionPageSyncServiceTest {
             syncing.forEach(NotionConnection::failSync);
             return syncing.size();
         }
+
+        @Override
+        public void delete(NotionConnection connection) {
+            store.remove(connection.getId());
+        }
     }
 
     static class InMemoryPageRepository implements NotionPageRepository {
@@ -251,6 +297,11 @@ class NotionPageSyncServiceTest {
             return findAllByConnectionId(connectionId).stream()
                     .filter(p -> p.getNotionPageId().equals(notionPageId))
                     .findFirst();
+        }
+
+        @Override
+        public void deleteAllForConnection(String connectionId) {
+            store.remove(connectionId);
         }
     }
 

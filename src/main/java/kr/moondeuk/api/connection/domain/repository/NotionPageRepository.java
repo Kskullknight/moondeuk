@@ -13,4 +13,7 @@ public interface NotionPageRepository {
     List<NotionPage> findAllByConnectionId(String connectionId);
 
     Optional<NotionPage> findByConnectionIdAndNotionPageId(String connectionId, String notionPageId);
+
+    // 연동 해제 시 캐시 페이지 전체 삭제
+    void deleteAllForConnection(String connectionId);
 }

@@ -10,6 +10,12 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpServer;
+import kr.moondeuk.api.connection.domain.repository.NotionPageRepository;
+import kr.moondeuk.api.review.quiz.domain.QuizCommand;
+import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
+import kr.moondeuk.api.review.quiz.domain.SourceType;
+import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -35,10 +41,12 @@ import java.util.ArrayDeque;
 import java.util.Date;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -86,6 +94,12 @@ class ConnectionApiIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired
     MockMvc mockMvc;
+
+    @Autowired
+    NotionPageRepository pageRepository;
+
+    @Autowired
+    QuizFolderRepository quizFolderRepository;
 
     @BeforeEach
     void resetNotion() {
@@ -362,7 +376,113 @@ class ConnectionApiIntegrationTest extends AbstractIntegrationTest {
         }
     }
 
+    @Nested
+    class 연동_해제 {
+
+        @Test
+        void 해제하면_204를_반환하고_커넥션과_페이지_캐시가_사라진다() throws Exception {
+            // given — COMPLETED 커넥션 + 캐시 페이지
+            String accessToken = login("sub-conn-disconnect");
+            String connectionId = connect(accessToken);
+            assertThat(pageRepository.findAllByConnectionId(connectionId)).isNotEmpty();
+
+            // when
+            mockMvc.perform(delete("/api/connections/" + connectionId)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isNoContent());
+
+            // then — 페이지 캐시 비고, 목록에서 사라짐
+            assertThat(pageRepository.findAllByConnectionId(connectionId)).isEmpty();
+            mockMvc.perform(get("/api/connections")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.length()").value(0));
+        }
+
+        @Test
+        void 없는_커넥션이면_404를_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-conn-del-404");
+
+            // when & then
+            mockMvc.perform(delete("/api/connections/unknown-id")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isNotFound());
+        }
+
+        @Test
+        void 남의_커넥션이면_404로_위장한다() throws Exception {
+            // given — 소유자가 만든 커넥션, 타인이 삭제 시도
+            String ownerToken = login("sub-conn-del-owner");
+            String connectionId = connect(ownerToken);
+            String strangerToken = login("sub-conn-del-stranger");
+
+            // when & then — 403 아님, 404 위장
+            mockMvc.perform(delete("/api/connections/" + connectionId)
+                            .header("Authorization", "Bearer " + strangerToken))
+                    .andExpect(status().isNotFound());
+
+            // 소유자 것은 그대로 살아 있음
+            mockMvc.perform(get("/api/connections")
+                            .header("Authorization", "Bearer " + ownerToken))
+                    .andExpect(jsonPath("$.length()").value(1));
+        }
+
+        @Test
+        void 해제_후_같은_워크스페이스를_재연동하면_새_커넥션이_수립된다() throws Exception {
+            // given — 연동 후 해제
+            String accessToken = login("sub-conn-reconnect");
+            String firstId = connect(accessToken);
+            mockMvc.perform(delete("/api/connections/" + firstId)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isNoContent());
+
+            // when — 같은 회원이 재연동
+            String secondId = connect(accessToken);
+
+            // then — 새 커넥션 1개, unique(member_id, workspace_id) 충돌 없음
+            assertThat(secondId).isNotEqualTo(firstId);
+            mockMvc.perform(get("/api/connections")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.length()").value(1));
+        }
+
+        @Test
+        void 해제해도_그_연동으로_만든_퀴즈_폴더는_유지된다() throws Exception {
+            // given — 커넥션 + 그 회원의 노션 소스 퀴즈 폴더
+            String accessToken = login("sub-conn-keep-folder");
+            String memberId = subjectOf(accessToken);
+            String connectionId = connect(accessToken);
+            QuizFolder folder = QuizFolder.create(memberId, "노션 정리",
+                    List.of(new QuizFolderSource("notion-file-1", SourceType.NOTION)),
+                    List.of(new QuizCommand("q", "a"))).folder();
+            quizFolderRepository.save(folder);
+
+            // when
+            mockMvc.perform(delete("/api/connections/" + connectionId)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isNoContent());
+
+            // then — 폴더는 API 경유로도 그대로 조회된다 (OSIV 환경에서 실제 동작 검증)
+            mockMvc.perform(get("/api/quiz-folders")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.folders.length()").value(1))
+                    .andExpect(jsonPath("$.folders[0].folderId").value(folder.getId()))
+                    .andExpect(jsonPath("$.folders[0].name").value("노션 정리"));
+        }
+    }
+
     // --- 헬퍼 ---
+
+    static String subjectOf(String accessToken) {
+        try {
+            return SignedJWT.parse(accessToken).getJWTClaimsSet().getSubject();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
     String login(String subject) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/google")

@@ -58,6 +58,13 @@ public class NotionPageSyncService {
         }
         try {
             List<NotionPageNode> nodes = notionApiClient.searchAllPages(connection.getAccessToken());
+
+            // 장시간 조회 사이 연동이 해제되었을 수 있다 — 부활 방지 위해 쓰기 직전 재확인
+            if (connectionRepository.findById(connectionId).isEmpty()) {
+                log.warn("수집 완료 시점에 커넥션이 사라졌습니다 — 저장을 건너뜁니다: {}", connectionId);
+                return;
+            }
+
             List<NotionPage> pages = nodes.stream()
                     .map(node -> NotionPage.of(connectionId, node.notionPageId(),
                             node.parentId(), node.objectType(), node.title()))

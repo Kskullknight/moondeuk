@@ -13,6 +13,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -54,6 +55,21 @@ public class ConnectionController {
                      @Parameter(description = "연동 ID", required = true) @PathVariable String connectionId) {
         syncService.startManualSync(jwt.getSubject(), connectionId);
         syncService.syncAsync(connectionId);
+    }
+
+    @Operation(summary = "연동 해제",
+            description = "연동을 해제하고 저장된 노션 토큰과 페이지 캐시를 삭제한다. "
+                    + "그 연동으로 만든 콘텐츠·퀴즈 폴더는 유지된다. "
+                    + "없는 ID와 남의 연동은 모두 404로 위장한다(소유권 노출 방지).")
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "연동 해제됨"),
+            @ApiResponse(responseCode = "404", description = "연동이 없거나 내 연동이 아님")
+    })
+    @DeleteMapping("/{connectionId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void disconnect(@AuthenticationPrincipal Jwt jwt,
+                           @Parameter(description = "연동 ID", required = true) @PathVariable String connectionId) {
+        connectionService.disconnect(jwt.getSubject(), connectionId);
     }
 
     @Operation(summary = "노션 페이지 검색", description = "노션 검색 API로 지정 연동 워크스페이스의 페이지를 실시간 검색한다.")

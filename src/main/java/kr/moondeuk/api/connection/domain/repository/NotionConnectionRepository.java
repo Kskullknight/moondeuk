@@ -20,4 +20,6 @@ public interface NotionConnectionRepository {
 
     // 서버 재기동 시 IN_PROGRESS 잔류분 정리
     int markAllSyncingAsFailed();
+
+    void delete(NotionConnection connection);
 }
