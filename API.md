@@ -710,7 +710,8 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | name | string | 폴더 이름 |
 | quizzes[].quizId | string | 퀴즈 ID (수정/삭제에 사용) |
 | quizzes[].question | string | 질문 |
-| quizzes[].answer | string | 정답 |
+| quizzes[].answer | string | 정답 (객관식 보기 중 정답과 동일한 텍스트) |
+| quizzes[].choices | string[] | 객관식 보기(생성 순서). 정답은 `answer` 와 일치하는 보기. 복습은 `question`+`answer` 주관식 카드로, 모의고사는 이 보기로 객관식 풀이. 보기 없는 퀴즈(수동 추가 등)는 빈 배열 |
 | quizzes[].active | boolean | 복습 대상 여부 (폴더 활성/비활성에 따라 일괄 변경됨) |
 | quizzes[].updatedAt | string(ISO-8601) | 마지막 수정 시각 |
 
@@ -720,7 +721,9 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
   "folderId": "folder-1",
   "name": "스프링 노트",
   "quizzes": [
-    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계", "active": true, "updatedAt": "2026-07-23T09:00:00Z" }
+    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계",
+      "choices": ["도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계"],
+      "active": true, "updatedAt": "2026-07-23T09:00:00Z" }
   ]
 }
 ```
@@ -738,6 +741,8 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 질문/정답을 직접 입력해 폴더에 퀴즈를 추가한다. **추가 즉시 복습 카드가 생성**되어 오늘의 복습 대상이 된다. 비활성 폴더에 추가하면 새 퀴즈도 비활성으로 시작한다.
 - 인증: **필요**
 - 성공 상태코드: **201 Created**
+
+> ⚠️ **현재 outdated**: 퀴즈는 객관식 보기(필수)를 가져야 한다는 정책(DEV-244)이 적용됐으나, 이 요청 DTO 는 아직 보기(`choices`) 입력을 받지 않는다. 따라서 현재 수동 추가는 항상 **400**(보기 없음)으로 거부된다. 요청에 보기 입력을 추가하는 것은 후속 작업.
 
 요청 필드
 
@@ -762,7 +767,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 | 상태 | 상황 |
 |---|---|
-| 400 | 빈 질문/정답 |
+| 400 | 빈 질문/정답, **또는 객관식 보기 없음(현재 항상 해당 — 위 outdated 참조)** |
 | 403 | 남의 폴더 |
 | 404 | 존재하지 않거나 삭제된 폴더 |
 
@@ -789,7 +794,9 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 응답 예시 (200)
 ```json
-{ "quizId": "quiz-1", "question": "JPA 영속성 컨텍스트란?", "answer": "도메인 주도 설계", "active": true, "updatedAt": "2026-07-23T10:00:00Z" }
+{ "quizId": "quiz-1", "question": "JPA 영속성 컨텍스트란?", "answer": "도메인 주도 설계",
+  "choices": ["도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계"],
+  "active": true, "updatedAt": "2026-07-23T10:00:00Z" }
 ```
 
 주요 에러
@@ -821,7 +828,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 복습 콘텐츠 폴더(들)를 묶어 **시험 세션**을 만들고, 문항을 풀며 답안을 제출하고 채점한다. 인증(Bearer JWT) 필요. 응답의 필드명은 모두 record 컴포넌트명 그대로다.
 
 #### POST /api/exams
-선택한 폴더(들)의 문항으로 시험 세션을 생성한다.
+선택한 폴더(들)의 **활성 퀴즈**를 스냅샷·셔플해 시험 세션을 생성한다. 각 문항의 보기는 **퀴즈 생성 시점에 저장된 객관식 보기(`quiz_choices`)를 그대로 복사**한다(모의고사에서 재생성하지 않음). 보기가 없는 퀴즈(수동 추가 등)는 출제 대상에서 제외된다.
 - 인증: **필요**
 - 성공 상태코드: **201 Created**
 
@@ -928,14 +935,10 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ---
 
-#### POST /api/exams/{id}/complete
-시험을 종료(채점)하고 결과를 반환한다.
-- 인증: **필요**
-- 성공 상태코드: **200**
+#### 시험 완료 — 별도 엔드포인트 없음 (자동)
+마지막 문항에 답(`PATCH /api/exams/{id}/answers`)하면 시험이 **자동 완료**되며, 답안 응답의 `examCompleted=true` 로 표시된다. 별도의 완료 호출 엔드포인트는 없다. 완료된 시험의 결과는 아래 `GET /api/exams/{id}/result` 로 조회한다.
 
-경로 파라미터: `id`(path, 시험 세션 ID)
-
-응답 필드: `ExamResultResponse`
+**`ExamResultResponse` 구조** (결과 조회 응답)
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
@@ -946,17 +949,10 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | correctCount | int | 정답 수 |
 | incorrectCount | int | 오답 수 |
 
-응답 예시 (200)
+응답 예시
 ```json
 { "examId": "exam-1", "name": "2026-07-23 시험", "totalCount": 10, "answeredCount": 10, "correctCount": 7, "incorrectCount": 3 }
 ```
-
-주요 에러
-
-| 상태 | 상황 |
-|---|---|
-| 404 | 존재하지 않는 시험 |
-| 409 | 이미 완료된 시험 |
 
 ---
 
@@ -967,7 +963,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 경로 파라미터: `id`(path, 시험 세션 ID)
 
-응답: `ExamResultResponse` (위 `POST /api/exams/{id}/complete` 와 동일 구조)
+응답: `ExamResultResponse` (위 "시험 완료" 절의 `ExamResultResponse` 구조와 동일)
 
 주요 에러
 
@@ -1043,4 +1039,4 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 **복습·시험**
 - `GET /api/reviews/today` 로 오늘의 복습 카드 조회 → 각 카드를 `POST /api/reviews/cards/{quizId}/complete` (`{ "grade": ... }`) 로 채점(FSRS 갱신).
-- `POST /api/exams` (`folderIds`) 로 시험 생성 → `PATCH /api/exams/{id}/answers` 로 답안 제출 → `POST /api/exams/{id}/complete` 로 채점 결과 확인.
+- `POST /api/exams` (`folderIds`) 로 시험 생성 → `PATCH /api/exams/{id}/answers` 로 답안 제출(마지막 문항 제출 시 자동 완료) → `GET /api/exams/{id}/result` 로 채점 결과 확인.
