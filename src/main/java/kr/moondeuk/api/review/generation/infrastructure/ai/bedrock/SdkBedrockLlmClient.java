@@ -31,13 +31,14 @@ public class SdkBedrockLlmClient implements LlmClient {
 
     // Bedrock 네이티브 구조화 출력(constrained decoding)용 스키마. Claude 4.5 계열 이상에서만 지원된다.
     // s3Location 문서 참조는 Nova 전용이라 문서는 S3에서 바이트로 내려받아 첨부한다.
-    private static final String QUIZZES_SCHEMA = """
+    // minItems/maxItems 등 배열 제약 키워드는 Bedrock 구조화 출력이 400으로 거부한다 —
+    // 개수 제약은 프롬프트(정확히 4개·최대 15문제) + sanitize 후처리로 강제한다.
+    static final String QUIZZES_SCHEMA = """
             {
               "type": "object",
               "properties": {
                 "quizzes": {
                   "type": "array",
-                  "maxItems": 15,
                   "items": {
                     "type": "object",
                     "properties": {
@@ -45,10 +46,8 @@ public class SdkBedrockLlmClient implements LlmClient {
                       "answer": {"type": "string", "description": "정답. choices 중 정확히 하나와 완전히 동일한 문자열"},
                       "choices": {
                         "type": "array",
-                        "description": "객관식 보기 4개. 정확히 하나가 answer 와 동일해야 하며 나머지 3개는 서로 겹치지 않는 오답",
-                        "items": {"type": "string"},
-                        "minItems": 4,
-                        "maxItems": 4
+                        "description": "객관식 보기 정확히 4개. 정확히 하나가 answer 와 동일해야 하며 나머지 3개는 서로 겹치지 않는 오답",
+                        "items": {"type": "string"}
                       }
                     },
                     "required": ["question", "answer", "choices"],
@@ -60,6 +59,9 @@ public class SdkBedrockLlmClient implements LlmClient {
               "additionalProperties": false
             }
             """;
+
+    private static final int MAX_QUIZ_COUNT = 15;
+    private static final int CHOICE_COUNT = 4;
 
     private final BedrockRuntimeClient bedrockClient;
     private final QuizPromptProvider promptProvider;
@@ -129,12 +131,31 @@ public class SdkBedrockLlmClient implements LlmClient {
                 .findFirst()
                 .orElseThrow(NoValidQuizException::new);
 
+        List<QuizCommand> quizzes;
         try {
             Map<String, Object> parsed = objectMapper.readValue(json, new TypeReference<>() {});
-            return objectMapper.convertValue(
+            quizzes = objectMapper.convertValue(
                     parsed.get("quizzes"), new TypeReference<List<QuizCommand>>() {});
         } catch (Exception e) {
             throw new QuizJsonParseException(e);
         }
+        return sanitize(quizzes);
+    }
+
+    // 스키마가 개수를 강제하지 못하므로 여기서 정제한다 — 불량 문항은 드롭, 상한 초과는 절단.
+    // 정제 후 남은 문항은 서비스단 requireValidChoices 불변식(전 문항 유효)을 통과한다.
+    static List<QuizCommand> sanitize(List<QuizCommand> quizzes) {
+        if (quizzes == null) {
+            throw new NoValidQuizException();
+        }
+        List<QuizCommand> valid = quizzes.stream()
+                .filter(QuizCommand::isValid)
+                .filter(quiz -> quiz.choices().size() == CHOICE_COUNT && quiz.hasValidChoices())
+                .limit(MAX_QUIZ_COUNT)
+                .toList();
+        if (valid.isEmpty()) {
+            throw new NoValidQuizException();
+        }
+        return valid;
     }
 }
