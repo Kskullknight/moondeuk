@@ -9,6 +9,7 @@ import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -30,18 +31,34 @@ public class ContentService {
     private final NotionPageReader notionPageReader;
 
     // 노션 페이지를 서버가 직접 fetch해 마크다운으로 S3에 저장한다.
+    // 이미 올린 페이지면 같은 키에 덮어쓰고 기존 file 레코드를 갱신한다(페이지당 객체·레코드 1개 유지).
     public Content uploadNotionPage(String memberId, String connectionId, String notionPageId) {
         // TODO: 노션 페이지가 서버의 힙에 저장됨
         NotionPageReader.NotionPageContent page = notionPageReader.fetchPageMarkdown(memberId, connectionId, notionPageId);
-
-        String contentId = UUID.randomUUID().toString();
-        String key = Content.generateKey(memberId, contentId, FileSource.NOTION, page.title(), FileType.MD);
         long size = page.markdown().getBytes(StandardCharsets.UTF_8).length;
 
-        String url = s3ContentWriter.upload(key, page.markdown(), MARKDOWN_CONTENT_TYPE);
-
-        Content content = Content.create(contentId, memberId, page.title(), FileType.MD, size, url);
-        return contentRepository.save(content);
+        return contentRepository.findByMemberIdAndNotionPageId(memberId, notionPageId)
+                .map(existing -> {
+                    // 키는 페이지 ID 기반이라 항상 동일 — 같은 키에 putObject하면 S3가 덮어쓴다
+                    String key = Content.generateKey(memberId, FileSource.NOTION, existing.getNotionPageId(), FileType.MD);
+                    String url = s3ContentWriter.upload(key, page.markdown(), MARKDOWN_CONTENT_TYPE);
+                    existing.refreshContent(size, url);
+                    return contentRepository.save(existing);
+                })
+                .orElseGet(() -> {
+                    String contentId = UUID.randomUUID().toString();
+                    String key = Content.generateKey(memberId, FileSource.NOTION, notionPageId, FileType.MD);
+                    String url = s3ContentWriter.upload(key, page.markdown(), MARKDOWN_CONTENT_TYPE);
+                    Content content = Content.createFromNotion(contentId, memberId, page.title(),
+                            FileType.MD, size, url, notionPageId);
+                    try {
+                        return contentRepository.save(content);
+                    } catch (DataIntegrityViolationException e) {
+                        // 동시 중복 요청의 승자가 먼저 저장함 — 그 레코드를 반환해 멱등하게 응답한다
+                        return contentRepository.findByMemberIdAndNotionPageId(memberId, notionPageId)
+                                .orElseThrow(() -> e);
+                    }
+                });
     }
 
     // 클라이언트 직접 업로드용 프리사인드 PUT URL을 발급한다. 이 시점엔 DB에 저장하지 않는다.
@@ -50,7 +67,7 @@ public class ContentService {
         String baseName = fileName.substring(0, fileName.lastIndexOf('.'));
 
         String contentId = UUID.randomUUID().toString();
-        String key = Content.generateKey(memberId, contentId, FileSource.FILE, baseName, fileType);
+        String key = Content.generateKey(memberId, FileSource.FILE, contentId + "-" + baseName, fileType);
 
         String uploadUrl = uploadUrlIssuer.presignPut(key, contentType, UPLOAD_URL_EXPIRY);
 
@@ -62,7 +79,7 @@ public class ContentService {
         FileType fileType = FileType.from(fileName);
         String baseName = fileName.substring(0, fileName.lastIndexOf('.'));
 
-        String key = Content.generateKey(memberId, contentId, FileSource.FILE, baseName, fileType);
+        String key = Content.generateKey(memberId, FileSource.FILE, contentId + "-" + baseName, fileType);
         S3UploadUrlIssuer.UploadedObject uploaded = uploadUrlIssuer.verifyUploaded(key);
 
         Content content = Content.create(contentId, memberId, fileName, fileType,

@@ -19,14 +19,16 @@ public class Content {
     private long fileSize;
     private String url;
     private Instant createdAt;
+    // 노션 유래 콘텐츠만 값이 있고 파일 직접 업로드는 null — (memberId, notionPageId)로 재업로드를 식별한다
+    private String notionPageId;
 
-    public static String generateKey(String memberId, String contentId, FileSource fileSource,
+    public static String generateKey(String memberId, FileSource fileSource,
                                      String pageTitle, FileType fileType) {
 
         return String.join("/",
                 memberId,
                 fileSource.directory(),
-                contentId + "-" + pageTitle + "." + fileType.extension());
+                pageTitle + "." + fileType.extension());
     }
 
 
@@ -42,8 +44,21 @@ public class Content {
         return content;
     }
 
+    public static Content createFromNotion(String contentId, String memberId, String name, FileType fileType,
+                                           long fileSize, String url, String notionPageId) {
+        Content content = create(contentId, memberId, name, fileType, fileSize, url);
+        content.notionPageId = notionPageId;
+        return content;
+    }
+
+    // 재업로드 시 내용 관련 값만 갱신한다 — name·createdAt은 최초 값을 유지한다
+    public void refreshContent(long fileSize, String url) {
+        this.fileSize = fileSize;
+        this.url = url;
+    }
+
     public static Content reconstitute(String id, String memberId, String name, FileType fileType,
-                                       long fileSize, String url, Instant createdAt) {
+                                       long fileSize, String url, Instant createdAt, String notionPageId) {
         Content content = new Content();
         content.id = id;
         content.memberId = memberId;
@@ -52,6 +67,7 @@ public class Content {
         content.fileSize = fileSize;
         content.url = url;
         content.createdAt = createdAt;
+        content.notionPageId = notionPageId;
         return content;
     }
 

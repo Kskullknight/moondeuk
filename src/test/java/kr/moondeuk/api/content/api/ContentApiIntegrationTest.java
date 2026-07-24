@@ -9,7 +9,10 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MvcResult;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -27,6 +30,72 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
     void resetIssuer() {
         fakeIssuer = (FakeS3UploadUrlIssuer) uploadUrlIssuer;
         fakeIssuer.objectPresent = true;
+    }
+
+    @Nested
+    class 노션_페이지_업로드 {
+
+        @Test
+        void 노션_페이지를_업로드하면_201과_fileId를_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-notion-upload");
+            String connectionId = connect(accessToken);
+
+            // when & then
+            mockMvc.perform(post("/api/content/notion")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"connectionId\":\"" + connectionId + "\",\"notionPageId\":\"root-1\"}"))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.fileId").isNotEmpty())
+                    .andExpect(jsonPath("$.fileType").value("MD"));
+        }
+
+        @Test
+        void 같은_노션_페이지를_두_번_업로드하면_둘_다_201이고_같은_fileId를_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-notion-reupload");
+            String connectionId = connect(accessToken);
+            String body = "{\"connectionId\":\"" + connectionId + "\",\"notionPageId\":\"root-1\"}";
+            MvcResult first = mockMvc.perform(post("/api/content/notion")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isCreated())
+                    .andReturn();
+            String firstFileId = JsonPath.read(first.getResponse().getContentAsString(), "$.fileId");
+
+            // when & then
+            mockMvc.perform(post("/api/content/notion")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.fileId").value(firstFileId));
+        }
+
+        // --- ConnectionApiIntegrationTest와 동일한 연동 헬퍼 (클래스 간 공유 설정 금지 규칙에 따라 복사) ---
+
+        String issueState(String accessToken) throws Exception {
+            MvcResult result = mockMvc.perform(get("/api/connections/notion/authorize-url")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String url = JsonPath.read(result.getResponse().getContentAsString(), "$.authorizeUrl");
+            return url.substring(url.indexOf("state=") + "state=".length());
+        }
+
+        String connect(String accessToken) throws Exception {
+            String state = issueState(accessToken);
+            MvcResult callback = mockMvc.perform(get("/api/connections/notion/callback")
+                            .param("code", "auth-code-1")
+                            .param("state", state))
+                    .andExpect(status().isFound())
+                    .andReturn();
+            String location = callback.getResponse().getHeader("Location");
+            assertThat(location).contains("status=success");
+            return location.substring(location.indexOf("connectionId=") + "connectionId=".length());
+        }
     }
 
     @Nested

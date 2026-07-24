@@ -9,4 +9,6 @@ public interface ContentRepository {
     Content save(Content content);
 
     Optional<Content> findById(String id);
+
+    Optional<Content> findByMemberIdAndNotionPageId(String memberId, String notionPageId);
 }

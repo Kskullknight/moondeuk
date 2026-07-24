@@ -295,6 +295,13 @@ class QuizGenerationServiceTest {
         public Optional<Content> findById(String id) {
             return Optional.ofNullable(store.get(id));
         }
+
+        @Override
+        public Optional<Content> findByMemberIdAndNotionPageId(String memberId, String notionPageId) {
+            return store.values().stream()
+                    .filter(c -> memberId.equals(c.getMemberId()) && notionPageId.equals(c.getNotionPageId()))
+                    .findFirst();
+        }
     }
 
     static class InMemoryReviewCardRepository implements kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepository {

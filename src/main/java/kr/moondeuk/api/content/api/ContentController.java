@@ -31,7 +31,8 @@ public class ContentController {
     private final ContentService contentService;
 
     @Operation(summary = "노션 페이지 업로드",
-            description = "선택한 노션 페이지의 마크다운을 서버가 가져와 S3에 저장하고 콘텐츠를 생성한다.")
+            description = "선택한 노션 페이지의 마크다운을 서버가 가져와 S3에 저장하고 콘텐츠를 생성한다. "
+                    + "같은 페이지를 다시 업로드하면 기존 콘텐츠를 최신 내용으로 덮어쓰고 같은 fileId를 반환한다.")
     @ApiResponses({
             @ApiResponse(responseCode = "201", description = "콘텐츠 생성됨", useReturnTypeSchema = true),
             @ApiResponse(responseCode = "403", description = "연동 소유자가 아님"),

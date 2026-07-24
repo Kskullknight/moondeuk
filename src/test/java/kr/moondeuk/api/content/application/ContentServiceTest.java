@@ -83,7 +83,115 @@ class ContentServiceTest {
             assertThat(content.getUrl()).isEqualTo(s3ContentWriter.lastUrl);
             assertThat(s3ContentWriter.lastKey).startsWith("member-1/notion/").endsWith(".md");
             assertThat(s3ContentWriter.lastContent).isEqualTo("# 공부 노트\n\n내용");
+            assertThat(content.getNotionPageId()).isEqualTo("page-1");
             assertThat(contentRepository.findById(content.getId())).isPresent();
+        }
+
+        @Test
+        void 노션_업로드_키는_페이지_ID로_만들어진다() {
+            // given
+            notionApiClient.markdown = "# 내용";
+
+            // when
+            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // then
+            assertThat(s3ContentWriter.lastKey).isEqualTo("member-1/notion/page-1.md");
+        }
+
+        @Test
+        void 다른_페이지는_다른_키에_올라간다() {
+            // given
+            pageRepository.replaceAllForConnection(connection.getId(), List.of(
+                    NotionPage.of(connection.getId(), "page-1", null, "공부 노트"),
+                    NotionPage.of(connection.getId(), "page-2", null, "다른 노트")));
+            notionApiClient.markdown = "# 내용";
+
+            // when
+            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            String firstKey = s3ContentWriter.lastKey;
+            contentService.uploadNotionPage("member-1", connection.getId(), "page-2");
+
+            // then
+            assertThat(firstKey).isEqualTo("member-1/notion/page-1.md");
+            assertThat(s3ContentWriter.lastKey).isEqualTo("member-1/notion/page-2.md");
+        }
+
+        @Test
+        void 같은_노션_페이지를_다시_업로드하면_기존_file을_재사용하고_새_레코드를_만들지_않는다() {
+            // given
+            notionApiClient.markdown = "# v1";
+            Content first = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // when
+            Content second = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // then
+            assertThat(second.getId()).isEqualTo(first.getId());
+            assertThat(contentRepository.count()).isEqualTo(1);
+        }
+
+        @Test
+        void 재업로드하면_같은_S3_키에_최신_마크다운을_덮어쓴다() {
+            // given
+            notionApiClient.markdown = "# v1";
+            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            String firstKey = s3ContentWriter.lastKey;
+            notionApiClient.markdown = "# v2 최신 내용";
+
+            // when
+            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // then
+            assertThat(s3ContentWriter.lastKey).isEqualTo(firstKey);
+            assertThat(s3ContentWriter.lastKey).isEqualTo("member-1/notion/page-1.md");
+            assertThat(s3ContentWriter.lastContent).isEqualTo("# v2 최신 내용");
+        }
+
+        @Test
+        void 재업로드하면_fileSize가_최신_내용_기준으로_갱신된다() {
+            // given
+            notionApiClient.markdown = "# v1";
+            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            notionApiClient.markdown = "# v2 훨씬 더 길어진 최신 내용";
+
+            // when
+            Content updated = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // then
+            assertThat(updated.getFileSize())
+                    .isEqualTo("# v2 훨씬 더 길어진 최신 내용".getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+        }
+
+        @Test
+        void 동시_중복_요청으로_유니크_제약에_걸리면_기존_file을_반환해_멱등하게_응답한다() {
+            // given — 승자가 이미 저장했지만 패자의 첫 조회는 커밋 전이라 빈 결과를 보는 레이스
+            notionApiClient.markdown = "# v1";
+            Content winner = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            contentRepository.simulateRaceOnce = true;
+
+            // when
+            Content result = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // then
+            assertThat(result.getId()).isEqualTo(winner.getId());
+            assertThat(contentRepository.count()).isEqualTo(1);
+        }
+
+        @Test
+        void 재업로드해도_name과_createdAt은_최초_값을_유지한다() {
+            // given
+            notionApiClient.markdown = "# v1";
+            Content first = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            pageRepository.replaceAllForConnection(connection.getId(), List.of(
+                    NotionPage.of(connection.getId(), "page-1", null, "바뀐 제목")));
+
+            // when
+            Content second = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // then
+            assertThat(second.getName()).isEqualTo("공부 노트");
+            assertThat(second.getCreatedAt()).isEqualTo(first.getCreatedAt());
         }
 
         @Test
@@ -132,8 +240,20 @@ class ContentServiceTest {
             assertThat(result.expiresInSeconds()).isEqualTo(300);
             assertThat(uploadUrlIssuer.lastKey)
                     .startsWith("member-1/file/")
+                    .contains(result.contentId())
                     .endsWith("-note.md");
             assertThat(contentRepository.findById(result.contentId())).isEmpty();
+        }
+
+        @Test
+        void 같은_이름을_두_번_presign하면_contentId가_달라_다른_키가_발급된다() {
+            // when
+            contentService.presignUpload("member-1", "note.md", "text/markdown");
+            String firstKey = uploadUrlIssuer.lastKey;
+            contentService.presignUpload("member-1", "note.md", "text/markdown");
+
+            // then
+            assertThat(uploadUrlIssuer.lastKey).isNotEqualTo(firstKey);
         }
 
         @Test
@@ -162,6 +282,20 @@ class ContentServiceTest {
         }
 
         @Test
+        void complete는_presign과_같은_키를_재계산해_검증한다() {
+            // given
+            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf");
+            String presignedKey = uploadUrlIssuer.lastKey;
+            uploadUrlIssuer.markUploaded(presignedKey, 4096L);
+
+            // when
+            contentService.completeUpload("member-1", issued.contentId(), "doc.pdf");
+
+            // then
+            assertThat(uploadUrlIssuer.lastVerifiedKey).isEqualTo(presignedKey);
+        }
+
+        @Test
         void complete는_S3에_객체가_없으면_FileNotUploadedException을_던진다() {
             // given
             PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf");
@@ -177,8 +311,19 @@ class ContentServiceTest {
 
         private final Map<String, Content> store = new HashMap<>();
 
+        // true면 다음 findByMemberIdAndNotionPageId 1회가 빈 결과를 반환 — 동시 요청의 커밋 전 조회 레이스 재현
+        boolean simulateRaceOnce;
+
         @Override
         public Content save(Content content) {
+            // DB의 UNIQUE (member_id, notion_page_id)를 흉내 낸다 — 다른 id로 같은 조합이면 위반
+            boolean duplicated = content.getNotionPageId() != null && store.values().stream()
+                    .anyMatch(c -> !c.getId().equals(content.getId())
+                            && c.getMemberId().equals(content.getMemberId())
+                            && content.getNotionPageId().equals(c.getNotionPageId()));
+            if (duplicated) {
+                throw new org.springframework.dao.DataIntegrityViolationException("uk_file_member_notion_page");
+            }
             store.put(content.getId(), content);
             return content;
         }
@@ -186,6 +331,21 @@ class ContentServiceTest {
         @Override
         public Optional<Content> findById(String id) {
             return Optional.ofNullable(store.get(id));
+        }
+
+        @Override
+        public Optional<Content> findByMemberIdAndNotionPageId(String memberId, String notionPageId) {
+            if (simulateRaceOnce) {
+                simulateRaceOnce = false;
+                return Optional.empty();
+            }
+            return store.values().stream()
+                    .filter(c -> memberId.equals(c.getMemberId()) && notionPageId.equals(c.getNotionPageId()))
+                    .findFirst();
+        }
+
+        int count() {
+            return store.size();
         }
     }
 
@@ -208,6 +368,7 @@ class ContentServiceTest {
 
         String lastKey;
         String lastPresignedUrl;
+        String lastVerifiedKey;
         private final Map<String, Long> uploaded = new HashMap<>();
 
         void markUploaded(String key, long size) {
@@ -223,6 +384,7 @@ class ContentServiceTest {
 
         @Override
         public UploadedObject verifyUploaded(String key) {
+            lastVerifiedKey = key;
             Long size = uploaded.get(key);
             if (size == null) {
                 throw new kr.moondeuk.api.content.exception.FileNotUploadedException(key);

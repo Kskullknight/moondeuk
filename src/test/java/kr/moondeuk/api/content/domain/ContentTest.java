@@ -27,6 +27,40 @@ class ContentTest {
     }
 
     @Nested
+    class 노션_콘텐츠 {
+
+        @Test
+        void createFromNotion하면_notionPageId가_보존된다() {
+            // when
+            Content content = Content.createFromNotion("content-1", "member-1", "페이지", FileType.MD,
+                    42L, "https://s3/page.md", "notion-page-1");
+
+            // then
+            assertThat(content.getNotionPageId()).isEqualTo("notion-page-1");
+            assertThat(content.getMemberId()).isEqualTo("member-1");
+            assertThat(content.getName()).isEqualTo("페이지");
+        }
+
+        @Test
+        void refreshContent하면_fileSize와_url만_갱신되고_name_notionPageId_createdAt은_유지된다() {
+            // given
+            Content content = Content.createFromNotion("content-1", "member-1", "페이지", FileType.MD,
+                    42L, "https://s3/page.md", "notion-page-1");
+            var createdAt = content.getCreatedAt();
+
+            // when
+            content.refreshContent(99L, "https://s3/page-v2.md");
+
+            // then
+            assertThat(content.getFileSize()).isEqualTo(99L);
+            assertThat(content.getUrl()).isEqualTo("https://s3/page-v2.md");
+            assertThat(content.getName()).isEqualTo("페이지");
+            assertThat(content.getNotionPageId()).isEqualTo("notion-page-1");
+            assertThat(content.getCreatedAt()).isEqualTo(createdAt);
+        }
+    }
+
+    @Nested
     class 소유권_판정 {
 
         @Test
@@ -46,20 +80,22 @@ class ContentTest {
         @Test
         void 같은_입력이면_같은_key를_재생성한다() {
             // when
-            String key1 = Content.generateKey("m1", "c1", FileSource.FILE, "note", FileType.PDF);
-            String key2 = Content.generateKey("m1", "c1", FileSource.FILE, "note", FileType.PDF);
+            String key1 = Content.generateKey("m1", FileSource.FILE, "c1-note", FileType.PDF);
+            String key2 = Content.generateKey("m1", FileSource.FILE, "c1-note", FileType.PDF);
 
             // then
             assertThat(key1).isEqualTo(key2);
         }
 
         @Test
-        void key에_contentId가_포함돼_유일성을_보장한다() {
+        void key는_회원_디렉터리_이름_확장자_경로로_구성된다() {
             // when
-            String key = Content.generateKey("m1", "c1", FileSource.FILE, "note", FileType.PDF);
+            String fileKey = Content.generateKey("m1", FileSource.FILE, "c1-note", FileType.PDF);
+            String notionKey = Content.generateKey("m1", FileSource.NOTION, "page-1", FileType.MD);
 
             // then
-            assertThat(key).isEqualTo("m1/file/c1-note.pdf");
+            assertThat(fileKey).isEqualTo("m1/file/c1-note.pdf");
+            assertThat(notionKey).isEqualTo("m1/notion/page-1.md");
         }
     }
 }

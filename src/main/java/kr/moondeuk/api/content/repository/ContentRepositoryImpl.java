@@ -25,13 +25,19 @@ public class ContentRepositoryImpl implements ContentRepository {
         return jpa.findById(id).map(ContentRepositoryImpl::toDomain);
     }
 
+    @Override
+    public Optional<Content> findByMemberIdAndNotionPageId(String memberId, String notionPageId) {
+        return jpa.findByMemberIdAndNotionPageId(memberId, notionPageId).map(ContentRepositoryImpl::toDomain);
+    }
+
     private static FileJpaEntity toEntity(Content content) {
         return new FileJpaEntity(content.getId(), content.getMemberId(), content.getName(),
-                content.getFileType(), content.getFileSize(), content.getUrl(), content.getCreatedAt());
+                content.getFileType(), content.getFileSize(), content.getUrl(), content.getCreatedAt(),
+                content.getNotionPageId());
     }
 
     private static Content toDomain(FileJpaEntity entity) {
         return Content.reconstitute(entity.id, entity.memberId, entity.name, entity.fileType,
-                entity.fileSize, entity.url, entity.createdAt);
+                entity.fileSize, entity.url, entity.createdAt, entity.notionPageId);
     }
 }
