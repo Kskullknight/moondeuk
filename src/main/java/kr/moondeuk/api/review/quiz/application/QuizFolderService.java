@@ -9,6 +9,7 @@ import kr.moondeuk.api.review.quiz.repository.FolderProgressReader;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Map;
@@ -50,6 +51,7 @@ public class QuizFolderService {
         return folder;
     }
 
+    @Transactional
     public void delete(String memberId, String folderId) {
         QuizFolder folder = loadOwnedFolder(memberId, folderId);
         folderRepository.delete(folder);

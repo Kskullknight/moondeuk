@@ -56,5 +56,10 @@ class TodayReviewServiceTest {
             this.end = endExclusive;
             return result;
         }
+
+        @Override
+        public List<TodayReviewRow> findDueInFolders(String memberId, List<String> folderIds, Instant nowInclusive) {
+            return List.of();
+        }
     }
 }

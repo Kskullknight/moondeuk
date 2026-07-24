@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.quiz.repository;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.HashSet;
 import java.util.List;
@@ -49,7 +50,11 @@ public class QuizFolderRepositoryImpl implements QuizFolderRepository {
                 .toList();
     }
 
+    // markDeleted()가 lazy quizzes 컬렉션을 순회하므로 세션이 필요하다.
+    // 서비스에서 호출되는 경우 REQUIRED 전파로 상위 트랜잭션에 합류하므로 이중 경계가 발생하지 않는다.
+    // 테스트 헬퍼 등 서비스를 거치지 않는 직접 호출자도 안전하게 동작하도록 유지한다.
     @Override
+    @Transactional
     public void delete(QuizFolder folder) {
         jpa.findById(folder.getId()).ifPresent(folderEntity -> {
             folderEntity.markDeleted();

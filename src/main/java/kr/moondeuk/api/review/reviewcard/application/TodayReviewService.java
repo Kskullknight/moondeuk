@@ -33,4 +33,12 @@ public class TodayReviewService {
                 .map(row -> new TodayReviewQuiz(row.quizId(), row.question(), row.answer(), row.dueAt()))
                 .toList();
     }
+
+    // 폴더 복습(UC-14): 선택 폴더들에서 due가 지난 카드만 조회한다. today와 달리 연체 포함, 상한 없음.
+    @Transactional(readOnly = true)
+    public List<TodayReviewQuiz> folderCards(String memberId, List<String> folderIds) {
+        return todayReviewReader.findDueInFolders(memberId, folderIds, Instant.now()).stream()
+                .map(row -> new TodayReviewQuiz(row.quizId(), row.question(), row.answer(), row.dueAt()))
+                .toList();
+    }
 }

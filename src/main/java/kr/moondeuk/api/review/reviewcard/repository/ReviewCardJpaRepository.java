@@ -29,4 +29,18 @@ interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEntity, Str
     List<TodayReviewRow> findDueBetween(@Param("memberId") String memberId,
                                         @Param("start") Instant start,
                                         @Param("end") Instant end);
+
+    // 폴더 복습: 지정 폴더들에서 due가 지난 카드만 due 오름차순 투영. 소유자·활성/삭제 필터는 동일.
+    @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow(c.quizId, q.question, q.answer, c.dueAt) "
+            + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q "
+            + "WHERE c.quizId = q.id "
+            + "AND f.memberId = :memberId "
+            + "AND f.id IN :folderIds "
+            + "AND q.active = true AND q.deleted = false "
+            + "AND f.active = true AND f.deleted = false "
+            + "AND c.dueAt <= :now "
+            + "ORDER BY c.dueAt ASC")
+    List<TodayReviewRow> findDueInFolders(@Param("memberId") String memberId,
+                                          @Param("folderIds") List<String> folderIds,
+                                          @Param("now") Instant now);
 }

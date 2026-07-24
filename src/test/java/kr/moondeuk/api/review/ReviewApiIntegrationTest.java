@@ -354,7 +354,138 @@ class ReviewApiIntegrationTest extends AbstractIntegrationTest {
         }
     }
 
+    @Nested
+    class 폴더_복습 {
+
+        @Test
+        void 선택_폴더의_due_도래_카드만_due_오름차순으로_준다() throws Exception {
+            // given — 연체·방금 도래·미도래 카드 각 1건
+            String token = login("sub-folder-review");
+            String memberId = subjectOf(token);
+            SeededCard overdue = seedFolderCard(memberId, Instant.now().minus(2, ChronoUnit.DAYS));
+            SeededCard dueNow = seedFolderCard(memberId, Instant.now().minus(1, ChronoUnit.MINUTES));
+            SeededCard notDue = seedFolderCard(memberId, Instant.now().plus(5, ChronoUnit.DAYS));
+
+            // when & then — 미도래 제외, 연체 오래된 것 먼저
+            mockMvc.perform(get("/api/reviews/cards")
+                            .param("folderIds", overdue.folderId() + "," + dueNow.folderId() + "," + notDue.folderId())
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.quizzes.length()").value(2))
+                    .andExpect(jsonPath("$.quizzes[0].quizId").value(overdue.quizId()))
+                    .andExpect(jsonPath("$.quizzes[1].quizId").value(dueNow.quizId()))
+                    .andExpect(jsonPath("$.quizzes[0].question").isNotEmpty())
+                    .andExpect(jsonPath("$.quizzes[0].answer").isNotEmpty());
+        }
+
+        @Test
+        void 요청한_폴더의_카드만_준다() throws Exception {
+            // given — 폴더 2개 중 1개만 요청
+            String token = login("sub-folder-scope");
+            String memberId = subjectOf(token);
+            SeededCard wanted = seedFolderCard(memberId, Instant.now().minus(1, ChronoUnit.HOURS));
+            seedFolderCard(memberId, Instant.now().minus(1, ChronoUnit.HOURS)); // 요청 안 한 폴더
+
+            // when & then
+            mockMvc.perform(get("/api/reviews/cards")
+                            .param("folderIds", wanted.folderId())
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.quizzes.length()").value(1))
+                    .andExpect(jsonPath("$.quizzes[0].quizId").value(wanted.quizId()));
+        }
+
+        @Test
+        void 비활성_폴더와_삭제된_폴더의_카드는_제외된다() throws Exception {
+            // given — 활성 1, 비활성 1, 삭제 1
+            String token = login("sub-folder-filter");
+            String memberId = subjectOf(token);
+            SeededCard alive = seedFolderCard(memberId, Instant.now().minus(1, ChronoUnit.HOURS));
+            SeededCard deactivated = seedFolderCardDeactivated(memberId, Instant.now().minus(1, ChronoUnit.HOURS));
+            SeededCard deleted = seedFolderCardThenDelete(memberId, Instant.now().minus(1, ChronoUnit.HOURS));
+
+            // when & then — 활성 폴더 카드만
+            mockMvc.perform(get("/api/reviews/cards")
+                            .param("folderIds", alive.folderId() + "," + deactivated.folderId() + "," + deleted.folderId())
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.quizzes.length()").value(1))
+                    .andExpect(jsonPath("$.quizzes[0].quizId").value(alive.quizId()));
+        }
+
+        @Test
+        void 남의_폴더와_없는_폴더_id는_조용히_걸러진다() throws Exception {
+            // given
+            String ownerToken = login("sub-folder-owner");
+            SeededCard others = seedFolderCard(subjectOf(ownerToken), Instant.now().minus(1, ChronoUnit.HOURS));
+            String token = login("sub-folder-stranger");
+            SeededCard mine = seedFolderCard(subjectOf(token), Instant.now().minus(1, ChronoUnit.HOURS));
+
+            // when & then — 내 것만, 404 아님
+            mockMvc.perform(get("/api/reviews/cards")
+                            .param("folderIds", mine.folderId() + "," + others.folderId() + ",ghost-folder")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.quizzes.length()").value(1))
+                    .andExpect(jsonPath("$.quizzes[0].quizId").value(mine.quizId()));
+        }
+
+        @Test
+        void due_카드가_없으면_빈_배열을_준다() throws Exception {
+            // given — 미도래 카드뿐인 폴더
+            String token = login("sub-folder-empty");
+            SeededCard notDue = seedFolderCard(subjectOf(token), Instant.now().plus(3, ChronoUnit.DAYS));
+
+            // when & then
+            mockMvc.perform(get("/api/reviews/cards")
+                            .param("folderIds", notDue.folderId())
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.quizzes.length()").value(0));
+        }
+
+        @Test
+        void folderIds_파라미터가_없으면_400을_반환한다() throws Exception {
+            // given
+            String token = login("sub-folder-noparam");
+
+            // when & then
+            mockMvc.perform(get("/api/reviews/cards")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        void 채점하면_FSRS_주기가_갱신되어_폴더_복습_목록에서_사라진다() throws Exception {
+            // given — due 도래 카드 1건
+            String token = login("sub-folder-complete");
+            SeededCard card = seedFolderCard(subjectOf(token), Instant.now().minus(1, ChronoUnit.HOURS));
+
+            mockMvc.perform(get("/api/reviews/cards")
+                            .param("folderIds", card.folderId())
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(jsonPath("$.quizzes.length()").value(1));
+
+            // when — 기존 complete 재사용 (FSRS 갱신)
+            mockMvc.perform(post("/api/reviews/cards/" + card.quizId() + "/complete")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"grade\":\"GOOD\"}"))
+                    .andExpect(status().isNoContent());
+
+            // then — 다음 due가 미래로 밀려 목록에서 사라짐
+            mockMvc.perform(get("/api/reviews/cards")
+                            .param("folderIds", card.folderId())
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.quizzes.length()").value(0));
+        }
+    }
+
     // --- 헬퍼 ---
+
+    record SeededCard(String folderId, String quizId) {
+    }
 
     static final Instant CARD_CREATED = Instant.parse("2026-07-20T00:00:00Z");
 
@@ -372,6 +503,43 @@ class ReviewApiIntegrationTest extends AbstractIntegrationTest {
         reviewCardRepository.save(ReviewCard.reconstitute(quizId, null, null,
                 ReviewCardState.LEARNING, dueAt, null));
         return quizId;
+    }
+
+    // due를 지정해 활성 폴더+퀴즈+카드를 시드하고 folderId·quizId를 함께 돌려준다.
+    SeededCard seedFolderCard(String memberId, Instant dueAt) {
+        QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1", "폴더",
+                List.of(new QuizCommand("q", "a"))).folder();
+        quizFolderRepository.save(folder);
+        String quizId = folder.getQuizzes().get(0).getId();
+        reviewCardRepository.save(ReviewCard.reconstitute(quizId, null, null,
+                ReviewCardState.LEARNING, dueAt, null));
+        return new SeededCard(folder.getId(), quizId);
+    }
+
+    // 비활성 폴더+퀴즈+카드를 시드한다.
+    SeededCard seedFolderCardDeactivated(String memberId, Instant dueAt) {
+        QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1", "폴더",
+                List.of(new QuizCommand("q", "a"))).folder();
+        folder.deactivate();
+        quizFolderRepository.save(folder);
+        String quizId = folder.getQuizzes().get(0).getId();
+        reviewCardRepository.save(ReviewCard.reconstitute(quizId, null, null,
+                ReviewCardState.LEARNING, dueAt, null));
+        return new SeededCard(folder.getId(), quizId);
+    }
+
+    // 폴더+퀴즈+카드를 시드한 후 폴더를 soft-delete한다.
+    SeededCard seedFolderCardThenDelete(String memberId, Instant dueAt) {
+        QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1", "폴더",
+                List.of(new QuizCommand("q", "a"))).folder();
+        quizFolderRepository.save(folder);
+        String quizId = folder.getQuizzes().get(0).getId();
+        reviewCardRepository.save(ReviewCard.reconstitute(quizId, null, null,
+                ReviewCardState.LEARNING, dueAt, null));
+        SeededCard card = new SeededCard(folder.getId(), quizId);
+        // 폴더를 soft-delete
+        quizFolderRepository.delete(folder);
+        return card;
     }
 
     String seedFile(String memberId, String name) {

@@ -18,4 +18,9 @@ public class TodayReviewReaderImpl implements TodayReviewReader {
     public List<TodayReviewRow> findDueBetween(String memberId, Instant startInclusive, Instant endExclusive) {
         return jpa.findDueBetween(memberId, startInclusive, endExclusive);
     }
+
+    @Override
+    public List<TodayReviewRow> findDueInFolders(String memberId, List<String> folderIds, Instant nowInclusive) {
+        return jpa.findDueInFolders(memberId, folderIds, nowInclusive);
+    }
 }
