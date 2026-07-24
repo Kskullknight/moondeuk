@@ -12,7 +12,8 @@ public record NotionProperties(
         String apiVersion,
         String baseUrl,
         String appCallbackUrl,
-        Duration stateTtl
+        Duration stateTtl,
+        String stateSecret
 ) {
 
     public NotionProperties {

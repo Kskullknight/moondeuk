@@ -1,10 +1,9 @@
 package kr.moondeuk.api.connection.application;
 
 import kr.moondeuk.api.connection.domain.NotionConnection;
-import kr.moondeuk.api.connection.domain.NotionOauthState;
+import kr.moondeuk.api.connection.domain.NotionOauthStateCodec;
 import kr.moondeuk.api.connection.domain.SyncStatus;
 import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
-import kr.moondeuk.api.connection.repository.NotionOauthStateRepository;
 import kr.moondeuk.api.connection.exception.InvalidOauthStateException;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionPageNode;
@@ -15,7 +14,6 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -27,22 +25,22 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class NotionOauthServiceTest {
 
-    InMemoryOauthStateRepository stateRepository;
+    NotionOauthStateCodec stateCodec;
     InMemoryConnectionRepository connectionRepository;
     StubNotionApiClient notionApiClient;
     NotionOauthService oauthService;
 
     @BeforeEach
     void setUp() {
-        stateRepository = new InMemoryOauthStateRepository();
+        stateCodec = new NotionOauthStateCodec("test-secret-key-32bytes-minimum!!");
         connectionRepository = new InMemoryConnectionRepository();
         notionApiClient = new StubNotionApiClient(
                 new NotionWorkspaceInfo("token-1", "ws-1", "준수의 워크스페이스", "bot-1"));
         NotionProperties properties = new NotionProperties(
                 "client-id", "client-secret", "https://api.moondeuk.kr/api/connections/notion/callback",
-                null, null, null, Duration.ofMinutes(10));
+                null, null, null, Duration.ofMinutes(10), "test-secret-key-32bytes-minimum!!");
         oauthService = new NotionOauthService(
-                stateRepository, connectionRepository, notionApiClient, properties);
+                stateCodec, connectionRepository, notionApiClient, properties);
     }
 
     @Nested
@@ -60,20 +58,7 @@ class NotionOauthServiceTest {
             assertThat(url).contains("owner=user");
             assertThat(url).contains("redirect_uri=");
             String state = url.substring(url.indexOf("state=") + "state=".length());
-            assertThat(stateRepository.consume(state)).isPresent();
-        }
-
-        @Test
-        void 발급_시_만료된_state를_기회적으로_정리한다() {
-            // given
-            NotionOauthState expired = stateRepository.save(
-                    NotionOauthState.issue("member-1", Duration.ofMinutes(-1)));
-
-            // when
-            oauthService.buildAuthorizeUrl("member-1");
-
-            // then
-            assertThat(stateRepository.consume(expired.getState())).isEmpty();
+            assertThat(stateCodec.verify(state)).isEqualTo("member-1");
         }
     }
 
@@ -83,11 +68,10 @@ class NotionOauthServiceTest {
         @Test
         void 처음_연동하면_새_커넥션이_저장된다() {
             // given
-            NotionOauthState state = stateRepository.save(
-                    NotionOauthState.issue("member-1", Duration.ofMinutes(10)));
+            String state = stateCodec.issue("member-1", Duration.ofMinutes(10));
 
             // when
-            String connectionId = oauthService.handleCallback("auth-code", state.getState());
+            String connectionId = oauthService.handleCallback("auth-code", state);
 
             // then
             NotionConnection connection = connectionRepository.findById(connectionId).orElseThrow();
@@ -102,11 +86,10 @@ class NotionOauthServiceTest {
             // given
             NotionConnection existing = connectionRepository.save(
                     NotionConnection.connect("member-1", "ws-1", "옛 이름", "bot-0", "old-token"));
-            NotionOauthState state = stateRepository.save(
-                    NotionOauthState.issue("member-1", Duration.ofMinutes(10)));
+            String state = stateCodec.issue("member-1", Duration.ofMinutes(10));
 
             // when
-            String connectionId = oauthService.handleCallback("auth-code", state.getState());
+            String connectionId = oauthService.handleCallback("auth-code", state);
 
             // then - 새 행을 만들지 않고 upsert
             assertThat(connectionId).isEqualTo(existing.getId());
@@ -117,19 +100,7 @@ class NotionOauthServiceTest {
         }
 
         @Test
-        void state는_한_번만_쓸_수_있다() {
-            // given
-            NotionOauthState state = stateRepository.save(
-                    NotionOauthState.issue("member-1", Duration.ofMinutes(10)));
-            oauthService.handleCallback("auth-code", state.getState());
-
-            // when & then
-            assertThatThrownBy(() -> oauthService.handleCallback("auth-code", state.getState()))
-                    .isInstanceOf(InvalidOauthStateException.class);
-        }
-
-        @Test
-        void 모르는_state면_InvalidOauthStateException을_던진다() {
+        void 서명이_유효하지_않은_state면_InvalidOauthStateException을_던진다() {
             // when & then
             assertThatThrownBy(() -> oauthService.handleCallback("auth-code", "unknown-state"))
                     .isInstanceOf(InvalidOauthStateException.class);
@@ -138,33 +109,11 @@ class NotionOauthServiceTest {
         @Test
         void 만료된_state면_InvalidOauthStateException을_던진다() {
             // given
-            NotionOauthState state = stateRepository.save(
-                    NotionOauthState.issue("member-1", Duration.ofMinutes(-1)));
+            String state = stateCodec.issue("member-1", Duration.ofMinutes(-1));
 
             // when & then
-            assertThatThrownBy(() -> oauthService.handleCallback("auth-code", state.getState()))
+            assertThatThrownBy(() -> oauthService.handleCallback("auth-code", state))
                     .isInstanceOf(InvalidOauthStateException.class);
-        }
-    }
-
-    static class InMemoryOauthStateRepository implements NotionOauthStateRepository {
-
-        private final Map<String, NotionOauthState> store = new HashMap<>();
-
-        @Override
-        public NotionOauthState save(NotionOauthState state) {
-            store.put(state.getState(), state);
-            return state;
-        }
-
-        @Override
-        public Optional<NotionOauthState> consume(String state) {
-            return Optional.ofNullable(store.remove(state));
-        }
-
-        @Override
-        public void deleteAllExpired(Instant now) {
-            store.values().removeIf(s -> s.getExpiresAt().isBefore(now));
         }
     }
 

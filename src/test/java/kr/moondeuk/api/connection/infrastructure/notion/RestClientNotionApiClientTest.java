@@ -34,7 +34,7 @@ class RestClientNotionApiClientTest {
         server = new FakeNotionServer();
         NotionProperties properties = new NotionProperties(
                 "client-id", "client-secret", "https://api.moondeuk.kr/api/connections/notion/callback",
-                null, server.baseUrl(), null, Duration.ofMinutes(10));
+                null, server.baseUrl(), null, Duration.ofMinutes(10), "test-secret-key-32bytes-minimum!!");
         RestClient restClient = RestClient.builder()
                 .baseUrl(properties.baseUrl())
                 .defaultHeader("Notion-Version", properties.apiVersion())

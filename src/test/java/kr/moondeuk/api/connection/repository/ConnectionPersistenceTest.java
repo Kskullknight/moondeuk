@@ -1,7 +1,6 @@
 package kr.moondeuk.api.connection.repository;
 
 import kr.moondeuk.api.connection.domain.NotionConnection;
-import kr.moondeuk.api.connection.domain.NotionOauthState;
 import kr.moondeuk.api.connection.domain.NotionPage;
 import kr.moondeuk.api.connection.domain.SyncStatus;
 import org.junit.jupiter.api.Nested;
@@ -13,8 +12,6 @@ import kr.moondeuk.api.support.AbstractIntegrationTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 
-import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -22,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DataJpaTest
-@Import({NotionConnectionRepositoryImpl.class, NotionPageRepositoryImpl.class, NotionOauthStateRepositoryImpl.class})
+@Import({NotionConnectionRepositoryImpl.class, NotionPageRepositoryImpl.class})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 class ConnectionPersistenceTest extends AbstractIntegrationTest {
 
@@ -31,9 +28,6 @@ class ConnectionPersistenceTest extends AbstractIntegrationTest {
 
     @Autowired
     NotionPageRepositoryImpl pageRepository;
-
-    @Autowired
-    NotionOauthStateRepositoryImpl oauthStateRepository;
 
     @Autowired
     NotionConnectionJpaRepository connectionJpaRepository;
@@ -202,47 +196,6 @@ class ConnectionPersistenceTest extends AbstractIntegrationTest {
             // then
             assertThat(found).isPresent();
             assertThat(found.get().getTitle()).isEqualTo("공부 노트");
-        }
-    }
-
-    @Nested
-    class OAuth_state_소비 {
-
-        @Test
-        void consume하면_state를_반환하고_행은_삭제된다() {
-            // given
-            NotionOauthState state = oauthStateRepository.save(
-                    NotionOauthState.issue("member-1", Duration.ofMinutes(10)));
-
-            // when
-            Optional<NotionOauthState> consumed = oauthStateRepository.consume(state.getState());
-
-            // then
-            assertThat(consumed).isPresent();
-            assertThat(consumed.get().getMemberId()).isEqualTo("member-1");
-            assertThat(oauthStateRepository.consume(state.getState())).isEmpty();
-        }
-
-        @Test
-        void 없는_state를_consume하면_빈_값을_반환한다() {
-            // when & then
-            assertThat(oauthStateRepository.consume("unknown-state")).isEmpty();
-        }
-
-        @Test
-        void 만료된_state만_정리한다() {
-            // given
-            NotionOauthState expired = oauthStateRepository.save(
-                    NotionOauthState.issue("member-1", Duration.ofMinutes(-1)));
-            NotionOauthState valid = oauthStateRepository.save(
-                    NotionOauthState.issue("member-1", Duration.ofMinutes(10)));
-
-            // when
-            oauthStateRepository.deleteAllExpired(Instant.now());
-
-            // then
-            assertThat(oauthStateRepository.consume(expired.getState())).isEmpty();
-            assertThat(oauthStateRepository.consume(valid.getState())).isPresent();
         }
     }
 }
