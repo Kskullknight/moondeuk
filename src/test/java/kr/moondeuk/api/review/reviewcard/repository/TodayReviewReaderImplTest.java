@@ -6,24 +6,17 @@ import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCardState;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
-import kr.moondeuk.api.review.quiz.repository.QuizFolderRepositoryImpl;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
-import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
-import kr.moondeuk.api.support.AbstractIntegrationTest;
+import kr.moondeuk.api.support.AbstractPersistenceTest;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
-import org.springframework.context.annotation.Import;
 
 import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@DataJpaTest
-@Import({TodayReviewReaderImpl.class, QuizFolderRepositoryImpl.class, ReviewCardRepositoryImpl.class})
-@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-class TodayReviewReaderImplTest extends AbstractIntegrationTest {
+class TodayReviewReaderImplTest extends AbstractPersistenceTest {
 
     // 조회 창: 7/23 0시 ~ 7/25 0시(모레, 배타적) = "오늘·내일"
     static final Instant START = Instant.parse("2026-07-23T00:00:00Z");

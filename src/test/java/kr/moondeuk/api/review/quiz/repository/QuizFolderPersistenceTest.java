@@ -5,24 +5,18 @@ import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
-import kr.moondeuk.api.support.AbstractIntegrationTest;
+import kr.moondeuk.api.support.AbstractPersistenceTest;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
-import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
-import org.springframework.context.annotation.Import;
 
 import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@DataJpaTest
-@Import(QuizFolderRepositoryImpl.class)
-@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-class QuizFolderPersistenceTest extends AbstractIntegrationTest {
+class QuizFolderPersistenceTest extends AbstractPersistenceTest {
 
     @Autowired
     QuizFolderRepository folderRepository;

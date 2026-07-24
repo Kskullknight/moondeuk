@@ -3,21 +3,15 @@ package kr.moondeuk.api.exam.repository;
 import kr.moondeuk.api.exam.domain.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
-import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
-import kr.moondeuk.api.support.AbstractIntegrationTest;
+import kr.moondeuk.api.support.AbstractPersistenceTest;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
-import org.springframework.context.annotation.Import;
 
 import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@DataJpaTest
-@Import(ExamRepositoryImpl.class)
-@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-class ExamRepositoryImplTest extends AbstractIntegrationTest {
+class ExamRepositoryImplTest extends AbstractPersistenceTest {
 
     @Autowired ExamRepository repository;
     @Autowired TestEntityManager em;

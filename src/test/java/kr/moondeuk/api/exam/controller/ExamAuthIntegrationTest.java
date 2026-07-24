@@ -3,10 +3,7 @@ package kr.moondeuk.api.exam.controller;
 import kr.moondeuk.api.shared.auth.TokenService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import kr.moondeuk.api.support.AbstractIntegrationTest;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.test.web.servlet.MockMvc;
+import kr.moondeuk.api.support.AbstractApiIntegrationTest;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -14,11 +11,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 // 보안 필터(oauth2ResourceServer) → JwtCurrentMemberProvider 실배선 검증.
 // X-Member-Id 임시 헤더 없이 Bearer 토큰만으로 exam API가 동작해야 한다.
-@SpringBootTest
-@AutoConfigureMockMvc
-class ExamAuthIntegrationTest extends AbstractIntegrationTest {
+class ExamAuthIntegrationTest extends AbstractApiIntegrationTest {
 
-    @Autowired MockMvc mockMvc;
     @Autowired TokenService tokenService;
 
     @Test

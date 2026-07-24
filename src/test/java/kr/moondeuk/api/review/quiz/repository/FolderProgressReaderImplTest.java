@@ -6,24 +6,17 @@ import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.reviewlog.domain.ReviewLog;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.reviewlog.repository.ReviewLogRepository;
-import kr.moondeuk.api.review.reviewlog.repository.ReviewLogRepositoryImpl;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
-import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
-import kr.moondeuk.api.support.AbstractIntegrationTest;
-import org.springframework.context.annotation.Import;
+import kr.moondeuk.api.support.AbstractPersistenceTest;
 
 import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@DataJpaTest
-@Import({FolderProgressReaderImpl.class, QuizFolderRepositoryImpl.class, ReviewLogRepositoryImpl.class})
-@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-class FolderProgressReaderImplTest extends AbstractIntegrationTest {
+class FolderProgressReaderImplTest extends AbstractPersistenceTest {
 
     @Autowired
     FolderProgressReader reader;

@@ -1,0 +1,130 @@
+package kr.moondeuk.api.support;
+
+import com.jayway.jsonpath.JsonPath;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import com.sun.net.httpserver.HttpServer;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Date;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * API 통합 테스트 공용 베이스.
+ *
+ * <p>컨텍스트 캐시 키를 결정하는 요소(@SpringBootTest properties, @AutoConfigureMockMvc,
+ * @Import, @DynamicPropertySource)를 전부 이 클래스에 모아, 상속하는 테스트 클래스들이
+ * <b>하나의 컨텍스트를 재사용</b>하게 한다. 서브클래스에는 클래스 레벨 컨텍스트 설정을 추가하지 말 것 —
+ * 무엇이든 추가하는 순간 캐시 키가 갈라져 컨텍스트가 하나 더 부팅된다.
+ *
+ * <p>JWKS 서버·FakeNotionServer는 static 싱글턴으로 전체 테스트에서 1회만 기동하며
+ * JVM 종료 시 정리된다(개별 클래스에서 stop 금지 — 이후 클래스가 깨진다).
+ */
+@SpringBootTest(properties = "spring.main.allow-bean-definition-overriding=true")
+@AutoConfigureMockMvc
+@Import(ApiTestConfig.class)
+public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest {
+
+    protected static final String CLIENT_ID = "test-client-id.apps.googleusercontent.com";
+    protected static final RSAKey GOOGLE_KEY = generateGoogleKey();
+    protected static final HttpServer JWKS_SERVER = startJwksServer();
+    protected static final FakeNotionServer NOTION = new FakeNotionServer();
+
+    @DynamicPropertySource
+    static void apiProperties(DynamicPropertyRegistry registry) {
+        registry.add("app.auth.google.jwk-set-uri",
+                () -> "http://localhost:" + JWKS_SERVER.getAddress().getPort() + "/jwks");
+        registry.add("app.connection.notion.base-url", NOTION::baseUrl);
+    }
+
+    @Autowired
+    protected MockMvc mockMvc;
+
+    // --- 공용 헬퍼 ---
+
+    protected String login(String subject) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/auth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"idToken\":\"" + googleIdToken(subject) + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        return JsonPath.read(result.getResponse().getContentAsString(), "$.accessToken");
+    }
+
+    protected static String subjectOf(String accessToken) {
+        try {
+            return SignedJWT.parse(accessToken).getJWTClaimsSet().getSubject();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    protected static String googleIdToken(String subject) {
+        return googleIdToken(subject, subject + "@example.com");
+    }
+
+    protected static String googleIdToken(String subject, String email) {
+        try {
+            Instant now = Instant.now();
+            SignedJWT jwt = new SignedJWT(
+                    new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(GOOGLE_KEY.getKeyID()).build(),
+                    new JWTClaimsSet.Builder()
+                            .issuer("https://accounts.google.com")
+                            .audience(CLIENT_ID)
+                            .subject(subject)
+                            .claim("email", email)
+                            .claim("email_verified", true)
+                            .issueTime(Date.from(now))
+                            .expirationTime(Date.from(now.plusSeconds(3600)))
+                            .build());
+            jwt.sign(new RSASSASigner(GOOGLE_KEY));
+            return jwt.serialize();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static RSAKey generateGoogleKey() {
+        try {
+            return new RSAKeyGenerator(2048).keyID("google-kid").generate();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static HttpServer startJwksServer() {
+        try {
+            byte[] jwks = new JWKSet(GOOGLE_KEY.toPublicJWK()).toString().getBytes(StandardCharsets.UTF_8);
+            HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+            server.createContext("/jwks", exchange -> {
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, jwks.length);
+                exchange.getResponseBody().write(jwks);
+                exchange.close();
+            });
+            server.start();
+            return server;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

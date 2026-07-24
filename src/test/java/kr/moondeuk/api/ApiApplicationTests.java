@@ -1,11 +1,9 @@
 package kr.moondeuk.api;
 
 import org.junit.jupiter.api.Test;
-import kr.moondeuk.api.support.AbstractIntegrationTest;
-import org.springframework.boot.test.context.SpringBootTest;
+import kr.moondeuk.api.support.AbstractApiIntegrationTest;
 
-@SpringBootTest
-class ApiApplicationTests extends AbstractIntegrationTest {
+class ApiApplicationTests extends AbstractApiIntegrationTest {
 
 	@Test
 	void contextLoads() {

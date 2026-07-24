@@ -2,19 +2,13 @@ package kr.moondeuk.api.review.generation.repository;
 
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
-import kr.moondeuk.api.support.AbstractIntegrationTest;
+import kr.moondeuk.api.support.AbstractPersistenceTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
-import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
-import org.springframework.context.annotation.Import;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@DataJpaTest
-@Import(QuizGenerationJobRepositoryImpl.class)
-@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-class QuizGenerationJobPersistenceTest extends AbstractIntegrationTest {
+class QuizGenerationJobPersistenceTest extends AbstractPersistenceTest {
 
     @Autowired
     QuizGenerationJobRepository jobRepository;

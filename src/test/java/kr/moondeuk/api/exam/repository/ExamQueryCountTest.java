@@ -1,21 +1,18 @@
 package kr.moondeuk.api.exam.repository;
 
 import kr.moondeuk.api.exam.domain.*;
+import kr.moondeuk.api.support.AbstractPersistenceTest;
 import org.hibernate.SessionFactory;
 import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
-import org.springframework.context.annotation.Import;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@DataJpaTest
-@Import(ExamRepositoryImpl.class)
-class ExamQueryCountTest {
+class ExamQueryCountTest extends AbstractPersistenceTest {
 
     @Autowired ExamRepository repository;
     @Autowired TestEntityManager em;

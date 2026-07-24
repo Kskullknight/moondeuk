@@ -1,37 +1,15 @@
 package kr.moondeuk.api.review.quiz.api;
 
-import com.jayway.jsonpath.JsonPath;
-import com.nimbusds.jose.JWSAlgorithm;
-import com.nimbusds.jose.JWSHeader;
-import com.nimbusds.jose.crypto.RSASSASigner;
-import com.nimbusds.jose.jwk.JWKSet;
-import com.nimbusds.jose.jwk.RSAKey;
-import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
-import com.nimbusds.jwt.JWTClaimsSet;
-import com.nimbusds.jwt.SignedJWT;
-import com.sun.net.httpserver.HttpServer;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepository;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import kr.moondeuk.api.support.AbstractIntegrationTest;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.MvcResult;
+import kr.moondeuk.api.support.AbstractApiIntegrationTest;
 
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.Base64;
-import java.util.Date;
 import java.util.List;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -44,27 +22,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 // 퀴즈 CRUD API 통합 테스트 — 폴더는 리포지토리로 직접 시드한다 (노션 연동 불필요)
-@SpringBootTest
-@AutoConfigureMockMvc
-class QuizApiIntegrationTest extends AbstractIntegrationTest {
-
-    static final String CLIENT_ID = "test-client-id.apps.googleusercontent.com";
-    static final RSAKey GOOGLE_KEY = generateGoogleKey();
-    static final HttpServer JWKS_SERVER = startJwksServer();
-
-    @DynamicPropertySource
-    static void endpoints(DynamicPropertyRegistry registry) {
-        registry.add("app.auth.google.jwk-set-uri",
-                () -> "http://localhost:" + JWKS_SERVER.getAddress().getPort() + "/jwks");
-    }
-
-    @AfterAll
-    static void tearDown() {
-        JWKS_SERVER.stop(0);
-    }
-
-    @Autowired
-    MockMvc mockMvc;
+class QuizApiIntegrationTest extends AbstractApiIntegrationTest {
 
     @Autowired
     QuizFolderRepository folderRepository;
@@ -79,7 +37,7 @@ class QuizApiIntegrationTest extends AbstractIntegrationTest {
         void 폴더_정보와_퀴즈_목록을_반환한다() throws Exception {
             // given
             String accessToken = login("sub-quiz-list");
-            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+            QuizFolder folder = seedFolder(subjectOf(accessToken));
 
             // when & then
             mockMvc.perform(get("/api/quiz-folders/" + folder.getId() + "/quizzes")
@@ -110,7 +68,7 @@ class QuizApiIntegrationTest extends AbstractIntegrationTest {
         void 타인의_폴더면_403을_반환한다() throws Exception {
             // given
             String ownerToken = login("sub-quiz-owner");
-            QuizFolder folder = seedFolder(memberIdOf(ownerToken));
+            QuizFolder folder = seedFolder(subjectOf(ownerToken));
             String strangerToken = login("sub-quiz-stranger");
 
             // when & then
@@ -133,7 +91,7 @@ class QuizApiIntegrationTest extends AbstractIntegrationTest {
         void 보기_없는_수동_추가는_400을_반환한다() throws Exception {
             // given - 수동 추가 API는 아직 객관식 보기를 받지 않는다(outdated). 정책상 보기 없음은 오류.
             String accessToken = login("sub-quiz-add");
-            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+            QuizFolder folder = seedFolder(subjectOf(accessToken));
 
             // when & then
             mockMvc.perform(post("/api/quiz-folders/" + folder.getId() + "/quizzes")
@@ -147,7 +105,7 @@ class QuizApiIntegrationTest extends AbstractIntegrationTest {
         void 빈_질문이면_400을_반환한다() throws Exception {
             // given
             String accessToken = login("sub-quiz-addblank");
-            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+            QuizFolder folder = seedFolder(subjectOf(accessToken));
 
             // when & then
             mockMvc.perform(post("/api/quiz-folders/" + folder.getId() + "/quizzes")
@@ -161,7 +119,7 @@ class QuizApiIntegrationTest extends AbstractIntegrationTest {
         void 타인의_폴더면_403을_반환한다() throws Exception {
             // given
             String ownerToken = login("sub-quiz-addowner");
-            QuizFolder folder = seedFolder(memberIdOf(ownerToken));
+            QuizFolder folder = seedFolder(subjectOf(ownerToken));
             String strangerToken = login("sub-quiz-addstranger");
 
             // when & then
@@ -180,7 +138,7 @@ class QuizApiIntegrationTest extends AbstractIntegrationTest {
         void 질문만_수정하면_정답은_유지된다() throws Exception {
             // given
             String accessToken = login("sub-quiz-edit");
-            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+            QuizFolder folder = seedFolder(subjectOf(accessToken));
             String quizId = folder.getQuizzes().get(0).getId();
 
             // when & then
@@ -203,7 +161,7 @@ class QuizApiIntegrationTest extends AbstractIntegrationTest {
         void 빈_본문이면_400을_반환한다() throws Exception {
             // given
             String accessToken = login("sub-quiz-editempty");
-            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+            QuizFolder folder = seedFolder(subjectOf(accessToken));
             String quizId = folder.getQuizzes().get(0).getId();
 
             // when & then
@@ -218,7 +176,7 @@ class QuizApiIntegrationTest extends AbstractIntegrationTest {
         void 공백_질문이면_400을_반환한다() throws Exception {
             // given
             String accessToken = login("sub-quiz-editblank");
-            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+            QuizFolder folder = seedFolder(subjectOf(accessToken));
             String quizId = folder.getQuizzes().get(0).getId();
 
             // when & then
@@ -233,7 +191,7 @@ class QuizApiIntegrationTest extends AbstractIntegrationTest {
         void 없는_퀴즈면_404를_반환한다() throws Exception {
             // given
             String accessToken = login("sub-quiz-editghost");
-            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+            QuizFolder folder = seedFolder(subjectOf(accessToken));
 
             // when & then
             mockMvc.perform(patch("/api/quiz-folders/" + folder.getId() + "/quizzes/no-such-quiz")
@@ -251,7 +209,7 @@ class QuizApiIntegrationTest extends AbstractIntegrationTest {
         void 삭제하면_204를_반환하고_목록에서_사라진다() throws Exception {
             // given
             String accessToken = login("sub-quiz-delete");
-            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+            QuizFolder folder = seedFolder(subjectOf(accessToken));
             String quizId = folder.getQuizzes().get(0).getId();
 
             // when
@@ -269,7 +227,7 @@ class QuizApiIntegrationTest extends AbstractIntegrationTest {
         void 없는_퀴즈면_404를_반환한다() throws Exception {
             // given
             String accessToken = login("sub-quiz-delghost");
-            QuizFolder folder = seedFolder(memberIdOf(accessToken));
+            QuizFolder folder = seedFolder(subjectOf(accessToken));
 
             // when & then
             mockMvc.perform(delete("/api/quiz-folders/" + folder.getId() + "/quizzes/no-such-quiz")
@@ -281,7 +239,7 @@ class QuizApiIntegrationTest extends AbstractIntegrationTest {
         void 타인의_폴더면_403을_반환하고_삭제되지_않는다() throws Exception {
             // given
             String ownerToken = login("sub-quiz-delowner");
-            QuizFolder folder = seedFolder(memberIdOf(ownerToken));
+            QuizFolder folder = seedFolder(subjectOf(ownerToken));
             String quizId = folder.getQuizzes().get(0).getId();
             String strangerToken = login("sub-quiz-delstranger");
 
@@ -307,65 +265,4 @@ class QuizApiIntegrationTest extends AbstractIntegrationTest {
         return folderRepository.save(folder);
     }
 
-    String login(String subject) throws Exception {
-        MvcResult result = mockMvc.perform(post("/api/auth/google")
-                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
-                        .content("{\"idToken\":\"" + googleIdToken(subject) + "\"}"))
-                .andExpect(status().isOk())
-                .andReturn();
-        return JsonPath.read(result.getResponse().getContentAsString(), "$.accessToken");
-    }
-
-    // 액세스 토큰(JWT)의 sub 클레임 = memberId
-    static String memberIdOf(String accessToken) {
-        String payload = new String(Base64.getUrlDecoder().decode(accessToken.split("\\.")[1]),
-                StandardCharsets.UTF_8);
-        return JsonPath.read(payload, "$.sub");
-    }
-
-    static String googleIdToken(String subject) {
-        try {
-            Instant now = Instant.now();
-            SignedJWT jwt = new SignedJWT(
-                    new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(GOOGLE_KEY.getKeyID()).build(),
-                    new JWTClaimsSet.Builder()
-                            .issuer("https://accounts.google.com")
-                            .audience(CLIENT_ID)
-                            .subject(subject)
-                            .claim("email", subject + "@example.com")
-                            .claim("email_verified", true)
-                            .issueTime(Date.from(now))
-                            .expirationTime(Date.from(now.plusSeconds(3600)))
-                            .build());
-            jwt.sign(new RSASSASigner(GOOGLE_KEY));
-            return jwt.serialize();
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    static RSAKey generateGoogleKey() {
-        try {
-            return new RSAKeyGenerator(2048).keyID("google-kid").generate();
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    static HttpServer startJwksServer() {
-        try {
-            byte[] jwks = new JWKSet(GOOGLE_KEY.toPublicJWK()).toString().getBytes(StandardCharsets.UTF_8);
-            HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
-            server.createContext("/jwks", exchange -> {
-                exchange.getResponseHeaders().add("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, jwks.length);
-                exchange.getResponseBody().write(jwks);
-                exchange.close();
-            });
-            server.start();
-            return server;
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
-    }
 }

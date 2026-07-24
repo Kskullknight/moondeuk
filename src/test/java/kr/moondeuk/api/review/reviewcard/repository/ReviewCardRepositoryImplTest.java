@@ -4,20 +4,14 @@ import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCardState;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
-import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
-import kr.moondeuk.api.support.AbstractIntegrationTest;
-import org.springframework.context.annotation.Import;
+import kr.moondeuk.api.support.AbstractPersistenceTest;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@DataJpaTest
-@Import(ReviewCardRepositoryImpl.class)
-@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-class ReviewCardRepositoryImplTest extends AbstractIntegrationTest {
+class ReviewCardRepositoryImplTest extends AbstractPersistenceTest {
 
     @Autowired
     ReviewCardRepository repository;

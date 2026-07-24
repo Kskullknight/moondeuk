@@ -4,22 +4,15 @@ import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
-import kr.moondeuk.api.review.quiz.repository.QuizFolderRepositoryImpl;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
-import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
-import kr.moondeuk.api.support.AbstractIntegrationTest;
-import org.springframework.context.annotation.Import;
+import kr.moondeuk.api.support.AbstractPersistenceTest;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@DataJpaTest
-@Import({QuizReviewAccessReaderImpl.class, QuizFolderRepositoryImpl.class})
-@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-class QuizReviewAccessReaderImplTest extends AbstractIntegrationTest {
+class QuizReviewAccessReaderImplTest extends AbstractPersistenceTest {
 
     @Autowired
     QuizReviewAccessReader reader;

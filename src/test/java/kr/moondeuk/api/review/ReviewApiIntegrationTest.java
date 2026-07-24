@@ -1,15 +1,6 @@
 package kr.moondeuk.api.review;
 
 import com.jayway.jsonpath.JsonPath;
-import com.nimbusds.jose.JWSAlgorithm;
-import com.nimbusds.jose.JWSHeader;
-import com.nimbusds.jose.crypto.RSASSASigner;
-import com.nimbusds.jose.jwk.JWKSet;
-import com.nimbusds.jose.jwk.RSAKey;
-import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
-import com.nimbusds.jwt.JWTClaimsSet;
-import com.nimbusds.jwt.SignedJWT;
-import com.sun.net.httpserver.HttpServer;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
@@ -21,34 +12,20 @@ import kr.moondeuk.api.review.reviewcard.domain.ReviewCardState;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepository;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
-import kr.moondeuk.api.support.AbstractIntegrationTest;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Import;
-import org.springframework.core.task.SyncTaskExecutor;
+import kr.moondeuk.api.support.AbstractApiIntegrationTest;
+import kr.moondeuk.api.support.FakeLlmClient;
 import org.springframework.http.MediaType;
-import org.springframework.scheduling.annotation.AsyncConfigurer;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.Date;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.Executor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -58,63 +35,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 // 실 AWS 호출 금지 — LlmClient는 페이크 빈으로 교체하고, 퀴즈 생성은 동기 실행한다.
 // review는 이미 저장된 file(콘텐츠)만 소비하므로 file은 ContentRepository로 직접 시드한다.
-@SpringBootTest(properties = "spring.main.allow-bean-definition-overriding=true")
-@AutoConfigureMockMvc
-@Import(ReviewApiIntegrationTest.ReviewTestConfig.class)
-class ReviewApiIntegrationTest extends AbstractIntegrationTest {
-
-    static final String CLIENT_ID = "test-client-id.apps.googleusercontent.com";
-    static final RSAKey GOOGLE_KEY = generateGoogleKey();
-    static final HttpServer JWKS_SERVER = startJwksServer();
-
-    @DynamicPropertySource
-    static void endpoints(DynamicPropertyRegistry registry) {
-        registry.add("app.auth.google.jwk-set-uri",
-                () -> "http://localhost:" + JWKS_SERVER.getAddress().getPort() + "/jwks");
-    }
-
-    @TestConfiguration
-    static class ReviewTestConfig {
-
-        @Bean
-        public AsyncConfigurer syncAsyncConfigurer() {
-            return new AsyncConfigurer() {
-                @Override
-                public Executor getAsyncExecutor() {
-                    return new SyncTaskExecutor();
-                }
-            };
-        }
-
-        @Bean("sdkBedrockLlmClient")
-        public LlmClient sdkBedrockLlmClient() {
-            return new FakeLlmClient();
-        }
-    }
-
-    static class FakeLlmClient implements LlmClient {
-
-        List<QuizCommand> commands = List.of(new QuizCommand("DDD란?", "도메인 주도 설계",
-                List.of("도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계")));
-        boolean failNext;
-
-        @Override
-        public List<QuizCommand> generateQuizCommands(String documentUrl, String query) {
-            if (failNext) {
-                failNext = false;
-                throw new RuntimeException("LLM 호출 실패");
-            }
-            return commands;
-        }
-    }
-
-    @AfterAll
-    static void tearDown() {
-        JWKS_SERVER.stop(0);
-    }
-
-    @Autowired
-    MockMvc mockMvc;
+class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
 
     @Autowired
     ContentRepository contentRepository;
@@ -679,66 +600,4 @@ class ReviewApiIntegrationTest extends AbstractIntegrationTest {
         return content.getId();
     }
 
-    String login(String subject) throws Exception {
-        MvcResult result = mockMvc.perform(post("/api/auth/google")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"idToken\":\"" + googleIdToken(subject) + "\"}"))
-                .andExpect(status().isOk())
-                .andReturn();
-        return JsonPath.read(result.getResponse().getContentAsString(), "$.accessToken");
-    }
-
-    static String subjectOf(String accessToken) {
-        try {
-            return SignedJWT.parse(accessToken).getJWTClaimsSet().getSubject();
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    static String googleIdToken(String subject) {
-        try {
-            Instant now = Instant.now();
-            SignedJWT jwt = new SignedJWT(
-                    new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(GOOGLE_KEY.getKeyID()).build(),
-                    new JWTClaimsSet.Builder()
-                            .issuer("https://accounts.google.com")
-                            .audience(CLIENT_ID)
-                            .subject(subject)
-                            .claim("email", subject + "@example.com")
-                            .claim("email_verified", true)
-                            .issueTime(Date.from(now))
-                            .expirationTime(Date.from(now.plusSeconds(3600)))
-                            .build());
-            jwt.sign(new RSASSASigner(GOOGLE_KEY));
-            return jwt.serialize();
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    static RSAKey generateGoogleKey() {
-        try {
-            return new RSAKeyGenerator(2048).keyID("google-kid").generate();
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    static HttpServer startJwksServer() {
-        try {
-            byte[] jwks = new JWKSet(GOOGLE_KEY.toPublicJWK()).toString().getBytes(StandardCharsets.UTF_8);
-            HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
-            server.createContext("/jwks", exchange -> {
-                exchange.getResponseHeaders().add("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, jwks.length);
-                exchange.getResponseBody().write(jwks);
-                exchange.close();
-            });
-            server.start();
-            return server;
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
-    }
 }

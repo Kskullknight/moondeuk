@@ -1,0 +1,52 @@
+package kr.moondeuk.api.support;
+
+import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
+import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.core.task.SyncTaskExecutor;
+import org.springframework.scheduling.annotation.AsyncConfigurer;
+
+import java.util.concurrent.Executor;
+
+/**
+ * 모든 API 통합 테스트가 공유하는 페이크 빈 모음.
+ *
+ * <p>클래스별 TestConfiguration을 두면 컨텍스트 캐시 키가 갈라져 클래스 수만큼
+ * 컨텍스트가 부팅되므로, 외부 의존(AWS S3·Bedrock)과 비동기 실행을 여기서 한 번에 대체한다.
+ */
+@TestConfiguration
+public class ApiTestConfig {
+
+    // 비동기 작업(노션 수집·퀴즈 생성)을 요청 스레드에서 실행해 테스트를 결정적으로 만든다
+    // (applicationTaskExecutor 빈 교체만으로는 @Async에 적용되지 않아 AsyncConfigurer로 강제한다)
+    @Bean
+    public AsyncConfigurer syncAsyncConfigurer() {
+        return new AsyncConfigurer() {
+            @Override
+            public Executor getAsyncExecutor() {
+                return new SyncTaskExecutor();
+            }
+        };
+    }
+
+    // 운영 빈 이름을 그대로 덮어쓴다 — allow-bean-definition-overriding=true 필요
+    @Bean("sdkBedrockLlmClient")
+    public LlmClient sdkBedrockLlmClient() {
+        return new FakeLlmClient();
+    }
+
+    @Bean
+    @Primary
+    public S3ContentWriter fakeS3ContentWriter() {
+        return new FakeS3ContentWriter();
+    }
+
+    @Bean
+    @Primary
+    public S3UploadUrlIssuer fakeS3UploadUrlIssuer() {
+        return new FakeS3UploadUrlIssuer();
+    }
+}
