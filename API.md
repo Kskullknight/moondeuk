@@ -10,8 +10,9 @@
 - **Base URL**: 환경별 호스트 (예: `http://localhost:8080`)
 - **공통 Content-Type**: `application/json` (요청/응답 모두). 에러는 `application/problem+json`
 - **인증**: 자체 발급 JWT를 `Authorization: Bearer <accessToken>` 헤더로 전달
-- **도메인 6개**
+- **도메인 7개**
   - **Auth** (`/api/auth/*`) — 구글 로그인, 토큰 재발급/로그아웃
+  - **Members** (`/api/members/*`) — 회원 설정(잠금화면·알림) 조회·수정
   - **Connections** (`/api/connections/*`, `/api/content/sources/notion/*`) — 노션 워크스페이스 연동·페이지 조회
   - **Content** (`/api/content/*`) — 노션 페이지·파일을 S3에 저장해 복습 생성에 쓸 **콘텐츠(파일)** 를 만든다
   - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점
@@ -1004,6 +1005,61 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 상태 | 상황 |
 |---|---|
 | 404 | 존재하지 않는 시험 |
+
+---
+
+### 3.7 회원 설정 (Members)
+
+로그인한 회원 본인의 설정(잠금화면 위젯 사용 여부·알림 권한 상태)을 서버에 저장·조회한다. 대상은 항상 **토큰의 회원 본인**(`me`)이다.
+
+#### GET /api/members/me/settings
+내 설정을 조회한다. 저장된 설정이 없으면 **기본값(둘 다 `false`)** 을 반환한다(별도 행을 만들지 않음).
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드: `MemberSettingResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| lockscreenEnabled | boolean | 잠금화면 복습 위젯 사용 여부 |
+| notificationGranted | boolean | 알림 권한 허용 상태 |
+
+응답 예시 (200)
+```json
+{ "lockscreenEnabled": false, "notificationGranted": false }
+```
+
+---
+
+#### PATCH /api/members/me/settings
+내 설정을 **부분 수정**한다 — 포함된 필드만 변경되고, 생략(null)한 필드는 유지된다. 저장된 설정이 없으면 기본값에서 시작해 생성한다(upsert).
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+요청 필드 (최소 하나는 포함)
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| lockscreenEnabled | boolean | - | 잠금화면 위젯 사용 여부 |
+| notificationGranted | boolean | - | 알림 권한 허용 상태 |
+
+요청 예시
+```json
+{ "notificationGranted": true }
+```
+
+응답: 수정된 설정 (`MemberSettingResponse`, 위와 동일 구조)
+
+응답 예시 (200)
+```json
+{ "lockscreenEnabled": false, "notificationGranted": true }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | `lockscreenEnabled`·`notificationGranted` 둘 다 생략 |
 
 ---
 
