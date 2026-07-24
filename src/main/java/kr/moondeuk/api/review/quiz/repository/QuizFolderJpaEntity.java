@@ -1,16 +1,21 @@
 package kr.moondeuk.api.review.quiz.repository;
 
 import jakarta.persistence.CascadeType;
+import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
+import jakarta.persistence.ElementCollection;
+import jakarta.persistence.Embeddable;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 
 import java.time.Instant;
@@ -29,13 +34,6 @@ class QuizFolderJpaEntity {
     @Column(name = "member_id", nullable = false)
     String memberId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "source_type", nullable = false)
-    SourceType sourceType;
-
-    @Column(name = "file_id", nullable = false)
-    String fileId;
-
     @Column(nullable = false, length = 1024)
     String name;
 
@@ -51,34 +49,66 @@ class QuizFolderJpaEntity {
     @Column(name = "updated_at", nullable = false)
     Instant updatedAt;
 
+    @ElementCollection(fetch = FetchType.LAZY)
+    @CollectionTable(name = "quiz_folder_source", joinColumns = @JoinColumn(name = "folder_id"))
+    List<QuizFolderSourceEmbeddable> sources = new ArrayList<>();
+
     @OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
     @JoinColumn(name = "folder_id")
     List<QuizJpaEntity> quizzes;
 
+    @Embeddable
+    static class QuizFolderSourceEmbeddable {
+        @Column(name = "file_id", nullable = false)
+        String fileId;
+
+        @Enumerated(EnumType.STRING)
+        @Column(name = "source_type", nullable = false, length = 20)
+        SourceType sourceType;
+
+        protected QuizFolderSourceEmbeddable() {
+        }
+
+        QuizFolderSourceEmbeddable(String fileId, SourceType sourceType) {
+            this.fileId = fileId;
+            this.sourceType = sourceType;
+        }
+
+        QuizFolderSource toDomain() {
+            return new QuizFolderSource(fileId, sourceType);
+        }
+
+        static QuizFolderSourceEmbeddable from(QuizFolderSource source) {
+            return new QuizFolderSourceEmbeddable(source.fileId(), source.sourceType());
+        }
+    }
+
     protected QuizFolderJpaEntity() {
     }
 
-    QuizFolderJpaEntity(String id, String memberId, SourceType sourceType, String fileId,
+    QuizFolderJpaEntity(String id, String memberId, List<QuizFolderSourceEmbeddable> sources,
                         String name, boolean active, Instant createdAt, Instant updatedAt,
-                        List<QuizJpaEntity> quizzes) {
+                        List<QuizJpaEntity> quizEntities) {
         this.id = id;
         this.memberId = memberId;
-        this.sourceType = sourceType;
-        this.fileId = fileId;
+        this.sources = sources;
         this.name = name;
         this.active = active;
         this.deleted = false;
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
-        this.quizzes = quizzes;
+        this.quizzes = quizEntities;
     }
 
     static QuizFolderJpaEntity from(QuizFolder folder) {
         List<QuizJpaEntity> quizEntities = folder.getQuizzes().stream()
                 .map(QuizJpaEntity::from)
                 .collect(Collectors.toCollection(ArrayList::new));
-        return new QuizFolderJpaEntity(folder.getId(), folder.getMemberId(), folder.getSourceType(),
-                folder.getFileId(), folder.getName(), folder.isActive(),
+        List<QuizFolderSourceEmbeddable> sourceEntities = folder.getSources().stream()
+                .map(QuizFolderSourceEmbeddable::from)
+                .collect(Collectors.toCollection(ArrayList::new));
+        return new QuizFolderJpaEntity(folder.getId(), folder.getMemberId(), sourceEntities,
+                folder.getName(), folder.isActive(),
                 folder.getCreatedAt(), folder.getUpdatedAt(), quizEntities);
     }
 
@@ -87,7 +117,10 @@ class QuizFolderJpaEntity {
                 .filter(quizEntity -> !quizEntity.deleted)
                 .map(quizEntity -> quizEntity.toQuiz(id))
                 .toList();
-        return QuizFolder.reconstitute(id, memberId, sourceType, fileId, name, active,
+        List<QuizFolderSource> domainSources = sources.stream()
+                .map(QuizFolderSourceEmbeddable::toDomain)
+                .toList();
+        return QuizFolder.reconstitute(id, memberId, domainSources, name, active,
                 createdAt, updatedAt, activeQuizzes);
     }
 

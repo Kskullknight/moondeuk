@@ -9,7 +9,6 @@ import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
-import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
@@ -52,7 +51,8 @@ class QuizGenerationServiceTest {
                 "file-1", "member-1", "공부 노트", FileType.MD, 42L,
                 "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/uuid.md"));
         job = jobRepository.save(
-                QuizGenerationJob.start("member-1", SourceType.FILE, content.getId()));
+                QuizGenerationJob.start("member-1", "공부 노트",
+                        List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()))));
     }
 
     @Nested
@@ -71,26 +71,14 @@ class QuizGenerationServiceTest {
             assertThat(job.getProgress()).isEqualTo(100);
             QuizFolder folder = folderRepository.findById(job.getFolderId()).orElseThrow();
             assertThat(folder.getMemberId()).isEqualTo("member-1");
-            assertThat(folder.getSourceType()).isEqualTo(SourceType.FILE);
-            assertThat(folder.getFileId()).isEqualTo(content.getId());
+            assertThat(folder.getSources()).hasSize(1);
+            assertThat(folder.getSources().get(0).fileId()).isEqualTo(content.getId());
             assertThat(folder.getName()).isEqualTo("공부 노트");
             assertThat(folder.getQuizzes()).hasSize(1);
             // 피처 1: 생성된 퀴즈마다 복습 카드가 붙는다 (생성 즉시 due)
             String quizId = folder.getQuizzes().get(0).getId();
             assertThat(reviewCardRepository.findByQuizId(quizId)).isPresent();
             assertThat(reviewCardRepository.findByQuizId(quizId).orElseThrow().getDueAt()).isNotNull();
-        }
-
-        @Test
-        void 진행률이_30_80을_거쳐_100으로_기록된다() {
-            // given
-            llmClient.commands = List.of(new QuizCommand("q", "a"));
-
-            // when
-            generationService.generateAsync(job.getId());
-
-            // then
-            assertThat(jobRepository.progressHistory).containsSubsequence(30, 80, 100);
         }
 
         @Test
@@ -105,6 +93,50 @@ class QuizGenerationServiceTest {
             assertThat(llmClient.lastDocumentUrl).isEqualTo(content.getUrl());
             assertThat(llmClient.lastQuery).isEmpty();
         }
+
+        @Test
+        void 파일을_처리할_때마다_progress가_파일_비율로_오른다() {
+            QuizGenerationJob multiJob = QuizGenerationJob.start("m", "폴더",
+                    List.of(new QuizGenerationJob.JobFile("f1", "a"), new QuizGenerationJob.JobFile("f2", "b")));
+            multiJob.fileSucceeded("f1");
+            assertThat(multiJob.getProgress()).isEqualTo(50);
+            multiJob.fileFailed("f2", "err");
+            assertThat(multiJob.getProgress()).isEqualTo(100);
+            assertThat(multiJob.failedFileNames()).containsExactly("b");
+            assertThat(multiJob.hasAnySucceededFile()).isTrue();
+            assertThat(multiJob.succeededFileIds()).containsExactly("f1");
+        }
+
+        @Test
+        void 두_파일_중_첫_번째만_LLM이_실패하면_잡이_SUCCEEDED이고_실패_파일명과_성공_파일_소스만_폴더에_담긴다() {
+            // given — 파일 2개: 첫 번째는 LLM 실패, 두 번째는 성공
+            Content failContent = contentRepository.save(Content.create(
+                    "file-fail", "member-1", "실패 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/fail.md"));
+            Content okContent = contentRepository.save(Content.create(
+                    "file-ok", "member-1", "성공 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/ok.md"));
+            QuizGenerationJob multiJob = jobRepository.save(
+                    QuizGenerationJob.start("member-1", "반쪽 폴더",
+                            List.of(
+                                    new QuizGenerationJob.JobFile(failContent.getId(), failContent.getName()),
+                                    new QuizGenerationJob.JobFile(okContent.getId(), okContent.getName()))));
+            llmClient.commands = List.of(new QuizCommand("DDD란?", "도메인 주도 설계"));
+            llmClient.failOnce = true;  // 첫 번째 LLM 호출만 실패
+
+            // when
+            generationService.generateAsync(multiJob.getId());
+
+            // then — 잡은 SUCCEEDED (부분 성공), 실패 파일명 1개
+            assertThat(multiJob.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(multiJob.getProgress()).isEqualTo(100);
+            assertThat(multiJob.failedFileNames()).containsExactly("실패 노트");
+
+            // 폴더 소스에는 성공한 파일만 포함됨
+            QuizFolder folder = folderRepository.findById(multiJob.getFolderId()).orElseThrow();
+            assertThat(folder.getSources()).hasSize(1);
+            assertThat(folder.getSources().get(0).fileId()).isEqualTo(okContent.getId());
+        }
     }
 
     @Nested
@@ -114,7 +146,8 @@ class QuizGenerationServiceTest {
         void 존재하지_않는_파일을_참조하는_잡은_FAILED가_된다() {
             // given
             QuizGenerationJob orphan = jobRepository.save(
-                    QuizGenerationJob.start("member-1", SourceType.FILE, "unknown-file"));
+                    QuizGenerationJob.start("member-1", "고아 폴더",
+                            List.of(new QuizGenerationJob.JobFile("unknown-file", "unknown"))));
 
             // when
             generationService.generateAsync(orphan.getId());
@@ -144,7 +177,8 @@ class QuizGenerationServiceTest {
                     "file-2", "member-1", "두번째", FileType.MD, 10L,
                     "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/other.md"));
             QuizGenerationJob failing = jobRepository.save(
-                    QuizGenerationJob.start("member-1", SourceType.FILE, other.getId()));
+                    QuizGenerationJob.start("member-1", "두번째 폴더",
+                            List.of(new QuizGenerationJob.JobFile(other.getId(), other.getName()))));
             llmClient.commands = List.of(new QuizCommand("q", "a"));
             llmClient.failOnce = true;
 

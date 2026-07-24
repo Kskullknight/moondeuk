@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.quiz.repository;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.support.AbstractIntegrationTest;
 import org.junit.jupiter.api.Nested;
@@ -64,8 +65,9 @@ class QuizFolderPersistenceTest extends AbstractIntegrationTest {
 
             // then
             assertThat(found.getMemberId()).isEqualTo("member-1");
-            assertThat(found.getSourceType()).isEqualTo(SourceType.FILE);
-            assertThat(found.getFileId()).isEqualTo("file-1");
+            assertThat(found.getSources()).hasSize(1);
+            assertThat(found.getSources().get(0).sourceType()).isEqualTo(SourceType.FILE);
+            assertThat(found.getSources().get(0).fileId()).isEqualTo("file-1");
             assertThat(found.getName()).isEqualTo("스프링 정리");
             assertThat(found.isActive()).isTrue();
             assertThat(found.getCreatedAt()).isNotNull();
@@ -212,6 +214,24 @@ class QuizFolderPersistenceTest extends AbstractIntegrationTest {
 
             // then
             assertThat(folders.get(0).getQuizzes()).hasSize(1);
+        }
+    }
+
+    @Nested
+    class 다중_소스 {
+
+        @Test
+        void 여러_소스를_가진_폴더가_소스_목록과_함께_왕복된다() {
+            QuizFolder folder = QuizFolder.create("member-1", "묶음 폴더",
+                    List.of(new QuizFolderSource("file-1", SourceType.FILE),
+                            new QuizFolderSource("file-2", SourceType.FILE)),
+                    List.of(new QuizCommand("q", "a"))).folder();
+            folderRepository.save(folder);
+
+            QuizFolder found = folderRepository.findById(folder.getId()).orElseThrow();
+            assertThat(found.getSources())
+                    .extracting(QuizFolderSource::fileId)
+                    .containsExactlyInAnyOrder("file-1", "file-2");
         }
     }
 

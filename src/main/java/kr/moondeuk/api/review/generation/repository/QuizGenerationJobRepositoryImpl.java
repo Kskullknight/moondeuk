@@ -20,7 +20,7 @@ public class QuizGenerationJobRepositoryImpl implements QuizGenerationJobReposit
         Optional<QuizGenerationJobJpaEntity> existing = jpa.findById(job.getId());
         if (existing.isPresent()) {
             QuizGenerationJobJpaEntity jobEntity = existing.get();
-            jobEntity.updateFrom(job.getStatus(), job.getProgress(), job.getFolderId(), job.getErrorMessage());
+            jobEntity.updateFrom(job);
             jpa.save(jobEntity);
         } else {
             jpa.save(QuizGenerationJobJpaEntity.from(job));

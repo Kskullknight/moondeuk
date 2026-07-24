@@ -18,21 +18,19 @@ public class QuizFolder {
 
     String id;
     String memberId;
-    SourceType sourceType;
-    String fileId;
+    List<QuizFolderSource> sources;
     String name;
     boolean active;
     Instant createdAt;
     Instant updatedAt;
     List<Quiz> quizzes;
 
-    QuizFolder(String id, String memberId, SourceType sourceType, String fileId,
+    QuizFolder(String id, String memberId, List<QuizFolderSource> sources,
                String name, boolean active, Instant createdAt, Instant updatedAt,
                List<Quiz> quizzes) {
         this.id = id;
         this.memberId = memberId;
-        this.sourceType = sourceType;
-        this.fileId = fileId;
+        this.sources = sources;
         this.name = name;
         this.active = active;
         this.createdAt = createdAt;
@@ -40,9 +38,8 @@ public class QuizFolder {
         this.quizzes = quizzes;
     }
 
-    public static QuizFolderCreation create(String memberId, SourceType sourceType, String fileId,
-                                            String name, List<QuizCommand> commands) {
-
+    public static QuizFolderCreation create(String memberId, String name,
+                                            List<QuizFolderSource> sources, List<QuizCommand> commands) {
         // TODO: UUID V7로 변경해야함
         String folderId = UUID.randomUUID().toString();
         Instant now = Instant.now();
@@ -61,15 +58,21 @@ public class QuizFolder {
             throw new NoValidQuizException();
         }
 
-        QuizFolder folder = new QuizFolder(folderId, memberId, sourceType, fileId,
+        QuizFolder folder = new QuizFolder(folderId, memberId, new ArrayList<>(sources),
                 name, true, now, now, quizzes);
         return new QuizFolderCreation(folder, skippedCount);
     }
 
-    public static QuizFolder reconstitute(String id, String memberId, SourceType sourceType,
-                                          String fileId, String name, boolean active,
+    // 단일 소스 폴더 — 기존 호출부 호환용 위임
+    public static QuizFolderCreation create(String memberId, SourceType sourceType, String fileId,
+                                            String name, List<QuizCommand> commands) {
+        return create(memberId, name, List.of(new QuizFolderSource(fileId, sourceType)), commands);
+    }
+
+    public static QuizFolder reconstitute(String id, String memberId, List<QuizFolderSource> sources,
+                                          String name, boolean active,
                                           Instant createdAt, Instant updatedAt, List<Quiz> quizzes) {
-        return new QuizFolder(id, memberId, sourceType, fileId, name, active,
+        return new QuizFolder(id, memberId, new ArrayList<>(sources), name, active,
                 createdAt, updatedAt, new ArrayList<>(quizzes));
     }
 

@@ -5,7 +5,6 @@ import kr.moondeuk.api.connection.domain.SyncStatus;
 import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
-import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -45,7 +44,8 @@ class SyncRecoveryRunnerTest {
         void 끝나지_않은_생성_잡도_FAILED로_정리한다() {
             // given
             InMemoryJobRepository jobRepository = new InMemoryJobRepository();
-            QuizGenerationJob running = QuizGenerationJob.start("member-1", SourceType.FILE, "page-1");
+            QuizGenerationJob running = QuizGenerationJob.start("member-1", "페이지1",
+                    java.util.List.of(new QuizGenerationJob.JobFile("page-1", "페이지1")));
             running.run();
             jobRepository.save(running);
             SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository);

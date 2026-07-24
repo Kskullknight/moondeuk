@@ -25,8 +25,9 @@ class QuizFolderCreateTest {
         assertThat(creation.skippedCount()).isZero();
         assertThat(folder.getId()).isNotBlank();
         assertThat(folder.getMemberId()).isEqualTo("member-1");
-        assertThat(folder.getSourceType()).isEqualTo(SourceType.FILE);
-        assertThat(folder.getFileId()).isEqualTo("file-1");
+        assertThat(folder.getSources()).hasSize(1);
+        assertThat(folder.getSources().get(0).sourceType()).isEqualTo(SourceType.FILE);
+        assertThat(folder.getSources().get(0).fileId()).isEqualTo("file-1");
         assertThat(folder.getName()).isEqualTo("스프링 정리 노트");
         assertThat(folder.isActive()).isTrue();
         assertThat(folder.getCreatedAt()).isNotNull();

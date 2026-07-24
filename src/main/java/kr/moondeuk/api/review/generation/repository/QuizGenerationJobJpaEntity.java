@@ -1,16 +1,25 @@
 package kr.moondeuk.api.review.generation.repository;
 
+import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
+import jakarta.persistence.ElementCollection;
+import jakarta.persistence.Embeddable;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationFileStatus;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
-import kr.moondeuk.api.review.quiz.domain.SourceType;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
 
 @Entity
 @Table(name = "quiz_generation_job")
@@ -23,12 +32,8 @@ class QuizGenerationJobJpaEntity {
     @Column(name = "member_id", nullable = false)
     String memberId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "source_type", nullable = false)
-    SourceType sourceType;
-
-    @Column(name = "source_reference", nullable = false)
-    String sourceReference;
+    @Column(name = "folder_name", nullable = false, length = 1024)
+    String folderName;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
@@ -49,41 +54,102 @@ class QuizGenerationJobJpaEntity {
     @Column(name = "updated_at")
     Instant updatedAt;
 
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "quiz_generation_job_file", joinColumns = @JoinColumn(name = "job_id"))
+    @OrderColumn(name = "file_order")
+    private List<JobFileEmbeddable> files = new ArrayList<>();
+
     protected QuizGenerationJobJpaEntity() {
     }
 
-    QuizGenerationJobJpaEntity(String id, String memberId, SourceType sourceType, String sourceReference,
+    QuizGenerationJobJpaEntity(String id, String memberId, String folderName,
                                QuizGenerationStatus status, int progress, String folderId,
-                               String errorMessage, Instant createdAt) {
+                               String errorMessage, Instant createdAt, List<JobFileEmbeddable> files) {
         this.id = id;
         this.memberId = memberId;
-        this.sourceType = sourceType;
-        this.sourceReference = sourceReference;
+        this.folderName = folderName;
         this.status = status;
         this.progress = progress;
         this.folderId = folderId;
         this.errorMessage = errorMessage;
         this.createdAt = createdAt;
         this.updatedAt = createdAt;
+        this.files = files != null ? files : new ArrayList<>();
     }
 
     static QuizGenerationJobJpaEntity from(QuizGenerationJob job) {
-        return new QuizGenerationJobJpaEntity(job.getId(), job.getMemberId(), job.getSourceType(),
-                job.getSourceReference(), job.getStatus(), job.getProgress(), job.getFolderId(),
-                job.getErrorMessage(), job.getCreatedAt());
+        List<JobFileEmbeddable> files = job.getFiles().stream()
+                .map(JobFileEmbeddable::from)
+                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+        return new QuizGenerationJobJpaEntity(job.getId(), job.getMemberId(), job.getFolderName(),
+                job.getStatus(), job.getProgress(), job.getFolderId(),
+                job.getErrorMessage(), job.getCreatedAt(), files);
     }
 
     QuizGenerationJob toQuizGenerationJob() {
-        return QuizGenerationJob.reconstitute(id, memberId, sourceType, sourceReference,
-                status, progress, folderId, errorMessage, createdAt);
+        List<QuizGenerationJob.JobFile> domainFiles = files.stream()
+                .map(JobFileEmbeddable::toDomain)
+                .toList();
+        return QuizGenerationJob.reconstitute(id, memberId, folderName,
+                status, progress, folderId, errorMessage, createdAt, domainFiles);
     }
 
     /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. */
-    void updateFrom(QuizGenerationStatus status, int progress, String folderId, String errorMessage) {
-        this.status = status;
-        this.progress = progress;
-        this.folderId = folderId;
-        this.errorMessage = errorMessage;
+    void updateFrom(QuizGenerationJob job) {
+        this.status = job.getStatus();
+        this.progress = job.getProgress();
+        this.folderId = job.getFolderId();
+        this.errorMessage = job.getErrorMessage();
+        // Hibernate가 @OrderColumn ElementCollection을 관리하므로 in-place 교체: clear + addAll
+        this.files.clear();
+        job.getFiles().stream().map(JobFileEmbeddable::from).forEach(this.files::add);
         this.updatedAt = Instant.now();
+    }
+
+    @Embeddable
+    static class JobFileEmbeddable {
+
+        @Column(name = "file_id", nullable = false)
+        private String fileId;
+
+        @Column(name = "file_name", nullable = false, length = 1024)
+        private String fileName;
+
+        @Enumerated(EnumType.STRING)
+        @Column(nullable = false, length = 20)
+        private QuizGenerationFileStatus status;
+
+        @Column(name = "error_message", length = 1024)
+        private String errorMessage;
+
+        protected JobFileEmbeddable() {
+        }
+
+        JobFileEmbeddable(String fileId, String fileName, QuizGenerationFileStatus status, String errorMessage) {
+            this.fileId = fileId;
+            this.fileName = fileName;
+            this.status = status;
+            this.errorMessage = errorMessage;
+        }
+
+        static JobFileEmbeddable from(QuizGenerationJob.JobFile f) {
+            return new JobFileEmbeddable(f.getFileId(), f.getFileName(), f.getStatus(), f.getErrorMessage());
+        }
+
+        QuizGenerationJob.JobFile toDomain() {
+            return new QuizGenerationJob.JobFile(fileId, fileName, status, errorMessage);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof JobFileEmbeddable that)) return false;
+            return Objects.equals(fileId, that.fileId);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(fileId);
+        }
     }
 }

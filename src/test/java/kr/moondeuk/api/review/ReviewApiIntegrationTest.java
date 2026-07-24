@@ -15,9 +15,9 @@ import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCardState;
-import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepository;
@@ -139,25 +139,32 @@ class ReviewApiIntegrationTest extends AbstractIntegrationTest {
     class 복습_생성 {
 
         @Test
-        void 파일마다_잡을_만들어_202를_반환하고_폴링하면_SUCCEEDED와_폴더_id를_준다() throws Exception {
-            // given
-            String accessToken = login("sub-review-ok");
-            String fileId = seedFile(subjectOf(accessToken), "공부 노트");
+        void 폴더마다_잡_하나를_만들고_지정한_이름으로_폴더가_생성된다() throws Exception {
+            // given — 폴더 2개: 이름 지정 1개(파일 2), 자동 명명 1개(파일 1)
+            String accessToken = login("sub-gen-group");
+            String memberId = subjectOf(accessToken);
+            String f1 = seedFile(memberId, "CS 노트");
+            String f2 = seedFile(memberId, "네트워크 노트");
+            String f3 = seedFile(memberId, "혼자 노트");
 
-            // when
+            // when — 202, 폴더당 잡 1개
             MvcResult result = mockMvc.perform(post("/api/reviews")
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
-                                    {"fileIds": ["%s"]}
-                                    """.formatted(fileId)))
+                                    {"folders": [
+                                      {"name": "CS 정리", "fileIds": ["%s", "%s"]},
+                                      {"fileIds": ["%s"]}
+                                    ]}
+                                    """.formatted(f1, f2, f3)))
                     .andExpect(status().isAccepted())
-                    .andExpect(jsonPath("$.jobs.length()").value(1))
-                    .andExpect(jsonPath("$.jobs[0].fileId").value(fileId))
+                    .andExpect(jsonPath("$.jobs.length()").value(2))
+                    .andExpect(jsonPath("$.jobs[0].folderName").value("CS 정리"))
+                    .andExpect(jsonPath("$.jobs[1].folderName").value("혼자 노트"))
                     .andExpect(jsonPath("$.jobs[0].status").value("PENDING"))
                     .andReturn();
 
-            // then - 동기 실행이라 즉시 SUCCEEDED
+            // then — 동기 실행이라 즉시 SUCCEEDED, 폴더명·failedFiles 확인
             String jobId = JsonPath.read(result.getResponse().getContentAsString(), "$.jobs[0].jobId");
             mockMvc.perform(get("/api/reviews/jobs/" + jobId)
                             .header("Authorization", "Bearer " + accessToken))
@@ -165,7 +172,27 @@ class ReviewApiIntegrationTest extends AbstractIntegrationTest {
                     .andExpect(jsonPath("$.status").value("SUCCEEDED"))
                     .andExpect(jsonPath("$.progress").value(100))
                     .andExpect(jsonPath("$.folderId").isNotEmpty())
-                    .andExpect(jsonPath("$.errorMessage").doesNotExist());
+                    .andExpect(jsonPath("$.folderName").value("CS 정리"))
+                    .andExpect(jsonPath("$.failedFiles.length()").value(0));
+        }
+
+        @Test
+        void 이름을_생략하면_여러_파일은_외_N개로_자동_명명된다() throws Exception {
+            // given
+            String accessToken = login("sub-gen-autoname");
+            String memberId = subjectOf(accessToken);
+            String f1 = seedFile(memberId, "공부 노트");
+            String f2 = seedFile(memberId, "복습 노트");
+
+            // when & then — "공부 노트 외 1개"
+            mockMvc.perform(post("/api/reviews")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"folders": [ {"fileIds": ["%s", "%s"]} ]}
+                                    """.formatted(f1, f2)))
+                    .andExpect(status().isAccepted())
+                    .andExpect(jsonPath("$.jobs[0].folderName").value("공부 노트 외 1개"));
         }
 
         @Test
@@ -180,7 +207,7 @@ class ReviewApiIntegrationTest extends AbstractIntegrationTest {
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
-                                    {"fileIds": ["%s"]}
+                                    {"folders": [{"fileIds": ["%s"]}]}
                                     """.formatted(fileId)))
                     .andExpect(status().isAccepted())
                     .andExpect(jsonPath("$.jobs[0].status").value("PENDING"))
@@ -191,21 +218,35 @@ class ReviewApiIntegrationTest extends AbstractIntegrationTest {
             mockMvc.perform(get("/api/reviews/jobs/" + jobId)
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(jsonPath("$.status").value("FAILED"))
-                    .andExpect(jsonPath("$.errorMessage").isNotEmpty())
-                    .andExpect(jsonPath("$.folderId").doesNotExist());
+                    .andExpect(jsonPath("$.errorMessage").isNotEmpty());
         }
 
         @Test
-        void 파일_목록이_비면_400을_반환한다() throws Exception {
+        void folders가_비면_400을_반환한다() throws Exception {
             // given
-            String accessToken = login("sub-review-empty");
+            String accessToken = login("sub-review-empty1");
 
             // when & then
             mockMvc.perform(post("/api/reviews")
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
-                                    {"fileIds": []}
+                                    {"folders": []}
+                                    """))
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        void 폴더의_fileIds가_비면_400을_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-review-empty2");
+
+            // when & then
+            mockMvc.perform(post("/api/reviews")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"folders": [{"fileIds": []}]}
                                     """))
                     .andExpect(status().isBadRequest());
         }
@@ -220,7 +261,7 @@ class ReviewApiIntegrationTest extends AbstractIntegrationTest {
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
-                                    {"fileIds": ["ghost-file"]}
+                                    {"folders": [{"fileIds": ["ghost-file"]}]}
                                     """))
                     .andExpect(status().isNotFound());
         }
@@ -237,9 +278,96 @@ class ReviewApiIntegrationTest extends AbstractIntegrationTest {
                             .header("Authorization", "Bearer " + strangerToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
-                                    {"fileIds": ["%s"]}
+                                    {"folders": [{"fileIds": ["%s"]}]}
                                     """.formatted(fileId)))
                     .andExpect(status().isForbidden());
+        }
+
+        @Test
+        void 일부_파일이_실패하면_성공분만으로_폴더를_만들고_failedFiles를_준다() throws Exception {
+            // given — 파일 2개, 첫 LLM 호출만 실패
+            String accessToken = login("sub-gen-partial");
+            String memberId = subjectOf(accessToken);
+            String f1 = seedFile(memberId, "실패할 노트");
+            String f2 = seedFile(memberId, "성공할 노트");
+            ((FakeLlmClient) llmClient).failNext = true;
+
+            // when
+            MvcResult result = mockMvc.perform(post("/api/reviews")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"folders": [ {"name": "반쪽 폴더", "fileIds": ["%s", "%s"]} ]}
+                                    """.formatted(f1, f2)))
+                    .andExpect(status().isAccepted())
+                    .andReturn();
+
+            // then — SUCCEEDED + 실패 파일명 목록 + 폴더 생성됨
+            String jobId = JsonPath.read(result.getResponse().getContentAsString(), "$.jobs[0].jobId");
+            mockMvc.perform(get("/api/reviews/jobs/" + jobId)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(jsonPath("$.status").value("SUCCEEDED"))
+                    .andExpect(jsonPath("$.progress").value(100))
+                    .andExpect(jsonPath("$.folderId").isNotEmpty())
+                    .andExpect(jsonPath("$.failedFiles.length()").value(1))
+                    .andExpect(jsonPath("$.failedFiles[0]").value("실패할 노트"));
+        }
+
+        @Test
+        void 모든_파일이_실패하면_잡이_FAILED이고_폴더가_없다() throws Exception {
+            // given — 파일 1개, LLM 실패
+            String accessToken = login("sub-gen-allfail");
+            String fileId = seedFile(subjectOf(accessToken), "노트");
+            ((FakeLlmClient) llmClient).failNext = true;
+
+            // when
+            MvcResult result = mockMvc.perform(post("/api/reviews")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"folders": [ {"fileIds": ["%s"]} ]}
+                                    """.formatted(fileId)))
+                    .andExpect(status().isAccepted())
+                    .andReturn();
+
+            // then
+            String jobId = JsonPath.read(result.getResponse().getContentAsString(), "$.jobs[0].jobId");
+            mockMvc.perform(get("/api/reviews/jobs/" + jobId)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(jsonPath("$.status").value("FAILED"))
+                    .andExpect(jsonPath("$.errorMessage").isNotEmpty())
+                    .andExpect(jsonPath("$.folderId").doesNotExist())
+                    .andExpect(jsonPath("$.failedFiles.length()").value(1));
+        }
+
+        @Test
+        void 같은_파일을_여러_폴더에_넣을_수_있다() throws Exception {
+            // given — 한 파일을 두 폴더에
+            String accessToken = login("sub-gen-samefile");
+            String fileId = seedFile(subjectOf(accessToken), "공용 노트");
+
+            // when & then — 잡 2개 모두 성공
+            MvcResult result = mockMvc.perform(post("/api/reviews")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"folders": [
+                                      {"name": "폴더 A", "fileIds": ["%s"]},
+                                      {"name": "폴더 B", "fileIds": ["%s"]}
+                                    ]}
+                                    """.formatted(fileId, fileId)))
+                    .andExpect(status().isAccepted())
+                    .andExpect(jsonPath("$.jobs.length()").value(2))
+                    .andReturn();
+
+            for (int i = 0; i < 2; i++) {
+                String jobId = JsonPath.read(result.getResponse().getContentAsString(),
+                        "$.jobs[" + i + "].jobId");
+                mockMvc.perform(get("/api/reviews/jobs/" + jobId)
+                                .header("Authorization", "Bearer " + accessToken))
+                        .andExpect(jsonPath("$.status").value("SUCCEEDED"))
+                        .andExpect(jsonPath("$.folderId").isNotEmpty());
+            }
         }
     }
 
@@ -266,7 +394,7 @@ class ReviewApiIntegrationTest extends AbstractIntegrationTest {
                             .header("Authorization", "Bearer " + ownerToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
-                                    {"fileIds": ["%s"]}
+                                    {"folders": [{"fileIds": ["%s"]}]}
                                     """.formatted(fileId)))
                     .andExpect(status().isAccepted())
                     .andReturn();

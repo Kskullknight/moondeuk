@@ -5,10 +5,10 @@ import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
 import kr.moondeuk.api.review.generation.application.dto.StartedJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
-import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.generation.exception.QuizGenerationJobNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,43 +49,67 @@ class ReviewServiceTest {
     class 퀴즈_생성_시작 {
 
         @Test
-        void 파일마다_잡을_하나씩_만들고_비동기로_발사한다() {
+        void 폴더마다_잡을_하나씩_만들고_비동기로_발사한다() {
             // when
             List<StartedJob> started = reviewService.startGeneration(
-                    "member-1", List.of(file1.getId(), file2.getId()));
+                    "member-1", List.of(
+                            new FolderPlan("1주차 노트", List.of(file1.getId())),
+                            new FolderPlan("2주차 노트", List.of(file2.getId()))));
 
             // then
             assertThat(started).hasSize(2);
-            assertThat(started).extracting(StartedJob::fileId)
-                    .containsExactly(file1.getId(), file2.getId());
+            assertThat(started).extracting(StartedJob::folderName)
+                    .containsExactly("1주차 노트", "2주차 노트");
             assertThat(started).extracting(StartedJob::status)
                     .containsOnly(QuizGenerationStatus.PENDING);
             started.forEach(job -> {
                 QuizGenerationJob saved = jobRepository.findById(job.jobId()).orElseThrow();
                 assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.PENDING);
                 assertThat(saved.getMemberId()).isEqualTo("member-1");
-                assertThat(saved.getSourceType()).isEqualTo(SourceType.FILE);
             });
             assertThat(generationService.firedJobIds)
                     .containsExactlyElementsOf(started.stream().map(StartedJob::jobId).toList());
         }
 
         @Test
+        void 폴더_이름_생략_시_파일명으로_자동_명명한다() {
+            // when
+            List<StartedJob> started = reviewService.startGeneration(
+                    "member-1", List.of(new FolderPlan(null, List.of(file1.getId()))));
+
+            // then
+            assertThat(started).hasSize(1);
+            assertThat(started.get(0).folderName()).isEqualTo("1주차");
+        }
+
+        @Test
+        void 파일이_여러_개면_첫_파일명_외_N개로_명명한다() {
+            // when
+            List<StartedJob> started = reviewService.startGeneration(
+                    "member-1", List.of(new FolderPlan(null, List.of(file1.getId(), file2.getId()))));
+
+            // then
+            assertThat(started.get(0).folderName()).isEqualTo("1주차 외 1개");
+        }
+
+        @Test
         void 없는_파일이면_ContentNotFoundException을_던진다() {
             // when & then
-            assertThatThrownBy(() -> reviewService.startGeneration("member-1", List.of("unknown")))
+            assertThatThrownBy(() -> reviewService.startGeneration(
+                    "member-1", List.of(new FolderPlan(null, List.of("unknown")))))
                     .isInstanceOf(ContentNotFoundException.class);
         }
 
         @Test
         void 타인의_파일이면_ContentAccessDeniedException을_던진다() {
             // when & then
-            assertThatThrownBy(() -> reviewService.startGeneration("member-2", List.of(file1.getId())))
+            assertThatThrownBy(() -> reviewService.startGeneration(
+                    "member-2", List.of(new FolderPlan(null, List.of(file1.getId())))))
                     .isInstanceOf(ContentAccessDeniedException.class);
         }
 
         @Test
-        void 파일_목록이_비면_IllegalArgumentException을_던진다() {
+        void folders가_비면_IllegalArgumentException을_던진다() {
             // when & then
             assertThatThrownBy(() -> reviewService.startGeneration("member-1", List.of()))
                     .isInstanceOf(IllegalArgumentException.class);
@@ -95,7 +119,7 @@ class ReviewServiceTest {
         void 없는_파일이_하나라도_있으면_잡을_전혀_만들지_않는다() {
             // when & then
             assertThatThrownBy(() -> reviewService.startGeneration(
-                    "member-1", List.of(file1.getId(), "ghost")))
+                    "member-1", List.of(new FolderPlan(null, List.of(file1.getId(), "ghost")))))
                     .isInstanceOf(ContentNotFoundException.class);
             assertThat(jobRepository.count()).isZero();
             assertThat(generationService.firedJobIds).isEmpty();
@@ -109,7 +133,8 @@ class ReviewServiceTest {
         void 소유한_잡을_조회한다() {
             // given
             QuizGenerationJob job = jobRepository.save(
-                    QuizGenerationJob.start("member-1", SourceType.FILE, file1.getId()));
+                    QuizGenerationJob.start("member-1", "1주차",
+                            List.of(new QuizGenerationJob.JobFile(file1.getId(), "1주차"))));
 
             // when
             QuizGenerationJob found = reviewService.getJob("member-1", job.getId());
@@ -129,7 +154,8 @@ class ReviewServiceTest {
         void 타인의_잡이면_ContentAccessDeniedException을_던진다() {
             // given
             QuizGenerationJob job = jobRepository.save(
-                    QuizGenerationJob.start("member-1", SourceType.FILE, file1.getId()));
+                    QuizGenerationJob.start("member-1", "1주차",
+                            List.of(new QuizGenerationJob.JobFile(file1.getId(), "1주차"))));
 
             // when & then
             assertThatThrownBy(() -> reviewService.getJob("member-2", job.getId()))

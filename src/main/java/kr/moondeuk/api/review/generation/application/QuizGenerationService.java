@@ -8,6 +8,8 @@ import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
+import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
@@ -18,9 +20,10 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 
-// 파일(콘텐츠) 1개 → 폴더 1개 파이프라인. review는 이미 S3에 저장된 file을 읽어 문제만 생성한다.
+// 파일 여러 개 → 폴더 1개 파이프라인(DEV-248). 파일별로 독립 시도 — 부분 실패 정책.
 // 단계별 잡 저장은 각각 짧은 트랜잭션 — 내부 LLM 장시간 호출이 있으므로 전체를 한 트랜잭션으로 묶지 않는다.
 @Slf4j
 @Service
@@ -54,37 +57,42 @@ public class QuizGenerationService {
         job.run();
         jobRepository.save(job);
 
+        // 파일별로 독립 시도 — 하나가 실패해도 나머지는 계속 (부분 실패 정책)
+        List<QuizCommand> commands = new ArrayList<>();
+        for (QuizGenerationJob.JobFile file : job.getFiles()) {
+            try {
+                Content content = contentRepository.findById(file.getFileId())
+                        .orElseThrow(() -> new ContentNotFoundException(file.getFileId()));
+                commands.addAll(llmClient.generateQuizCommands(content.getUrl(), ""));
+                job.fileSucceeded(file.getFileId());
+            } catch (Exception e) {
+                log.error("파일 퀴즈 생성 실패: job={}, file={}", jobId, file.getFileId(), e);
+                job.fileFailed(file.getFileId(),
+                        e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
+            }
+            jobRepository.save(job);
+        }
+
+        if (!job.hasAnySucceededFile()) {
+            job.fail("모든 파일에서 퀴즈 생성에 실패했습니다.");
+            jobRepository.save(job);
+            return;
+        }
+
         try {
-            Content content = contentRepository.findById(job.getSourceReference())
-                    .orElseThrow(() -> new ContentNotFoundException(job.getSourceReference()));
-            progress(job, 30);
-
-            List<QuizCommand> commands = llmClient.generateQuizCommands(content.getUrl(), "");
-            progress(job, 80);
-
-            QuizFolder folder = QuizFolder.create(job.getMemberId(), job.getSourceType(),
-                    job.getSourceReference(), content.getName(), commands).folder();
+            List<QuizFolderSource> sources = job.succeededFileIds().stream()
+                    .map(fileId -> new QuizFolderSource(fileId, SourceType.FILE))
+                    .toList();
+            QuizFolder folder = QuizFolder.create(job.getMemberId(), job.getFolderName(),
+                    sources, commands).folder();
             folderRepository.save(folder);
-
-            // 피처 1: 생성된 각 퀴즈에 복습 카드를 붙인다(생성 즉시 due).
             reviewCardService.initializeCards(
                     folder.getQuizzes().stream().map(Quiz::getId).toList(), Instant.now());
-
             job.succeed(folder.getId());
-            jobRepository.save(job);
         } catch (Exception e) {
-            log.error("퀴즈 생성 잡이 실패했습니다: {}", jobId, e);
-            fail(job, e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
+            log.error("퀴즈 폴더 생성 실패: {}", jobId, e);
+            job.fail(e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
         }
-    }
-
-    private void progress(QuizGenerationJob job, int progress) {
-        job.updateProgress(progress);
-        jobRepository.save(job);
-    }
-
-    private void fail(QuizGenerationJob job, String message) {
-        job.fail(message);
         jobRepository.save(job);
     }
 }

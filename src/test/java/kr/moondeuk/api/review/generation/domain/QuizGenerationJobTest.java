@@ -1,16 +1,18 @@
 package kr.moondeuk.api.review.generation.domain;
 
-import kr.moondeuk.api.review.quiz.domain.SourceType;
-
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class QuizGenerationJobTest {
 
     QuizGenerationJob job() {
-        return QuizGenerationJob.start("member-1", SourceType.FILE, "file-1");
+        return QuizGenerationJob.start("member-1", "1주차 노트",
+                List.of(new QuizGenerationJob.JobFile("file-1", "노트.pdf")));
     }
 
     @Nested
@@ -24,8 +26,8 @@ class QuizGenerationJobTest {
             // then
             assertThat(job.getId()).isNotBlank();
             assertThat(job.getMemberId()).isEqualTo("member-1");
-            assertThat(job.getSourceType()).isEqualTo(SourceType.FILE);
-            assertThat(job.getSourceReference()).isEqualTo("file-1");
+            assertThat(job.getFolderName()).isEqualTo("1주차 노트");
+            assertThat(job.getFiles()).hasSize(1);
             assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.PENDING);
             assertThat(job.getProgress()).isZero();
             assertThat(job.getFolderId()).isNull();
@@ -49,16 +51,16 @@ class QuizGenerationJobTest {
         }
 
         @Test
-        void 진행률을_갱신한다() {
+        void 파일_성공_시_진행률이_갱신된다() {
             // given
             QuizGenerationJob job = job();
             job.run();
 
             // when
-            job.updateProgress(50);
+            job.fileSucceeded("file-1");
 
             // then
-            assertThat(job.getProgress()).isEqualTo(50);
+            assertThat(job.getProgress()).isEqualTo(100);
         }
 
         @Test
@@ -66,6 +68,7 @@ class QuizGenerationJobTest {
             // given
             QuizGenerationJob job = job();
             job.run();
+            job.fileSucceeded("file-1");
 
             // when
             job.succeed("folder-1");
@@ -98,11 +101,40 @@ class QuizGenerationJobTest {
             QuizGenerationJob pending = job();
             QuizGenerationJob succeeded = job();
             succeeded.run();
+            succeeded.fileSucceeded("file-1");
             succeeded.succeed("folder-1");
 
             // when & then
             assertThat(pending.isUnfinished()).isTrue();
             assertThat(succeeded.isUnfinished()).isFalse();
+        }
+
+        @Test
+        void 파일_실패_목록이_반환된다() {
+            // given
+            QuizGenerationJob job = QuizGenerationJob.start("member-1", "폴더명",
+                    List.of(new QuizGenerationJob.JobFile("file-1", "노트.pdf"),
+                            new QuizGenerationJob.JobFile("file-2", "슬라이드.pptx")));
+            job.run();
+
+            // when
+            job.fileSucceeded("file-1");
+            job.fileFailed("file-2", "파싱 실패");
+
+            // then
+            assertThat(job.failedFileNames()).containsExactly("슬라이드.pptx");
+            assertThat(job.succeededFileIds()).containsExactly("file-1");
+            assertThat(job.hasAnySucceededFile()).isTrue();
+        }
+
+        @Test
+        void 없는_파일_ID면_예외를_던진다() {
+            // given
+            QuizGenerationJob job = job();
+
+            // when & then
+            assertThatThrownBy(() -> job.fileSucceeded("ghost"))
+                    .isInstanceOf(IllegalArgumentException.class);
         }
     }
 

@@ -1,56 +1,73 @@
 package kr.moondeuk.api.review.generation.domain;
 
-import kr.moondeuk.api.review.quiz.domain.SourceType;
-
-import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import lombok.AccessLevel;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
-// 파일(콘텐츠) 1개 → 퀴즈 폴더 1개를 만드는 비동기 잡. 진행률은 0→30(로드)→80(LLM)→100.
-// sourceReference는 content 도메인이 만든 fileId다.
+// 폴더 1개를 만드는 비동기 잡(DEV-248: 파일 여러 개 → 폴더 1개). progress는 처리(성공+실패) 파일 수 기반.
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class QuizGenerationJob {
 
+    // 잡에 묶인 파일 하나의 진행 상태. fileName은 실패 목록 응답(failedFiles)용으로 스냅샷해 둔다.
+    @Getter
+    public static class JobFile {
+        private final String fileId;
+        private final String fileName;
+        private QuizGenerationFileStatus status;
+        private String errorMessage;
+
+        public JobFile(String fileId, String fileName) {
+            this(fileId, fileName, QuizGenerationFileStatus.PENDING, null);
+        }
+
+        public JobFile(String fileId, String fileName, QuizGenerationFileStatus status, String errorMessage) {
+            this.fileId = fileId;
+            this.fileName = fileName;
+            this.status = status;
+            this.errorMessage = errorMessage;
+        }
+    }
+
     private String id;
     private String memberId;
-    private SourceType sourceType;
-    private String sourceReference;
+    private String folderName;
     private QuizGenerationStatus status;
     private int progress;
     private String folderId;
     private String errorMessage;
     private Instant createdAt;
+    private List<JobFile> files;
 
-    public static QuizGenerationJob start(String memberId, SourceType sourceType, String sourceReference) {
+    public static QuizGenerationJob start(String memberId, String folderName, List<JobFile> files) {
         QuizGenerationJob job = new QuizGenerationJob();
         job.id = UUID.randomUUID().toString();
         job.memberId = memberId;
-        job.sourceType = sourceType;
-        job.sourceReference = sourceReference;
+        job.folderName = folderName;
+        job.files = files;
         job.status = QuizGenerationStatus.PENDING;
         job.progress = 0;
         job.createdAt = Instant.now();
         return job;
     }
 
-    public static QuizGenerationJob reconstitute(String id, String memberId, SourceType sourceType,
-                                                 String sourceReference, QuizGenerationStatus status,
-                                                 int progress, String folderId, String errorMessage,
-                                                 Instant createdAt) {
+    public static QuizGenerationJob reconstitute(String id, String memberId, String folderName,
+                                                 QuizGenerationStatus status, int progress, String folderId,
+                                                 String errorMessage, Instant createdAt, List<JobFile> files) {
         QuizGenerationJob job = new QuizGenerationJob();
         job.id = id;
         job.memberId = memberId;
-        job.sourceType = sourceType;
-        job.sourceReference = sourceReference;
+        job.folderName = folderName;
         job.status = status;
         job.progress = progress;
         job.folderId = folderId;
         job.errorMessage = errorMessage;
         job.createdAt = createdAt;
+        job.files = files;
         return job;
     }
 
@@ -58,8 +75,43 @@ public class QuizGenerationJob {
         this.status = QuizGenerationStatus.RUNNING;
     }
 
-    public void updateProgress(int progress) {
-        this.progress = progress;
+    public void fileSucceeded(String fileId) {
+        fileOf(fileId).status = QuizGenerationFileStatus.SUCCEEDED;
+        refreshProgress();
+    }
+
+    public void fileFailed(String fileId, String message) {
+        JobFile file = fileOf(fileId);
+        file.status = QuizGenerationFileStatus.FAILED;
+        file.errorMessage = message;
+        refreshProgress();
+    }
+
+    private JobFile fileOf(String fileId) {
+        return files.stream()
+                .filter(f -> f.fileId.equals(fileId))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("파일을 찾을 수 없습니다: " + fileId));
+    }
+
+    private void refreshProgress() {
+        long processed = files.stream()
+                .filter(f -> f.status != QuizGenerationFileStatus.PENDING).count();
+        this.progress = (int) (processed * 100 / files.size());
+    }
+
+    public boolean hasAnySucceededFile() {
+        return files.stream().anyMatch(f -> f.status == QuizGenerationFileStatus.SUCCEEDED);
+    }
+
+    public List<String> succeededFileIds() {
+        return files.stream().filter(f -> f.status == QuizGenerationFileStatus.SUCCEEDED)
+                .map(JobFile::getFileId).toList();
+    }
+
+    public List<String> failedFileNames() {
+        return files.stream().filter(f -> f.status == QuizGenerationFileStatus.FAILED)
+                .map(JobFile::getFileName).toList();
     }
 
     public void succeed(String folderId) {

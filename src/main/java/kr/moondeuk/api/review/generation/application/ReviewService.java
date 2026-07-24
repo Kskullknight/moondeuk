@@ -4,15 +4,17 @@ import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
 import kr.moondeuk.api.review.generation.application.dto.StartedJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
-import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.generation.exception.QuizGenerationJobNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
@@ -22,31 +24,55 @@ public class ReviewService {
     private final QuizGenerationJobRepository jobRepository;
     private final QuizGenerationService generationService;
 
-    // 이미 업로드된 file(콘텐츠)들로부터 퀴즈 생성을 시작한다. 업로드·노션 fetch는 content 도메인 책임.
-    // 검증은 원자적 — 하나라도 실패하면 잡을 전혀 만들지 않는다.
+    // 이미 업로드된 file(콘텐츠)들로부터 폴더 단위로 퀴즈 생성을 시작한다.
+    // 검증은 원자적 — 전 폴더의 전 파일을 먼저 확인하고, 하나라도 실패하면 잡을 전혀 만들지 않는다.
     // 트랜잭션을 걸지 않아 각 save가 즉시 커밋되고, 그 뒤에 비동기를 발사해도 잡 조회 레이스가 없다.
-    public List<StartedJob> startGeneration(String memberId, List<String> fileIds) {
-        if (fileIds == null || fileIds.isEmpty()) {
-            throw new IllegalArgumentException("fileIds는 비어 있을 수 없습니다.");
+    public List<StartedJob> startGeneration(String memberId, List<FolderPlan> folders) {
+        if (folders == null || folders.isEmpty()) {
+            throw new IllegalArgumentException("folders는 비어 있을 수 없습니다.");
         }
-        for (String fileId : fileIds) {
-            Content content = contentRepository.findById(fileId)
-                    .orElseThrow(() -> new ContentNotFoundException(fileId));
-            if (!content.isOwnedBy(memberId)) {
-                throw new ContentAccessDeniedException();
+        for (FolderPlan folder : folders) {
+            if (folder.fileIds() == null || folder.fileIds().isEmpty()) {
+                throw new IllegalArgumentException("폴더의 fileIds는 비어 있을 수 없습니다.");
+            }
+        }
+        // 검증은 원자적 — 전 폴더의 전 파일을 먼저 확인하고, 하나라도 실패하면 잡을 전혀 만들지 않는다.
+        Map<String, Content> contents = new HashMap<>();
+        for (FolderPlan folder : folders) {
+            for (String fileId : folder.fileIds()) {
+                Content content = contentRepository.findById(fileId)
+                        .orElseThrow(() -> new ContentNotFoundException(fileId));
+                if (!content.isOwnedBy(memberId)) {
+                    throw new ContentAccessDeniedException();
+                }
+                contents.put(fileId, content);
             }
         }
 
-        List<StartedJob> started = fileIds.stream()
-                .map(fileId -> {
+        List<StartedJob> started = folders.stream()
+                .map(folder -> {
+                    String folderName = resolveName(folder, contents);
+                    List<QuizGenerationJob.JobFile> files = folder.fileIds().stream()
+                            .map(fileId -> new QuizGenerationJob.JobFile(fileId, contents.get(fileId).getName()))
+                            .toList();
                     QuizGenerationJob job = jobRepository.save(
-                            QuizGenerationJob.start(memberId, SourceType.FILE, fileId));
-                    return new StartedJob(fileId, job.getId(), job.getStatus());
+                            QuizGenerationJob.start(memberId, folderName, files));
+                    return new StartedJob(folderName, job.getId(), job.getStatus());
                 })
                 .toList();
 
         started.forEach(job -> generationService.generateAsync(job.jobId()));
         return started;
+    }
+
+    // name 생략 시: 파일 1개면 콘텐츠명, N개면 "{첫 콘텐츠명} 외 {N-1}개"
+    private String resolveName(FolderPlan folder, Map<String, Content> contents) {
+        if (folder.name() != null && !folder.name().isBlank()) {
+            return folder.name();
+        }
+        String first = contents.get(folder.fileIds().get(0)).getName();
+        int rest = folder.fileIds().size() - 1;
+        return rest == 0 ? first : first + " 외 " + rest + "개";
     }
 
     public QuizGenerationJob getJob(String memberId, String jobId) {

@@ -9,6 +9,7 @@ import kr.moondeuk.api.review.generation.api.dto.GenerateReviewRequest;
 import kr.moondeuk.api.review.generation.api.dto.JobResponse;
 import kr.moondeuk.api.review.generation.api.dto.StartedJobsResponse;
 import kr.moondeuk.api.review.generation.application.ReviewService;
+import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -21,7 +22,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-@Tag(name = "복습 생성", description = "업로드된 콘텐츠(파일)로부터 퀴즈(복습) 비동기 생성 및 작업 상태 조회")
+import java.util.List;
+
+@Tag(name = "복습 생성", description = "업로드된 콘텐츠(파일)로부터 폴더 단위 퀴즈 비동기 생성 및 작업 상태 조회")
 @RestController
 @RequestMapping("/api/reviews")
 @RequiredArgsConstructor
@@ -30,10 +33,10 @@ public class QuizGenerationController {
     private final ReviewService reviewService;
 
     @Operation(summary = "복습 생성 시작",
-            description = "업로드된 콘텐츠(파일) ID들에 대해 퀴즈 생성 작업을 비동기로 시작하고, 각 파일의 작업 ID를 즉시 반환한다.")
+            description = "폴더 단위로 퀴즈 생성 작업을 비동기로 시작하고, 폴더당 작업 ID를 즉시 반환한다.")
     @ApiResponses({
-            @ApiResponse(responseCode = "202", description = "작업 접수됨 — 각 파일별 jobId 반환", useReturnTypeSchema = true),
-            @ApiResponse(responseCode = "400", description = "잘못된 요청(fileIds 누락 등)"),
+            @ApiResponse(responseCode = "202", description = "작업 접수됨 — 폴더별 jobId 반환", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "잘못된 요청(folders 누락·fileIds 비어 있음 등)"),
             @ApiResponse(responseCode = "403", description = "콘텐츠 소유자가 아님"),
             @ApiResponse(responseCode = "404", description = "콘텐츠를 찾을 수 없음")
     })
@@ -41,8 +44,10 @@ public class QuizGenerationController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     public StartedJobsResponse generate(@AuthenticationPrincipal Jwt jwt,
                                         @RequestBody GenerateReviewRequest request) {
-        return StartedJobsResponse.from(reviewService.startGeneration(
-                jwt.getSubject(), request.fileIds()));
+        List<FolderPlan> folders = request.folders().stream()
+                .map(f -> new FolderPlan(f.name(), f.fileIds()))
+                .toList();
+        return StartedJobsResponse.from(reviewService.startGeneration(jwt.getSubject(), folders));
     }
 
     @Operation(summary = "복습 생성 작업 조회", description = "작업 ID로 퀴즈 생성 진행 상태·진척도·결과 폴더 ID를 조회한다.")
