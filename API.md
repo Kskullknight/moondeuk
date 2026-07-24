@@ -19,7 +19,7 @@
   - **Quiz Folders** (`/api/quiz-folders/*`) — 생성된 퀴즈 폴더·퀴즈의 관리(조회·수동 추가·수정·삭제·활성/비활성)
   - **Exam** (`/api/exams/*`) — 폴더(복습 묶음)로 시험 세션을 만들어 풀이·채점
 
-> 퀴즈(복습) 생성은 **비동기 잡(job) 모델**입니다. 생성 요청은 `202 Accepted`로 즉시 파일별 `jobId`를 돌려주고, 클라이언트가 `GET /api/reviews/jobs/{jobId}`로 폴링해 완료를 확인합니다. 생성의 입력은 노션 페이지가 아니라 **업로드된 콘텐츠(파일) ID**(`Content` 도메인이 발급)입니다.
+> 퀴즈(복습) 생성은 **비동기 잡(job) 모델**입니다. 생성 요청은 `202 Accepted`로 즉시 **폴더별** `jobId`를 돌려주고, 클라이언트가 `GET /api/reviews/jobs/{jobId}`로 폴링해 완료를 확인합니다. 생성의 입력은 노션 페이지가 아니라 **업로드된 콘텐츠(파일) ID**(`Content` 도메인이 발급)입니다.
 
 ---
 
@@ -38,6 +38,7 @@
 - **인증 불필요(permitAll) 경로**
   - `/api/auth/**` (google, refresh, logout)
   - `/api/connections/notion/callback` (브라우저가 토큰 없이 도착하는 노션 OAuth 리다이렉트)
+  - 인프라/문서 경로: `/actuator/health`, `/swagger-ui/**`·`/swagger-ui.html`, `/v3/api-docs/**`·`/v3/api-docs.yaml` (Swagger UI 자체는 `dev` 프로파일에서만 마운트)
 - 그 외 모든 경로는 유효한 `accessToken` 이 없으면 **Spring Security가 기본 401** 을 반환합니다.
 
 ---
@@ -230,6 +231,25 @@
 |---|---|
 | 404 | 존재하지 않는 커넥션 |
 | 409 | 이미 수집 진행 중 / 연결이 해제됨 |
+
+---
+
+#### DELETE /api/connections/{connectionId}
+연동을 해제하고 저장된 노션 토큰과 페이지 캐시를 삭제한다. **그 연동으로 만든 콘텐츠·퀴즈 폴더는 유지된다.** 없는 ID와 남의 연동은 모두 **404로 위장**한다(소유권 노출 방지).
+- 인증: **필요**
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+경로 파라미터
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| connectionId | path | string | O | 커넥션 식별자 |
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 연동이 없거나 내 연동이 아님 |
 
 ---
 
@@ -456,7 +476,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 ### 3.4 복습/퀴즈 생성 (Reviews)
 
 #### POST /api/reviews
-업로드된 콘텐츠(파일) ID들로 퀴즈 생성 잡을 시작한다. **파일당 잡 1개**를 만들고 즉시 반환한다(비동기).
+업로드된 콘텐츠(파일)들을 **폴더 단위로 묶어** 퀴즈 생성 잡을 시작한다. **폴더당 잡 1개**를 만들고 즉시 반환한다(비동기). 한 폴더에 여러 파일을 묶을 수 있다.
 - 인증: **필요**
 - 성공 상태코드: **202 Accepted**
 
@@ -464,18 +484,25 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
-| fileIds | string[] | O | 퀴즈를 생성할 콘텐츠(파일) ID 목록. `Content` 응답의 `fileId` 를 그대로 사용. 빈 배열 불가 |
+| folders | object[] | O | 생성할 폴더 목록(폴더당 잡 1개). 빈 배열 불가 |
+| folders[].name | string | - | 폴더 이름. 생략하면 자동 명명(파일 1개: 콘텐츠명, N개: `"{첫 콘텐츠명} 외 N-1개"`) |
+| folders[].fileIds | string[] | O | 폴더로 묶을 콘텐츠(파일) ID 목록. `Content` 응답의 `fileId` 를 그대로 사용 |
 
 요청 예시
 ```json
-{ "fileIds": ["file-1", "content-1"] }
+{
+  "folders": [
+    { "name": "스프링 노트", "fileIds": ["file-1", "content-1"] },
+    { "fileIds": ["file-2"] }
+  ]
+}
 ```
 
-응답 필드: `{ jobs: [...] }`
+응답 필드: `{ jobs: [...] }` (`StartedJobsResponse`)
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
-| jobs[].fileId | string | 요청한 콘텐츠(파일) ID |
+| jobs[].folderName | string | 해당 잡이 만들 폴더 이름(자동 명명 포함) |
 | jobs[].jobId | string | 생성된 잡 식별자(폴링에 사용) |
 | jobs[].status | `QuizGenerationStatus` | 접수 직후 상태(`PENDING`) |
 
@@ -483,8 +510,8 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 ```json
 {
   "jobs": [
-    { "fileId": "file-1", "jobId": "job-1", "status": "PENDING" },
-    { "fileId": "content-1", "jobId": "job-2", "status": "PENDING" }
+    { "folderName": "스프링 노트", "jobId": "job-1", "status": "PENDING" },
+    { "folderName": "file-2.md", "jobId": "job-2", "status": "PENDING" }
   ]
 }
 ```
@@ -493,7 +520,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 | 상태 | 상황 |
 |---|---|
-| 400 | `fileIds` 누락/빈 배열 |
+| 400 | `folders` 누락 / 폴더의 `fileIds` 가 비어 있음 |
 | 403 | 콘텐츠 소유자가 아님 |
 | 404 | 콘텐츠를 찾을 수 없음 |
 
@@ -517,16 +544,18 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | status | `QuizGenerationStatus` | PENDING / RUNNING / SUCCEEDED / FAILED |
 | progress | int | 진행률 0–100 |
 | folderId | string \| null | 성공 시 생성된 퀴즈 폴더 id, 그 외 `null` |
+| folderName | string \| null | 확정된 폴더 이름 |
+| failedFiles | string[] | 생성에 실패한 파일 이름 목록(부분 실패 시 채워짐, 없으면 빈 배열) |
 | errorMessage | string \| null | 실패 시 에러 메시지, 그 외 `null` |
 
 응답 예시 — 성공 (200)
 ```json
-{ "status": "SUCCEEDED", "progress": 100, "folderId": "folder-1", "errorMessage": null }
+{ "status": "SUCCEEDED", "progress": 100, "folderId": "folder-1", "folderName": "스프링 노트", "failedFiles": [], "errorMessage": null }
 ```
 
 응답 예시 — 실패 (200)
 ```json
-{ "status": "FAILED", "progress": 50, "folderId": null, "errorMessage": "퀴즈 생성에 실패했습니다." }
+{ "status": "FAILED", "progress": 50, "folderId": null, "folderName": "스프링 노트", "failedFiles": ["broken.pdf"], "errorMessage": "퀴즈 생성에 실패했습니다." }
 ```
 
 주요 에러
@@ -569,6 +598,45 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
   ]
 }
 ```
+
+---
+
+#### GET /api/reviews/cards
+선택한 폴더(들)에서 **복습 주기가 도래한(연체 포함)** 카드만 due 오름차순으로 반환한다. 홈의 폴더별 복습 진입에 사용한다. 없는 폴더·남의 폴더·빈 폴더는 조용히 걸러져 빈 목록이 된다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+쿼리 파라미터
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| folderIds | query | string[] | O | 조회할 퀴즈 폴더 ID 목록(쉼표 구분: `?folderIds=folder-1,folder-2`) |
+
+응답 필드: `{ quizzes: [...] }` (`FolderReviewCardsResponse` — `GET /api/reviews/today` 와 동일한 `Quiz` 구조)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| quizzes[].quizId | string | 퀴즈(복습 카드) ID — 채점(`.../cards/{quizId}/complete`)에 사용 |
+| quizzes[].question | string | 문제 |
+| quizzes[].answer | string | 정답 |
+| quizzes[].dueAt | string(ISO-8601) | 다음 복습 예정 시각(Instant, UTC) |
+
+응답 예시 (200)
+```json
+{
+  "quizzes": [
+    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계", "dueAt": "2026-07-23T09:00:00Z" }
+  ]
+}
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | `folderIds` 누락 |
+
+> `GET /api/reviews/today` 는 오늘·내일(연체 제외)의 **전체** 복습 카드를, 이 엔드포인트는 **선택 폴더**의 due 도래(연체 포함) 카드를 준다.
 
 ---
 
@@ -849,6 +917,9 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | questions[].question | string | 문제 |
 | questions[].choices | string[] | 보기 목록 |
 | questions[].sourceRef | string | 출처 참조(원본 위치) |
+| questions[].selectedChoice | string \| null | 내가 고른 보기 — 미답 문항이면 `null` (풀이 재진입 시 채워짐) |
+| questions[].correct | boolean \| null | 정답 여부 — 답한 문항만, 미답이면 `null` |
+| questions[].correctChoice | string \| null | 정답 보기 — 답한 문항만 노출, 미답이면 `null`(정답 은닉) |
 | answeredCount | int | 현재까지 답한 문항 수 |
 
 응답 예시 (201)
@@ -908,9 +979,9 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 ---
 
 #### PATCH /api/exams/{id}/answers
-한 문항의 답안을 제출(갱신)한다.
+한 문항에 선택지를 기록하고 **즉시 정오·정답을 반환**한다. 한 번 답한 문항은 잠겨 변경 불가. **마지막 문항에 답하면 시험이 자동 완료**되며 `examCompleted=true` 로 표시된다.
 - 인증: **필요**
-- 성공 상태코드: **204 No Content** (응답 body 없음)
+- 성공 상태코드: **200** (응답 body 있음)
 
 경로/요청 필드
 
@@ -918,21 +989,34 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|---|---|---|
 | id | path | string | O | 시험 세션 ID |
 | quizId | body | string | O | 답할 문항(퀴즈) ID |
-| selectedNumber | body | int | O | 선택한 보기 번호(choices 의 0-based 인덱스) |
+| selectedNumber | body | int | O | 선택한 보기 번호(choices 의 **0-based 인덱스**) |
 
 요청 예시
 ```json
 { "quizId": "quiz-1", "selectedNumber": 1 }
 ```
 
-응답: body 없음 (204)
+응답 필드: `AnswerFeedbackResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| quizId | string | 답을 기록한 문항(퀴즈) ID |
+| correct | boolean | 정답 여부 |
+| correctChoice | string | 정답 보기 텍스트 |
+| examCompleted | boolean | 이 제출로 시험이 자동 완료됐는지 — `true` 면 결과 화면으로 전환 |
+
+응답 예시 (200)
+```json
+{ "quizId": "quiz-1", "correct": true, "correctChoice": "Retrievability", "examCompleted": false }
+```
 
 주요 에러
 
 | 상태 | 상황 |
 |---|---|
+| 400 | 보기에 없는 선택지 또는 `selectedNumber` 누락(null) |
 | 404 | 존재하지 않는 시험 / 해당 시험에 없는 문항 |
-| 409 | 이미 완료된 시험 |
+| 409 | 이미 답한 문항(잠금) 또는 이미 완료된 시험 |
 
 ---
 
@@ -971,6 +1055,36 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 상태 | 상황 |
 |---|---|
 | 404 | 존재하지 않는 시험 |
+
+---
+
+#### GET /api/exams/{id}/review
+완료된 시험의 **문항별 상세 복습**을 조회한다(읽기 전용). 각 문항의 내 선택·정오·정답을 함께 준다. 결과 화면의 "자세히 보기"에 사용한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+경로 파라미터: `id`(path, 시험 세션 ID)
+
+응답 필드: `ExamReviewResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| examId | string | 시험 세션 ID |
+| name | string | 시험 이름 |
+| questions[].id | string | 문항(퀴즈) ID |
+| questions[].question | string | 문제 |
+| questions[].choices | string[] | 보기 목록 |
+| questions[].sourceRef | string | 출처 참조 |
+| questions[].selectedChoice | string \| null | 내가 고른 보기 — 미답 문항이면 `null` |
+| questions[].correct | boolean \| null | 정답 여부 — 답한 문항만, 미답이면 `null` |
+| questions[].correctChoice | string \| null | 정답 보기 — 답한 문항만 노출, 미답이면 `null`(정답 은닉) |
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 존재하지 않는 시험 |
+| 409 | 아직 완료되지 않은 시험 |
 
 ---
 
@@ -1079,7 +1193,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 3. (선택) `POST /api/connections/{connectionId}/sync` 로 재수집
 4. `GET /api/content/sources/notion/items` 로 수집된 페이지 트리 조회 (또는 `.../pages/search?query=` 로 검색)
 5. `POST /api/content/notion` (`connectionId` + `notionPageId`) → 콘텐츠 `fileId` 획득
-6. `POST /api/reviews` (`{ "fileIds": [...] }`) 로 퀴즈 생성 시작 → 각 `jobId` 획득
+6. `POST /api/reviews` (`{ "folders": [{ "name": ..., "fileIds": [...] }] }`) 로 퀴즈 생성 시작 → 폴더별 `jobId` 획득
 7. `GET /api/reviews/jobs/{jobId}` 폴링 → `SUCCEEDED` 시 `folderId` 로 결과 접근
 
 **파일 업로드 기반**
