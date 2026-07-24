@@ -78,7 +78,7 @@ public class QuizFolder {
 
     public static Quiz draftToQuiz(QuizCommand command, String folderId, Instant now) {
         return new Quiz(UUID.randomUUID().toString(), folderId,
-                command.question(), command.answer(), true, now, now);
+                command.question(), command.answer(), command.choices(), true, now, now);
     }
 
 

@@ -1,12 +1,19 @@
 package kr.moondeuk.api.review.quiz.repository;
 
+import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
+import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
+import org.hibernate.annotations.BatchSize;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 @Entity
 @Table(name = "quiz")
@@ -21,6 +28,16 @@ class QuizJpaEntity {
 
     @Column(nullable = false, columnDefinition = "TEXT")
     String answer;
+
+    // 객관식 보기 (DEV-245): 생성 시 만든 보기를 그대로 보존한다. 정답은 answer 텍스트와 일치하는 보기.
+    // exam_question_choices 와 동일한 @ElementCollection + @OrderColumn 패턴.
+    @ElementCollection
+    @CollectionTable(name = "quiz_choices",
+            joinColumns = @JoinColumn(name = "quiz_id"))
+    @OrderColumn(name = "choice_order")
+    @Column(name = "choice", length = 2000)
+    @BatchSize(size = 100) // 문항별 보기 컬렉션 N+1 방지
+    List<String> choices;
 
     @Column(nullable = false)
     boolean active;
@@ -38,11 +55,12 @@ class QuizJpaEntity {
     protected QuizJpaEntity() {
     }
 
-    QuizJpaEntity(String id, String question, String answer, boolean active,
-                  Instant createdAt, Instant updatedAt) {
+    QuizJpaEntity(String id, String question, String answer, List<String> choices,
+                  boolean active, Instant createdAt, Instant updatedAt) {
         this.id = id;
         this.question = question;
         this.answer = answer;
+        this.choices = choices == null ? new ArrayList<>() : new ArrayList<>(choices);
         this.active = active;
         this.deleted = false;
         this.createdAt = createdAt;
@@ -50,16 +68,16 @@ class QuizJpaEntity {
     }
 
     static QuizJpaEntity from(Quiz quiz) {
-        return new QuizJpaEntity(quiz.getId(), quiz.getQuestion(), quiz.getAnswer(),
+        return new QuizJpaEntity(quiz.getId(), quiz.getQuestion(), quiz.getAnswer(), quiz.getChoices(),
                 quiz.isActive(), quiz.getCreatedAt(), quiz.getUpdatedAt());
     }
 
     // folderId는 FK를 소유한 폴더 엔티티가 넘겨준다
     Quiz toQuiz(String folderId) {
-        return Quiz.reconstitute(id, folderId, question, answer, active, createdAt, updatedAt);
+        return Quiz.reconstitute(id, folderId, question, answer, choices, active, createdAt, updatedAt);
     }
 
-    /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. */
+    /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. (객관식 보기는 생성 후 불변) */
     void updateFrom(String question, String answer, boolean active, Instant updatedAt) {
         this.question = question;
         this.answer = answer;

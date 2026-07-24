@@ -75,6 +75,44 @@ class QuizFolderPersistenceTest extends AbstractIntegrationTest {
             assertThat(quiz.getFolderId()).isEqualTo(folder.getId());
             assertThat(quiz.isActive()).isTrue();
         }
+
+        @Test
+        void 퀴즈의_객관식_보기가_순서대로_저장되고_복원된다() {
+            // given
+            QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1",
+                    "스프링 정리", List.of(new QuizCommand(
+                            "격리 수준 중 Dirty Read를 막지 못하는 단계는?", "READ UNCOMMITTED",
+                            List.of("READ UNCOMMITTED", "READ COMMITTED",
+                                    "REPEATABLE READ", "SERIALIZABLE")))).folder();
+            folderRepository.save(folder);
+            em.flush();
+            em.clear();
+
+            // when
+            QuizFolder found = folderRepository.findById(folder.getId()).orElseThrow();
+
+            // then — 보기가 생성 순서 그대로 보존되고, 정답(answer)이 보기 중 하나와 일치한다
+            Quiz quiz = found.getQuizzes().get(0);
+            assertThat(quiz.getChoices()).containsExactly(
+                    "READ UNCOMMITTED", "READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE");
+            assertThat(quiz.getChoices()).contains(quiz.getAnswer());
+        }
+
+        @Test
+        void 보기_없는_퀴즈는_빈_보기로_복원된다() {
+            // given
+            QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1",
+                    "노트", List.of(new QuizCommand("q", "a"))).folder();
+            folderRepository.save(folder);
+            em.flush();
+            em.clear();
+
+            // when
+            QuizFolder found = folderRepository.findById(folder.getId()).orElseThrow();
+
+            // then
+            assertThat(found.getQuizzes().get(0).getChoices()).isEmpty();
+        }
     }
 
     @Nested
