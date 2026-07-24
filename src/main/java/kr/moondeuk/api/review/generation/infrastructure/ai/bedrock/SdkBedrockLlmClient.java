@@ -4,13 +4,17 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
+import kr.moondeuk.api.review.generation.exception.BedrockApiException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
 import software.amazon.awssdk.services.bedrockruntime.model.ContentBlock;
 import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
@@ -26,6 +30,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.SystemContentBlock;
 import java.util.List;
 import java.util.Map;
 
+@Slf4j
 @Component("sdkBedrockLlmClient")
 public class SdkBedrockLlmClient implements LlmClient {
 
@@ -97,17 +102,31 @@ public class SdkBedrockLlmClient implements LlmClient {
                         ContentBlock.fromText(promptProvider.userPrompt(query)))
                 .build();
 
-        ConverseResponse response = bedrockClient.converse(request -> request
-                .modelId(modelId)
-                .system(SystemContentBlock.fromText(promptProvider.systemPrompt()))
-                .messages(message)
-                .outputConfig(output -> output.textFormat(format -> format
-                        .type(OutputFormatType.JSON_SCHEMA)
-                        .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
-                                .name("quizzes")
-                                .description("생성된 퀴즈 목록")
-                                .schema(QUIZZES_SCHEMA)))))
-                .inferenceConfig(config -> config.maxTokens(maxTokens)));
+        ConverseResponse response;
+        try {
+            response = bedrockClient.converse(request -> request
+                    .modelId(modelId)
+                    .system(SystemContentBlock.fromText(promptProvider.systemPrompt()))
+                    .messages(message)
+                    .outputConfig(output -> output.textFormat(format -> format
+                            .type(OutputFormatType.JSON_SCHEMA)
+                            .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
+                                    .name("quizzes")
+                                    .description("생성된 퀴즈 목록")
+                                    .schema(QUIZZES_SCHEMA)))))
+                    .inferenceConfig(config -> config.maxTokens(maxTokens)));
+        } catch (AwsServiceException e) {
+            // 에러코드는 도메인 예외 메시지에 담아 잡 상태 API까지 전달하고, AWS 상세 메시지는 로그로만 남긴다.
+            String errorCode = e.awsErrorDetails() != null && e.awsErrorDetails().errorCode() != null
+                    ? e.awsErrorDetails().errorCode() : "UNKNOWN";
+            String awsMessage = e.awsErrorDetails() != null
+                    ? e.awsErrorDetails().errorMessage() : e.getMessage();
+            log.error("Bedrock 호출 실패 [{} / HTTP {}]: {}", errorCode, e.statusCode(), awsMessage, e);
+            throw new BedrockApiException(errorCode, e.statusCode(), e);
+        } catch (SdkClientException e) {
+            log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
+            throw new BedrockApiException(e);
+        }
 
         return extractQuizCommands(response);
     }
@@ -125,11 +144,16 @@ public class SdkBedrockLlmClient implements LlmClient {
     }
 
     private List<QuizCommand> extractQuizCommands(ConverseResponse response) {
+        String stopReason = response.stopReasonAsString();
         String json = response.output().message().content().stream()
                 .map(ContentBlock::text)
                 .filter(text -> text != null && !text.isBlank())
                 .findFirst()
-                .orElseThrow(NoValidQuizException::new);
+                .orElse(null);
+        if (json == null) {
+            log.error("LLM 응답에 텍스트가 없습니다 [중단 사유: {}]", stopReason);
+            throw new NoValidQuizException();
+        }
 
         List<QuizCommand> quizzes;
         try {
@@ -137,9 +161,15 @@ public class SdkBedrockLlmClient implements LlmClient {
             quizzes = objectMapper.convertValue(
                     parsed.get("quizzes"), new TypeReference<List<QuizCommand>>() {});
         } catch (Exception e) {
-            throw new QuizJsonParseException(e);
+            // raw 응답은 클라이언트에 노출하지 않고 로그로만 — 원인 추적용으로 앞부분만 남긴다.
+            log.error("LLM 응답 파싱 실패 [중단 사유: {}]: {}", stopReason, truncate(json, 500), e);
+            throw new QuizJsonParseException(stopReason, e);
         }
         return sanitize(quizzes);
+    }
+
+    private static String truncate(String text, int maxLength) {
+        return text.length() <= maxLength ? text : text.substring(0, maxLength) + "…(절단)";
     }
 
     // 스키마가 개수를 강제하지 못하므로 여기서 정제한다 — 불량 문항은 드롭, 상한 초과는 절단.

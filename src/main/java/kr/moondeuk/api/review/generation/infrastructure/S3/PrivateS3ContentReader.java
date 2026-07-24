@@ -1,6 +1,8 @@
 package kr.moondeuk.api.review.generation.infrastructure.S3;
 
 import kr.moondeuk.api.review.generation.exception.S3DownloadException;
+import lombok.extern.slf4j.Slf4j;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Uri;
 import software.amazon.awssdk.services.s3.S3Utilities;
@@ -8,6 +10,7 @@ import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 
 import java.net.URI;
 
+@Slf4j
 public class PrivateS3ContentReader implements S3ContentReader {
     private final S3Client s3Client;
 
@@ -37,7 +40,16 @@ public class PrivateS3ContentReader implements S3ContentReader {
                             .key(key)
                             .build()
             ).asByteArray();
+        } catch (AwsServiceException e) {
+            // 에러코드(NoSuchKey 등)는 도메인 예외 메시지에 담아 전달하고, AWS 상세 메시지는 로그로만 남긴다.
+            String errorCode = e.awsErrorDetails() != null && e.awsErrorDetails().errorCode() != null
+                    ? e.awsErrorDetails().errorCode() : "UNKNOWN";
+            String awsMessage = e.awsErrorDetails() != null
+                    ? e.awsErrorDetails().errorMessage() : e.getMessage();
+            log.error("S3 다운로드 실패 [{} / HTTP {}]: {}", errorCode, e.statusCode(), awsMessage, e);
+            throw new S3DownloadException(errorCode, e.statusCode(), e);
         } catch (Exception e) {
+            log.error("S3 다운로드 실패: {}", url, e);
             throw new S3DownloadException(e);
         }
     }
