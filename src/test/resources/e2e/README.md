@@ -35,7 +35,7 @@ open http://localhost:8765
   · `GET /api/connections/{id}/pages/search?query=`(매칭 페이지 평면 목록)
 - **④ 콘텐츠 확보(→ fileId)** — `POST /api/content/notion`(노션 페이지 → 콘텐츠)
   · `POST /api/content/files/presign` → **S3 직접 PUT** → `POST /api/content/files/{contentId}/complete`
-- **⑤ 리뷰(퀴즈) 생성** — `POST /api/reviews`(fileIds, 202) → `GET /api/reviews/jobs/{jobId}` 폴링(folderId 산출)
+- **⑤ 리뷰(퀴즈) 생성** — `POST /api/reviews`(`folders[{name?, fileIds}]`, 202 — 폴더당 잡 1개) → `GET /api/reviews/jobs/{jobId}` 폴링(folderId 산출)
 - **⑥ 오늘의 복습(FSRS)** — `GET /api/reviews/today` · `POST /api/reviews/cards/{quizId}/complete`(grade, 204)
 - **⑦ 시험(Exam)** — `POST /api/exams`(folderIds) · `GET /api/exams` · `GET /api/exams/{id}`
   · `PATCH /api/exams/{id}/answers`(204) · `POST …/complete` · `GET …/result` · `POST …/restart` · `DELETE …`(204)

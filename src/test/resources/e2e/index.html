@@ -181,11 +181,15 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
     <input id="fileIdsInput" type="text" placeholder="fileId 목록 (쉼표 구분) — 4단계에서 자동 채움, 직접 편집 가능">
   </div>
   <div class="row">
+    <input id="folderNameInput" type="text" placeholder="폴더 이름 (선택 — 비우면 자동 명명: 파일 1개는 콘텐츠명, N개는 &quot;{첫 콘텐츠명} 외 N-1개&quot;)">
+  </div>
+  <div class="row">
     <button id="btnGenReview" class="primary" disabled>생성 실행 (POST /api/reviews → 202)</button>
     <span id="reviewTimer" class="muted"></span>
   </div>
-  <p class="muted">생성은 <strong>비동기</strong>입니다 — fileId별 <code>jobId</code>가 202로 접수되고,
-  이 페이지가 <code>GET /api/reviews/jobs/{jobId}</code>를 2초 간격으로 폴링해 진척도를 보여줍니다.
+  <p class="muted">생성은 <strong>비동기</strong>이며 <strong>폴더당 잡 1개</strong>로 접수됩니다 —
+  이 카드는 입력한 fileId 전체를 <strong>폴더 1개</strong>로 묶어 보냅니다(다중 폴더는 만능 콘솔로).
+  접수된 <code>jobId</code>를 <code>GET /api/reviews/jobs/{jobId}</code>로 2초 간격 폴링해 진척도를 보여줍니다.
   <code>SUCCEEDED</code>면 생성된 <code>folderId</code>가 표시되고 7단계(시험 생성) 입력에 자동 추가됩니다.
   문항 수·유형·난이도는 서버가 정합니다(요청 옵션 없음).</p>
   <div id="reviewResult"></div>
@@ -699,7 +703,8 @@ $("btnGenReview").onclick = async () => {
   const fileIds = $("fileIdsInput").value.split(",").map(s => s.trim()).filter(Boolean);
   if (!fileIds.length) { setBadge("s5", "fileId를 입력하세요", "err"); return; }
   setBadge("s5", "작업 접수 중…", "wait");
-  const r = await call("POST", "/api/reviews", { fileIds });
+  const name = $("folderNameInput").value.trim() || null;
+  const r = await call("POST", "/api/reviews", { folders: [{ name, fileIds }] });
   if (r.status === 202 && Array.isArray(r.json?.jobs) && r.json.jobs.length > 0) {
     setBadge("s5", `202 접수됨 · ${r.json.jobs.length}개 잡`, "wait");
     pollReviewJobs(r.json.jobs);
@@ -712,8 +717,9 @@ function renderReviewJobs(jobs) {
   $("reviewResult").innerHTML = jobs.map(j => `
     <div class="q">
       <span class="qtype">${esc(j.status)}</span> <strong>job</strong> <code>${esc(j.jobId)}</code>
-      <div class="muted">fileId: ${esc(j.fileId)} · 진척도 ${j.progress ?? 0}%</div>
+      <div class="muted">폴더: ${esc(j.folderName ?? "-")} · 진척도 ${j.progress ?? 0}%</div>
       ${j.folderId ? `<div class="ans">생성된 폴더 ID: ${esc(j.folderId)}</div>` : ""}
+      ${Array.isArray(j.failedFiles) && j.failedFiles.length ? `<div style="color:var(--err);font-size:.85rem;margin-top:.3rem">생성 실패 파일: ${esc(j.failedFiles.join(", "))}</div>` : ""}
       ${j.errorMessage ? `<div style="color:var(--err);font-size:.85rem;margin-top:.3rem">오류: ${esc(j.errorMessage)}</div>` : ""}
     </div>`).join("");
 }
