@@ -3,8 +3,8 @@ package kr.moondeuk.api.connection.application;
 import kr.moondeuk.api.connection.application.dto.NotionPageListing;
 import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.NotionPage;
-import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
-import kr.moondeuk.api.connection.domain.repository.NotionPageRepository;
+import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
+import kr.moondeuk.api.connection.repository.NotionPageRepository;
 import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
 import kr.moondeuk.api.connection.exception.ConnectionRequiredException;
@@ -32,7 +32,7 @@ public class NotionConnectionService {
         return connectionRepository.findAllByMemberId(memberId);
     }
 
-    // 캐시 조회는 REVOKED여도 허용한다. connectionId가 null이면 단일 연결로 해석한다 (ADR 0011).
+    // connectionId가 null이면 단일 연결로 해석한다 (ADR 0011).
     public NotionPageListing getPages(String memberId, String connectionId) {
         NotionConnection connection = connectionId != null
                 ? findOwned(memberId, connectionId)
@@ -50,22 +50,15 @@ public class NotionConnectionService {
         return new NotionPageListing(connection.getSyncStatus(), connection.getLastSyncedAt(), twoLevels);
     }
 
-    // 실시간 프록시라 ACTIVE 필수. 노션 401을 만나면 그 자리에서 REVOKED로 전환한다.
-    // 409를 던지면서도 REVOKED 저장은 커밋되어야 하므로 롤백 대상에서 제외한다.
-    @Transactional(noRollbackFor = ConnectionRevokedException.class)
+    // 실시간 프록시. 노션이 401을 주면 연동이 해지된 것이므로 409로 알린다.
     public List<NotionPageNode> searchPages(String memberId, String connectionId, String query) {
         if (query == null || query.isBlank()) {
             throw new IllegalArgumentException("검색어는 비어 있을 수 없습니다.");
         }
         NotionConnection connection = findOwned(memberId, connectionId);
-        if (!connection.isActive()) {
-            throw new ConnectionRevokedException();
-        }
         try {
             return notionApiClient.searchPagesByQuery(connection.getAccessToken(), query);
         } catch (NotionUnauthorizedException e) {
-            connection.revoke();
-            connectionRepository.save(connection);
             throw new ConnectionRevokedException();
         }
     }

@@ -1,7 +1,6 @@
 package kr.moondeuk.api.connection.infrastructure.notion;
 
 import tools.jackson.databind.JsonNode;
-import kr.moondeuk.api.connection.domain.NotionObjectType;
 import kr.moondeuk.api.connection.exception.NotionApiException;
 import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
 import org.springframework.http.HttpHeaders;
@@ -120,7 +119,6 @@ public class RestClientNotionApiClient implements NotionApiClient {
                 nodes.add(new NotionPageNode(
                         result.path("id").asText(),
                         mapPageParent(result.path("parent")),
-                        NotionObjectType.PAGE,
                         pageTitle(result),
                         emojiIcon(result.path("icon"))));
             } else if (object.equals("data_source")) {
@@ -131,7 +129,6 @@ public class RestClientNotionApiClient implements NotionApiClient {
                 nodes.add(new NotionPageNode(
                         databaseId,
                         fetchDatabaseParent(accessToken, databaseId),
-                        NotionObjectType.DATABASE,
                         joinPlainText(result.path("title")),
                         emojiIcon(result.path("icon"))));
             }

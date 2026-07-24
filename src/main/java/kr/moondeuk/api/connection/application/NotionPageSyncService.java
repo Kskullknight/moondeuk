@@ -2,8 +2,8 @@ package kr.moondeuk.api.connection.application;
 
 import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.NotionPage;
-import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
-import kr.moondeuk.api.connection.domain.repository.NotionPageRepository;
+import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
+import kr.moondeuk.api.connection.repository.NotionPageRepository;
 import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
 import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
@@ -35,9 +35,6 @@ public class NotionPageSyncService {
         if (!connection.isOwnedBy(memberId)) {
             throw new ConnectionAccessDeniedException();
         }
-        if (!connection.isActive()) {
-            throw new ConnectionRevokedException();
-        }
         if (connectionRepository.markSyncing(connectionId) == 0) {
             throw new ConnectionSyncInProgressException();
         }
@@ -67,14 +64,13 @@ public class NotionPageSyncService {
 
             List<NotionPage> pages = nodes.stream()
                     .map(node -> NotionPage.of(connectionId, node.notionPageId(),
-                            node.parentId(), node.objectType(), node.title()))
+                            node.parentId(), node.title()))
                     .toList();
             pageRepository.replaceAllForConnection(connectionId, pages);
             connection.completeSync();
             connectionRepository.save(connection);
         } catch (NotionUnauthorizedException e) {
-            log.warn("노션 401 — 커넥션을 REVOKED로 전환합니다: {}", connectionId);
-            connection.revoke();
+            log.warn("노션 401 — 연동이 해지된 커넥션입니다: {}", connectionId);
             connection.failSync();
             connectionRepository.save(connection);
         } catch (Exception e) {

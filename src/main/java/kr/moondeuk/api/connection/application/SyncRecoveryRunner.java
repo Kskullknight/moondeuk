@@ -1,6 +1,6 @@
 package kr.moondeuk.api.connection.application;
 
-import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
+import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;

@@ -2,8 +2,8 @@ package kr.moondeuk.api.connection.application;
 
 import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.NotionOauthState;
-import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
-import kr.moondeuk.api.connection.domain.repository.NotionOauthStateRepository;
+import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
+import kr.moondeuk.api.connection.repository.NotionOauthStateRepository;
 import kr.moondeuk.api.connection.exception.InvalidOauthStateException;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionProperties;

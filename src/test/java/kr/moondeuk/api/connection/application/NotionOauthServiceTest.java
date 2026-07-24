@@ -1,11 +1,10 @@
 package kr.moondeuk.api.connection.application;
 
-import kr.moondeuk.api.connection.domain.ConnectionStatus;
 import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.NotionOauthState;
 import kr.moondeuk.api.connection.domain.SyncStatus;
-import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
-import kr.moondeuk.api.connection.domain.repository.NotionOauthStateRepository;
+import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
+import kr.moondeuk.api.connection.repository.NotionOauthStateRepository;
 import kr.moondeuk.api.connection.exception.InvalidOauthStateException;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionPageNode;
@@ -82,7 +81,7 @@ class NotionOauthServiceTest {
     class 콜백_처리 {
 
         @Test
-        void 처음_연동하면_새_커넥션이_ACTIVE로_저장된다() {
+        void 처음_연동하면_새_커넥션이_저장된다() {
             // given
             NotionOauthState state = stateRepository.save(
                     NotionOauthState.issue("member-1", Duration.ofMinutes(10)));
@@ -95,7 +94,6 @@ class NotionOauthServiceTest {
             assertThat(connection.getMemberId()).isEqualTo("member-1");
             assertThat(connection.getWorkspaceId()).isEqualTo("ws-1");
             assertThat(connection.getAccessToken()).isEqualTo("token-1");
-            assertThat(connection.getStatus()).isEqualTo(ConnectionStatus.ACTIVE);
             assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.NEVER_SYNCED);
         }
 
@@ -104,7 +102,6 @@ class NotionOauthServiceTest {
             // given
             NotionConnection existing = connectionRepository.save(
                     NotionConnection.connect("member-1", "ws-1", "옛 이름", "bot-0", "old-token"));
-            existing.revoke();
             NotionOauthState state = stateRepository.save(
                     NotionOauthState.issue("member-1", Duration.ofMinutes(10)));
 
@@ -117,7 +114,6 @@ class NotionOauthServiceTest {
             NotionConnection reconnected = connectionRepository.findById(connectionId).orElseThrow();
             assertThat(reconnected.getAccessToken()).isEqualTo("token-1");
             assertThat(reconnected.getWorkspaceName()).isEqualTo("준수의 워크스페이스");
-            assertThat(reconnected.getStatus()).isEqualTo(ConnectionStatus.ACTIVE);
         }
 
         @Test

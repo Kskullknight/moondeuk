@@ -10,7 +10,7 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpServer;
-import kr.moondeuk.api.connection.domain.repository.NotionPageRepository;
+import kr.moondeuk.api.connection.repository.NotionPageRepository;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
@@ -356,19 +356,13 @@ class ConnectionApiIntegrationTest extends AbstractIntegrationTest {
         }
 
         @Test
-        void 검색_중_노션이_401이면_409를_반환하고_커넥션이_REVOKED가_된다() throws Exception {
+        void 검색_중_노션이_401이면_409를_반환한다() throws Exception {
             // given
             String accessToken = login("sub-conn-revoke");
             String connectionId = connect(accessToken);
             NOTION.enqueueError("/v1/search", 401, "{\"code\":\"unauthorized\"}");
 
-            // when
-            mockMvc.perform(get("/api/connections/" + connectionId + "/pages/search")
-                            .param("query", "루트")
-                            .header("Authorization", "Bearer " + accessToken))
-                    .andExpect(status().isConflict());
-
-            // then - REVOKED가 커밋됐다면 두 번째 검색은 노션에 나가기 전에 409로 끊긴다
+            // when & then
             mockMvc.perform(get("/api/connections/" + connectionId + "/pages/search")
                             .param("query", "루트")
                             .header("Authorization", "Bearer " + accessToken))

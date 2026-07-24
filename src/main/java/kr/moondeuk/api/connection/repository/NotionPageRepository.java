@@ -1,4 +1,4 @@
-package kr.moondeuk.api.connection.domain.repository;
+package kr.moondeuk.api.connection.repository;
 
 import kr.moondeuk.api.connection.domain.NotionPage;
 

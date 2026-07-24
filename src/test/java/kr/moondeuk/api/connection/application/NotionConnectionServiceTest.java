@@ -1,13 +1,11 @@
 package kr.moondeuk.api.connection.application;
 
 import kr.moondeuk.api.connection.application.dto.NotionPageListing;
-import kr.moondeuk.api.connection.domain.ConnectionStatus;
 import kr.moondeuk.api.connection.domain.NotionConnection;
-import kr.moondeuk.api.connection.domain.NotionObjectType;
 import kr.moondeuk.api.connection.domain.NotionPage;
 import kr.moondeuk.api.connection.domain.SyncStatus;
-import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
-import kr.moondeuk.api.connection.domain.repository.NotionPageRepository;
+import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
+import kr.moondeuk.api.connection.repository.NotionPageRepository;
 import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
 import kr.moondeuk.api.connection.exception.ConnectionRequiredException;
@@ -83,9 +81,9 @@ class NotionConnectionServiceTest {
             NotionConnection connection = activeConnection();
             connection.completeSync();
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "root-1", null, NotionObjectType.PAGE, "루트"),
-                    NotionPage.of(connection.getId(), "child-1", "root-1", NotionObjectType.DATABASE, "자식 표"),
-                    NotionPage.of(connection.getId(), "grandchild-1", "child-1", NotionObjectType.PAGE, "손자")));
+                    NotionPage.of(connection.getId(), "root-1", null, "루트"),
+                    NotionPage.of(connection.getId(), "child-1", "root-1", "자식 표"),
+                    NotionPage.of(connection.getId(), "grandchild-1", "child-1", "손자")));
 
             // when
             NotionPageListing listing = connectionService.getPages("member-1", connection.getId());
@@ -95,21 +93,6 @@ class NotionConnectionServiceTest {
             assertThat(listing.lastSyncedAt()).isNotNull();
             assertThat(listing.pages()).extracting(NotionPage::getNotionPageId)
                     .containsExactlyInAnyOrder("root-1", "child-1");
-        }
-
-        @Test
-        void REVOKED_커넥션이어도_캐시는_조회할_수_있다() {
-            // given
-            NotionConnection connection = activeConnection();
-            connection.revoke();
-            pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "root-1", null, NotionObjectType.PAGE, "루트")));
-
-            // when
-            NotionPageListing listing = connectionService.getPages("member-1", connection.getId());
-
-            // then
-            assertThat(listing.pages()).hasSize(1);
         }
 
         @Test
@@ -147,7 +130,7 @@ class NotionConnectionServiceTest {
             // given
             NotionConnection connection = activeConnection();
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "root-1", null, NotionObjectType.PAGE, "루트")));
+                    NotionPage.of(connection.getId(), "root-1", null, "루트")));
 
             // when
             NotionPageListing listing = connectionService.getPages("member-1", null);
@@ -184,7 +167,7 @@ class NotionConnectionServiceTest {
             // given
             NotionConnection connection = activeConnection();
             notionApiClient.pages = List.of(
-                    new NotionPageNode("found-1", "root-1", NotionObjectType.PAGE, "3주차 정리", null));
+                    new NotionPageNode("found-1", "root-1", "3주차 정리", null));
 
             // when
             List<NotionPageNode> results =
@@ -207,18 +190,7 @@ class NotionConnectionServiceTest {
         }
 
         @Test
-        void REVOKED_커넥션이면_ConnectionRevokedException을_던진다() {
-            // given
-            NotionConnection connection = activeConnection();
-            connection.revoke();
-
-            // when & then
-            assertThatThrownBy(() -> connectionService.searchPages("member-1", connection.getId(), "검색"))
-                    .isInstanceOf(ConnectionRevokedException.class);
-        }
-
-        @Test
-        void 검색_중_노션이_401이면_커넥션을_REVOKED로_바꾸고_ConnectionRevokedException을_던진다() {
+        void 검색_중_노션이_401이면_ConnectionRevokedException을_던진다() {
             // given
             NotionConnection connection = activeConnection();
             notionApiClient.searchError = true;
@@ -226,7 +198,6 @@ class NotionConnectionServiceTest {
             // when & then
             assertThatThrownBy(() -> connectionService.searchPages("member-1", connection.getId(), "검색"))
                     .isInstanceOf(ConnectionRevokedException.class);
-            assertThat(connection.getStatus()).isEqualTo(ConnectionStatus.REVOKED);
         }
     }
 

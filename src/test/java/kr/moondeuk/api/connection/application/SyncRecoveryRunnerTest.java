@@ -2,7 +2,7 @@ package kr.moondeuk.api.connection.application;
 
 import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.SyncStatus;
-import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
+import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;

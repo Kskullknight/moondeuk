@@ -15,7 +15,7 @@ class NotionConnectionTest {
     class 연동_생성 {
 
         @Test
-        void 연동하면_ACTIVE_상태와_NEVER_SYNCED_수집상태로_생성된다() {
+        void 연동하면_NEVER_SYNCED_수집상태로_생성된다() {
             // when
             NotionConnection connection = connect();
 
@@ -26,7 +26,6 @@ class NotionConnectionTest {
             assertThat(connection.getWorkspaceName()).isEqualTo("준수의 워크스페이스");
             assertThat(connection.getBotId()).isEqualTo("bot-1");
             assertThat(connection.getAccessToken()).isEqualTo("token-1");
-            assertThat(connection.getStatus()).isEqualTo(ConnectionStatus.ACTIVE);
             assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.NEVER_SYNCED);
             assertThat(connection.getLastSyncedAt()).isNull();
         }
@@ -36,10 +35,9 @@ class NotionConnectionTest {
     class 재연동 {
 
         @Test
-        void 재연동하면_토큰과_워크스페이스_정보가_교체되고_ACTIVE로_돌아온다() {
+        void 재연동하면_토큰과_워크스페이스_정보가_교체된다() {
             // given
             NotionConnection connection = connect();
-            connection.revoke();
 
             // when
             connection.reconnect("token-2", "바뀐 워크스페이스", "bot-2");
@@ -48,7 +46,6 @@ class NotionConnectionTest {
             assertThat(connection.getAccessToken()).isEqualTo("token-2");
             assertThat(connection.getWorkspaceName()).isEqualTo("바뀐 워크스페이스");
             assertThat(connection.getBotId()).isEqualTo("bot-2");
-            assertThat(connection.getStatus()).isEqualTo(ConnectionStatus.ACTIVE);
         }
     }
 
@@ -94,23 +91,6 @@ class NotionConnectionTest {
             // then
             assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.FAILED);
             assertThat(connection.getLastSyncedAt()).isNull();
-        }
-    }
-
-    @Nested
-    class 연동_해제 {
-
-        @Test
-        void revoke하면_REVOKED가_되고_더이상_ACTIVE가_아니다() {
-            // given
-            NotionConnection connection = connect();
-
-            // when
-            connection.revoke();
-
-            // then
-            assertThat(connection.getStatus()).isEqualTo(ConnectionStatus.REVOKED);
-            assertThat(connection.isActive()).isFalse();
         }
     }
 

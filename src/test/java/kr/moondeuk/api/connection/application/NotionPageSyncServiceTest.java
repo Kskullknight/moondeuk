@@ -1,15 +1,12 @@
 package kr.moondeuk.api.connection.application;
 
-import kr.moondeuk.api.connection.domain.ConnectionStatus;
 import kr.moondeuk.api.connection.domain.NotionConnection;
-import kr.moondeuk.api.connection.domain.NotionObjectType;
 import kr.moondeuk.api.connection.domain.NotionPage;
 import kr.moondeuk.api.connection.domain.SyncStatus;
-import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
-import kr.moondeuk.api.connection.domain.repository.NotionPageRepository;
+import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
+import kr.moondeuk.api.connection.repository.NotionPageRepository;
 import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
-import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
 import kr.moondeuk.api.connection.exception.ConnectionSyncInProgressException;
 import kr.moondeuk.api.connection.exception.NotionApiException;
 import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
@@ -82,17 +79,6 @@ class NotionPageSyncServiceTest {
         }
 
         @Test
-        void REVOKED_커넥션이면_ConnectionRevokedException을_던진다() {
-            // given
-            NotionConnection connection = activeConnection();
-            connection.revoke();
-
-            // when & then
-            assertThatThrownBy(() -> syncService.startManualSync("member-1", connection.getId()))
-                    .isInstanceOf(ConnectionRevokedException.class);
-        }
-
-        @Test
         void 이미_수집_중이면_ConnectionSyncInProgressException을_던진다() {
             // given
             NotionConnection connection = activeConnection();
@@ -137,7 +123,7 @@ class NotionPageSyncServiceTest {
             NotionConnection connection = activeConnection();
             syncService.tryMarkSyncing(connection.getId());
             notionApiClient.pages = List.of(
-                    new NotionPageNode("root-1", null, NotionObjectType.PAGE, "공부 노트", null));
+                    new NotionPageNode("root-1", null, "공부 노트", null));
 
             // searchAllPages 호출 후 커넥션이 삭제된 상황을 시뮬레이션
             int[] saveCallCount = {0};
@@ -178,8 +164,8 @@ class NotionPageSyncServiceTest {
             NotionConnection connection = activeConnection();
             syncService.tryMarkSyncing(connection.getId());
             notionApiClient.pages = List.of(
-                    new NotionPageNode("root-1", null, NotionObjectType.PAGE, "공부 노트", null),
-                    new NotionPageNode("db-1", "root-1", NotionObjectType.DATABASE, "정리 표", null));
+                    new NotionPageNode("root-1", null, "공부 노트", null),
+                    new NotionPageNode("db-1", "root-1", "정리 표", null));
 
             // when
             syncService.syncAsync(connection.getId());
@@ -194,7 +180,7 @@ class NotionPageSyncServiceTest {
         }
 
         @Test
-        void 노션이_401이면_커넥션을_REVOKED로_전환하고_FAILED_처리한다() {
+        void 노션이_401이면_FAILED_처리한다() {
             // given
             NotionConnection connection = activeConnection();
             syncService.tryMarkSyncing(connection.getId());
@@ -204,12 +190,11 @@ class NotionPageSyncServiceTest {
             syncService.syncAsync(connection.getId());
 
             // then
-            assertThat(connection.getStatus()).isEqualTo(ConnectionStatus.REVOKED);
             assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.FAILED);
         }
 
         @Test
-        void 일반_오류면_FAILED_처리하되_커넥션은_ACTIVE로_남는다() {
+        void 일반_오류면_FAILED_처리한다() {
             // given
             NotionConnection connection = activeConnection();
             syncService.tryMarkSyncing(connection.getId());
@@ -219,7 +204,6 @@ class NotionPageSyncServiceTest {
             syncService.syncAsync(connection.getId());
 
             // then
-            assertThat(connection.getStatus()).isEqualTo(ConnectionStatus.ACTIVE);
             assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.FAILED);
         }
     }

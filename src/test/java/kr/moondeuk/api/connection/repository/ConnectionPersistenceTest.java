@@ -1,8 +1,7 @@
-package kr.moondeuk.api.connection.infrastructure.persistence;
+package kr.moondeuk.api.connection.repository;
 
 import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.NotionOauthState;
-import kr.moondeuk.api.connection.domain.NotionObjectType;
 import kr.moondeuk.api.connection.domain.NotionPage;
 import kr.moondeuk.api.connection.domain.SyncStatus;
 import org.junit.jupiter.api.Nested;
@@ -23,18 +22,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DataJpaTest
-@Import({JpaNotionConnectionRepository.class, JpaNotionPageRepository.class, JpaNotionOauthStateRepository.class})
+@Import({NotionConnectionRepositoryImpl.class, NotionPageRepositoryImpl.class, NotionOauthStateRepositoryImpl.class})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 class ConnectionPersistenceTest extends AbstractIntegrationTest {
 
     @Autowired
-    JpaNotionConnectionRepository connectionRepository;
+    NotionConnectionRepositoryImpl connectionRepository;
 
     @Autowired
-    JpaNotionPageRepository pageRepository;
+    NotionPageRepositoryImpl pageRepository;
 
     @Autowired
-    JpaNotionOauthStateRepository oauthStateRepository;
+    NotionOauthStateRepositoryImpl oauthStateRepository;
 
     @Autowired
     NotionConnectionJpaRepository connectionJpaRepository;
@@ -81,8 +80,9 @@ class ConnectionPersistenceTest extends AbstractIntegrationTest {
             saveConnection("member-1", "ws-1");
 
             // when & then
-            assertThatThrownBy(() -> connectionJpaRepository.saveAndFlush(
-                    NotionConnection.connect("member-1", "ws-1", "다른이름", "bot-2", "token-2")))
+            connectionRepository.save(
+                    NotionConnection.connect("member-1", "ws-1", "다른이름", "bot-2", "token-2"));
+            assertThatThrownBy(connectionJpaRepository::flush)
                     .isInstanceOf(DataIntegrityViolationException.class);
         }
     }
@@ -143,12 +143,12 @@ class ConnectionPersistenceTest extends AbstractIntegrationTest {
             // given
             NotionConnection connection = saveConnection("member-1", "ws-1");
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "old-1", null, NotionObjectType.PAGE, "옛 페이지")));
+                    NotionPage.of(connection.getId(), "old-1", null, "옛 페이지")));
 
             // when
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "new-1", null, NotionObjectType.PAGE, "새 페이지"),
-                    NotionPage.of(connection.getId(), "new-2", "new-1", NotionObjectType.DATABASE, "새 표")));
+                    NotionPage.of(connection.getId(), "new-1", null, "새 페이지"),
+                    NotionPage.of(connection.getId(), "new-2", "new-1", "새 표")));
 
             // then
             List<NotionPage> pages = pageRepository.findAllByConnectionId(connection.getId());
@@ -163,14 +163,29 @@ class ConnectionPersistenceTest extends AbstractIntegrationTest {
             NotionConnection mine = saveConnection("member-1", "ws-1");
             NotionConnection other = saveConnection("member-2", "ws-2");
             pageRepository.replaceAllForConnection(other.getId(), List.of(
-                    NotionPage.of(other.getId(), "other-1", null, NotionObjectType.PAGE, "남의 페이지")));
+                    NotionPage.of(other.getId(), "other-1", null, "남의 페이지")));
 
             // when
             pageRepository.replaceAllForConnection(mine.getId(), List.of(
-                    NotionPage.of(mine.getId(), "mine-1", null, NotionObjectType.PAGE, "내 페이지")));
+                    NotionPage.of(mine.getId(), "mine-1", null, "내 페이지")));
 
             // then
             assertThat(pageRepository.findAllByConnectionId(other.getId())).hasSize(1);
+        }
+
+        @Test
+        void 커넥션이_삭제되면_페이지도_함께_삭제된다() {
+            // given
+            NotionConnection connection = saveConnection("member-1", "ws-1");
+            pageRepository.replaceAllForConnection(connection.getId(), List.of(
+                    NotionPage.of(connection.getId(), "page-1", null, "공부 노트")));
+
+            // when
+            connectionJpaRepository.deleteById(connection.getId());
+            connectionJpaRepository.flush();
+
+            // then
+            assertThat(pageRepository.findAllByConnectionId(connection.getId())).isEmpty();
         }
 
         @Test
@@ -178,7 +193,7 @@ class ConnectionPersistenceTest extends AbstractIntegrationTest {
             // given
             NotionConnection connection = saveConnection("member-1", "ws-1");
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "page-1", null, NotionObjectType.PAGE, "공부 노트")));
+                    NotionPage.of(connection.getId(), "page-1", null, "공부 노트")));
 
             // when
             Optional<NotionPage> found =

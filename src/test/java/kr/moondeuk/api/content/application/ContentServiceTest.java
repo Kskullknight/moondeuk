@@ -2,13 +2,13 @@ package kr.moondeuk.api.content.application;
 
 import kr.moondeuk.api.connection.application.NotionPageReader;
 import kr.moondeuk.api.connection.domain.NotionConnection;
-import kr.moondeuk.api.connection.domain.NotionObjectType;
 import kr.moondeuk.api.connection.domain.NotionPage;
-import kr.moondeuk.api.connection.domain.repository.NotionConnectionRepository;
-import kr.moondeuk.api.connection.domain.repository.NotionPageRepository;
+import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
+import kr.moondeuk.api.connection.repository.NotionPageRepository;
 import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
 import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
+import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
 import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionPageNode;
@@ -62,7 +62,7 @@ class ContentServiceTest {
         connection = connectionRepository.save(
                 NotionConnection.connect("member-1", "ws-1", "워크스페이스", "bot-1", "token-1"));
         pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                NotionPage.of(connection.getId(), "page-1", null, NotionObjectType.PAGE, "공부 노트")));
+                NotionPage.of(connection.getId(), "page-1", null, "공부 노트")));
     }
 
     @Nested
@@ -101,9 +101,9 @@ class ContentServiceTest {
         }
 
         @Test
-        void 폐기된_커넥션이면_ConnectionRevokedException을_던진다() {
+        void 노션이_401을_주면_ConnectionRevokedException을_던진다() {
             // given
-            connection.revoke();
+            notionApiClient.error = new NotionUnauthorizedException();
 
             // when & then
             assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
@@ -302,6 +302,7 @@ class ContentServiceTest {
     static class StubNotionApiClient implements NotionApiClient {
 
         String markdown = "본문";
+        RuntimeException error;
 
         @Override
         public NotionWorkspaceInfo exchangeCode(String code) {
@@ -320,6 +321,9 @@ class ContentServiceTest {
 
         @Override
         public String fetchPageMarkdown(String accessToken, String notionPageId) {
+            if (error != null) {
+                throw error;
+            }
             return markdown;
         }
     }
