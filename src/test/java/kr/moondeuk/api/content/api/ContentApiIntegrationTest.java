@@ -90,11 +90,15 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
             MvcResult callback = mockMvc.perform(get("/api/connections/notion/callback")
                             .param("code", "auth-code-1")
                             .param("state", state))
-                    .andExpect(status().isFound())
+                    .andExpect(status().isOk())
                     .andReturn();
-            String location = callback.getResponse().getHeader("Location");
-            assertThat(location).contains("status=success");
-            return location.substring(location.indexOf("connectionId=") + "connectionId=".length());
+            String body = callback.getResponse().getContentAsString();
+            java.util.regex.Matcher matcher = java.util.regex.Pattern
+                    .compile("href=\"(moondeuk://[^\"]+)\"").matcher(body);
+            assertThat(matcher.find()).as("본문에 moondeuk:// 딥링크 href가 있어야 함").isTrue();
+            String appLink = matcher.group(1);
+            assertThat(appLink).contains("status=success");
+            return appLink.substring(appLink.indexOf("connectionId=") + "connectionId=".length());
         }
     }
 

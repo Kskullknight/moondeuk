@@ -11,15 +11,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
 import kr.moondeuk.api.support.AbstractApiIntegrationTest;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -64,7 +68,7 @@ class ConnectionApiIntegrationTest extends AbstractApiIntegrationTest {
     class 콜백과_연동_수립 {
 
         @Test
-        void 콜백이_성공하면_딥링크로_302하고_커넥션이_COMPLETED로_수립된다() throws Exception {
+        void 콜백이_성공하면_앱복귀_페이지를_반환하고_커넥션이_COMPLETED로_수립된다() throws Exception {
             // given
             String accessToken = login("sub-conn-callback");
             String state = issueState(accessToken);
@@ -74,13 +78,14 @@ class ConnectionApiIntegrationTest extends AbstractApiIntegrationTest {
                             get("/api/connections/notion/callback")
                                     .param("code", "auth-code-1")
                                     .param("state", state))
-                    .andExpect(status().isFound())
+                    .andExpect(status().isOk())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_HTML))
                     .andReturn();
 
             // then
-            String location = callback.getResponse().getHeader("Location");
-            assertThat(location).startsWith("moondeuk://connections/notion?status=success&connectionId=");
-            String connectionId = location.substring(location.indexOf("connectionId=") + "connectionId=".length());
+            String appLink = appLink(callback);
+            assertThat(appLink).startsWith("moondeuk://connections/notion?status=success&connectionId=");
+            String connectionId = appLink.substring(appLink.indexOf("connectionId=") + "connectionId=".length());
 
             mockMvc.perform(get("/api/connections")
                             .header("Authorization", "Bearer " + accessToken))
@@ -95,41 +100,50 @@ class ConnectionApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
-        void 사용자가_거부하면_denied_사유로_302한다() throws Exception {
-            // when & then
-            mockMvc.perform(get("/api/connections/notion/callback")
+        void 사용자가_거부하면_denied_사유의_앱링크_페이지를_반환한다() throws Exception {
+            // when
+            MvcResult callback = mockMvc.perform(get("/api/connections/notion/callback")
                             .param("error", "access_denied")
                             .param("state", "any"))
-                    .andExpect(status().isFound())
-                    .andExpect(result -> assertThat(result.getResponse().getHeader("Location"))
-                            .isEqualTo("moondeuk://connections/notion?status=error&reason=denied"));
+                    .andExpect(status().isOk())
+                    .andReturn();
+
+            // then
+            assertThat(appLink(callback))
+                    .isEqualTo("moondeuk://connections/notion?status=error&reason=denied");
         }
 
         @Test
-        void 모르는_state면_invalid_state_사유로_302한다() throws Exception {
-            // when & then
-            mockMvc.perform(get("/api/connections/notion/callback")
+        void 모르는_state면_invalid_state_사유의_앱링크_페이지를_반환한다() throws Exception {
+            // when
+            MvcResult callback = mockMvc.perform(get("/api/connections/notion/callback")
                             .param("code", "auth-code-1")
                             .param("state", "unknown-state"))
-                    .andExpect(status().isFound())
-                    .andExpect(result -> assertThat(result.getResponse().getHeader("Location"))
-                            .isEqualTo("moondeuk://connections/notion?status=error&reason=invalid_state"));
+                    .andExpect(status().isOk())
+                    .andReturn();
+
+            // then
+            assertThat(appLink(callback))
+                    .isEqualTo("moondeuk://connections/notion?status=error&reason=invalid_state");
         }
 
         @Test
-        void 노션_토큰_교환이_실패하면_notion_error_사유로_302한다() throws Exception {
+        void 노션_토큰_교환이_실패하면_notion_error_사유의_앱링크_페이지를_반환한다() throws Exception {
             // given
             String accessToken = login("sub-conn-notionerr");
             String state = issueState(accessToken);
             NOTION.enqueueError("/v1/oauth/token", 400, "{\"error\":\"invalid_grant\"}");
 
-            // when & then
-            mockMvc.perform(get("/api/connections/notion/callback")
+            // when
+            MvcResult callback = mockMvc.perform(get("/api/connections/notion/callback")
                             .param("code", "bad-code")
                             .param("state", state))
-                    .andExpect(status().isFound())
-                    .andExpect(result -> assertThat(result.getResponse().getHeader("Location"))
-                            .isEqualTo("moondeuk://connections/notion?status=error&reason=notion_error"));
+                    .andExpect(status().isOk())
+                    .andReturn();
+
+            // then
+            assertThat(appLink(callback))
+                    .isEqualTo("moondeuk://connections/notion?status=error&reason=notion_error");
         }
     }
 
@@ -414,11 +428,19 @@ class ConnectionApiIntegrationTest extends AbstractApiIntegrationTest {
         MvcResult callback = mockMvc.perform(get("/api/connections/notion/callback")
                         .param("code", "auth-code-1")
                         .param("state", state))
-                .andExpect(status().isFound())
+                .andExpect(status().isOk())
                 .andReturn();
-        String location = callback.getResponse().getHeader("Location");
-        assertThat(location).contains("status=success");
-        return location.substring(location.indexOf("connectionId=") + "connectionId=".length());
+        String appLink = appLink(callback);
+        assertThat(appLink).contains("status=success");
+        return appLink.substring(appLink.indexOf("connectionId=") + "connectionId=".length());
+    }
+
+    /** 앱 복귀 페이지 본문에서 딥링크(href)를 추출한다 */
+    String appLink(MvcResult callback) throws Exception {
+        String body = callback.getResponse().getContentAsString();
+        Matcher matcher = Pattern.compile("href=\"(moondeuk://[^\"]+)\"").matcher(body);
+        assertThat(matcher.find()).as("본문에 moondeuk:// 딥링크 href가 있어야 함").isTrue();
+        return matcher.group(1);
     }
 
 }
