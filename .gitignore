@@ -46,6 +46,8 @@ docker/.env
 .claude/
 .serena/
 .remember/
+.superpowers/
+.local-tools/
 
 ### Local-only docs ###
 docs/
