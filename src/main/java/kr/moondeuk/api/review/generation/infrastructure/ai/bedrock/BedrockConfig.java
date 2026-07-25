@@ -26,20 +26,25 @@ public class BedrockConfig {
     }
 
     @Bean
-    public BedrockRuntimeClient bedrockRuntimeClient(@Value("${app.ai.bedrock.aws.region}") String region) {
+    public BedrockRuntimeClient bedrockRuntimeClient(
+            @Value("${app.ai.bedrock.aws.region}") String region,
+            @Value("${app.ai.bedrock.sdk.read-timeout}") Duration readTimeout,
+            @Value("${app.ai.bedrock.sdk.max-attempts}") int maxAttempts) {
         // 퀴즈 생성(문서 첨부 + 구조화 출력)은 60초를 넘길 수 있다. SDK 기본값(단일 시도 60초 +
-        // standard 재시도)이면 타임아웃 시 값비싼 호출을 자동 재시도하므로, 타임아웃을 넉넉히 올리고
-        // 재시도를 끈다. unary converse는 생성 대기 중 응답 바이트가 흐르지 않으므로 socket read
-        // 타임아웃도 함께 상향한다.
+        // standard 재시도)이면 타임아웃 시 값비싼 호출을 자동 재시도하므로, 타임아웃·재시도 횟수를
+        // 프로퍼티로 관리한다(max-attempts=1이면 재시도 없음). unary converse는 생성 대기 중 응답
+        // 바이트가 흐르지 않으므로 socket read 타임아웃에도 같은 값을 적용한다.
         return BedrockRuntimeClient.builder()
                 .credentialsProvider(DefaultCredentialsProvider.builder().build())
                 .region(Region.of(region))
                 .overrideConfiguration(config -> config
-                        .apiCallTimeout(Duration.ofMinutes(10))
-                        .apiCallAttemptTimeout(Duration.ofMinutes(10))
-                        .retryStrategy(AwsRetryStrategy.doNotRetry()))
+                        .apiCallTimeout(readTimeout)
+                        .apiCallAttemptTimeout(readTimeout)
+                        .retryStrategy(AwsRetryStrategy.standardRetryStrategy().toBuilder()
+                                .maxAttempts(maxAttempts)
+                                .build()))
                 .httpClientBuilder(ApacheHttpClient.builder()
-                        .socketTimeout(Duration.ofMinutes(10))
+                        .socketTimeout(readTimeout)
                         .connectionTimeout(Duration.ofSeconds(10)))
                 .build();
     }
