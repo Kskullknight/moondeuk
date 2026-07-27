@@ -48,12 +48,12 @@ public class ReviewCardController {
     }
 
     @Operation(summary = "문제풀이 완료",
-            description = "퀴즈를 grade로 채점해 FSRS로 다음 복습일을 갱신하고 복습 로그를 남긴다. due 도래 여부와 무관하게 채점할 수 있다.")
+            description = "퀴즈를 grade로 채점해 FSRS로 다음 복습일을 갱신하고 복습 로그를 남긴다. due가 미래인 카드(이미 채점돼 다음 주기 대기 중)는 409로 거부한다.")
     @ApiResponses({
             @ApiResponse(responseCode = "204", description = "채점 완료"),
             @ApiResponse(responseCode = "403", description = "해당 복습 카드 소유자가 아님"),
             @ApiResponse(responseCode = "404", description = "복습 카드를 찾을 수 없음"),
-            @ApiResponse(responseCode = "409", description = "비활성이거나 삭제된 복습 카드")
+            @ApiResponse(responseCode = "409", description = "비활성·삭제된 카드이거나 이미 채점돼 다음 주기를 기다리는 카드")
     })
     @PostMapping("/{quizId}/complete")
     @ResponseStatus(HttpStatus.NO_CONTENT)

@@ -18,7 +18,7 @@ class TodayReviewServiceTest {
     static final ZoneId KST = ZoneId.of("Asia/Seoul");
 
     @Test
-    void KST_오늘0시부터_모레0시_창으로_조회하고_행을_그대로_매핑한다() {
+    void KST_모레0시_상한으로_연체_포함_조회하고_행을_그대로_매핑한다() {
         // given
         CapturingReader reader = new CapturingReader();
         reader.result = List.of(new TodayReviewRow("q1", "질문", "정답",
@@ -36,23 +36,21 @@ class TodayReviewServiceTest {
             assertThat(q.dueAt()).isEqualTo(Instant.parse("2026-07-23T09:00:00Z"));
         });
 
-        // then — 조회 창은 KST 자정에 정렬되고 정확히 2일(48h) 폭이다
+        // then — 상한은 KST 자정에 정렬된 모레 0시, 하한 없음(연체 포함)
         assertThat(reader.memberId).isEqualTo("member-1");
-        assertThat(reader.start.atZone(KST).toLocalTime()).isEqualTo(LocalTime.MIDNIGHT);
         assertThat(reader.end.atZone(KST).toLocalTime()).isEqualTo(LocalTime.MIDNIGHT);
-        assertThat(Duration.between(reader.start, reader.end).toHours()).isEqualTo(48);
+        assertThat(reader.end).isAfter(Instant.now());
+        assertThat(Duration.between(Instant.now(), reader.end).toHours()).isLessThanOrEqualTo(48);
     }
 
     static class CapturingReader implements TodayReviewReader {
         String memberId;
-        Instant start;
         Instant end;
         List<TodayReviewRow> result = List.of();
 
         @Override
-        public List<TodayReviewRow> findDueBetween(String memberId, Instant startInclusive, Instant endExclusive) {
+        public List<TodayReviewRow> findDueBefore(String memberId, Instant endExclusive) {
             this.memberId = memberId;
-            this.start = startInclusive;
             this.end = endExclusive;
             return result;
         }

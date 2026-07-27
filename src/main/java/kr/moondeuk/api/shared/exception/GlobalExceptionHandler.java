@@ -20,6 +20,7 @@ import kr.moondeuk.api.review.quiz.exception.QuizFolderNotFoundException;
 import kr.moondeuk.api.review.generation.exception.QuizGenerationJobNotFoundException;
 import kr.moondeuk.api.review.quiz.exception.QuizNotFoundException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAccessDeniedException;
+import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAlreadyReviewedException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotActiveException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotFoundException;
 import kr.moondeuk.api.member.exception.InvalidRefreshTokenException;
@@ -58,7 +59,8 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler({ConnectionSyncInProgressException.class, ConnectionRevokedException.class,
-            ConnectionRequiredException.class, ReviewCardNotActiveException.class})
+            ConnectionRequiredException.class, ReviewCardNotActiveException.class,
+            ReviewCardAlreadyReviewedException.class})
     public ProblemDetail handleConflict(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }

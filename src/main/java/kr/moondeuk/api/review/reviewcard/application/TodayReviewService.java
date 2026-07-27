@@ -10,8 +10,8 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
 
-// 피처 3: 오늘·내일 풀어야 하는 복습 카드를 조회한다.
-// "오늘/내일"은 KST(Asia/Seoul) 자정 경계로 판정하며, 연체(과거 due) 카드는 제외한다(ADR 0013).
+// 피처 3: 연체 포함, 모레 0시(KST) 전에 풀어야 하는 복습 카드를 조회한다.
+// 연체(과거 due)도 잠금화면·오늘의 복습에 실려야 하므로 하한 없이 상한만 둔다(DEV-254).
 @Service
 public class TodayReviewService {
 
@@ -26,10 +26,9 @@ public class TodayReviewService {
     @Transactional(readOnly = true)
     public List<TodayReviewQuiz> today(String memberId) {
         LocalDate today = LocalDate.now(KST);
-        Instant start = today.atStartOfDay(KST).toInstant();          // 오늘 0시(KST)
         Instant end = today.plusDays(2).atStartOfDay(KST).toInstant(); // 모레 0시(KST), 배타적
 
-        return todayReviewReader.findDueBetween(memberId, start, end).stream()
+        return todayReviewReader.findDueBefore(memberId, end).stream()
                 .map(row -> new TodayReviewQuiz(row.quizId(), row.question(), row.answer(), row.dueAt()))
                 .toList();
     }

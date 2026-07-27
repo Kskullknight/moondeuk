@@ -17,7 +17,8 @@ interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEntity, Str
             "FROM QuizFolderJpaEntity f JOIN f.quizzes q WHERE q.id = :quizId")
     Optional<QuizReviewAccess> findReviewAccessByQuizId(@Param("quizId") String quizId);
 
-    // 카드(due)와 퀴즈(내용)를 quiz_id로 조인하고, 소유자·활성/삭제·due 창으로 걸러 due 오름차순 투영한다.
+    // 카드(due)와 퀴즈(내용)를 quiz_id로 조인하고, 소유자·활성/삭제·due 상한으로 걸러 due 오름차순 투영한다.
+    // 연체(과거 due) 포함 — 하한을 두면 연체 카드가 잠금화면에서 영영 빠진다(DEV-254).
     // 정답 텍스트는 보기 번호(q.answerNumber)에 해당하는 보기(INDEX(ch) = answerNumber)를 조인해 투영한다.
     @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow(c.quizId, q.question, ch, c.dueAt) "
             + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q JOIN q.choices ch "
@@ -26,11 +27,10 @@ interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEntity, Str
             + "AND f.memberId = :memberId "
             + "AND q.active = true AND q.deleted = false "
             + "AND f.active = true AND f.deleted = false "
-            + "AND c.dueAt >= :start AND c.dueAt < :end "
+            + "AND c.dueAt < :end "
             + "ORDER BY c.dueAt ASC")
-    List<TodayReviewRow> findDueBetween(@Param("memberId") String memberId,
-                                        @Param("start") Instant start,
-                                        @Param("end") Instant end);
+    List<TodayReviewRow> findDueBefore(@Param("memberId") String memberId,
+                                       @Param("end") Instant end);
 
     // 폴더 복습: 지정 폴더들에서 due가 지난 카드만 due 오름차순 투영. 소유자·활성/삭제 필터는 동일.
     @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow(c.quizId, q.question, ch, c.dueAt) "

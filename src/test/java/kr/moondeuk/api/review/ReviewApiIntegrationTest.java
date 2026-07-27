@@ -393,6 +393,32 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
                             .content("{\"grade\":\"GOOD\"}"))
                     .andExpect(status().isForbidden());
         }
+
+        // DEV-253: due가 미래인 카드 = 이미 채점돼 다음 주기 대기 중 — 재채점은 FSRS 기록을 오염시키므로 거부
+        @Test
+        void 이미_채점돼_due가_미래인_카드는_409를_반환하고_기록을_보존한다() throws Exception {
+            // given — 첫 채점으로 due가 미래로 이동
+            String token = login("sub-complete-dup");
+            String quizId = seedCard(subjectOf(token));
+            mockMvc.perform(post("/api/reviews/cards/" + quizId + "/complete")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"grade\":\"GOOD\"}"))
+                    .andExpect(status().isNoContent());
+            ReviewCard afterFirst = reviewCardRepository.findByQuizId(quizId).orElseThrow();
+
+            // when & then — 재채점 거부
+            mockMvc.perform(post("/api/reviews/cards/" + quizId + "/complete")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"grade\":\"AGAIN\"}"))
+                    .andExpect(status().isConflict());
+
+            // 첫 채점 결과 그대로 — 두 번째 채점이 반영되지 않음
+            ReviewCard afterSecond = reviewCardRepository.findByQuizId(quizId).orElseThrow();
+            assertThat(afterSecond.getDueAt()).isEqualTo(afterFirst.getDueAt());
+            assertThat(afterSecond.getStability()).isEqualTo(afterFirst.getStability());
+        }
     }
 
     @Nested
@@ -414,6 +440,24 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.quizzes[0].quizId").value(todayQuiz))
                     .andExpect(jsonPath("$.quizzes[0].question").isNotEmpty())
                     .andExpect(jsonPath("$.quizzes[0].answer").isNotEmpty());
+        }
+
+        // DEV-254: 어제 이전 due였던 연체 카드도 오늘의 복습에 실려야 잠금화면에 뜬다
+        @Test
+        void 연체_카드도_포함되고_due가_오래된_순으로_앞에_온다() throws Exception {
+            // given
+            String token = login("sub-today-overdue");
+            String memberId = subjectOf(token);
+            String overdueQuiz = seedCardDue(memberId, Instant.now().minus(3, ChronoUnit.DAYS));
+            String todayQuiz = seedCardDue(memberId, Instant.now());
+
+            // when & then
+            mockMvc.perform(get("/api/reviews/today")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.quizzes.length()").value(2))
+                    .andExpect(jsonPath("$.quizzes[0].quizId").value(overdueQuiz))
+                    .andExpect(jsonPath("$.quizzes[1].quizId").value(todayQuiz));
         }
     }
 

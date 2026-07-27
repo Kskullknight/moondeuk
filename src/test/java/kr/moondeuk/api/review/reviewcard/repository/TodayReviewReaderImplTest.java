@@ -18,8 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class TodayReviewReaderImplTest extends AbstractPersistenceTest {
 
-    // 조회 창: 7/23 0시 ~ 7/25 0시(모레, 배타적) = "오늘·내일"
-    static final Instant START = Instant.parse("2026-07-23T00:00:00Z");
+    // 조회 상한: 7/25 0시(모레, 배타적) — 연체 포함, 그 전 due 전부 (DEV-254)
     static final Instant END = Instant.parse("2026-07-25T00:00:00Z");
 
     @Autowired
@@ -35,27 +34,27 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
     TestEntityManager em;
 
     @Test
-    void 창_안의_카드만_due_오름차순으로_돌려주고_질문과_정답을_함께_준다() {
-        // given — member-1 폴더에 퀴즈 4개, 카드 due: 어제/오늘/내일/모레(창 밖)
+    void 상한_전의_카드를_연체_포함_due_오름차순으로_돌려주고_질문과_정답을_함께_준다() {
+        // given — member-1 폴더에 퀴즈 4개, 카드 due: 어제(연체)/오늘/내일/모레(상한 밖)
         QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1", "폴더",
                 List.of(new QuizCommand("q0", "a0", java.util.List.of("a0", "a0-b2", "a0-b3", "a0-b4")), new QuizCommand("q1", "a1", java.util.List.of("a1", "a1-b2", "a1-b3", "a1-b4")),
                         new QuizCommand("q2", "a2", java.util.List.of("a2", "a2-b2", "a2-b3", "a2-b4")), new QuizCommand("q3", "a3", java.util.List.of("a3", "a3-b2", "a3-b3", "a3-b4")))).folder();
         folderRepository.save(folder);
         List<String> ids = folder.getQuizzes().stream().map(q -> q.getId()).toList();
-        saveCard(ids.get(0), Instant.parse("2026-07-22T12:00:00Z")); // 어제 — 제외(연체)
+        saveCard(ids.get(0), Instant.parse("2026-07-22T12:00:00Z")); // 어제 — 연체, 포함
         saveCard(ids.get(1), Instant.parse("2026-07-24T09:00:00Z")); // 내일
         saveCard(ids.get(2), Instant.parse("2026-07-23T09:00:00Z")); // 오늘
-        saveCard(ids.get(3), Instant.parse("2026-07-25T09:00:00Z")); // 모레 — 제외(창 밖)
+        saveCard(ids.get(3), Instant.parse("2026-07-25T09:00:00Z")); // 모레 — 제외(상한 밖)
 
         // when
-        List<TodayReviewRow> rows = reader.findDueBetween("member-1", START, END);
+        List<TodayReviewRow> rows = reader.findDueBefore("member-1", END);
 
-        // then — 오늘·내일 2건, due 오름차순(오늘 먼저)
+        // then — 연체·오늘·내일 3건, due 오름차순(연체 먼저)
         assertThat(rows).extracting(TodayReviewRow::quizId)
-                .containsExactly(ids.get(2), ids.get(1));
-        assertThat(rows.get(0).question()).isEqualTo("q2");
-        assertThat(rows.get(0).answer()).isEqualTo("a2");
-        assertThat(rows.get(0).dueAt()).isEqualTo(Instant.parse("2026-07-23T09:00:00Z"));
+                .containsExactly(ids.get(0), ids.get(2), ids.get(1));
+        assertThat(rows.get(1).question()).isEqualTo("q2");
+        assertThat(rows.get(1).answer()).isEqualTo("a2");
+        assertThat(rows.get(1).dueAt()).isEqualTo(Instant.parse("2026-07-23T09:00:00Z"));
     }
 
     @Test
@@ -74,7 +73,7 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
         markFolderDeleted(mine.getId());
 
         // when
-        List<TodayReviewRow> rows = reader.findDueBetween("member-1", START, END);
+        List<TodayReviewRow> rows = reader.findDueBefore("member-1", END);
 
         // then
         assertThat(rows).isEmpty();
@@ -92,7 +91,7 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
         folderRepository.save(folder);
 
         // when
-        List<TodayReviewRow> rows = reader.findDueBetween("member-1", START, END);
+        List<TodayReviewRow> rows = reader.findDueBefore("member-1", END);
 
         // then
         assertThat(rows).isEmpty();
@@ -113,7 +112,7 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
         folderRepository.save(folder);
 
         // when
-        List<TodayReviewRow> rows = reader.findDueBetween("member-1", START, END);
+        List<TodayReviewRow> rows = reader.findDueBefore("member-1", END);
 
         // then — 삭제된 퀴즈의 카드는 대기열에서 빠진다
         assertThat(rows).extracting(TodayReviewRow::quizId).containsExactly(keptId);
