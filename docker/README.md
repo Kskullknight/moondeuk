@@ -90,7 +90,59 @@ open http://localhost:8080/swagger-ui.html
 
 ---
 
-## 5. Flyway 운영 규칙
+## 5. 로그 수집 스택 (Loki · Alloy · Grafana) — DEV-300
+
+앱과 별개로 기동하는 로컬 전용 수집 스택이다.
+
+### 기동
+
+```bash
+cd docker
+docker compose up --build -d                          # 앱 + DB 번들 (기존)
+docker compose -f docker-compose.monitoring.yml up -d # 수집 스택
+```
+
+Grafana: **http://localhost:3000** (익명 Admin, 로컬 전용)
+Loki: http://localhost:3100
+
+### 동작 확인
+
+```bash
+# 앱 헬스체크 — 로그 발생 + X-Trace-Id 헤더 확인
+curl -s -i localhost:8080/actuator/health
+
+# Loki 준비 확인
+curl -s localhost:3100/ready
+
+# Grafana 준비 확인
+curl -s localhost:3000/api/health
+```
+
+### LogQL 예시
+
+Grafana → Explore → Loki 데이터소스에서 아래 쿼리를 사용한다.
+
+```logql
+# 특정 트레이스 추적 (X-Trace-Id 헤더 값을 <traceId>에 입력)
+{container=~"docker-app.*"} | json | traceId="<traceId>"
+
+# 에러 로그만
+{container=~"docker-app.*"} | json | level="ERROR"
+
+# 특정 유저 로그
+{container=~"docker-app.*"} | json | userId="<id>"
+```
+
+### 정리
+
+```bash
+docker compose -f docker-compose.monitoring.yml down
+docker compose down
+```
+
+---
+
+## 6. Flyway 운영 규칙
 
 Flyway 전환 완료(DEV-235). 부팅 시 자동 실행되며 `spring.jpa.hibernate.ddl-auto=validate` 로 엔티티-스키마 일치를 검증한다.
 

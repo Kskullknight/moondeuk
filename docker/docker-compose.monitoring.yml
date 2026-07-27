@@ -1,0 +1,39 @@
+# 로컬 검증용 로그 수집 스택 (DEV-300 Phase A).
+#   앱과 별개로 기동한다:  cd docker && docker compose -f docker-compose.monitoring.yml up -d
+#   Grafana: http://localhost:3000 (로컬 전용 익명 Admin)
+#   운영 배포(Phase B)는 모니터링 전용 호스트에 동일 구성 사용 예정.
+services:
+  loki:
+    image: grafana/loki:3.5.0
+    command: -config.file=/etc/loki/loki-config.yml
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./monitoring/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki-data:/loki
+
+  alloy:
+    image: grafana/alloy:v1.10.0
+    command: run /etc/alloy/config.alloy
+    volumes:
+      - ./monitoring/config.alloy:/etc/alloy/config.alloy:ro
+      # 도커 컨테이너 stdout 로그를 읽기 위한 소켓 (로컬 전용 — 운영은 호스트 에이전트로 설치)
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - loki
+
+  grafana:
+    image: grafana/grafana:12.0.0
+    ports:
+      - "3000:3000"
+    environment:
+      # 로컬 전용 — 운영 접근 제어는 DEV-299에서 다룬다
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    volumes:
+      - ./monitoring/grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+    depends_on:
+      - loki
+
+volumes:
+  loki-data:

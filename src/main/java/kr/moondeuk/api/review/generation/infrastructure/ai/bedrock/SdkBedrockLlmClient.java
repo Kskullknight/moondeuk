@@ -161,15 +161,11 @@ public class SdkBedrockLlmClient implements LlmClient {
             quizzes = objectMapper.convertValue(
                     parsed.get("quizzes"), new TypeReference<List<QuizCommand>>() {});
         } catch (Exception e) {
-            // raw 응답은 클라이언트에 노출하지 않고 로그로만 — 원인 추적용으로 앞부분만 남긴다.
-            log.error("LLM 응답 파싱 실패 [중단 사유: {}]: {}", stopReason, truncate(json, 500), e);
+            // raw 응답은 로그에 남기지 않는다 — 길이만 기록 (NFR-06)
+            log.error("LLM 응답 파싱 실패 [중단 사유: {}, 응답 길이: {}]", stopReason, json.length(), e);
             throw new QuizJsonParseException(stopReason, e);
         }
         return sanitize(quizzes);
-    }
-
-    private static String truncate(String text, int maxLength) {
-        return text.length() <= maxLength ? text : text.substring(0, maxLength) + "…(절단)";
     }
 
     // 스키마가 개수를 강제하지 못하므로 여기서 정제한다 — 불량 문항은 드롭, 상한 초과는 절단.
