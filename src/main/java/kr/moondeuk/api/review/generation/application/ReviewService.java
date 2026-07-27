@@ -6,6 +6,7 @@ import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
 import kr.moondeuk.api.review.generation.application.dto.StartedJob;
+import kr.moondeuk.api.review.generation.domain.FolderNamingPolicy;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.generation.exception.QuizGenerationJobNotFoundException;
@@ -23,6 +24,7 @@ public class ReviewService {
     private final ContentRepository contentRepository;
     private final QuizGenerationJobRepository jobRepository;
     private final QuizGenerationService generationService;
+    private final FolderNamingPolicy namingPolicy;
 
     // 이미 업로드된 file(콘텐츠)들로부터 폴더 단위로 퀴즈 생성을 시작한다.
     // 검증은 원자적 — 전 폴더의 전 파일을 먼저 확인하고, 하나라도 실패하면 잡을 전혀 만들지 않는다.
@@ -65,14 +67,17 @@ public class ReviewService {
         return started;
     }
 
-    // name 생략 시: 파일 1개면 콘텐츠명, N개면 "{첫 콘텐츠명} 외 {N-1}개"
+    // name 생략 시: 파일 1개면 콘텐츠명, N개면 "{첫 콘텐츠명} 외 {N-1}개".
+    // 파일 유래 이름만 확장자를 제거하고, 노션 페이지 제목은 그대로 둔다 (DEV-293).
     private String resolveName(FolderPlan folder, Map<String, Content> contents) {
         if (folder.name() != null && !folder.name().isBlank()) {
-            return folder.name();
+            return namingPolicy.fromUserInput(folder.name());
         }
-        String first = contents.get(folder.fileIds().get(0)).getName();
-        int rest = folder.fileIds().size() - 1;
-        return rest == 0 ? first : first + " 외 " + rest + "개";
+        Content firstContent = contents.get(folder.fileIds().getFirst());
+        String first = firstContent.isFromNotion()
+                ? namingPolicy.fromNotionTitle(firstContent.getName())
+                : namingPolicy.fromFileName(firstContent.getName());
+        return namingPolicy.compose(first, folder.fileIds().size() - 1);
     }
 
     public QuizGenerationJob getJob(String memberId, String jobId) {

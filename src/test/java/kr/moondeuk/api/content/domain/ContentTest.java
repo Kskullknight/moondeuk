@@ -42,6 +42,18 @@ class ContentTest {
         }
 
         @Test
+        void 노션_유래_콘텐츠면_isFromNotion이_참이다() {
+            // given
+            Content notion = Content.createFromNotion("content-1", "member-1", "페이지", FileType.MD,
+                    42L, "https://s3/page.md", "notion-page-1");
+            Content file = Content.create("content-2", "member-1", "note.pdf", FileType.PDF, 1L, "https://s3/note.pdf");
+
+            // when & then
+            assertThat(notion.isFromNotion()).isTrue();
+            assertThat(file.isFromNotion()).isFalse();
+        }
+
+        @Test
         void refreshContent하면_fileSize와_url만_갱신되고_name_notionPageId_createdAt은_유지된다() {
             // given
             Content content = Content.createFromNotion("content-1", "member-1", "페이지", FileType.MD,

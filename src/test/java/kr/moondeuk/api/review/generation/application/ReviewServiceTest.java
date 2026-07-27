@@ -7,6 +7,7 @@ import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
 import kr.moondeuk.api.review.generation.application.dto.StartedJob;
+import kr.moondeuk.api.review.generation.domain.FolderNamingPolicy;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
@@ -39,7 +40,8 @@ class ReviewServiceTest {
         contentRepository = new InMemoryContentRepository();
         jobRepository = new InMemoryJobRepository();
         generationService = new RecordingGenerationService();
-        reviewService = new ReviewService(contentRepository, jobRepository, generationService);
+        reviewService = new ReviewService(contentRepository, jobRepository, generationService,
+                new FolderNamingPolicy(255, "제목 없음"));
 
         file1 = contentRepository.save(Content.create("file-1", "member-1", "1주차", FileType.MD, 10L, "https://s3/1.md"));
         file2 = contentRepository.save(Content.create("file-2", "member-1", "2주차", FileType.PDF, 20L, "https://s3/2.pdf"));
@@ -90,6 +92,58 @@ class ReviewServiceTest {
 
             // then
             assertThat(started.get(0).folderName()).isEqualTo("1주차 외 1개");
+        }
+
+        @Test
+        void 파일명_유래_이름은_확장자를_제거한다() {
+            // given
+            Content pdf = contentRepository.save(
+                    Content.create("file-3", "member-1", "note.pdf", FileType.PDF, 30L, "https://s3/3.pdf"));
+
+            // when
+            List<StartedJob> started = reviewService.startGeneration(
+                    "member-1", List.of(new FolderPlan(null, List.of(pdf.getId()))));
+
+            // then
+            assertThat(started.get(0).folderName()).isEqualTo("note");
+        }
+
+        @Test
+        void 여러_파일이어도_첫_이름의_확장자를_제거하고_외_N개를_붙인다() {
+            // given
+            Content pdf = contentRepository.save(
+                    Content.create("file-3", "member-1", "note.pdf", FileType.PDF, 30L, "https://s3/3.pdf"));
+
+            // when
+            List<StartedJob> started = reviewService.startGeneration(
+                    "member-1", List.of(new FolderPlan(null, List.of(pdf.getId(), file2.getId()))));
+
+            // then
+            assertThat(started.get(0).folderName()).isEqualTo("note 외 1개");
+        }
+
+        @Test
+        void 노션_유래_이름은_확장자를_제거하지_않는다() {
+            // given
+            Content notion = contentRepository.save(Content.createFromNotion(
+                    "file-4", "member-1", "회의록.pdf", FileType.MD, 40L, "https://s3/4.md", "notion-page-1"));
+
+            // when
+            List<StartedJob> started = reviewService.startGeneration(
+                    "member-1", List.of(new FolderPlan(null, List.of(notion.getId()))));
+
+            // then
+            assertThat(started.get(0).folderName()).isEqualTo("회의록.pdf");
+        }
+
+        @Test
+        void 지정_이름은_앞뒤_공백을_제거해_저장한다() {
+            // when
+            List<StartedJob> started = reviewService.startGeneration(
+                    "member-1", List.of(new FolderPlan("  내 폴더  ", List.of(file1.getId()))));
+
+            // then
+            assertThat(started.get(0).folderName()).isEqualTo("내 폴더");
         }
 
         @Test

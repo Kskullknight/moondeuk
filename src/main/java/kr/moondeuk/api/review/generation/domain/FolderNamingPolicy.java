@@ -1,0 +1,78 @@
+package kr.moondeuk.api.review.generation.domain;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.text.BreakIterator;
+import java.util.Locale;
+
+// 퀴즈 폴더 이름 규칙(DEV-293):
+// trim → (파일 유래만) 마지막 확장자 제거 → 빈 이름 기본값 대체 → 상한 잘라냄.
+// 업로드 허용 타입이 제한되어 파일명에는 항상 확장자가 있다고 보고,
+// 화이트리스트 없이 마지막 점 뒤를 제거한다.
+// 상한 절단은 자소(grapheme) 경계에서만 일어난다 —
+// 서로게이트 페어·ZWJ 이모지·결합 문자를 중간에서 쪼개지 않는다.
+@Component
+public class FolderNamingPolicy {
+
+    private final int maxLength;
+    private final String defaultName;
+
+    public FolderNamingPolicy(@Value("${app.review.folder-name.max-length}") int maxLength,
+                              @Value("${app.review.folder-name.default-name}") String defaultName) {
+        this.maxLength = maxLength;
+        this.defaultName = defaultName;
+    }
+
+    public String fromUserInput(String name) {
+        return truncate(name.trim());
+    }
+
+    public String fromFileName(String fileName) {
+        return fileName == null ? normalize(null) : normalize(stripLastExtension(fileName.trim()));
+    }
+
+    public String fromNotionTitle(String title) {
+        return normalize(title);
+    }
+
+    // 접미사(" 외 N개")는 항상 보존하고, 상한 초과 시 첫 이름 쪽을 줄인다.
+    public String compose(String first, int restCount) {
+        if (restCount == 0) {
+            return truncate(first);
+        }
+        String suffix = " 외 " + restCount + "개";
+        String base = cutAtGraphemeBoundary(first, maxLength - suffix.length());
+        return base + suffix;
+    }
+
+    private String normalize(String name) {
+        if (name == null) {
+            return defaultName;
+        }
+        String trimmed = name.trim();
+        return trimmed.isEmpty() ? defaultName : truncate(trimmed);
+    }
+
+    private String stripLastExtension(String fileName) {
+        int lastDot = fileName.lastIndexOf('.');
+        return lastDot < 0 ? fileName : fileName.substring(0, lastDot);
+    }
+
+    private String truncate(String name) {
+        return cutAtGraphemeBoundary(name, maxLength);
+    }
+
+    // 상한을 넘으면 상한 이하의 가장 가까운 자소 경계에서 자른다
+    // (UTF-16 길이 상한은 유지).
+    // 첫 자소 자체가 limit을 넘으면 0 경계까지 물러나 빈 문자열을 반환한다.
+    private String cutAtGraphemeBoundary(String name, int limit) {
+        if (name.length() <= limit) {
+            return name;
+        }
+        BreakIterator it = BreakIterator.getCharacterInstance(Locale.ROOT);
+        it.setText(name);
+        int cut = it.isBoundary(limit) ? limit : it.preceding(limit);
+        return name.substring(0, cut);
+    }
+}

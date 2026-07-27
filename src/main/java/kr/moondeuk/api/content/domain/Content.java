@@ -74,4 +74,8 @@ public class Content {
     public boolean isOwnedBy(String memberId) {
         return this.memberId.equals(memberId);
     }
+
+    public boolean isFromNotion() {
+        return notionPageId != null;
+    }
 }

@@ -68,7 +68,7 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String memberId = subjectOf(accessToken);
             String f1 = seedFile(memberId, "CS 노트");
             String f2 = seedFile(memberId, "네트워크 노트");
-            String f3 = seedFile(memberId, "혼자 노트");
+            String f3 = seedFile(memberId, "혼자 노트.md");
 
             // when — 202, 폴더당 잡 1개
             MvcResult result = mockMvc.perform(post("/api/reviews")
@@ -104,18 +104,30 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
             // given
             String accessToken = login("sub-gen-autoname");
             String memberId = subjectOf(accessToken);
-            String f1 = seedFile(memberId, "공부 노트");
-            String f2 = seedFile(memberId, "복습 노트");
+            String f1 = seedFile(memberId, "공부 노트.pdf");
+            String f2 = seedFile(memberId, "복습 노트.md");
 
-            // when & then — "공부 노트 외 1개"
-            mockMvc.perform(post("/api/reviews")
+            // when — "공부 노트 외 1개"
+            MvcResult result = mockMvc.perform(post("/api/reviews")
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
                                     {"folders": [ {"fileIds": ["%s", "%s"]} ]}
                                     """.formatted(f1, f2)))
                     .andExpect(status().isAccepted())
-                    .andExpect(jsonPath("$.jobs[0].folderName").value("공부 노트 외 1개"));
+                    .andExpect(jsonPath("$.jobs[0].folderName").value("공부 노트 외 1개"))
+                    .andReturn();
+
+            // then — 자동 명명된 이름이 잡→폴더→응답까지 그대로 전파된다
+            String jobId = JsonPath.read(result.getResponse().getContentAsString(), "$.jobs[0].jobId");
+            mockMvc.perform(get("/api/reviews/jobs/" + jobId)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("SUCCEEDED"))
+                    .andExpect(jsonPath("$.progress").value(100))
+                    .andExpect(jsonPath("$.folderId").isNotEmpty())
+                    .andExpect(jsonPath("$.folderName").value("공부 노트 외 1개"))
+                    .andExpect(jsonPath("$.failedFiles.length()").value(0));
         }
 
         @Test
