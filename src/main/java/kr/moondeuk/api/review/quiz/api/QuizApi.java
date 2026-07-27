@@ -24,6 +24,17 @@ public interface QuizApi {
     QuizzesResponse quizzes(Jwt jwt,
                             @Parameter(description = "퀴즈 폴더 ID", required = true) String folderId);
 
+    @Operation(summary = "퀴즈 단건 조회",
+            description = "폴더에 속한 퀴즈 하나를 반환한다. 삭제된 퀴즈는 조회되지 않는다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "퀴즈 반환", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "403", description = "본인 소유가 아닌 폴더"),
+            @ApiResponse(responseCode = "404", description = "폴더 또는 퀴즈를 찾을 수 없음")
+    })
+    QuizResponse quiz(Jwt jwt,
+                      @Parameter(description = "퀴즈 폴더 ID", required = true) String folderId,
+                      @Parameter(description = "퀴즈 ID", required = true) String quizId);
+
     @Operation(summary = "퀴즈 수동 추가",
             description = "폴더에 질문/정답을 직접 입력해 퀴즈를 추가한다. 추가 즉시 복습 카드가 생성되어 복습 대상이 된다.")
     @ApiResponses({

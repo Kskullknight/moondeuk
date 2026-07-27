@@ -124,6 +124,11 @@ class ReviewCompletionServiceTest {
         public Optional<ReviewCard> findByQuizId(String quizId) {
             return Optional.ofNullable(store.get(quizId));
         }
+
+        @Override
+        public List<ReviewCard> findAllByQuizIds(List<String> quizIds) {
+            return quizIds.stream().map(store::get).filter(java.util.Objects::nonNull).toList();
+        }
     }
 
     static class FakeReviewLogRepository implements ReviewLogRepository {

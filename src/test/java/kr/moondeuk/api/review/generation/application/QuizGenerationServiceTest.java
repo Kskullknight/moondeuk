@@ -318,6 +318,11 @@ class QuizGenerationServiceTest {
         public Optional<kr.moondeuk.api.review.reviewcard.domain.ReviewCard> findByQuizId(String quizId) {
             return Optional.ofNullable(store.get(quizId));
         }
+
+        @Override
+        public List<kr.moondeuk.api.review.reviewcard.domain.ReviewCard> findAllByQuizIds(List<String> quizIds) {
+            return quizIds.stream().map(store::get).filter(java.util.Objects::nonNull).toList();
+        }
     }
 
     static class StubLlmClient implements LlmClient {

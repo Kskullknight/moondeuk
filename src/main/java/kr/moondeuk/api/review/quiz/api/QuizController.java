@@ -34,6 +34,14 @@ public class QuizController implements QuizApi {
     }
 
     @Override
+    @GetMapping("/{quizId}")
+    public QuizResponse quiz(@AuthenticationPrincipal Jwt jwt,
+                             @PathVariable String folderId,
+                             @PathVariable String quizId) {
+        return QuizResponse.from(quizService.getQuiz(jwt.getSubject(), folderId, quizId));
+    }
+
+    @Override
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public QuizResponse add(@AuthenticationPrincipal Jwt jwt,

@@ -797,6 +797,10 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].choices | string[] | 객관식 보기(생성 순서). 정답은 `answer` 와 일치하는 보기. 복습은 `question`+`answer` 주관식 카드로, 모의고사는 이 보기로 객관식 풀이. 보기 없는 퀴즈(수동 추가 등)는 빈 배열 |
 | quizzes[].active | boolean | 복습 대상 여부 (폴더 활성/비활성에 따라 일괄 변경됨) |
 | quizzes[].updatedAt | string(ISO-8601) | 마지막 수정 시각 |
+| quizzes[].lastReviewedAt | string(ISO-8601) \| null | **마지막으로 채점한 시각**. 아직 한 번도 복습하지 않았으면 `null` |
+| quizzes[].dueAt | string(ISO-8601) \| null | **다음 복습 예정 시각**(FSRS 계산값). 복습 카드가 없으면 `null` |
+
+> `lastReviewedAt`·`dueAt` 은 복습 카드(`review_card`)에서 온다. 퀴즈는 생성·수동 추가 시점에 카드를 함께 받으므로 보통 `dueAt` 은 채워져 있고, `lastReviewedAt` 은 첫 채점 전까지 `null` 이다. 이 두 필드는 `QuizResponse` 를 쓰는 **모든 응답**(목록·단건·추가·수정)에 동일한 의미로 실린다.
 
 응답 예시 (200)
 ```json
@@ -806,7 +810,8 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
   "quizzes": [
     { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계",
       "choices": ["도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계"],
-      "active": true, "updatedAt": "2026-07-23T09:00:00Z" }
+      "active": true, "updatedAt": "2026-07-23T09:00:00Z",
+      "lastReviewedAt": "2026-07-25T09:00:00Z", "dueAt": "2026-07-29T09:00:00Z" }
   ]
 }
 ```
@@ -817,6 +822,30 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|
 | 403 | 남의 폴더 |
 | 404 | 존재하지 않거나 삭제된 폴더 |
+
+---
+
+#### GET /api/quiz-folders/{folderId}/quizzes/{quizId}
+폴더에 속한 퀴즈 **한 건**을 반환한다. 퀴즈 상세·수정 화면이 폴더 전체 목록을 받지 않아도 되게 하는 용도.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답: `QuizResponse` — `GET .../quizzes` 의 `quizzes[]` 원소와 동일 구조(`lastReviewedAt`·`dueAt` 포함)
+
+응답 예시 (200)
+```json
+{ "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계",
+  "choices": ["도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계"],
+  "active": true, "updatedAt": "2026-07-23T09:00:00Z",
+  "lastReviewedAt": null, "dueAt": "2026-07-29T09:00:00Z" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 남의 폴더 |
+| 404 | 존재하지 않거나 삭제된 폴더·퀴즈 (삭제된 퀴즈는 조회되지 않는다) |
 
 ---
 
@@ -843,8 +872,10 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 응답 예시 (201)
 ```json
-{ "quizId": "quiz-2", "question": "OOP란?", "answer": "객체 지향 프로그래밍", "active": true, "updatedAt": "2026-07-23T09:00:00Z" }
+{ "quizId": "quiz-2", "question": "OOP란?", "answer": "객체 지향 프로그래밍", "active": true,
+  "updatedAt": "2026-07-23T09:00:00Z", "lastReviewedAt": null, "dueAt": "2026-07-23T09:00:00Z" }
 ```
+> 추가 즉시 복습 카드가 생기므로 `dueAt` 은 추가 시각과 같고, `lastReviewedAt` 은 `null` 이다.
 
 주요 에러
 
@@ -879,8 +910,10 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 ```json
 { "quizId": "quiz-1", "question": "JPA 영속성 컨텍스트란?", "answer": "도메인 주도 설계",
   "choices": ["도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계"],
-  "active": true, "updatedAt": "2026-07-23T10:00:00Z" }
+  "active": true, "updatedAt": "2026-07-23T10:00:00Z",
+  "lastReviewedAt": "2026-07-25T09:00:00Z", "dueAt": "2026-07-29T09:00:00Z" }
 ```
+> 질문·정답 수정은 복습 스케줄을 건드리지 않는다 — `lastReviewedAt`·`dueAt` 은 수정 전 값 그대로다.
 
 주요 에러
 
@@ -1218,7 +1251,8 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 5. `POST /api/reviews` → `jobId` 획득 → `GET /api/reviews/jobs/{jobId}` 폴링
 
 **퀴즈·폴더 관리**
-- `GET /api/quiz-folders` 로 내 폴더 목록 조회(홈 화면·모의고사 폴더 선택) → `GET /api/quiz-folders/{folderId}/quizzes` 로 폴더 내 퀴즈 조회 → `POST`(수동 추가) / `PATCH`(질문·정답 수정) / `DELETE`(삭제).
+- `GET /api/quiz-folders` 로 내 폴더 목록 조회(홈 화면·모의고사 폴더 선택) → `GET /api/quiz-folders/{folderId}/quizzes` 로 폴더 내 퀴즈 조회(`GET .../quizzes/{quizId}` 로 단건 조회) → `POST`(수동 추가) / `PATCH`(질문·정답 수정) / `DELETE`(삭제).
+- 퀴즈 응답의 `lastReviewedAt`·`dueAt` 으로 "복습 여부 표시"와 "다음 복습 예정일"을 그린다 — 별도 복습 로그 조회 없이 이 두 필드로 충분하다.
 - `PATCH /api/quiz-folders/{folderId}` (`{ "name": ... }` / `{ "active": false }`) 로 폴더 이름 수정·활성 토글, `DELETE /api/quiz-folders/{folderId}` 로 폴더 삭제(포함 퀴즈 연쇄).
 
 **복습·시험**

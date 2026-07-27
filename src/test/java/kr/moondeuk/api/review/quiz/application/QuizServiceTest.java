@@ -2,19 +2,24 @@ package kr.moondeuk.api.review.quiz.application;
 
 import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
 
+import kr.moondeuk.api.review.quiz.application.dto.FolderQuizzes;
+import kr.moondeuk.api.review.quiz.application.dto.QuizDetail;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
+import kr.moondeuk.api.review.reviewcard.domain.ReviewCardState;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizChoicesException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizQuestionException;
 import kr.moondeuk.api.review.quiz.exception.QuizFolderAccessDeniedException;
 import kr.moondeuk.api.review.quiz.exception.QuizFolderNotFoundException;
+import kr.moondeuk.api.review.quiz.exception.QuizNotFoundException;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepository;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +41,13 @@ class QuizServiceTest {
         return folderRepository.save(folder);
     }
 
+    private static QuizDetail detailOf(FolderQuizzes folderQuizzes, String quizId) {
+        return folderQuizzes.quizzes().stream()
+                .filter(detail -> detail.quiz().getId().equals(quizId))
+                .findFirst()
+                .orElseThrow();
+    }
+
     @Nested
     class 퀴즈_목록_조회 {
 
@@ -45,11 +57,44 @@ class QuizServiceTest {
             QuizFolder folder = savedFolder("owner-1");
 
             // when
-            QuizFolder found = quizService.getQuizzes("owner-1", folder.getId());
+            FolderQuizzes found = quizService.getQuizzes("owner-1", folder.getId());
 
             // then
-            assertThat(found.getId()).isEqualTo(folder.getId());
-            assertThat(found.getQuizzes()).hasSize(2);
+            assertThat(found.folder().getId()).isEqualTo(folder.getId());
+            assertThat(found.quizzes()).hasSize(2);
+        }
+
+        @Test
+        void 복습_카드가_있으면_복습_메타를_함께_반환한다() {
+            // given — 첫 퀴즈만 채점된 카드를 가진 상태
+            QuizFolder folder = savedFolder("owner-1");
+            String reviewedId = folder.getQuizzes().get(0).getId();
+            Instant lastReviewedAt = Instant.parse("2026-07-25T09:00:00Z");
+            Instant dueAt = Instant.parse("2026-07-29T09:00:00Z");
+            cardRepository.save(ReviewCard.reconstitute(reviewedId, 3.0, 5.0,
+                    ReviewCardState.REVIEW, dueAt, lastReviewedAt));
+
+            // when
+            FolderQuizzes found = quizService.getQuizzes("owner-1", folder.getId());
+
+            // then
+            QuizDetail reviewed = detailOf(found, reviewedId);
+            assertThat(reviewed.lastReviewedAt()).isEqualTo(lastReviewedAt);
+            assertThat(reviewed.dueAt()).isEqualTo(dueAt);
+        }
+
+        @Test
+        void 복습_카드가_없는_퀴즈는_복습_메타가_null이다() {
+            // given
+            QuizFolder folder = savedFolder("owner-1");
+            String quizId = folder.getQuizzes().get(0).getId();
+
+            // when
+            QuizDetail detail = detailOf(quizService.getQuizzes("owner-1", folder.getId()), quizId);
+
+            // then
+            assertThat(detail.lastReviewedAt()).isNull();
+            assertThat(detail.dueAt()).isNull();
         }
 
         @Test
@@ -65,6 +110,69 @@ class QuizServiceTest {
 
             // when & then
             assertThatThrownBy(() -> quizService.getQuizzes("stranger", folder.getId()))
+                    .isInstanceOf(QuizFolderAccessDeniedException.class);
+        }
+    }
+
+    @Nested
+    class 퀴즈_단건_조회 {
+
+        @Test
+        void 복습_메타와_함께_퀴즈를_반환한다() {
+            // given
+            QuizFolder folder = savedFolder("owner-1");
+            String quizId = folder.getQuizzes().get(0).getId();
+            Instant dueAt = Instant.parse("2026-07-29T09:00:00Z");
+            cardRepository.save(ReviewCard.reconstitute(quizId, null, null,
+                    ReviewCardState.LEARNING, dueAt, null));
+
+            // when
+            QuizDetail detail = quizService.getQuiz("owner-1", folder.getId(), quizId);
+
+            // then
+            assertThat(detail.quiz().getId()).isEqualTo(quizId);
+            assertThat(detail.dueAt()).isEqualTo(dueAt);
+            assertThat(detail.lastReviewedAt()).isNull();
+        }
+
+        @Test
+        void 복습_카드가_없으면_복습_메타가_null이다() {
+            // given
+            QuizFolder folder = savedFolder("owner-1");
+            String quizId = folder.getQuizzes().get(0).getId();
+
+            // when
+            QuizDetail detail = quizService.getQuiz("owner-1", folder.getId(), quizId);
+
+            // then
+            assertThat(detail.dueAt()).isNull();
+            assertThat(detail.lastReviewedAt()).isNull();
+        }
+
+        @Test
+        void 없는_퀴즈면_QuizNotFoundException을_던진다() {
+            // given
+            QuizFolder folder = savedFolder("owner-1");
+
+            // when & then
+            assertThatThrownBy(() -> quizService.getQuiz("owner-1", folder.getId(), "no-such-quiz"))
+                    .isInstanceOf(QuizNotFoundException.class);
+        }
+
+        @Test
+        void 없는_폴더면_QuizFolderNotFoundException을_던진다() {
+            assertThatThrownBy(() -> quizService.getQuiz("owner-1", "no-such-folder", "any"))
+                    .isInstanceOf(QuizFolderNotFoundException.class);
+        }
+
+        @Test
+        void 타인의_폴더면_QuizFolderAccessDeniedException을_던진다() {
+            // given
+            QuizFolder folder = savedFolder("owner-1");
+            String quizId = folder.getQuizzes().get(0).getId();
+
+            // when & then
+            assertThatThrownBy(() -> quizService.getQuiz("stranger", folder.getId(), quizId))
                     .isInstanceOf(QuizFolderAccessDeniedException.class);
         }
     }
@@ -118,8 +226,26 @@ class QuizServiceTest {
             var edited = quizService.editQuiz("owner-1", folder.getId(), target.getId(), "OOP란?", null);
 
             // then
-            assertThat(edited.getQuestion()).isEqualTo("OOP란?");
-            assertThat(edited.getAnswer()).isEqualTo("도메인 주도 설계");
+            assertThat(edited.quiz().getQuestion()).isEqualTo("OOP란?");
+            assertThat(edited.quiz().getAnswer()).isEqualTo("도메인 주도 설계");
+        }
+
+        @Test
+        void 수정_응답에도_복습_메타가_담긴다() {
+            // given — 이미 채점된 퀴즈를 수정해도 복습 이력은 그대로 실려야 한다
+            QuizFolder folder = savedFolder("owner-1");
+            String quizId = folder.getQuizzes().get(0).getId();
+            Instant lastReviewedAt = Instant.parse("2026-07-25T09:00:00Z");
+            Instant dueAt = Instant.parse("2026-07-29T09:00:00Z");
+            cardRepository.save(ReviewCard.reconstitute(quizId, 3.0, 5.0,
+                    ReviewCardState.REVIEW, dueAt, lastReviewedAt));
+
+            // when
+            var edited = quizService.editQuiz("owner-1", folder.getId(), quizId, "OOP란?", null);
+
+            // then
+            assertThat(edited.lastReviewedAt()).isEqualTo(lastReviewedAt);
+            assertThat(edited.dueAt()).isEqualTo(dueAt);
         }
 
         @Test
@@ -134,8 +260,8 @@ class QuizServiceTest {
                     "OOP란?", newAnswer);
 
             // then
-            assertThat(edited.getQuestion()).isEqualTo("OOP란?");
-            assertThat(edited.getAnswer()).isEqualTo(newAnswer);
+            assertThat(edited.quiz().getQuestion()).isEqualTo("OOP란?");
+            assertThat(edited.quiz().getAnswer()).isEqualTo(newAnswer);
         }
 
         @Test
@@ -225,6 +351,14 @@ class QuizServiceTest {
         @Override
         public Optional<ReviewCard> findByQuizId(String quizId) {
             return Optional.ofNullable(store.get(quizId));
+        }
+
+        @Override
+        public List<ReviewCard> findAllByQuizIds(List<String> quizIds) {
+            return quizIds.stream()
+                    .map(store::get)
+                    .filter(java.util.Objects::nonNull)
+                    .toList();
         }
     }
 

@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.reviewcard.repository;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
 import org.springframework.stereotype.Repository;
 
+import java.util.List;
 import java.util.Optional;
 
 @Repository
@@ -32,6 +33,17 @@ public class ReviewCardRepositoryImpl implements ReviewCardRepository {
     @Override
     public Optional<ReviewCard> findByQuizId(String quizId) {
         return jpa.findById(quizId).map(ReviewCardRepositoryImpl::toDomain);
+    }
+
+    // 단일 IN 쿼리로 한 번에 읽는다(퀴즈당 조회로 N+1이 되지 않게).
+    @Override
+    public List<ReviewCard> findAllByQuizIds(List<String> quizIds) {
+        if (quizIds.isEmpty()) {
+            return List.of();
+        }
+        return jpa.findAllById(quizIds).stream()
+                .map(ReviewCardRepositoryImpl::toDomain)
+                .toList();
     }
 
     private static ReviewCardJpaEntity toEntity(ReviewCard c) {

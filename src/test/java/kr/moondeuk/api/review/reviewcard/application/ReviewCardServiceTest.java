@@ -54,5 +54,10 @@ class ReviewCardServiceTest {
         public Optional<ReviewCard> findByQuizId(String quizId) {
             return saved.stream().filter(c -> c.getQuizId().equals(quizId)).findFirst();
         }
+
+        @Override
+        public List<ReviewCard> findAllByQuizIds(List<String> quizIds) {
+            return saved.stream().filter(c -> quizIds.contains(c.getQuizId())).toList();
+        }
     }
 }
