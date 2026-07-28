@@ -4,6 +4,7 @@ import com.jayway.jsonpath.JsonPath;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import kr.moondeuk.api.support.AbstractApiIntegrationTest;
 import kr.moondeuk.api.support.FakeS3UploadUrlIssuer;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -32,6 +33,12 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
         fakeIssuer.objectPresent = true;
     }
 
+    // 큐잉된 노션 응답이 다른 테스트로 새지 않도록 실패 시에도 정리한다
+    @AfterEach
+    void resetNotion() {
+        NOTION.reset();
+    }
+
     @Nested
     class 노션_페이지_업로드 {
 
@@ -49,6 +56,23 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(status().isCreated())
                     .andExpect(jsonPath("$.fileId").isNotEmpty())
                     .andExpect(jsonPath("$.fileType").value("MD"));
+        }
+
+        @Test
+        void 본문_블록이_없는_페이지를_업로드하면_400을_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-notion-empty");
+            String connectionId = connect(accessToken);
+            NOTION.enqueueError("/v1/blocks/root-1/children", 200,
+                    "{\"results\": [], \"has_more\": false, \"next_cursor\": null}");
+
+            // when & then
+            mockMvc.perform(post("/api/content/notion")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"connectionId\":\"" + connectionId + "\",\"notionPageId\":\"root-1\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.detail").value("노션 페이지에 학습할 콘텐츠가 없습니다. pageId=root-1"));
         }
 
         @Test

@@ -10,6 +10,7 @@ import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import org.junit.jupiter.api.BeforeEach;
@@ -205,6 +206,58 @@ class QuizGenerationServiceTest {
         }
 
         @Test
+        void LLM이_빈_소스_예외를_던지면_파일_실패_사유로_기록된다() {
+            // given
+            llmClient.error = new EmptyQuizSourceException();
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(job.failedFileDetails())
+                    .containsExactly(new QuizGenerationJob.FailedFile(
+                            "공부 노트", "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다."));
+        }
+
+        @Test
+        void 전_파일이_같은_사유로_실패하면_그_사유가_잡의_errorMessage로_전파된다() {
+            // given
+            Content second = contentRepository.save(Content.create(
+                    "file-2", "member-1", "두번째 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/second.md"));
+            QuizGenerationJob multiJob = jobRepository.save(
+                    QuizGenerationJob.start("member-1", "빈 폴더",
+                            List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
+                                    new QuizGenerationJob.JobFile(second.getId(), second.getName()))));
+            llmClient.error = new EmptyQuizSourceException();
+
+            // when
+            generationService.generateAsync(multiJob.getId());
+
+            // then
+            assertThat(multiJob.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(multiJob.getErrorMessage()).isEqualTo("원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다.");
+        }
+
+        @Test
+        void 전_파일이_서로_다른_사유로_실패하면_일반_실패_메시지를_유지한다() {
+            // given — 첫 파일은 빈 소스 예외, 두 번째 파일은 존재하지 않는 콘텐츠
+            QuizGenerationJob multiJob = jobRepository.save(
+                    QuizGenerationJob.start("member-1", "빈 폴더",
+                            List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
+                                    new QuizGenerationJob.JobFile("unknown-file", "유령 노트"))));
+            llmClient.error = new EmptyQuizSourceException();
+
+            // when
+            generationService.generateAsync(multiJob.getId());
+
+            // then
+            assertThat(multiJob.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(multiJob.getErrorMessage()).isEqualTo("모든 파일에서 퀴즈 생성에 실패했습니다.");
+        }
+
+        @Test
         void 실패한_잡은_다른_잡에_영향을_주지_않는다() {
             // given
             Content other = contentRepository.save(Content.create(
@@ -329,6 +382,7 @@ class QuizGenerationServiceTest {
 
         List<QuizCommand> commands = List.of();
         boolean failOnce;
+        RuntimeException error;
         String lastDocumentUrl;
         String lastQuery;
 
@@ -336,6 +390,9 @@ class QuizGenerationServiceTest {
         public List<QuizCommand> generateQuizCommands(String documentUrl, String query) {
             lastDocumentUrl = documentUrl;
             lastQuery = query;
+            if (error != null) {
+                throw error;
+            }
             if (failOnce) {
                 failOnce = false;
                 throw new RuntimeException("LLM 호출 실패");

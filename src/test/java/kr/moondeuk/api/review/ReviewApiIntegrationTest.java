@@ -9,6 +9,7 @@ import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCardState;
+import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepository;
@@ -56,6 +57,7 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
         fake.commands = List.of(new QuizCommand("DDD란?", "도메인 주도 설계",
                 List.of("도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계")));
         fake.failNext = false;
+        fake.error = null;
     }
 
     @Nested
@@ -154,6 +156,36 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(jsonPath("$.status").value("FAILED"))
                     .andExpect(jsonPath("$.errorMessage").isNotEmpty());
+        }
+
+        @Test
+        void 빈_원본_자료로_실패하면_잡_응답에_파일별_실패_사유가_담긴다() throws Exception {
+            // given
+            String accessToken = login("sub-review-empty-source");
+            String fileId = seedFile(subjectOf(accessToken), "빈 노트");
+            ((FakeLlmClient) llmClient).error = new EmptyQuizSourceException();
+
+            // when
+            MvcResult result = mockMvc.perform(post("/api/reviews")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"folders": [{"fileIds": ["%s"]}]}
+                                    """.formatted(fileId)))
+                    .andExpect(status().isAccepted())
+                    .andReturn();
+
+            // then — 파일별 실패 상세와 단일 원인 전파된 최상위 errorMessage
+            String jobId = JsonPath.read(result.getResponse().getContentAsString(), "$.jobs[0].jobId");
+            mockMvc.perform(get("/api/reviews/jobs/" + jobId)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("FAILED"))
+                    .andExpect(jsonPath("$.errorMessage").value("원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다."))
+                    .andExpect(jsonPath("$.failedFileDetails.length()").value(1))
+                    .andExpect(jsonPath("$.failedFileDetails[0].fileName").value("빈 노트"))
+                    .andExpect(jsonPath("$.failedFileDetails[0].errorMessage")
+                            .value("원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다."));
         }
 
         @Test

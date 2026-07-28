@@ -114,6 +114,15 @@ public class QuizGenerationJob {
                 .map(JobFile::getFileName).toList();
     }
 
+    // 잡 상태 API 응답용 실패 상세 — 파일명과 실패 사유 스냅샷.
+    public record FailedFile(String fileName, String errorMessage) {
+    }
+
+    public List<FailedFile> failedFileDetails() {
+        return files.stream().filter(f -> f.status == QuizGenerationFileStatus.FAILED)
+                .map(f -> new FailedFile(f.fileName, f.errorMessage)).toList();
+    }
+
     public void succeed(String folderId) {
         this.status = QuizGenerationStatus.SUCCEEDED;
         this.progress = 100;

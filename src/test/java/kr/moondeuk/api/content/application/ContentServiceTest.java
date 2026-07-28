@@ -16,6 +16,8 @@ import kr.moondeuk.api.connection.infrastructure.notion.NotionWorkspaceInfo;
 import kr.moondeuk.api.content.application.dto.PresignedUpload;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.exception.EmptyNotionPageException;
+import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
@@ -224,6 +226,44 @@ class ContentServiceTest {
             assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "ghost"))
                     .isInstanceOf(NotionPageNotFoundException.class);
         }
+
+        @Test
+        void 빈_페이지면_EmptyNotionPageException을_던지고_S3에_올리지_않는다() {
+            // given
+            notionApiClient.markdown = "";
+
+            // when & then
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(EmptyNotionPageException.class);
+            assertThat(s3ContentWriter.lastKey).isNull();
+        }
+
+        @Test
+        void 공백만_있는_페이지도_EmptyNotionPageException을_던진다() {
+            // given
+            notionApiClient.markdown = "  \n\n  ";
+
+            // when & then
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(EmptyNotionPageException.class);
+        }
+
+        @Test
+        void 빈_페이지로_재업로드하면_기존_S3_객체와_file_레코드가_보존된다() {
+            // given
+            notionApiClient.markdown = "# v1";
+            Content first = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            long firstSize = first.getFileSize();
+            notionApiClient.markdown = "";
+
+            // when & then
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(EmptyNotionPageException.class);
+            assertThat(s3ContentWriter.lastContent).isEqualTo("# v1");
+            Content preserved = contentRepository.findById(first.getId()).orElseThrow();
+            assertThat(preserved.getFileSize()).isEqualTo(firstSize);
+            assertThat(preserved.getUrl()).isEqualTo(first.getUrl());
+        }
     }
 
     @Nested
@@ -304,6 +344,19 @@ class ContentServiceTest {
             assertThatThrownBy(() ->
                     contentService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
                     .isInstanceOf(FileNotUploadedException.class);
+        }
+
+        @Test
+        void complete는_업로드된_객체가_0바이트면_EmptyUploadedFileException을_던지고_file을_저장하지_않는다() {
+            // given
+            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf");
+            uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, 0L);
+
+            // when & then
+            assertThatThrownBy(() ->
+                    contentService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
+                    .isInstanceOf(EmptyUploadedFileException.class);
+            assertThat(contentRepository.findById(issued.contentId())).isEmpty();
         }
     }
 

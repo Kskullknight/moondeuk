@@ -9,6 +9,7 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
+import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
@@ -41,6 +42,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SdkBedrockLlmClientTest {
@@ -260,6 +262,45 @@ class SdkBedrockLlmClientTest {
             assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.bedrock_ms")))
                     .isNotNull()
                     .isGreaterThanOrEqualTo(0L);
+        }
+
+        @Test
+        void 빈_문서면_Bedrock을_호출하지_않고_EmptyQuizSourceException을_던진다() {
+            // given
+            when(s3ContentReader.download(anyString())).thenReturn(new byte[0]);
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("https://bucket/doc.pdf", ""))
+                    .isInstanceOf(EmptyQuizSourceException.class);
+            verifyNoInteractions(bedrockClient);
+            SpanData span = 유일한_스팬();
+            assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("error.type")))
+                    .isEqualTo("EmptyQuizSourceException");
+        }
+
+        @Test
+        void 공백만_있는_MD_문서도_빈_문서로_거부한다() {
+            // given
+            when(s3ContentReader.download(anyString())).thenReturn("  \n\n  ".getBytes());
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("https://bucket/note.md", ""))
+                    .isInstanceOf(EmptyQuizSourceException.class);
+            verifyNoInteractions(bedrockClient);
+        }
+
+        @Test
+        void 내용이_있는_MD_문서는_거부하지_않는다() {
+            // given
+            when(s3ContentReader.download(anyString())).thenReturn("# 학습 자료".getBytes());
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
+
+            // when
+            List<QuizCommand> commands = llmClient.generateQuizCommands("https://bucket/note.md", "");
+
+            // then
+            assertThat(commands).hasSize(1);
         }
 
         @Test

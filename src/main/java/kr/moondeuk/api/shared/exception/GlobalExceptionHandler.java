@@ -9,6 +9,8 @@ import kr.moondeuk.api.connection.exception.NotionApiException;
 import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
+import kr.moondeuk.api.content.exception.EmptyNotionPageException;
+import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.member.exception.InvalidIdTokenException;
@@ -39,7 +41,8 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler({IllegalArgumentException.class, EmptyQuizQuestionException.class,
             EmptyQuizAnswerException.class, EmptyQuizChoicesException.class,
-            UnsupportedFileTypeException.class, FileNotUploadedException.class})
+            UnsupportedFileTypeException.class, FileNotUploadedException.class,
+            EmptyNotionPageException.class, EmptyUploadedFileException.class})
     public ProblemDetail handleBadRequest(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
     }

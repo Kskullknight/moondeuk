@@ -75,7 +75,7 @@ public class QuizGenerationService {
         }
 
         if (!job.hasAnySucceededFile()) {
-            job.fail("모든 파일에서 퀴즈 생성에 실패했습니다.");
+            job.fail(overallFailureMessage(job));
             jobRepository.save(job);
             return;
         }
@@ -97,6 +97,13 @@ public class QuizGenerationService {
             job.fail(e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
         }
         jobRepository.save(job);
+    }
+
+    // 전 파일이 같은 사유로 실패했으면 그 사유를 그대로 노출해 원인(예: 빈 원본 자료)을 알 수 있게 한다.
+    private static String overallFailureMessage(QuizGenerationJob job) {
+        List<String> distinctReasons = job.failedFileDetails().stream()
+                .map(QuizGenerationJob.FailedFile::errorMessage).distinct().toList();
+        return distinctReasons.size() == 1 ? distinctReasons.get(0) : "모든 파일에서 퀴즈 생성에 실패했습니다.";
     }
 
     // 생성 결과는 전 문항이 유효한 객관식 보기를 가져야 한다 — 하나라도 누락/불량이면 잡을 실패시켜 재시도한다.

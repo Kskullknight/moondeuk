@@ -9,6 +9,7 @@ import io.opentelemetry.context.Scope;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
+import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.domain.McqPremisePolicy;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
@@ -146,6 +147,9 @@ public class SdkBedrockLlmClient implements LlmClient {
         byte[] documentBytes = s3ContentReader.download(documentUrl);
         span.setAttribute("langsmith.metadata.download_ms", elapsedMs(downloadStart));
         span.setAttribute("langsmith.metadata.document_size_bytes", documentBytes.length);
+        // 빈 문서를 그대로 보내면 Bedrock ValidationException(비실용적 메시지)으로 실패한다.
+        // 업로드 시점 검증을 통과한 기존 0바이트 객체·S3 변조에 대한 최종 방어선.
+        requireNonEmptyDocument(documentBytes, inferFormat(documentUrl));
 
         String systemPrompt = promptProvider.systemPrompt();
         String userPrompt = promptProvider.userPrompt(query);
@@ -215,6 +219,17 @@ public class SdkBedrockLlmClient implements LlmClient {
         String path = documentUrl.split("[?#]")[0];
         String lastSegment = path.substring(path.lastIndexOf('/') + 1);
         return URLDecoder.decode(lastSegment, StandardCharsets.UTF_8);
+    }
+
+    // 텍스트 포맷(MD·TXT)은 공백뿐인 내용도 빈 문서로 취급하고, 바이너리(PDF)는 길이만 검사한다.
+    private static void requireNonEmptyDocument(byte[] documentBytes, DocumentFormat format) {
+        boolean textFormat = format == DocumentFormat.MD || format == DocumentFormat.TXT;
+        boolean empty = textFormat
+                ? new String(documentBytes, StandardCharsets.UTF_8).isBlank()
+                : documentBytes.length == 0;
+        if (empty) {
+            throw new EmptyQuizSourceException();
+        }
     }
 
     // 확장자로 문서 포맷을 추론한다 (쿼리스트링 무시). 모르면 기존 동작대로 PDF.

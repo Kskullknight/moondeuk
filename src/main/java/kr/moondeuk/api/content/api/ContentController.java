@@ -35,6 +35,7 @@ public class ContentController {
                     + "같은 페이지를 다시 업로드하면 기존 콘텐츠를 최신 내용으로 덮어쓰고 같은 fileId를 반환한다.")
     @ApiResponses({
             @ApiResponse(responseCode = "201", description = "콘텐츠 생성됨", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "노션 페이지에 학습할 콘텐츠가 없음"),
             @ApiResponse(responseCode = "403", description = "연동 소유자가 아님"),
             @ApiResponse(responseCode = "404", description = "연동 또는 노션 페이지를 찾을 수 없음"),
             @ApiResponse(responseCode = "409", description = "연동이 폐기됨")
@@ -63,10 +64,10 @@ public class ContentController {
     }
 
     @Operation(summary = "파일 업로드 완료 확정",
-            description = "S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성한다. 업로드가 확인되지 않으면 400.")
+            description = "S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성한다. 업로드가 확인되지 않거나 파일이 비어 있으면 400.")
     @ApiResponses({
             @ApiResponse(responseCode = "201", description = "콘텐츠 생성됨", useReturnTypeSchema = true),
-            @ApiResponse(responseCode = "400", description = "업로드된 파일을 찾을 수 없음")
+            @ApiResponse(responseCode = "400", description = "업로드된 파일을 찾을 수 없거나 파일이 비어 있음")
     })
     @PostMapping("/files/{contentId}/complete")
     @ResponseStatus(HttpStatus.CREATED)

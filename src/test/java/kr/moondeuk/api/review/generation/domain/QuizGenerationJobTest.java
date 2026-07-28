@@ -128,6 +128,24 @@ class QuizGenerationJobTest {
         }
 
         @Test
+        void 파일_실패_상세에_이름과_실패_사유가_담긴다() {
+            // given
+            QuizGenerationJob job = QuizGenerationJob.start("member-1", "폴더명",
+                    List.of(new QuizGenerationJob.JobFile("file-1", "노트.pdf"),
+                            new QuizGenerationJob.JobFile("file-2", "슬라이드.pptx")));
+            job.run();
+
+            // when
+            job.fileSucceeded("file-1");
+            job.fileFailed("file-2", "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다.");
+
+            // then
+            assertThat(job.failedFileDetails())
+                    .containsExactly(new QuizGenerationJob.FailedFile(
+                            "슬라이드.pptx", "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다."));
+        }
+
+        @Test
         void 없는_파일_ID면_예외를_던진다() {
             // given
             QuizGenerationJob job = job();

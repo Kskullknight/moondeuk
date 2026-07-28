@@ -5,10 +5,13 @@ import kr.moondeuk.api.content.application.dto.PresignedUpload;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileSource;
 import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.exception.EmptyNotionPageException;
+import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
@@ -18,6 +21,7 @@ import java.util.UUID;
 
 // 콘텐츠(노션 페이지 마크다운·업로드 파일)를 S3에 저장하고 file 레코드로 추적한다.
 // review는 여기서 만든 fileId를 소비해 문제를 생성한다(업로드 책임은 content 소유).
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ContentService {
@@ -35,6 +39,12 @@ public class ContentService {
     public Content uploadNotionPage(String memberId, String connectionId, String notionPageId) {
         // TODO: 노션 페이지가 서버의 힙에 저장됨
         NotionPageReader.NotionPageContent page = notionPageReader.fetchPageMarkdown(memberId, connectionId, notionPageId);
+
+        if (page.markdown().isBlank()) {
+            log.warn("노션 페이지 콘텐츠 없음: memberId={}, pageId={}", memberId, notionPageId);
+            throw new EmptyNotionPageException(notionPageId);
+        }
+
         long size = page.markdown().getBytes(StandardCharsets.UTF_8).length;
 
         return contentRepository.findByMemberIdAndNotionPageId(memberId, notionPageId)
@@ -82,8 +92,14 @@ public class ContentService {
         String key = Content.generateKey(memberId, FileSource.FILE, contentId + "-" + baseName, fileType);
         S3UploadUrlIssuer.UploadedObject uploaded = uploadUrlIssuer.verifyUploaded(key);
 
+        if (uploaded.size() == 0) {
+            log.warn("빈 파일 업로드 완료 요청 거부: memberId={}, contentId={}", memberId, contentId);
+            throw new EmptyUploadedFileException(fileName);
+        }
+
         Content content = Content.create(contentId, memberId, fileName, fileType,
                 uploaded.size(), uploaded.url());
+
         return contentRepository.save(content);
     }
 }

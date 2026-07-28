@@ -394,6 +394,7 @@
 
 | 상태 | 상황 |
 |---|---|
+| 400 | 노션 페이지에 학습할 콘텐츠가 없음(본문 블록이 비어 있음) |
 | 403 | 남의 연동 접근 |
 | 404 | 연동 또는 노션 페이지를 찾을 수 없음 |
 | 409 | 연동이 폐기됨 |
@@ -468,7 +469,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 | 상태 | 상황 |
 |---|---|
-| 400 | 업로드된 파일을 S3에서 찾을 수 없음(PUT 누락/만료) |
+| 400 | 업로드된 파일을 S3에서 찾을 수 없음(PUT 누락/만료) 또는 업로드된 파일이 0바이트로 비어 있음 |
 
 `FileType` 값 — 지원 파일 형식
 
@@ -560,16 +561,19 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | folderId | string \| null | 성공 시 생성된 퀴즈 폴더 id, 그 외 `null` |
 | folderName | string \| null | 확정된 폴더 이름 |
 | failedFiles | string[] | 생성에 실패한 파일 이름 목록(부분 실패 시 채워짐, 없으면 빈 배열) |
-| errorMessage | string \| null | 실패 시 에러 메시지, 그 외 `null` |
+| failedFileDetails | object[] | 실패 파일별 상세 — `{ fileName, errorMessage }`(없으면 빈 배열) |
+| errorMessage | string \| null | 실패 시 에러 메시지, 그 외 `null`. 전 파일이 같은 사유로 실패하면 그 사유가 그대로 담긴다 |
 
 응답 예시 — 성공 (200)
 ```json
-{ "status": "SUCCEEDED", "progress": 100, "folderId": "folder-1", "folderName": "스프링 노트", "failedFiles": [], "errorMessage": null }
+{ "status": "SUCCEEDED", "progress": 100, "folderId": "folder-1", "folderName": "스프링 노트", "failedFiles": [], "failedFileDetails": [], "errorMessage": null }
 ```
 
 응답 예시 — 실패 (200)
 ```json
-{ "status": "FAILED", "progress": 50, "folderId": null, "folderName": "스프링 노트", "failedFiles": ["broken.pdf"], "errorMessage": "퀴즈 생성에 실패했습니다." }
+{ "status": "FAILED", "progress": 50, "folderId": null, "folderName": "스프링 노트", "failedFiles": ["broken.pdf"],
+  "failedFileDetails": [ { "fileName": "broken.pdf", "errorMessage": "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다." } ],
+  "errorMessage": "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다." }
 ```
 
 주요 에러
