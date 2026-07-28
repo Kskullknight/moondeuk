@@ -10,6 +10,7 @@ import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
+import kr.moondeuk.api.review.generation.domain.McqPremisePolicy;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
@@ -54,7 +55,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                   "items": {
                     "type": "object",
                     "properties": {
-                      "question": {"type": "string", "description": "퀴즈 질문"},
+                      "question": {"type": "string", "description": "보기 없이 단답형으로 답할 수 있는 질문. '다음 중', '옳은 것은', '고르시오' 같은 보기 의존형·전제형 표현 금지"},
                       "answer": {"type": "string", "description": "정답. choices 중 정확히 하나와 완전히 동일한 문자열"},
                       "choices": {
                         "type": "array",
@@ -256,7 +257,28 @@ public class SdkBedrockLlmClient implements LlmClient {
         List<QuizCommand> valid = sanitize(quizzes);
         span.setAttribute("langsmith.metadata.quiz_count", valid.size());
         span.setAttribute("langsmith.metadata.quiz_dropped_count", quizzes.size() - valid.size());
+        span.setAttribute("langsmith.metadata.quiz_premise_flagged_count", logPremisePhrasing(valid));
         return valid;
+    }
+
+    // 객관식 전제 표현("다음 중 옳은 것은?" 류) 문항을 감지해 로그로만 남긴다 (DEV-268).
+    // 계측 단계이므로 드롭하지 않는다 — 프롬프트가 1차 차단하고, 여기서 누수율을 관측한다.
+    // 질문 원문은 LLM 생성 콘텐츠라 capture-content 활성 시에만 남긴다 (NFR-06). 표현 자체는 일반 어구라 항상 남긴다.
+    private int logPremisePhrasing(List<QuizCommand> quizzes) {
+        int flagged = 0;
+        for (QuizCommand quiz : quizzes) {
+            List<String> phrases = McqPremisePolicy.findPremisePhrases(quiz.question());
+            if (phrases.isEmpty()) {
+                continue;
+            }
+            flagged++;
+            if (captureContent) {
+                log.warn("객관식 전제 표현 문항 감지 (드롭 안 함) [표현={}, 질문={}]", phrases, quiz.question());
+            } else {
+                log.warn("객관식 전제 표현 문항 감지 (드롭 안 함) [표현={}]", phrases);
+            }
+        }
+        return flagged;
     }
 
     // 스키마가 개수를 강제하지 못하므로 여기서 정제한다 — 불량 문항은 드롭, 상한 초과는 절단.
