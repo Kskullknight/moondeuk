@@ -113,6 +113,14 @@ public class QuizGenerationService {
         jobRepository.save(job);
     }
 
+    // 폴더 생성 단계 실패를 PostHog reason 값으로 축약한다 (DEV-278).
+    private static String generationFailureReason(Exception e) {
+        if (e instanceof InvalidQuizChoicesException) {
+            return "invalid_choices";
+        }
+        return "unknown";
+    }
+
     // 전 파일이 같은 사유로 실패했으면 그 사유를 그대로 노출해 원인(예: 빈 원본 자료)을 알 수 있게 한다.
     private static String overallFailureMessage(QuizGenerationJob job) {
         List<String> distinctReasons = job.failedFileDetails().stream()
