@@ -1,6 +1,12 @@
 package kr.moondeuk.api.content.application;
 
 import kr.moondeuk.api.connection.application.NotionPageReader;
+import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
+import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
+import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
+import kr.moondeuk.api.connection.exception.NotionApiException;
+import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
+import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
 import kr.moondeuk.api.content.application.dto.PresignedUpload;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileSource;
@@ -10,6 +16,7 @@ import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -33,6 +40,7 @@ public class ContentService {
     private final S3ContentWriter s3ContentWriter;
     private final S3UploadUrlIssuer uploadUrlIssuer;
     private final NotionPageReader notionPageReader;
+    private final PostHogAnalytics analytics;
 
     // 노션 페이지를 서버가 직접 fetch해 마크다운으로 S3에 저장한다.
     // 이미 올린 페이지면 같은 키에 덮어쓰고 기존 file 레코드를 갱신한다(페이지당 객체·레코드 1개 유지).
@@ -47,28 +55,44 @@ public class ContentService {
 
         long size = page.markdown().getBytes(StandardCharsets.UTF_8).length;
 
-        return contentRepository.findByMemberIdAndNotionPageId(memberId, notionPageId)
-                .map(existing -> {
-                    // 키는 페이지 ID 기반이라 항상 동일 — 같은 키에 putObject하면 S3가 덮어쓴다
-                    String key = Content.generateKey(memberId, FileSource.NOTION, existing.getNotionPageId(), FileType.MD);
-                    String url = s3ContentWriter.upload(key, page.markdown(), MARKDOWN_CONTENT_TYPE);
-                    existing.refreshContent(size, url);
-                    return contentRepository.save(existing);
-                })
-                .orElseGet(() -> {
-                    String contentId = UUID.randomUUID().toString();
-                    String key = Content.generateKey(memberId, FileSource.NOTION, notionPageId, FileType.MD);
-                    String url = s3ContentWriter.upload(key, page.markdown(), MARKDOWN_CONTENT_TYPE);
-                    Content content = Content.createFromNotion(contentId, memberId, page.title(),
-                            FileType.MD, size, url, notionPageId);
-                    try {
-                        return contentRepository.save(content);
-                    } catch (DataIntegrityViolationException e) {
-                        // 동시 중복 요청의 승자가 먼저 저장함 — 그 레코드를 반환해 멱등하게 응답한다
-                        return contentRepository.findByMemberIdAndNotionPageId(memberId, notionPageId)
-                                .orElseThrow(() -> e);
-                    }
-                });
+            Content result = contentRepository.findByMemberIdAndNotionPageId(memberId, notionPageId)
+                    .map(existing -> {
+                        // 키는 페이지 ID 기반이라 항상 동일 — 같은 키에 putObject하면 S3가 덮어쓴다
+                        String key = Content.generateKey(memberId, FileSource.NOTION, existing.getNotionPageId(), FileType.MD);
+                        String url = s3ContentWriter.upload(key, page.markdown(), MARKDOWN_CONTENT_TYPE);
+                        existing.refreshContent(size, url);
+                        return contentRepository.save(existing);
+                    })
+                    .orElseGet(() -> {
+                        String contentId = UUID.randomUUID().toString();
+                        String key = Content.generateKey(memberId, FileSource.NOTION, notionPageId, FileType.MD);
+                        String url = s3ContentWriter.upload(key, page.markdown(), MARKDOWN_CONTENT_TYPE);
+                        Content content = Content.createFromNotion(contentId, memberId, page.title(),
+                                FileType.MD, size, url, notionPageId);
+                        try {
+                            return contentRepository.save(content);
+                        } catch (DataIntegrityViolationException e) {
+                            // 동시 중복 요청의 승자가 먼저 저장함 — 그 레코드를 반환해 멱등하게 응답한다
+                            return contentRepository.findByMemberIdAndNotionPageId(memberId, notionPageId)
+                                    .orElseThrow(() -> e);
+                        }
+                    });
+            analytics.notionImportCompleted(memberId);
+            return result;
+        } catch (RuntimeException e) {
+            analytics.notionImportFailed(memberId, notionImportFailureReason(e));
+            throw e;
+        }
+    }
+
+    private static String notionImportFailureReason(RuntimeException e) {
+        if (e instanceof ConnectionRevokedException) return "connection_revoked";
+        if (e instanceof NotionUnauthorizedException) return "unauthorized";
+        if (e instanceof NotionApiException) return "notion_api_error";
+        if (e instanceof ConnectionNotFoundException) return "connection_not_found";
+        if (e instanceof NotionPageNotFoundException) return "page_not_found";
+        if (e instanceof ConnectionAccessDeniedException) return "access_denied";
+        return "unknown";
     }
 
     // 클라이언트 직접 업로드용 프리사인드 PUT URL을 발급한다. 이 시점엔 DB에 저장하지 않는다.

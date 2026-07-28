@@ -23,6 +23,8 @@ import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
+import kr.moondeuk.api.shared.analytics.PostHogProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -47,6 +49,7 @@ class ContentServiceTest {
     StubNotionApiClient notionApiClient;
     ContentService contentService;
     NotionPageReader notionPageReader;
+    RecordingAnalytics analytics;
 
     NotionConnection connection;
 
@@ -58,8 +61,9 @@ class ContentServiceTest {
         pageRepository = new InMemoryPageRepository();
         notionApiClient = new StubNotionApiClient();
         uploadUrlIssuer = new FakeS3UploadUrlIssuer();
+        analytics = new RecordingAnalytics();
         notionPageReader = new NotionPageReader(connectionRepository, pageRepository, notionApiClient);
-        contentService = new ContentService(contentRepository, s3ContentWriter, uploadUrlIssuer, notionPageReader);
+        contentService = new ContentService(contentRepository, s3ContentWriter, uploadUrlIssuer, notionPageReader, analytics);
 
         connection = connectionRepository.save(
                 NotionConnection.connect("member-1", "ws-1", "워크스페이스", "bot-1", "token-1"));
@@ -357,6 +361,26 @@ class ContentServiceTest {
                     contentService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
                     .isInstanceOf(EmptyUploadedFileException.class);
             assertThat(contentRepository.findById(issued.contentId())).isEmpty();
+        }
+    }
+
+    static final class RecordingAnalytics extends PostHogAnalytics {
+        final List<String> events = new ArrayList<>();
+        String lastReason;
+
+        RecordingAnalytics() {
+            super(java.util.Optional.empty(), new PostHogProperties(null, "h", "test"));
+        }
+
+        @Override
+        public void notionImportCompleted(String m) {
+            events.add("notion_import_completed");
+        }
+
+        @Override
+        public void notionImportFailed(String m, String reason) {
+            events.add("notion_import_failed");
+            lastReason = reason;
         }
     }
 

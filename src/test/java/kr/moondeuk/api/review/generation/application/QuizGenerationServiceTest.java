@@ -1,6 +1,8 @@
 package kr.moondeuk.api.review.generation.application;
 
 import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
+import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
+import kr.moondeuk.api.shared.analytics.PostHogProperties;
 
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
@@ -44,9 +46,7 @@ class QuizGenerationServiceTest {
         contentRepository = new InMemoryContentRepository();
         llmClient = new StubLlmClient();
         reviewCardRepository = new InMemoryReviewCardRepository();
-        generationService = new QuizGenerationService(
-                jobRepository, folderRepository, contentRepository, llmClient,
-                new ReviewCardService(reviewCardRepository));
+        generationService = serviceWith(new RecordingAnalytics());
 
         content = contentRepository.save(Content.create(
                 "file-1", "member-1", "공부 노트", FileType.MD, 42L,
@@ -54,6 +54,12 @@ class QuizGenerationServiceTest {
         job = jobRepository.save(
                 QuizGenerationJob.start("member-1", "공부 노트",
                         List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()))));
+    }
+
+    QuizGenerationService serviceWith(PostHogAnalytics analytics) {
+        return new QuizGenerationService(
+                jobRepository, folderRepository, contentRepository, llmClient,
+                new ReviewCardService(reviewCardRepository), analytics);
     }
 
     // 유효한 객관식 퀴즈 커맨드(정답 포함 보기 4개)
@@ -276,6 +282,107 @@ class QuizGenerationServiceTest {
             // then
             assertThat(failing.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
             assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+        }
+    }
+
+    @Nested
+    class 애널리틱스_이벤트 {
+
+        @Test
+        void 파일_소스_성공_시_quiz_generation_completed_이벤트와_source_type_file_발신() {
+            RecordingAnalytics analytics = new RecordingAnalytics();
+            generationService = serviceWith(analytics);
+            content = contentRepository.save(Content.create(
+                    "file-evt", "member-1", "파일 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/file/member-1/note.md"));
+            QuizGenerationJob fileJob = jobRepository.save(
+                    QuizGenerationJob.start("member-1", "파일 노트",
+                            List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()))));
+            llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
+
+            generationService.generateAsync(fileJob.getId());
+
+            assertThat(analytics.events).containsExactly("quiz_generation_completed");
+            assertThat(analytics.lastSourceType).isEqualTo("file");
+            assertThat(analytics.lastQuizCount).isGreaterThan(0);
+        }
+
+        @Test
+        void 노션_소스_성공_시_source_type이_notion() {
+            RecordingAnalytics analytics = new RecordingAnalytics();
+            generationService = serviceWith(analytics);
+            Content notionContent = contentRepository.save(Content.createFromNotion(
+                    "file-notion", "member-1", "노션 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/note.md",
+                    "notion-page-123"));
+            QuizGenerationJob notionJob = jobRepository.save(
+                    QuizGenerationJob.start("member-1", "노션 노트",
+                            List.of(new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName()))));
+            llmClient.commands = List.of(mcq("개념이란?", "추상화"));
+
+            generationService.generateAsync(notionJob.getId());
+
+            assertThat(analytics.events).containsExactly("quiz_generation_completed");
+            assertThat(analytics.lastSourceType).isEqualTo("notion");
+        }
+
+        @Test
+        void 전_파일_실패_시_quiz_generation_failed_no_content_발신() {
+            RecordingAnalytics analytics = new RecordingAnalytics();
+            generationService = serviceWith(analytics);
+            llmClient.failOnce = true;
+            llmClient.commands = List.of();
+
+            generationService.generateAsync(job.getId());
+
+            assertThat(analytics.events).containsExactly("quiz_generation_failed");
+            assertThat(analytics.lastReason).isEqualTo("no_content");
+        }
+
+        @Test
+        void 유효하지_않은_보기_시_quiz_generation_failed_invalid_choices_발신() {
+            RecordingAnalytics analytics = new RecordingAnalytics();
+            generationService = serviceWith(analytics);
+            llmClient.commands = List.of(new QuizCommand("질문", "정답"));
+
+            generationService.generateAsync(job.getId());
+
+            assertThat(analytics.events).containsExactly("quiz_generation_failed");
+            assertThat(analytics.lastReason).isEqualTo("invalid_choices");
+        }
+    }
+
+    static final class RecordingAnalytics extends PostHogAnalytics {
+        final List<String> events = new ArrayList<>();
+        String lastReason;
+        Integer lastQuizCount;
+        String lastSourceType;
+
+        RecordingAnalytics() {
+            super(java.util.Optional.empty(), new PostHogProperties(null, "h", "test"));
+        }
+
+        @Override
+        public void quizGenerationCompleted(String m, int c, double d, String s) {
+            events.add("quiz_generation_completed");
+            lastQuizCount = c;
+            lastSourceType = s;
+        }
+
+        @Override
+        public void quizGenerationFailed(String m, String reason) {
+            events.add("quiz_generation_failed");
+            lastReason = reason;
+        }
+
+        @Override
+        public void notionImportCompleted(String m) {
+            events.add("notion_import_completed");
+        }
+
+        @Override
+        public void notionImportFailed(String m, String reason) {
+            events.add("notion_import_failed");
         }
     }
 

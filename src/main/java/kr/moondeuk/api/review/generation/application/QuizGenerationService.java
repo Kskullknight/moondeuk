@@ -15,6 +15,7 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Async;
@@ -35,21 +36,25 @@ public class QuizGenerationService {
     private final ContentRepository contentRepository;
     private final LlmClient llmClient;
     private final ReviewCardService reviewCardService;
+    private final PostHogAnalytics analytics;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
                                  ContentRepository contentRepository,
                                  @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
-                                 ReviewCardService reviewCardService) {
+                                 ReviewCardService reviewCardService,
+                                 PostHogAnalytics analytics) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
         this.contentRepository = contentRepository;
         this.llmClient = llmClient;
         this.reviewCardService = reviewCardService;
+        this.analytics = analytics;
     }
 
     @Async
     public void generateAsync(String jobId) {
+        long startNanos = System.nanoTime();
         QuizGenerationJob job = jobRepository.findById(jobId).orElse(null);
         if (job == null) {
             log.warn("생성 대상 잡이 사라졌습니다: {}", jobId);
@@ -59,11 +64,15 @@ public class QuizGenerationService {
         jobRepository.save(job);
 
         // 파일별로 독립 시도 — 하나가 실패해도 나머지는 계속 (부분 실패 정책)
+        boolean anyNotion = false;
         List<QuizCommand> commands = new ArrayList<>();
         for (QuizGenerationJob.JobFile file : job.getFiles()) {
             try {
                 Content content = contentRepository.findById(file.getFileId())
                         .orElseThrow(() -> new ContentNotFoundException(file.getFileId()));
+                if (content.isFromNotion()) {
+                    anyNotion = true;
+                }
                 commands.addAll(llmClient.generateQuizCommands(content.getUrl(), ""));
                 job.fileSucceeded(file.getFileId());
             } catch (Exception e) {
@@ -77,6 +86,7 @@ public class QuizGenerationService {
         if (!job.hasAnySucceededFile()) {
             job.fail(overallFailureMessage(job));
             jobRepository.save(job);
+            analytics.quizGenerationFailed(job.getMemberId(), "no_content");
             return;
         }
 
@@ -92,9 +102,13 @@ public class QuizGenerationService {
             reviewCardService.initializeCards(
                     folder.getQuizzes().stream().map(Quiz::getId).toList(), Instant.now());
             job.succeed(folder.getId());
+            double durationSeconds = (System.nanoTime() - startNanos) / 1_000_000_000.0;
+            analytics.quizGenerationCompleted(job.getMemberId(), folder.getQuizzes().size(),
+                    durationSeconds, anyNotion ? "notion" : "file");
         } catch (Exception e) {
             log.error("퀴즈 폴더 생성 실패: {}", jobId, e);
             job.fail(e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
+            analytics.quizGenerationFailed(job.getMemberId(), generationFailureReason(e));
         }
         jobRepository.save(job);
     }
