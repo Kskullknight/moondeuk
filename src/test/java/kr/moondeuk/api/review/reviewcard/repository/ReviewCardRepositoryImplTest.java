@@ -4,6 +4,7 @@ import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCardState;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import kr.moondeuk.api.support.AbstractPersistenceTest;
 
 import java.time.Instant;
@@ -15,6 +16,9 @@ class ReviewCardRepositoryImplTest extends AbstractPersistenceTest {
 
     @Autowired
     ReviewCardRepository repository;
+
+    @Autowired
+    TestEntityManager entityManager;
 
     @Test
     void 새_카드를_저장하고_quizId로_복원한다() {
@@ -32,6 +36,21 @@ class ReviewCardRepositoryImplTest extends AbstractPersistenceTest {
         assertThat(found.getStability()).isNull();
         assertThat(found.getDifficulty()).isNull();
         assertThat(found.getLastReviewedAt()).isNull();
+    }
+
+    @Test
+    void 소수초가_있는_시각으로_저장해도_메모리_값과_복원_값이_같다() {
+        // given — due_at 컬럼은 초 정밀도라 소수초가 남아 있으면 MySQL이 반올림해 값이 어긋난다
+        ReviewCard card = ReviewCard.createFor("quiz-frac", Instant.parse("2026-07-22T00:00:00.700Z"));
+
+        // when — 1차 캐시가 아닌 실제 DB 저장값을 읽도록 flush 후 컨텍스트를 비운다
+        repository.save(card);
+        entityManager.flush();
+        entityManager.clear();
+        ReviewCard found = repository.findByQuizId("quiz-frac").orElseThrow();
+
+        // then
+        assertThat(found.getDueAt()).isEqualTo(card.getDueAt());
     }
 
     @Test

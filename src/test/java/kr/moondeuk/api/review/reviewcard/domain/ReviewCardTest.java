@@ -9,6 +9,33 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ReviewCardTest {
 
     @Test
+    void 생성_시각의_소수초는_버려져_초_단위로_저장된다() {
+        // given — MySQL TIMESTAMP(초 정밀도)가 소수초를 반올림해 dueAt이 미래가 되는 것을 막는다
+        Instant nowWithMillis = Instant.parse("2026-07-22T00:00:00.700Z");
+
+        // when
+        ReviewCard card = ReviewCard.createFor("quiz-1", nowWithMillis);
+
+        // then — 내림이므로 원래 시각보다 미래가 아니다
+        assertThat(card.getDueAt()).isEqualTo(Instant.parse("2026-07-22T00:00:00Z"));
+    }
+
+    @Test
+    void 복원_시에도_모든_시각의_소수초가_버려진다() {
+        // given
+        Instant fractionalDue = Instant.parse("2026-07-25T09:30:00.999Z");
+        Instant fractionalReviewed = Instant.parse("2026-07-22T09:30:00.500Z");
+
+        // when
+        ReviewCard card = ReviewCard.reconstitute("quiz-1", 5.5, 4.2,
+                ReviewCardState.REVIEW, fractionalDue, fractionalReviewed);
+
+        // then
+        assertThat(card.getDueAt()).isEqualTo(Instant.parse("2026-07-25T09:30:00Z"));
+        assertThat(card.getLastReviewedAt()).isEqualTo(Instant.parse("2026-07-22T09:30:00Z"));
+    }
+
+    @Test
     void 새_카드는_생성_즉시_복습_대상이며_학습_상태다() {
         // given
         String quizId = "quiz-1";
