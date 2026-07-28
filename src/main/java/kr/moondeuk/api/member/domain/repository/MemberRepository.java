@@ -9,5 +9,7 @@ public interface MemberRepository {
 
     Optional<Member> findByProviderAndExternalSubject(LoginProvider provider, String externalSubject);
 
+    Optional<Member> findById(String memberId);
+
     Member save(Member member);
 }

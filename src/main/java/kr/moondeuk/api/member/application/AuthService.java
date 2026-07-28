@@ -49,7 +49,7 @@ public class AuthService {
         return new LoginResult(
                 tokenService.issueAccessToken(member.getMemberId()),
                 tokenService.issueRefreshToken(member.getMemberId()),
-                member.getOnboardCompleted());
+                member.isOnboardCompleted());
     }
 
     private Member syncEmail(Member member, VerifiedIdToken verified) {

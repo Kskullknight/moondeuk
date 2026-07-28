@@ -147,6 +147,13 @@ class AuthServiceTest {
         }
 
         @Override
+        public Optional<Member> findById(String memberId) {
+            return store.stream()
+                    .filter(m -> m.getMemberId().equals(memberId))
+                    .findFirst();
+        }
+
+        @Override
         public Member save(Member member) {
             store.remove(member);
             store.add(member);

@@ -50,6 +50,29 @@ class MemberPersistenceTest extends AbstractPersistenceTest {
             // then
             assertThat(found).isEmpty();
         }
+
+        @Test
+        void 회원_식별자로_회원을_조회한다() {
+            // given
+            Member saved = memberRepository.save(
+                    Member.register(LoginProvider.GOOGLE, "google-sub-2", new Email("user2@example.com")));
+
+            // when
+            Optional<Member> found = memberRepository.findById(saved.getMemberId());
+
+            // then
+            assertThat(found).isPresent();
+            assertThat(found.get().getExternalSubject()).isEqualTo("google-sub-2");
+        }
+
+        @Test
+        void 없는_식별자는_빈_값을_반환한다() {
+            // when
+            Optional<Member> found = memberRepository.findById("unknown-member-id");
+
+            // then
+            assertThat(found).isEmpty();
+        }
     }
 
     @Nested

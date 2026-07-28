@@ -20,6 +20,11 @@ public class JpaMemberRepository implements MemberRepository {
     }
 
     @Override
+    public Optional<Member> findById(String memberId) {
+        return memberJpaRepository.findById(memberId);
+    }
+
+    @Override
     public Member save(Member member) {
         return memberJpaRepository.save(member);
     }

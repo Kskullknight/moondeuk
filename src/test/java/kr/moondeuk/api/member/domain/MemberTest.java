@@ -32,7 +32,7 @@ class MemberTest {
             Member member = Member.register(LoginProvider.GOOGLE, "google-sub-123", new Email("user@example.com"));
 
             // then
-            assertThat(member.getOnboardCompleted()).isFalse();
+            assertThat(member.isOnboardCompleted()).isFalse();
         }
 
         @Test
@@ -43,6 +43,35 @@ class MemberTest {
 
             // then
             assertThat(first.getMemberId()).isNotEqualTo(second.getMemberId());
+        }
+    }
+
+    @Nested
+    class 온보딩_완료 {
+
+        @Test
+        void 온보딩을_완료하면_완료_상태가_된다() {
+            // given
+            Member member = Member.register(LoginProvider.GOOGLE, "sub-1", new Email("user@example.com"));
+
+            // when
+            member.completeOnboarding();
+
+            // then
+            assertThat(member.isOnboardCompleted()).isTrue();
+        }
+
+        @Test
+        void 이미_완료된_회원이_다시_완료해도_완료_상태가_유지된다() {
+            // given
+            Member member = Member.register(LoginProvider.GOOGLE, "sub-1", new Email("user@example.com"));
+            member.completeOnboarding();
+
+            // when
+            member.completeOnboarding();
+
+            // then
+            assertThat(member.isOnboardCompleted()).isTrue();
         }
     }
 

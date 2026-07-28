@@ -14,6 +14,7 @@ import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.member.exception.InvalidIdTokenException;
+import kr.moondeuk.api.member.exception.MemberNotFoundException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizAnswerException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizChoicesException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizQuestionException;
@@ -56,7 +57,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler({ConnectionNotFoundException.class, NotionPageNotFoundException.class,
             QuizGenerationJobNotFoundException.class, QuizFolderNotFoundException.class,
             QuizNotFoundException.class, ContentNotFoundException.class,
-            ReviewCardNotFoundException.class})
+            ReviewCardNotFoundException.class, MemberNotFoundException.class})
     public ProblemDetail handleNotFound(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }

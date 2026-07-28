@@ -36,7 +36,7 @@ public class Member {
     private Email email;
 
     @Column(name = "onboard_completed", nullable = false)
-    private Boolean onboardCompleted;
+    private boolean onboardCompleted;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -54,5 +54,9 @@ public class Member {
 
     public void updateEmail(Email email) {
         this.email = email;
+    }
+
+    public void completeOnboarding() {
+        this.onboardCompleted = true;
     }
 }
