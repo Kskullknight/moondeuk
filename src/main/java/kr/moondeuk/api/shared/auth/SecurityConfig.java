@@ -40,6 +40,9 @@ public class SecurityConfig {
                 .authorizeHttpRequests(authorize -> authorize
                         // ALB 헬스체크 경로 — 인증 없이 접근 가능해야 함
                         .requestMatchers("/actuator/health").permitAll()
+                        // 메트릭은 같은 태스크의 ADOT 사이드카가 localhost로 읽는다.
+                        // 공개 차단은 ALB 리스너 규칙(/actuator/* → 404)이 담당.
+                        .requestMatchers("/actuator/prometheus").permitAll()
                         .requestMatchers("/api/auth/**").permitAll()
                         // 노션 OAuth redirect는 브라우저가 토큰 없이 도착한다
                         .requestMatchers("/api/connections/notion/callback").permitAll()
