@@ -359,6 +359,25 @@
 
 노션 페이지 또는 파일(MD/PDF)을 S3에 저장하고, 복습 생성(`POST /api/reviews`)의 입력이 되는 **콘텐츠(파일)** 를 만든다. 세 엔드포인트 모두 성공 시 **201 Created**.
 
+> **소스 크기 제한(DEV-261)**: 파일·노션 공통으로 소스 하나당 **4,718,592바이트(4.5MB, Bedrock Converse 문서당 한도)** 를 넘을 수 없다. 기준값은 서버 설정(`app.content.upload.max-source-size-bytes`, 환경변수 `MAX_SOURCE_SIZE_BYTES`)으로 배포 없이 조정된다.
+
+**업로드 제한 에러 코드** — 아래 400 에러는 RFC 9457 ProblemDetail 기본 필드에 더해 클라이언트가 안내 문구를 조립할 수 있는 추가 프로퍼티를 내린다.
+
+| code | 상황 | 추가 프로퍼티 |
+|---|---|---|
+| `SOURCE_SIZE_EXCEEDED` | 소스(파일·노션 페이지) 크기가 한도 초과 | `limit`(허용 바이트), `actual`(실제 바이트) |
+| `UNSUPPORTED_FILE_TYPE` | 허용되지 않은 확장자 | `fileName`(요청 파일명), `allowedExtensions`(허용 확장자 배열, 예: `["md","pdf"]`) |
+
+에러 응답 예시 (400)
+```json
+{
+  "type": "about:blank", "title": "Bad Request", "status": 400,
+  "detail": "소스 크기가 업로드 한도를 초과했습니다. actual=5242880, limit=4718592",
+  "instance": "/api/content/files/presign",
+  "code": "SOURCE_SIZE_EXCEEDED", "limit": 4718592, "actual": 5242880
+}
+```
+
 #### POST /api/content/notion
 선택한 노션 페이지의 마크다운을 서버가 가져와 S3에 저장하고 콘텐츠를 생성한다. **같은 페이지를 다시 업로드하면 새 콘텐츠를 만들지 않고 기존 콘텐츠를 최신 내용으로 덮어쓰며, 같은 `fileId` 를 반환한다**(멱등).
 - 인증: **필요**
@@ -395,6 +414,7 @@
 | 상태 | 상황 |
 |---|---|
 | 400 | 노션 페이지에 학습할 콘텐츠가 없음(본문 블록이 비어 있음) |
+| 400 | 페이지 마크다운이 크기 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함. 기존 콘텐츠는 보존됨 |
 | 403 | 남의 연동 접근 |
 | 404 | 연동 또는 노션 페이지를 찾을 수 없음 |
 | 409 | 연동이 폐기됨 |
@@ -412,10 +432,13 @@ MD/PDF 파일을 S3에 **직접 PUT** 할 수 있는 프리사인드 URL을 발�
 |---|---|---|---|
 | fileName | string | O | 원본 파일명. 확장자로 형식 검증(MD/PDF만 허용) |
 | contentType | string | O | 업로드할 파일의 Content-Type. 서명에 바인딩되므로 실제 PUT 시 헤더가 일치해야 함 |
+| fileSize | long | O | 업로드할 파일의 바이트 크기. 한도 검증 후 서명(`Content-Length`)에 바인딩되므로 **실제 PUT 바디 크기와 일치해야 함**(다르면 S3가 서명 불일치로 거부) |
+
+> ⚠️ **Breaking change(DEV-261)**: `fileSize` 는 필수다. 누락하거나 0 이하이면 400.
 
 요청 예시
 ```json
-{ "fileName": "lecture.pdf", "contentType": "application/pdf" }
+{ "fileName": "lecture.pdf", "contentType": "application/pdf", "fileSize": 2048576 }
 ```
 
 응답 필드: `PresignUploadResponse`
@@ -435,7 +458,9 @@ MD/PDF 파일을 S3에 **직접 PUT** 할 수 있는 프리사인드 URL을 발�
 
 | 상태 | 상황 |
 |---|---|
-| 400 | 지원하지 않는 파일 형식(MD/PDF 외) |
+| 400 | 지원하지 않는 파일 형식(MD/PDF 외) — `code=UNSUPPORTED_FILE_TYPE`, `fileName`·`allowedExtensions` 포함 |
+| 400 | `fileSize` 누락 또는 0 이하 |
+| 400 | `fileSize` 가 크기 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함 (업로드 시작 전 거부) |
 
 > **클라이언트 흐름**: `presign` → 받은 `uploadUrl` 로 파일을 **S3에 직접 `PUT`**(같은 `Content-Type` 헤더) → `complete` 로 확정.
 
@@ -470,6 +495,9 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 상태 | 상황 |
 |---|---|
 | 400 | 업로드된 파일을 S3에서 찾을 수 없음(PUT 누락/만료) 또는 업로드된 파일이 0바이트로 비어 있음 |
+| 400 | 실제 업로드된 크기가 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함 |
+
+> 0바이트·한도 초과로 거부된 S3 객체는 서버가 **즉시 삭제**한다(고아 객체 방지).
 
 `FileType` 값 — 지원 파일 형식
 
@@ -1293,7 +1321,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 **파일 업로드 기반**
 1. `POST /api/auth/google` → 토큰쌍 획득
-2. `POST /api/content/files/presign` (`fileName` + `contentType`) → `contentId` + `uploadUrl`
+2. `POST /api/content/files/presign` (`fileName` + `contentType` + `fileSize`) → `contentId` + `uploadUrl`
 3. `uploadUrl` 로 파일을 **S3에 직접 `PUT`**(동일 `Content-Type` 헤더)
 4. `POST /api/content/files/{contentId}/complete` (`fileName`) → 콘텐츠 `fileId` 확정
 5. `POST /api/reviews` → `jobId` 획득 → `GET /api/reviews/jobs/{jobId}` 폴링

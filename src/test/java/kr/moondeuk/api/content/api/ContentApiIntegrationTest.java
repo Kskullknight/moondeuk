@@ -30,7 +30,7 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
     @BeforeEach
     void resetIssuer() {
         fakeIssuer = (FakeS3UploadUrlIssuer) uploadUrlIssuer;
-        fakeIssuer.objectPresent = true;
+        fakeIssuer.reset();
     }
 
     // 큐잉된 노션 응답이 다른 테스트로 새지 않도록 실패 시에도 정리한다
@@ -138,7 +138,7 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
             mockMvc.perform(post("/api/content/files/presign")
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"fileName\":\"note.md\",\"contentType\":\"text/markdown\"}"))
+                            .content("{\"fileName\":\"note.md\",\"contentType\":\"text/markdown\",\"fileSize\":1024}"))
                     .andExpect(status().isCreated())
                     .andExpect(jsonPath("$.contentId").isNotEmpty())
                     .andExpect(jsonPath("$.uploadUrl").isNotEmpty())
@@ -146,7 +146,7 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
-        void presign은_지원하지_않는_확장자면_400을_반환한다() throws Exception {
+        void presign은_지원하지_않는_확장자면_400과_에러_코드_허용_확장자_목록을_반환한다() throws Exception {
             // given
             String accessToken = login("sub-presign-bad");
 
@@ -154,8 +154,85 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
             mockMvc.perform(post("/api/content/files/presign")
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"fileName\":\"note.txt\",\"contentType\":\"text/plain\"}"))
+                            .content("{\"fileName\":\"note.txt\",\"contentType\":\"text/plain\",\"fileSize\":1024}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("UNSUPPORTED_FILE_TYPE"))
+                    .andExpect(jsonPath("$.fileName").value("note.txt"))
+                    .andExpect(jsonPath("$.allowedExtensions[0]").value("md"))
+                    .andExpect(jsonPath("$.allowedExtensions[1]").value("pdf"));
+        }
+
+        @Test
+        void presign은_크기_한도를_넘으면_400과_에러_코드_기준값_초과값을_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-presign-oversize");
+
+            // when & then
+            mockMvc.perform(post("/api/content/files/presign")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"fileName\":\"big.pdf\",\"contentType\":\"application/pdf\",\"fileSize\":4718593}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("SOURCE_SIZE_EXCEEDED"))
+                    .andExpect(jsonPath("$.limit").value(4718592))
+                    .andExpect(jsonPath("$.actual").value(4718593));
+        }
+
+        @Test
+        void presign은_fileSize가_없으면_400을_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-presign-nosize");
+
+            // when & then
+            mockMvc.perform(post("/api/content/files/presign")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"fileName\":\"doc.pdf\",\"contentType\":\"application/pdf\"}"))
                     .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        void presign은_fileSize가_0이면_400을_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-presign-zerosize");
+
+            // when & then
+            mockMvc.perform(post("/api/content/files/presign")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"fileName\":\"doc.pdf\",\"contentType\":\"application/pdf\",\"fileSize\":0}"))
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        void presign은_fileSize가_정확히_한도면_201을_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-presign-boundary");
+
+            // when & then
+            mockMvc.perform(post("/api/content/files/presign")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"fileName\":\"doc.pdf\",\"contentType\":\"application/pdf\",\"fileSize\":4718592}"))
+                    .andExpect(status().isCreated());
+        }
+
+        @Test
+        void complete는_실제_크기가_한도를_넘으면_400과_에러_코드_기준값_초과값을_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-complete-oversize");
+            String contentId = JsonPath.read(presign(accessToken, "doc.pdf", "application/pdf"), "$.contentId");
+            fakeIssuer.uploadedSize = 4_718_593L;
+
+            // when & then
+            mockMvc.perform(post("/api/content/files/" + contentId + "/complete")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"fileName\":\"doc.pdf\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("SOURCE_SIZE_EXCEEDED"))
+                    .andExpect(jsonPath("$.limit").value(4718592))
+                    .andExpect(jsonPath("$.actual").value(4718593));
         }
 
         @Test
@@ -195,7 +272,7 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
             return mockMvc.perform(post("/api/content/files/presign")
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"fileName\":\"" + fileName + "\",\"contentType\":\"" + contentType + "\"}"))
+                            .content("{\"fileName\":\"" + fileName + "\",\"contentType\":\"" + contentType + "\",\"fileSize\":1024}"))
                     .andExpect(status().isCreated())
                     .andReturn().getResponse().getContentAsString();
         }

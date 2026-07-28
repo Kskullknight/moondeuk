@@ -9,9 +9,11 @@ import kr.moondeuk.api.connection.exception.NotionApiException;
 import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
+import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.exception.FileNotUploadedException;
+import kr.moondeuk.api.content.exception.SourceSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.member.exception.InvalidIdTokenException;
 import kr.moondeuk.api.member.exception.MemberNotFoundException;
@@ -32,6 +34,8 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
+import java.util.Arrays;
+
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
@@ -42,10 +46,31 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler({IllegalArgumentException.class, EmptyQuizQuestionException.class,
             EmptyQuizAnswerException.class, EmptyQuizChoicesException.class,
-            UnsupportedFileTypeException.class, FileNotUploadedException.class,
+            FileNotUploadedException.class,
             EmptyNotionPageException.class, EmptyUploadedFileException.class})
     public ProblemDetail handleBadRequest(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
+    }
+
+    // 업로드 제한 에러(DEV-261)는 클라이언트가 안내 문구를 조립할 수 있도록
+    // code + 기준값·초과값을 ProblemDetail 프로퍼티로 함께 내린다.
+    @ExceptionHandler(SourceSizeLimitExceededException.class)
+    public ProblemDetail handleSourceSizeExceeded(SourceSizeLimitExceededException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
+        problem.setProperty("code", "SOURCE_SIZE_EXCEEDED");
+        problem.setProperty("limit", e.limitBytes());
+        problem.setProperty("actual", e.actualBytes());
+        return problem;
+    }
+
+    @ExceptionHandler(UnsupportedFileTypeException.class)
+    public ProblemDetail handleUnsupportedFileType(UnsupportedFileTypeException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
+        problem.setProperty("code", "UNSUPPORTED_FILE_TYPE");
+        problem.setProperty("fileName", e.getFileName());
+        problem.setProperty("allowedExtensions",
+                Arrays.stream(FileType.values()).map(FileType::extension).toList());
+        return problem;
     }
 
     @ExceptionHandler({ConnectionAccessDeniedException.class, QuizFolderAccessDeniedException.class,

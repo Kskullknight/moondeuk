@@ -664,7 +664,7 @@ $("btnUpload").onclick = async () => {
     : (ext === "md" || ext === "markdown") ? "text/markdown" : "application/octet-stream");
   // 1) presign
   setBadge("uploadBadge", "presign 요청 중…", "wait");
-  const p = await call("POST", "/api/content/files/presign", { fileName: file.name, contentType });
+  const p = await call("POST", "/api/content/files/presign", { fileName: file.name, contentType, fileSize: file.size });
   if (p.status !== 201 || !p.json?.uploadUrl) { setBadge("uploadBadge", "presign 실패 " + p.status, "err"); return; }
   const contentId = p.json.contentId, uploadUrl = p.json.uploadUrl;
   // 2) S3 직접 PUT (프록시 미경유 — S3 CORS 필요)

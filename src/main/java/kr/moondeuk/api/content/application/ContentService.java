@@ -11,8 +11,10 @@ import kr.moondeuk.api.content.application.dto.PresignedUpload;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileSource;
 import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.domain.UploadLimitPolicy;
 import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
+import kr.moondeuk.api.content.exception.SourceSizeLimitExceededException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import kr.moondeuk.api.content.repository.ContentRepository;
@@ -41,6 +43,7 @@ public class ContentService {
     private final S3UploadUrlIssuer uploadUrlIssuer;
     private final NotionPageReader notionPageReader;
     private final PostHogAnalytics analytics;
+    private final UploadLimitPolicy uploadLimitPolicy;
 
     // 노션 페이지를 서버가 직접 fetch해 마크다운으로 S3에 저장한다.
     // 이미 올린 페이지면 같은 키에 덮어쓰고 기존 file 레코드를 갱신한다(페이지당 객체·레코드 1개 유지).
@@ -55,6 +58,12 @@ public class ContentService {
             }
 
             long size = page.markdown().getBytes(StandardCharsets.UTF_8).length;
+
+            if (uploadLimitPolicy.exceedsSourceSize(size)) {
+                log.warn("노션 페이지 크기 한도 초과: memberId={}, pageId={}, size={}, limit={}",
+                        memberId, notionPageId, size, uploadLimitPolicy.getMaxSourceSizeBytes());
+                throw new SourceSizeLimitExceededException(size, uploadLimitPolicy.getMaxSourceSizeBytes());
+            }
 
             Content result = contentRepository.findByMemberIdAndNotionPageId(memberId, notionPageId)
                     .map(existing -> {
@@ -93,18 +102,32 @@ public class ContentService {
         if (e instanceof ConnectionNotFoundException) return "connection_not_found";
         if (e instanceof NotionPageNotFoundException) return "page_not_found";
         if (e instanceof ConnectionAccessDeniedException) return "access_denied";
+        if (e instanceof SourceSizeLimitExceededException) return "source_size_exceeded";
         return "unknown";
     }
 
     // 클라이언트 직접 업로드용 프리사인드 PUT URL을 발급한다. 이 시점엔 DB에 저장하지 않는다.
-    public PresignedUpload presignUpload(String memberId, String fileName, String contentType) {
+    // fileSize는 필수 — 한도 초과 파일은 업로드 전에 거부한다.
+    public PresignedUpload presignUpload(String memberId, String fileName, String contentType, Long fileSize) {
         FileType fileType = FileType.from(fileName);
+
+        // 도메인 영역으로 넘기기
+        if (fileSize == null || fileSize <= 0) {
+            throw new IllegalArgumentException("fileSize는 1 이상의 필수 값입니다.");
+        }
+
+        if (uploadLimitPolicy.exceedsSourceSize(fileSize)) {
+            log.warn("업로드 한도 초과 presign 거부: memberId={}, fileSize={}, limit={}",
+                    memberId, fileSize, uploadLimitPolicy.getMaxSourceSizeBytes());
+            throw new SourceSizeLimitExceededException(fileSize, uploadLimitPolicy.getMaxSourceSizeBytes());
+        }
+
         String baseName = fileName.substring(0, fileName.lastIndexOf('.'));
 
         String contentId = UUID.randomUUID().toString();
         String key = Content.generateKey(memberId, FileSource.FILE, contentId + "-" + baseName, fileType);
 
-        String uploadUrl = uploadUrlIssuer.presignPut(key, contentType, UPLOAD_URL_EXPIRY);
+        String uploadUrl = uploadUrlIssuer.presignPut(key, contentType, fileSize, UPLOAD_URL_EXPIRY);
 
         return new PresignedUpload(contentId, uploadUrl, UPLOAD_URL_EXPIRY.toSeconds());
     }
@@ -119,12 +142,29 @@ public class ContentService {
 
         if (uploaded.size() == 0) {
             log.warn("빈 파일 업로드 완료 요청 거부: memberId={}, contentId={}", memberId, contentId);
+            deleteRejectedUpload(key);
             throw new EmptyUploadedFileException(fileName);
+        }
+
+        if (uploadLimitPolicy.exceedsSourceSize(uploaded.size())) {
+            log.warn("업로드 한도 초과 complete 거부: memberId={}, contentId={}, size={}, limit={}",
+                    memberId, contentId, uploaded.size(), uploadLimitPolicy.getMaxSourceSizeBytes());
+            deleteRejectedUpload(key);
+            throw new SourceSizeLimitExceededException(uploaded.size(), uploadLimitPolicy.getMaxSourceSizeBytes());
         }
 
         Content content = Content.create(contentId, memberId, fileName, fileType,
                 uploaded.size(), uploaded.url());
 
         return contentRepository.save(content);
+    }
+
+    // 거부된 객체 정리는 부수 작업 — 실패해도 검증 결과(400)를 가리지 않는다.
+    private void deleteRejectedUpload(String key) {
+        try {
+            uploadUrlIssuer.deleteUploaded(key);
+        } catch (RuntimeException e) {
+            log.warn("거부된 업로드 객체 삭제 실패: key={}", key, e);
+        }
     }
 }

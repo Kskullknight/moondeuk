@@ -16,9 +16,11 @@ import kr.moondeuk.api.connection.infrastructure.notion.NotionWorkspaceInfo;
 import kr.moondeuk.api.content.application.dto.PresignedUpload;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.domain.UploadLimitPolicy;
 import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.exception.FileNotUploadedException;
+import kr.moondeuk.api.content.exception.SourceSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
@@ -40,6 +42,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ContentServiceTest {
+
+    static final long SOURCE_SIZE_LIMIT = 4_718_592L;
 
     InMemoryContentRepository contentRepository;
     FakeS3ContentWriter s3ContentWriter;
@@ -63,7 +67,8 @@ class ContentServiceTest {
         uploadUrlIssuer = new FakeS3UploadUrlIssuer();
         analytics = new RecordingAnalytics();
         notionPageReader = new NotionPageReader(connectionRepository, pageRepository, notionApiClient);
-        contentService = new ContentService(contentRepository, s3ContentWriter, uploadUrlIssuer, notionPageReader, analytics);
+        contentService = new ContentService(contentRepository, s3ContentWriter, uploadUrlIssuer, notionPageReader,
+                analytics, new UploadLimitPolicy(SOURCE_SIZE_LIMIT));
 
         connection = connectionRepository.save(
                 NotionConnection.connect("member-1", "ws-1", "워크스페이스", "bot-1", "token-1"));
@@ -268,6 +273,63 @@ class ContentServiceTest {
             assertThat(preserved.getFileSize()).isEqualTo(firstSize);
             assertThat(preserved.getUrl()).isEqualTo(first.getUrl());
         }
+
+        @Test
+        void 한도를_넘는_페이지면_SourceSizeLimitExceededException을_던지고_S3에_올리지_않는다() {
+            // given
+            notionApiClient.markdown = "a".repeat((int) SOURCE_SIZE_LIMIT + 1);
+
+            // when & then
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(SourceSizeLimitExceededException.class)
+                    .satisfies(e -> {
+                        SourceSizeLimitExceededException ex = (SourceSizeLimitExceededException) e;
+                        assertThat(ex.actualBytes()).isEqualTo(SOURCE_SIZE_LIMIT + 1);
+                        assertThat(ex.limitBytes()).isEqualTo(SOURCE_SIZE_LIMIT);
+                    });
+            assertThat(s3ContentWriter.lastKey).isNull();
+        }
+
+        @Test
+        void 한도와_같은_크기의_페이지는_정상_업로드된다() {
+            // given
+            notionApiClient.markdown = "a".repeat((int) SOURCE_SIZE_LIMIT);
+
+            // when
+            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // then
+            assertThat(content.getFileSize()).isEqualTo(SOURCE_SIZE_LIMIT);
+        }
+
+        @Test
+        void 한도를_넘는_페이지로_재업로드하면_기존_S3_객체와_file_레코드가_보존된다() {
+            // given
+            notionApiClient.markdown = "# v1";
+            Content first = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            long firstSize = first.getFileSize();
+            notionApiClient.markdown = "a".repeat((int) SOURCE_SIZE_LIMIT + 1);
+
+            // when & then
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(SourceSizeLimitExceededException.class);
+            assertThat(s3ContentWriter.lastContent).isEqualTo("# v1");
+            Content preserved = contentRepository.findById(first.getId()).orElseThrow();
+            assertThat(preserved.getFileSize()).isEqualTo(firstSize);
+            assertThat(preserved.getUrl()).isEqualTo(first.getUrl());
+        }
+
+        @Test
+        void 한도를_넘는_페이지_실패는_source_size_exceeded_사유로_기록된다() {
+            // given
+            notionApiClient.markdown = "a".repeat((int) SOURCE_SIZE_LIMIT + 1);
+
+            // when & then
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(SourceSizeLimitExceededException.class);
+            assertThat(analytics.events).contains("notion_import_failed");
+            assertThat(analytics.lastReason).isEqualTo("source_size_exceeded");
+        }
     }
 
     @Nested
@@ -276,7 +338,7 @@ class ContentServiceTest {
         @Test
         void presign은_PUT_URL과_contentId를_발급하고_DB에_저장하지_않는다() {
             // when
-            PresignedUpload result = contentService.presignUpload("member-1", "note.md", "text/markdown");
+            PresignedUpload result = contentService.presignUpload("member-1", "note.md", "text/markdown", 1024L);
 
             // then
             assertThat(result.contentId()).isNotBlank();
@@ -292,9 +354,9 @@ class ContentServiceTest {
         @Test
         void 같은_이름을_두_번_presign하면_contentId가_달라_다른_키가_발급된다() {
             // when
-            contentService.presignUpload("member-1", "note.md", "text/markdown");
+            contentService.presignUpload("member-1", "note.md", "text/markdown", 1024L);
             String firstKey = uploadUrlIssuer.lastKey;
-            contentService.presignUpload("member-1", "note.md", "text/markdown");
+            contentService.presignUpload("member-1", "note.md", "text/markdown", 1024L);
 
             // then
             assertThat(uploadUrlIssuer.lastKey).isNotEqualTo(firstKey);
@@ -303,14 +365,52 @@ class ContentServiceTest {
         @Test
         void presign은_지원하지_않는_확장자면_UnsupportedFileTypeException을_던진다() {
             // when & then
-            assertThatThrownBy(() -> contentService.presignUpload("member-1", "note.txt", "text/plain"))
+            assertThatThrownBy(() -> contentService.presignUpload("member-1", "note.txt", "text/plain", 1024L))
                     .isInstanceOf(UnsupportedFileTypeException.class);
+        }
+
+        @Test
+        void presign은_fileSize가_한도를_넘으면_SourceSizeLimitExceededException을_던진다() {
+            // when & then
+            assertThatThrownBy(() ->
+                    contentService.presignUpload("member-1", "doc.pdf", "application/pdf", SOURCE_SIZE_LIMIT + 1))
+                    .isInstanceOf(SourceSizeLimitExceededException.class)
+                    .satisfies(e -> {
+                        SourceSizeLimitExceededException ex = (SourceSizeLimitExceededException) e;
+                        assertThat(ex.actualBytes()).isEqualTo(SOURCE_SIZE_LIMIT + 1);
+                        assertThat(ex.limitBytes()).isEqualTo(SOURCE_SIZE_LIMIT);
+                    });
+        }
+
+        @Test
+        void presign은_fileSize가_한도와_같으면_정상_발급한다() {
+            // when
+            PresignedUpload result = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", SOURCE_SIZE_LIMIT);
+
+            // then
+            assertThat(result.contentId()).isNotBlank();
+        }
+
+        @Test
+        void presign은_fileSize가_없으면_IllegalArgumentException을_던진다() {
+            // when & then
+            assertThatThrownBy(() ->
+                    contentService.presignUpload("member-1", "doc.pdf", "application/pdf", null))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        void presign은_fileSize가_0이면_IllegalArgumentException을_던진다() {
+            // when & then
+            assertThatThrownBy(() ->
+                    contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 0L))
+                    .isInstanceOf(IllegalArgumentException.class);
         }
 
         @Test
         void complete는_S3에_객체가_있으면_실제size로_file을_저장한다() {
             // given
-            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf");
+            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
             uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, 4096L);
 
             // when
@@ -328,7 +428,7 @@ class ContentServiceTest {
         @Test
         void complete는_presign과_같은_키를_재계산해_검증한다() {
             // given
-            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf");
+            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
             String presignedKey = uploadUrlIssuer.lastKey;
             uploadUrlIssuer.markUploaded(presignedKey, 4096L);
 
@@ -342,7 +442,7 @@ class ContentServiceTest {
         @Test
         void complete는_S3에_객체가_없으면_FileNotUploadedException을_던진다() {
             // given
-            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf");
+            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
 
             // when & then
             assertThatThrownBy(() ->
@@ -353,8 +453,80 @@ class ContentServiceTest {
         @Test
         void complete는_업로드된_객체가_0바이트면_EmptyUploadedFileException을_던지고_file을_저장하지_않는다() {
             // given
-            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf");
+            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
             uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, 0L);
+
+            // when & then
+            assertThatThrownBy(() ->
+                    contentService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
+                    .isInstanceOf(EmptyUploadedFileException.class);
+            assertThat(contentRepository.findById(issued.contentId())).isEmpty();
+            assertThat(uploadUrlIssuer.deletedKeys).contains(uploadUrlIssuer.lastKey);
+        }
+
+        @Test
+        void presign은_fileSize를_서명_contentLength로_바인딩한다() {
+            // when
+            contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 2048L);
+
+            // then
+            assertThat(uploadUrlIssuer.lastContentLength).isEqualTo(2048L);
+        }
+
+        @Test
+        void complete는_실제_크기가_한도를_넘으면_예외를_던지고_객체를_삭제하며_file을_저장하지_않는다() {
+            // given: presign은 정상 크기로 통과했지만 실제로는 한도 초과 객체가 올라온 경우
+            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
+            String key = uploadUrlIssuer.lastKey;
+            uploadUrlIssuer.markUploaded(key, SOURCE_SIZE_LIMIT + 1);
+
+            // when & then
+            assertThatThrownBy(() ->
+                    contentService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
+                    .isInstanceOf(SourceSizeLimitExceededException.class)
+                    .satisfies(e -> {
+                        SourceSizeLimitExceededException ex = (SourceSizeLimitExceededException) e;
+                        assertThat(ex.actualBytes()).isEqualTo(SOURCE_SIZE_LIMIT + 1);
+                        assertThat(ex.limitBytes()).isEqualTo(SOURCE_SIZE_LIMIT);
+                    });
+            assertThat(contentRepository.findById(issued.contentId())).isEmpty();
+            assertThat(uploadUrlIssuer.deletedKeys).contains(key);
+        }
+
+        @Test
+        void complete는_한도와_같은_실제_크기면_정상_저장한다() {
+            // given
+            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
+            uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, SOURCE_SIZE_LIMIT);
+
+            // when
+            Content content = contentService.completeUpload("member-1", issued.contentId(), "doc.pdf");
+
+            // then
+            assertThat(content.getFileSize()).isEqualTo(SOURCE_SIZE_LIMIT);
+            assertThat(uploadUrlIssuer.deletedKeys).isEmpty();
+        }
+
+        @Test
+        void complete는_객체_삭제가_실패해도_크기_초과_예외를_유지하고_file을_저장하지_않는다() {
+            // given
+            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
+            uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, SOURCE_SIZE_LIMIT + 1);
+            uploadUrlIssuer.deleteFailure = true;
+
+            // when & then
+            assertThatThrownBy(() ->
+                    contentService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
+                    .isInstanceOf(SourceSizeLimitExceededException.class);
+            assertThat(contentRepository.findById(issued.contentId())).isEmpty();
+        }
+
+        @Test
+        void complete는_객체_삭제가_실패해도_빈_파일_예외를_유지하고_file을_저장하지_않는다() {
+            // given
+            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
+            uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, 0L);
+            uploadUrlIssuer.deleteFailure = true;
 
             // when & then
             assertThatThrownBy(() ->
@@ -446,6 +618,9 @@ class ContentServiceTest {
         String lastKey;
         String lastPresignedUrl;
         String lastVerifiedKey;
+        Long lastContentLength;
+        final List<String> deletedKeys = new ArrayList<>();
+        boolean deleteFailure;
         private final Map<String, Long> uploaded = new HashMap<>();
 
         void markUploaded(String key, long size) {
@@ -453,8 +628,9 @@ class ContentServiceTest {
         }
 
         @Override
-        public String presignPut(String key, String contentType, Duration expiry) {
+        public String presignPut(String key, String contentType, long contentLength, Duration expiry) {
             lastKey = key;
+            lastContentLength = contentLength;
             lastPresignedUrl = "https://test-bucket.s3.us-east-1.amazonaws.com/" + key + "?sig=fake";
             return lastPresignedUrl;
         }
@@ -467,6 +643,14 @@ class ContentServiceTest {
                 throw new kr.moondeuk.api.content.exception.FileNotUploadedException(key);
             }
             return new UploadedObject(size, "https://test-bucket.s3.us-east-1.amazonaws.com/" + key);
+        }
+
+        @Override
+        public void deleteUploaded(String key) {
+            if (deleteFailure) {
+                throw new RuntimeException("delete failed");
+            }
+            deletedKeys.add(key);
         }
     }
 

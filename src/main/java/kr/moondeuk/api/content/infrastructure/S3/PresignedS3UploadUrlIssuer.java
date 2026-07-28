@@ -2,6 +2,7 @@ package kr.moondeuk.api.content.infrastructure.S3;
 
 import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetUrlRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
@@ -26,11 +27,12 @@ public class PresignedS3UploadUrlIssuer implements S3UploadUrlIssuer {
     }
 
     @Override
-    public String presignPut(String key, String contentType, Duration expiry) {
+    public String presignPut(String key, String contentType, long contentLength, Duration expiry) {
         PutObjectRequest putObjectRequest = PutObjectRequest.builder()
                 .bucket(bucket)
                 .key(key)
                 .contentType(contentType)
+                .contentLength(contentLength)
                 .build();
 
         PutObjectPresignRequest presignRequest = PutObjectPresignRequest.builder()
@@ -40,6 +42,11 @@ public class PresignedS3UploadUrlIssuer implements S3UploadUrlIssuer {
 
         PresignedPutObjectRequest presigned = presigner.presignPutObject(presignRequest);
         return presigned.url().toString();
+    }
+
+    @Override
+    public void deleteUploaded(String key) {
+        s3Client.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
     }
 
     @Override
