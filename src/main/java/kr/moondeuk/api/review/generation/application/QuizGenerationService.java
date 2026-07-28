@@ -118,7 +118,7 @@ public class QuizGenerationService {
         if (e instanceof InvalidQuizChoicesException) {
             return "invalid_choices";
         }
-        return "unknown";
+        return "generation_error";
     }
 
     // 전 파일이 같은 사유로 실패했으면 그 사유를 그대로 노출해 원인(예: 빈 원본 자료)을 알 수 있게 한다.

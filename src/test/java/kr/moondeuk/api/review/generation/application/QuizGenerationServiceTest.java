@@ -350,6 +350,22 @@ class QuizGenerationServiceTest {
             assertThat(analytics.events).containsExactly("quiz_generation_failed");
             assertThat(analytics.lastReason).isEqualTo("invalid_choices");
         }
+
+        @Test
+        void 폴더_생성_단계의_기타_예외는_generation_error_사유로_발신() {
+            // given
+            RecordingAnalytics analytics = new RecordingAnalytics();
+            generationService = serviceWith(analytics);
+            llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
+            folderRepository.error = new RuntimeException("폴더 저장 실패");
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(analytics.events).containsExactly("quiz_generation_failed");
+            assertThat(analytics.lastReason).isEqualTo("generation_error");
+        }
     }
 
     static final class RecordingAnalytics extends PostHogAnalytics {
@@ -413,8 +429,14 @@ class QuizGenerationServiceTest {
 
         private final Map<String, QuizFolder> store = new HashMap<>();
 
+        // 지정하면 save가 해당 예외를 던진다 — 폴더 생성 단계의 인프라 실패 재현용
+        RuntimeException error;
+
         @Override
         public QuizFolder save(QuizFolder folder) {
+            if (error != null) {
+                throw error;
+            }
             store.put(folder.getId(), folder);
             return folder;
         }
