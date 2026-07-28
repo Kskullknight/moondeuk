@@ -2,6 +2,10 @@ package kr.moondeuk.api.review.generation.infrastructure.ai.bedrock;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.context.Scope;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
@@ -10,6 +14,7 @@ import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
@@ -27,6 +32,8 @@ import software.amazon.awssdk.services.bedrockruntime.model.OutputFormatStructur
 import software.amazon.awssdk.services.bedrockruntime.model.OutputFormatType;
 import software.amazon.awssdk.services.bedrockruntime.model.SystemContentBlock;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -71,25 +78,79 @@ public class SdkBedrockLlmClient implements LlmClient {
     private final BedrockRuntimeClient bedrockClient;
     private final QuizPromptProvider promptProvider;
     private final S3ContentReader s3ContentReader;
+    private final Tracer tracer;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final String modelId;
     private final int maxTokens;
+    private final boolean captureContent;
 
     public SdkBedrockLlmClient(BedrockRuntimeClient bedrockClient,
                                QuizPromptProvider promptProvider,
                                S3ContentReader s3ContentReader,
+                               Tracer tracer,
                                @Value("${app.ai.bedrock.sdk.model-id}") String modelId,
-                               @Value("${app.ai.bedrock.sdk.max-tokens}") int maxTokens) {
+                               @Value("${app.ai.bedrock.sdk.max-tokens}") int maxTokens,
+                               @Value("${app.observability.genai.capture-content}") boolean captureContent) {
         this.bedrockClient = bedrockClient;
         this.promptProvider = promptProvider;
         this.s3ContentReader = s3ContentReader;
+        this.tracer = tracer;
         this.modelId = modelId;
         this.maxTokens = maxTokens;
+        this.captureContent = captureContent;
     }
 
     @Override
     public List<QuizCommand> generateQuizCommands(String documentUrl, String query) {
+        Span span = tracer.spanBuilder("chat " + modelId).startSpan();
+        try (Scope ignored = span.makeCurrent()) {
+            span.setAttribute("gen_ai.system", "aws.bedrock");
+            // LangSmith 가격표의 Bedrock 항목은 provider가 amazon_bedrock으로 등록되어 있어
+            // semconv 값(aws.bedrock) 그대로는 비용 계산에서 제외된다 — 매칭용 provider를 명시한다.
+            span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
+            span.setAttribute("gen_ai.operation.name", "chat");
+            span.setAttribute("gen_ai.request.model", modelId);
+            span.setAttribute("gen_ai.request.max_tokens", maxTokens);
+            // Brave(MDC) traceId를 실어 Loki 로그와 LangSmith 런을 교차 추적한다.
+            String appTraceId = MDC.get("traceId");
+            if (appTraceId != null) {
+                span.setAttribute("langsmith.metadata.app_trace_id", appTraceId);
+            }
+            return doGenerate(documentUrl, query, span);
+        } catch (RuntimeException e) {
+            span.recordException(e);
+            span.setStatus(StatusCode.ERROR);
+            span.setAttribute("error.type", e.getClass().getSimpleName());
+            if (e.getCause() instanceof AwsServiceException aws) {
+                span.setAttribute("langsmith.metadata.aws_error_code", awsErrorCode(aws));
+                span.setAttribute("langsmith.metadata.http_status", aws.statusCode());
+            }
+            throw e;
+        } finally {
+            span.end();
+        }
+    }
+
+    private static String awsErrorCode(AwsServiceException e) {
+        return e.awsErrorDetails() != null && e.awsErrorDetails().errorCode() != null
+                ? e.awsErrorDetails().errorCode() : "UNKNOWN";
+    }
+
+    private List<QuizCommand> doGenerate(String documentUrl, String query, Span span) {
+        // 프리사인 URL 쿼리스트링에는 서명 자격증명이 있으므로 URL 전체가 아닌 파일 이름만 남긴다.
+        span.setAttribute("langsmith.metadata.document_name", extractFileName(documentUrl));
+        span.setAttribute("langsmith.metadata.document_format", inferFormat(documentUrl).toString());
+
+        long downloadStart = System.nanoTime();
         byte[] documentBytes = s3ContentReader.download(documentUrl);
+        span.setAttribute("langsmith.metadata.download_ms", elapsedMs(downloadStart));
+        span.setAttribute("langsmith.metadata.document_size_bytes", documentBytes.length);
+
+        String systemPrompt = promptProvider.systemPrompt();
+        String userPrompt = promptProvider.userPrompt(query);
+        if (captureContent) {
+            span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
+        }
 
         Message message = Message.builder()
                 .role(ConversationRole.USER)
@@ -99,14 +160,15 @@ public class SdkBedrockLlmClient implements LlmClient {
                                 .name("study-material")
                                 .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(documentBytes)))
                                 .build()),
-                        ContentBlock.fromText(promptProvider.userPrompt(query)))
+                        ContentBlock.fromText(userPrompt))
                 .build();
 
         ConverseResponse response;
+        long converseStart = System.nanoTime();
         try {
             response = bedrockClient.converse(request -> request
                     .modelId(modelId)
-                    .system(SystemContentBlock.fromText(promptProvider.systemPrompt()))
+                    .system(SystemContentBlock.fromText(systemPrompt))
                     .messages(message)
                     .outputConfig(output -> output.textFormat(format -> format
                             .type(OutputFormatType.JSON_SCHEMA)
@@ -117,8 +179,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                     .inferenceConfig(config -> config.maxTokens(maxTokens)));
         } catch (AwsServiceException e) {
             // 에러코드는 도메인 예외 메시지에 담아 잡 상태 API까지 전달하고, AWS 상세 메시지는 로그로만 남긴다.
-            String errorCode = e.awsErrorDetails() != null && e.awsErrorDetails().errorCode() != null
-                    ? e.awsErrorDetails().errorCode() : "UNKNOWN";
+            String errorCode = awsErrorCode(e);
             String awsMessage = e.awsErrorDetails() != null
                     ? e.awsErrorDetails().errorMessage() : e.getMessage();
             log.error("Bedrock 호출 실패 [{} / HTTP {}]: {}", errorCode, e.statusCode(), awsMessage, e);
@@ -128,7 +189,31 @@ public class SdkBedrockLlmClient implements LlmClient {
             throw new BedrockApiException(e);
         }
 
-        return extractQuizCommands(response);
+        span.setAttribute("langsmith.metadata.bedrock_ms", elapsedMs(converseStart));
+        tagUsage(span, response);
+        return extractQuizCommands(response, span);
+    }
+
+    private static long elapsedMs(long startNanos) {
+        return (System.nanoTime() - startNanos) / 1_000_000;
+    }
+
+    private void tagUsage(Span span, ConverseResponse response) {
+        if (response.usage() != null) {
+            span.setAttribute("gen_ai.usage.input_tokens", response.usage().inputTokens());
+            span.setAttribute("gen_ai.usage.output_tokens", response.usage().outputTokens());
+            span.setAttribute("gen_ai.usage.total_tokens", response.usage().totalTokens());
+            // 트레이싱 비활성 환경에서도 토큰 사용량은 로그로 집계할 수 있게 남긴다 (DEV-260).
+            log.info("Bedrock 토큰 사용량 [model={}]: input={}, output={}, total={}", modelId,
+                    response.usage().inputTokens(), response.usage().outputTokens(), response.usage().totalTokens());
+        }
+        span.setAttribute("gen_ai.response.finish_reasons", response.stopReasonAsString());
+    }
+
+    private static String extractFileName(String documentUrl) {
+        String path = documentUrl.split("[?#]")[0];
+        String lastSegment = path.substring(path.lastIndexOf('/') + 1);
+        return URLDecoder.decode(lastSegment, StandardCharsets.UTF_8);
     }
 
     // 확장자로 문서 포맷을 추론한다 (쿼리스트링 무시). 모르면 기존 동작대로 PDF.
@@ -143,7 +228,7 @@ public class SdkBedrockLlmClient implements LlmClient {
         return DocumentFormat.PDF;
     }
 
-    private List<QuizCommand> extractQuizCommands(ConverseResponse response) {
+    private List<QuizCommand> extractQuizCommands(ConverseResponse response, Span span) {
         String stopReason = response.stopReasonAsString();
         String json = response.output().message().content().stream()
                 .map(ContentBlock::text)
@@ -153,6 +238,9 @@ public class SdkBedrockLlmClient implements LlmClient {
         if (json == null) {
             log.error("LLM 응답에 텍스트가 없습니다 [중단 사유: {}]", stopReason);
             throw new NoValidQuizException();
+        }
+        if (captureContent) {
+            span.setAttribute("gen_ai.completion", json);
         }
 
         List<QuizCommand> quizzes;
@@ -165,7 +253,10 @@ public class SdkBedrockLlmClient implements LlmClient {
             log.error("LLM 응답 파싱 실패 [중단 사유: {}, 응답 길이: {}]", stopReason, json.length(), e);
             throw new QuizJsonParseException(stopReason, e);
         }
-        return sanitize(quizzes);
+        List<QuizCommand> valid = sanitize(quizzes);
+        span.setAttribute("langsmith.metadata.quiz_count", valid.size());
+        span.setAttribute("langsmith.metadata.quiz_dropped_count", quizzes.size() - valid.size());
+        return valid;
     }
 
     // 스키마가 개수를 강제하지 못하므로 여기서 정제한다 — 불량 문항은 드롭, 상한 초과는 절단.
