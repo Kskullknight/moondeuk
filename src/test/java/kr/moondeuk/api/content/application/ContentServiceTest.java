@@ -20,7 +20,8 @@ import kr.moondeuk.api.content.domain.UploadLimitPolicy;
 import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.exception.FileNotUploadedException;
-import kr.moondeuk.api.content.exception.SourceSizeLimitExceededException;
+import kr.moondeuk.api.content.exception.FileSizeLimitExceededException;
+import kr.moondeuk.api.content.exception.NotionPageSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
@@ -275,15 +276,15 @@ class ContentServiceTest {
         }
 
         @Test
-        void 한도를_넘는_페이지면_SourceSizeLimitExceededException을_던지고_S3에_올리지_않는다() {
+        void 한도를_넘는_페이지면_NotionPageSizeLimitExceededException을_던지고_S3에_올리지_않는다() {
             // given
             notionApiClient.markdown = "a".repeat((int) SOURCE_SIZE_LIMIT + 1);
 
             // when & then
             assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
-                    .isInstanceOf(SourceSizeLimitExceededException.class)
+                    .isInstanceOf(NotionPageSizeLimitExceededException.class)
                     .satisfies(e -> {
-                        SourceSizeLimitExceededException ex = (SourceSizeLimitExceededException) e;
+                        NotionPageSizeLimitExceededException ex = (NotionPageSizeLimitExceededException) e;
                         assertThat(ex.actualBytes()).isEqualTo(SOURCE_SIZE_LIMIT + 1);
                         assertThat(ex.limitBytes()).isEqualTo(SOURCE_SIZE_LIMIT);
                     });
@@ -312,7 +313,7 @@ class ContentServiceTest {
 
             // when & then
             assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
-                    .isInstanceOf(SourceSizeLimitExceededException.class);
+                    .isInstanceOf(NotionPageSizeLimitExceededException.class);
             assertThat(s3ContentWriter.lastContent).isEqualTo("# v1");
             Content preserved = contentRepository.findById(first.getId()).orElseThrow();
             assertThat(preserved.getFileSize()).isEqualTo(firstSize);
@@ -320,15 +321,15 @@ class ContentServiceTest {
         }
 
         @Test
-        void 한도를_넘는_페이지_실패는_source_size_exceeded_사유로_기록된다() {
+        void 한도를_넘는_페이지_실패는_notion_page_size_exceeded_사유로_기록된다() {
             // given
             notionApiClient.markdown = "a".repeat((int) SOURCE_SIZE_LIMIT + 1);
 
             // when & then
             assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
-                    .isInstanceOf(SourceSizeLimitExceededException.class);
+                    .isInstanceOf(NotionPageSizeLimitExceededException.class);
             assertThat(analytics.events).contains("notion_import_failed");
-            assertThat(analytics.lastReason).isEqualTo("source_size_exceeded");
+            assertThat(analytics.lastReason).isEqualTo("notion_page_size_exceeded");
         }
     }
 
@@ -370,13 +371,13 @@ class ContentServiceTest {
         }
 
         @Test
-        void presign은_fileSize가_한도를_넘으면_SourceSizeLimitExceededException을_던진다() {
+        void presign은_fileSize가_한도를_넘으면_FileSizeLimitExceededException을_던진다() {
             // when & then
             assertThatThrownBy(() ->
                     contentService.presignUpload("member-1", "doc.pdf", "application/pdf", SOURCE_SIZE_LIMIT + 1))
-                    .isInstanceOf(SourceSizeLimitExceededException.class)
+                    .isInstanceOf(FileSizeLimitExceededException.class)
                     .satisfies(e -> {
-                        SourceSizeLimitExceededException ex = (SourceSizeLimitExceededException) e;
+                        FileSizeLimitExceededException ex = (FileSizeLimitExceededException) e;
                         assertThat(ex.actualBytes()).isEqualTo(SOURCE_SIZE_LIMIT + 1);
                         assertThat(ex.limitBytes()).isEqualTo(SOURCE_SIZE_LIMIT);
                     });
@@ -483,9 +484,9 @@ class ContentServiceTest {
             // when & then
             assertThatThrownBy(() ->
                     contentService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
-                    .isInstanceOf(SourceSizeLimitExceededException.class)
+                    .isInstanceOf(FileSizeLimitExceededException.class)
                     .satisfies(e -> {
-                        SourceSizeLimitExceededException ex = (SourceSizeLimitExceededException) e;
+                        FileSizeLimitExceededException ex = (FileSizeLimitExceededException) e;
                         assertThat(ex.actualBytes()).isEqualTo(SOURCE_SIZE_LIMIT + 1);
                         assertThat(ex.limitBytes()).isEqualTo(SOURCE_SIZE_LIMIT);
                     });
@@ -517,7 +518,7 @@ class ContentServiceTest {
             // when & then
             assertThatThrownBy(() ->
                     contentService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
-                    .isInstanceOf(SourceSizeLimitExceededException.class);
+                    .isInstanceOf(FileSizeLimitExceededException.class);
             assertThat(contentRepository.findById(issued.contentId())).isEmpty();
         }
 

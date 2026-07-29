@@ -381,11 +381,13 @@
 | `SOURCE_SIZE_EXCEEDED` | 소스(파일·노션 페이지) 크기가 한도 초과 | `limit`(허용 바이트), `actual`(실제 바이트) |
 | `UNSUPPORTED_FILE_TYPE` | 허용되지 않은 확장자 | `fileName`(요청 파일명), `allowedExtensions`(허용 확장자 배열, 예: `["md","pdf"]`) |
 
-에러 응답 예시 (400)
+크기 초과는 **소스 종류와 무관하게 같은 `code`** 를 쓰고, 사람이 읽는 `detail` 문구만 달라진다(파일 → "파일 크기가…", 노션 → "노션 페이지 크기가…"). 클라이언트는 호출한 엔드포인트로 소스를 이미 알 수 있으므로 `code` 분기는 하나면 된다.
+
+에러 응답 예시 (400 — presign)
 ```json
 {
   "type": "about:blank", "title": "Bad Request", "status": 400,
-  "detail": "소스 크기가 업로드 한도를 초과했습니다. actual=5242880, limit=4718592",
+  "detail": "파일 크기가 업로드 한도를 초과했습니다. actual=5242880, limit=4718592",
   "instance": "/api/content/files/presign",
   "code": "SOURCE_SIZE_EXCEEDED", "limit": 4718592, "actual": 5242880
 }

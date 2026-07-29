@@ -14,7 +14,8 @@ import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.domain.UploadLimitPolicy;
 import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
-import kr.moondeuk.api.content.exception.SourceSizeLimitExceededException;
+import kr.moondeuk.api.content.exception.FileSizeLimitExceededException;
+import kr.moondeuk.api.content.exception.NotionPageSizeLimitExceededException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import kr.moondeuk.api.content.repository.ContentRepository;
@@ -62,7 +63,7 @@ public class ContentService {
             if (uploadLimitPolicy.exceedsSourceSize(size)) {
                 log.warn("노션 페이지 크기 한도 초과: memberId={}, pageId={}, size={}, limit={}",
                         memberId, notionPageId, size, uploadLimitPolicy.getMaxSourceSizeBytes());
-                throw new SourceSizeLimitExceededException(size, uploadLimitPolicy.getMaxSourceSizeBytes());
+                throw new NotionPageSizeLimitExceededException(size, uploadLimitPolicy.getMaxSourceSizeBytes());
             }
 
             Content result = contentRepository.findByMemberIdAndNotionPageId(memberId, notionPageId)
@@ -102,7 +103,7 @@ public class ContentService {
         if (e instanceof ConnectionNotFoundException) return "connection_not_found";
         if (e instanceof NotionPageNotFoundException) return "page_not_found";
         if (e instanceof ConnectionAccessDeniedException) return "access_denied";
-        if (e instanceof SourceSizeLimitExceededException) return "source_size_exceeded";
+        if (e instanceof NotionPageSizeLimitExceededException) return "notion_page_size_exceeded";
         return "unknown";
     }
 
@@ -119,7 +120,7 @@ public class ContentService {
         if (uploadLimitPolicy.exceedsSourceSize(fileSize)) {
             log.warn("업로드 한도 초과 presign 거부: memberId={}, fileSize={}, limit={}",
                     memberId, fileSize, uploadLimitPolicy.getMaxSourceSizeBytes());
-            throw new SourceSizeLimitExceededException(fileSize, uploadLimitPolicy.getMaxSourceSizeBytes());
+            throw new FileSizeLimitExceededException(fileSize, uploadLimitPolicy.getMaxSourceSizeBytes());
         }
 
         String baseName = fileName.substring(0, fileName.lastIndexOf('.'));
@@ -150,7 +151,7 @@ public class ContentService {
             log.warn("업로드 한도 초과 complete 거부: memberId={}, contentId={}, size={}, limit={}",
                     memberId, contentId, uploaded.size(), uploadLimitPolicy.getMaxSourceSizeBytes());
             deleteRejectedUpload(key);
-            throw new SourceSizeLimitExceededException(uploaded.size(), uploadLimitPolicy.getMaxSourceSizeBytes());
+            throw new FileSizeLimitExceededException(uploaded.size(), uploadLimitPolicy.getMaxSourceSizeBytes());
         }
 
         Content content = Content.create(contentId, memberId, fileName, fileType,
