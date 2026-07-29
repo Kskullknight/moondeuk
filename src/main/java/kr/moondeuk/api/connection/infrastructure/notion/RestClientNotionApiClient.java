@@ -123,7 +123,7 @@ public class RestClientNotionApiClient implements NotionApiClient {
                 .body(JsonNode.class));
     }
 
-    // 2025-09-03 파싱 규칙: page는 그대로, data_source는 소속 database 하나로 dedupe한다.
+    // 2025-09-03 이후 파싱 규칙: page는 그대로, data_source는 소속 database 하나로 dedupe한다.
     // 트리에서 어디에 놓을지(또는 뺄지)는 NotionTreePolicy가 정한다.
     private List<NotionPageNode> toNodes(List<JsonNode> results) {
         List<NotionPageNode> nodes = new ArrayList<>();

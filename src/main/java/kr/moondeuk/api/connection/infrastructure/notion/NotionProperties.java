@@ -17,7 +17,7 @@ public record NotionProperties(
 ) {
 
     public NotionProperties {
-        apiVersion = apiVersion != null ? apiVersion : "2025-09-03";
+        apiVersion = apiVersion != null ? apiVersion : "2026-03-11";
         baseUrl = baseUrl != null ? baseUrl : "https://api.notion.com";
         appCallbackUrl = appCallbackUrl != null ? appCallbackUrl : "moondeuk://connections/notion";
         stateTtl = stateTtl != null ? stateTtl : Duration.ofMinutes(10);

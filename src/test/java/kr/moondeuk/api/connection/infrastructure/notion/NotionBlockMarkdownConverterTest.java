@@ -142,6 +142,19 @@ class NotionBlockMarkdownConverterTest {
         }
 
         @Test
+        void 개명된_meeting_notes_타입도_폴백으로_본문을_남긴다() {
+            // given - 노션 2026-03-11에서 transcription 블록이 meeting_notes로 개명됐다.
+            // 타입명이 바뀌어도 rich_text 폴백이 유지되는지까지만 본다.
+            // 실제 AI 미팅 노트는 본문이 자식 블록에 있을 수 있어, 그 보존 여부는 실 워크스페이스 확인 대상이다.
+
+            // when
+            String markdown = converter.toMarkdown(List.of(block("meeting_notes", "회의 본문")));
+
+            // then
+            assertThat(markdown).isEqualTo("회의 본문");
+        }
+
+        @Test
         void rich_text가_없는_미지원_타입은_건너뛴다() throws Exception {
             // given
             JsonNode json = objectMapper.readTree("""
