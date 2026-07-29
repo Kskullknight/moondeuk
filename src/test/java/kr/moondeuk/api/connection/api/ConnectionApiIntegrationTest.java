@@ -174,6 +174,57 @@ class ConnectionApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
+        void 트리에서_block에_중첩된_페이지와_database와_휴지통_페이지를_제외한다() throws Exception {
+            // given - 워크스페이스 직속 루트와 그 자식만 살아남아야 한다
+            NOTION.enqueueError("/v1/search", 200, """
+                    {
+                      "results": [
+                        {
+                          "object": "page", "id": "root-1",
+                          "parent": {"type": "workspace", "workspace": true},
+                          "properties": {"Name": {"type": "title", "title": [{"plain_text": "루트 페이지"}]}}
+                        },
+                        {
+                          "object": "page", "id": "child-1",
+                          "parent": {"type": "page_id", "page_id": "root-1"},
+                          "properties": {"Name": {"type": "title", "title": [{"plain_text": "자식 페이지"}]}}
+                        },
+                        {
+                          "object": "page", "id": "block-nested",
+                          "parent": {"type": "block_id", "block_id": "blk-1"},
+                          "properties": {"Name": {"type": "title", "title": [{"plain_text": "토글 속 페이지"}]}}
+                        },
+                        {
+                          "object": "page", "id": "trashed-1", "in_trash": true,
+                          "parent": {"type": "workspace", "workspace": true},
+                          "properties": {"Name": {"type": "title", "title": [{"plain_text": "버린 페이지"}]}}
+                        },
+                        {
+                          "object": "data_source", "id": "ds-x",
+                          "parent": {"type": "database_id", "database_id": "db-x"},
+                          "database_parent": {"type": "block_id", "block_id": "blk-1"},
+                          "title": [{"plain_text": "토글 속 표"}]
+                        }
+                      ],
+                      "has_more": false,
+                      "next_cursor": null
+                    }
+                    """);
+            String accessToken = login("sub-conn-exclude");
+            String connectionId = connect(accessToken);
+
+            // when & then
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items.length()").value(1))
+                    .andExpect(jsonPath("$.items[0].id").value("root-1"))
+                    .andExpect(jsonPath("$.items[0].children.length()").value(1))
+                    .andExpect(jsonPath("$.items[0].children[0].id").value("child-1"));
+        }
+
+        @Test
         void 수동_재동기화는_202를_반환하고_다시_COMPLETED가_된다() throws Exception {
             // given
             String accessToken = login("sub-conn-resync");

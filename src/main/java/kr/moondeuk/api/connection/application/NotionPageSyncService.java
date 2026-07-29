@@ -53,6 +53,7 @@ public class NotionPageSyncService {
             log.warn("수집 대상 커넥션이 사라졌습니다: {}", connectionId);
             return;
         }
+        log.info("노션 페이지 수집을 시작합니다: {}", connectionId);
         try {
             List<NotionPageNode> nodes = notionApiClient.searchAllPages(connection.getAccessToken());
 
@@ -69,6 +70,9 @@ public class NotionPageSyncService {
             pageRepository.replaceAllForConnection(connectionId, pages);
             connection.completeSync();
             connectionRepository.save(connection);
+            long roots = pages.stream().filter(NotionPage::isRoot).count();
+            log.info("노션 페이지 수집을 마쳤습니다: {} — {}건 저장(1계층 {}건)",
+                    connectionId, pages.size(), roots);
         } catch (NotionUnauthorizedException e) {
             log.warn("노션 401 — 연동이 해지된 커넥션입니다: {}", connectionId);
             connection.failSync();
