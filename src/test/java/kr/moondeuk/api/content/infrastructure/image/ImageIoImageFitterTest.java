@@ -43,6 +43,7 @@ class ImageIoImageFitterTest {
             assertThat(fitted.type()).isEqualTo(ImageType.PNG);
             assertThat(fitted.width()).isEqualTo(120);
             assertThat(fitted.height()).isEqualTo(80);
+            assertThat(fitted.downscaled()).isFalse();
         }
 
         @Test
@@ -73,6 +74,7 @@ class ImageIoImageFitterTest {
             // then — 비율 유지 축소, 규격 내 수렴
             assertThat(fitted.width()).isLessThanOrEqualTo(8000);
             assertThat(fitted.height()).isLessThanOrEqualTo(8000);
+            assertThat(fitted.downscaled()).isTrue();
             assertThat(fitted.bytes().length).isLessThanOrEqualTo(3_932_160);
             assertThat(dimensionsOf(fitted.bytes())[0]).isEqualTo(fitted.width());
         }
@@ -218,6 +220,7 @@ class ImageIoImageFitterTest {
             // then — 판정 불가 이미지는 첨부 대상에서 빼되 내용은 잃지 않는다
             assertThat(fitted.bytes()).isSameAs(source);
             assertThat(fitted.type()).isEqualTo(ImageType.OTHER);
+            assertThat(fitted.downscaled()).isFalse();
         }
     }
 

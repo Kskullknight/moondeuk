@@ -14,7 +14,12 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
+import kr.moondeuk.api.content.domain.ImageType;
+import kr.moondeuk.api.content.domain.NotionImage;
+import kr.moondeuk.api.content.repository.NotionImageRepository;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -33,6 +38,7 @@ class QuizGenerationServiceTest {
     InMemoryFolderRepository folderRepository;
     InMemoryContentRepository contentRepository;
     StubLlmClient llmClient;
+    InMemoryNotionImageRepository notionImageRepository;
     InMemoryReviewCardRepository reviewCardRepository;
     QuizGenerationService generationService;
 
@@ -45,6 +51,7 @@ class QuizGenerationServiceTest {
         folderRepository = new InMemoryFolderRepository();
         contentRepository = new InMemoryContentRepository();
         llmClient = new StubLlmClient();
+        notionImageRepository = new InMemoryNotionImageRepository();
         reviewCardRepository = new InMemoryReviewCardRepository();
         generationService = serviceWith(new RecordingAnalytics());
 
@@ -58,7 +65,7 @@ class QuizGenerationServiceTest {
 
     QuizGenerationService serviceWith(PostHogAnalytics analytics) {
         return new QuizGenerationService(
-                jobRepository, folderRepository, contentRepository, llmClient,
+                jobRepository, folderRepository, contentRepository, notionImageRepository, llmClient,
                 new ReviewCardService(reviewCardRepository), analytics);
     }
 
@@ -103,8 +110,51 @@ class QuizGenerationServiceTest {
             generationService.generateAsync(job.getId());
 
             // then
-            assertThat(llmClient.lastDocumentUrl).isEqualTo(content.getUrl());
+            assertThat(llmClient.lastSource.documentUrl()).isEqualTo(content.getUrl());
             assertThat(llmClient.lastQuery).isEmpty();
+        }
+
+        @Test
+        void 노션_콘텐츠는_이관된_이미지를_순번대로_실어_LLM에_전달한다() {
+            // given — 저장 순서와 무관하게 순번 오름차순으로 전달돼야 한다
+            Content notionContent = contentRepository.save(Content.createFromNotion(
+                    "file-notion", "member-1", "노션 노트", FileType.MD, 42L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/m/notion/page-1.md", "page-1"));
+            notionImageRepository.put(notionContent.getId(), List.of(
+                    NotionImage.create("img-2", notionContent.getId(), 2, "k/2.png", "https://s3/2.png", ImageType.PNG, 30L, true),
+                    NotionImage.create("img-0", notionContent.getId(), 0, "k/0.png", "https://s3/0.png", ImageType.PNG, 10L, false),
+                    NotionImage.create("img-1", notionContent.getId(), 1, "k/1.svg", "https://s3/1.svg", ImageType.OTHER, 20L, false)));
+            QuizGenerationJob notionJob = jobRepository.save(QuizGenerationJob.start("member-1", "노션 노트",
+                    List.of(new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName()))));
+            llmClient.commands = List.of(mcq("q", "a"));
+
+            // when
+            generationService.generateAsync(notionJob.getId());
+
+            // then — OTHER도 목록에는 포함된다(첨부 여부·표식은 어댑터 책임)
+            assertThat(llmClient.lastSource.images())
+                    .extracting(QuizSourceImage::order).containsExactly(0, 1, 2);
+            assertThat(llmClient.lastSource.images())
+                    .extracting(QuizSourceImage::url)
+                    .containsExactly("https://s3/0.png", "https://s3/1.svg", "https://s3/2.png");
+            assertThat(llmClient.lastSource.images())
+                    .extracting(QuizSourceImage::type)
+                    .containsExactly(ImageType.PNG, ImageType.OTHER, ImageType.PNG);
+            assertThat(llmClient.lastSource.images())
+                    .extracting(QuizSourceImage::downscaled)
+                    .containsExactly(false, false, true);
+        }
+
+        @Test
+        void 파일_업로드_콘텐츠는_이미지_없이_전달한다() {
+            // given — setUp의 content는 파일 업로드 유래(notionPageId 없음)
+            llmClient.commands = List.of(mcq("q", "a"));
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(llmClient.lastSource.images()).isEmpty();
         }
 
         @Test
@@ -507,17 +557,43 @@ class QuizGenerationServiceTest {
         }
     }
 
+    static class InMemoryNotionImageRepository implements NotionImageRepository {
+
+        private final java.util.Map<String, List<NotionImage>> store = new java.util.HashMap<>();
+
+        void put(String fileId, List<NotionImage> images) {
+            store.put(fileId, images);
+        }
+
+        @Override
+        public List<NotionImage> findAllByFileIdOrderByImageOrderAsc(String fileId) {
+            return store.getOrDefault(fileId, List.of()).stream()
+                    .sorted(java.util.Comparator.comparingInt(NotionImage::getImageOrder))
+                    .toList();
+        }
+
+        @Override
+        public void saveAll(List<NotionImage> images) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void deleteByFileId(String fileId) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
     static class StubLlmClient implements LlmClient {
 
         List<QuizCommand> commands = List.of();
         boolean failOnce;
         RuntimeException error;
-        String lastDocumentUrl;
+        QuizSourceDocument lastSource;
         String lastQuery;
 
         @Override
-        public List<QuizCommand> generateQuizCommands(String documentUrl, String query) {
-            lastDocumentUrl = documentUrl;
+        public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
+            lastSource = source;
             lastQuery = query;
             if (error != null) {
                 throw error;

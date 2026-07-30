@@ -5,5 +5,5 @@ import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import java.util.List;
 
 public interface LlmClient {
-    List<QuizCommand> generateQuizCommands(String documentUrl, String query);
+    List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query);
 }

@@ -21,10 +21,12 @@ public class NotionImage {
     private String url;
     private ImageType imageType;
     private long imageSize;
+    // 이관 시 규격 초과로 축소·재인코딩됐는지 — 저장본이 원본인지 파생본인지의 표식
+    private boolean downscaled;
     private Instant createdAt;
 
     public static NotionImage create(String id, String fileId, int imageOrder, String objectKey,
-                                     String url, ImageType imageType, long imageSize) {
+                                     String url, ImageType imageType, long imageSize, boolean downscaled) {
         NotionImage image = new NotionImage();
         image.id = id;
         image.fileId = fileId;
@@ -33,12 +35,14 @@ public class NotionImage {
         image.url = url;
         image.imageType = imageType;
         image.imageSize = imageSize;
+        image.downscaled = downscaled;
         image.createdAt = Instant.now();
         return image;
     }
 
     public static NotionImage reconstitute(String id, String fileId, int imageOrder, String objectKey,
-                                           String url, ImageType imageType, long imageSize, Instant createdAt) {
+                                           String url, ImageType imageType, long imageSize, boolean downscaled,
+                                           Instant createdAt) {
         NotionImage image = new NotionImage();
         image.id = id;
         image.fileId = fileId;
@@ -47,6 +51,7 @@ public class NotionImage {
         image.url = url;
         image.imageType = imageType;
         image.imageSize = imageSize;
+        image.downscaled = downscaled;
         image.createdAt = createdAt;
         return image;
     }

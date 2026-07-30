@@ -55,7 +55,8 @@ public class NotionImageRelocator {
     public record RelocatedMarkdown(String markdown, List<RelocatedImage> images) {
     }
 
-    public record RelocatedImage(int order, String objectKey, String url, ImageType type, long size) {
+    public record RelocatedImage(int order, String objectKey, String url, ImageType type, long size,
+                                 boolean downscaled) {
     }
 
     public RelocatedMarkdown relocate(String memberId, String notionPageId, String markdown) {
@@ -135,7 +136,8 @@ public class NotionImageRelocator {
                 order + "." + fitted.type().extension());
         try {
             String s3Url = s3ContentWriter.upload(key, fitted.bytes(), contentTypeOf(fitted.type(), downloaded.contentType()));
-            return new RelocatedImage(order, key, s3Url, fitted.type(), fitted.bytes().length);
+            return new RelocatedImage(order, key, s3Url, fitted.type(), fitted.bytes().length,
+                    fitted.downscaled());
         } catch (RuntimeException e) {
             throw new NotionImageRelocationException(NotionImageRelocationException.REASON_UPLOAD_FAILED, order, e);
         }

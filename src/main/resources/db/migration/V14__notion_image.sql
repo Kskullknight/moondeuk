@@ -15,6 +15,8 @@ CREATE TABLE notion_image (
     url         VARCHAR(1024) NOT NULL,
     file_type   VARCHAR(20)   NOT NULL,
     image_size  BIGINT        NOT NULL,
+    -- 이관 시 규격 초과로 축소·재인코딩됐는지(원본 무변경이면 FALSE) — 관측용
+    downscaled  BOOLEAN       NOT NULL,
     created_at  TIMESTAMP     NOT NULL,
     CONSTRAINT uk_notion_image_file_order UNIQUE (file_id, image_order),
     -- 이미지 행은 file의 부속 기록이므로 file이 지워지면 함께 지운다 (V9의 notion_page 선례와 동일)

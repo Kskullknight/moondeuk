@@ -34,11 +34,11 @@ public class NotionImageRepositoryImpl implements NotionImageRepository {
     private static NotionImageJpaEntity toEntity(NotionImage image) {
         return new NotionImageJpaEntity(image.getId(), image.getFileId(), image.getImageOrder(),
                 image.getObjectKey(), image.getUrl(), image.getImageType(), image.getImageSize(),
-                image.getCreatedAt());
+                image.isDownscaled(), image.getCreatedAt());
     }
 
     private static NotionImage toDomain(NotionImageJpaEntity entity) {
         return NotionImage.reconstitute(entity.id, entity.fileId, entity.imageOrder, entity.objectKey,
-                entity.url, entity.fileType, entity.imageSize, entity.createdAt);
+                entity.url, entity.fileType, entity.imageSize, entity.downscaled, entity.createdAt);
     }
 }

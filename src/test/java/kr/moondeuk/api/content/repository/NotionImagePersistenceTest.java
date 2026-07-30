@@ -37,7 +37,7 @@ class NotionImagePersistenceTest extends AbstractPersistenceTest {
 
     NotionImage image(String fileId, int order, String objectKey) {
         return NotionImage.create(UUID.randomUUID().toString(), fileId, order, objectKey,
-                "https://s3/" + objectKey, ImageType.PNG, 1024L);
+                "https://s3/" + objectKey, ImageType.PNG, 1024L, false);
     }
 
     @Nested
@@ -62,8 +62,10 @@ class NotionImagePersistenceTest extends AbstractPersistenceTest {
 
         @Test
         void 필드가_그대로_왕복된다() {
-            // given
-            NotionImage saved = image(fileId, 0, "member-1/notion-image/page-1/0.png");
+            // given — 축소본 표식(downscaled)까지 왕복돼야 한다
+            NotionImage saved = NotionImage.create(UUID.randomUUID().toString(), fileId, 0,
+                    "member-1/notion-image/page-1/0.png", "https://s3/member-1/notion-image/page-1/0.png",
+                    ImageType.PNG, 1024L, true);
             notionImageRepository.saveAll(List.of(saved));
 
             // when
@@ -76,6 +78,7 @@ class NotionImagePersistenceTest extends AbstractPersistenceTest {
             assertThat(found.getUrl()).isEqualTo(saved.getUrl());
             assertThat(found.getImageType()).isEqualTo(ImageType.PNG);
             assertThat(found.getImageSize()).isEqualTo(1024L);
+            assertThat(found.isDownscaled()).isTrue();
             assertThat(found.getCreatedAt()).isNotNull();
         }
     }

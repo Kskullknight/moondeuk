@@ -35,20 +35,20 @@ public class ImageIoImageFitter implements ImageFitter {
     public FittedImage fit(byte[] source, ImageType type, ImageDeliveryLimits limits) {
         if (!type.isAttachable()) {
             // OTHER(SVG 등)는 디코드 불가 — 축소하지 않고 원본 그대로 이관한다
-            return new FittedImage(source, ImageType.OTHER, 0, 0);
+            return new FittedImage(source, ImageType.OTHER, 0, 0, false);
         }
 
         int[] dimensions = readDimensions(source);
         if (dimensions == null) {
             // 손상 바이트: 규격을 판정할 수 없으니 첨부 대상(OTHER)에서 빼되, 내용은 잃지 않는다
-            return new FittedImage(source, ImageType.OTHER, 0, 0);
+            return new FittedImage(source, ImageType.OTHER, 0, 0, false);
         }
 
         int width = dimensions[0];
         int height = dimensions[1];
         if (limits.fits(width, height, source.length)) {
             // 무손실 경로 보존 — 재인코딩 없이 바이트 그대로
-            return new FittedImage(source, type, width, height);
+            return new FittedImage(source, type, width, height, false);
         }
 
         return downscale(source, width, height, limits);
@@ -77,7 +77,7 @@ public class ImageIoImageFitter implements ImageFitter {
         BufferedImage image = decode(source);
         if (image == null) {
             // 헤더는 읽혔지만 본문 디코드 실패 — 손상 바이트와 같은 취급
-            return new FittedImage(source, ImageType.OTHER, 0, 0);
+            return new FittedImage(source, ImageType.OTHER, 0, 0, false);
         }
 
         // 투명도 있으면 PNG(JPEG는 알파를 못 담는다), 없으면 JPEG로 내보내 용량 상한도 함께 만족시킨다
@@ -91,7 +91,7 @@ public class ImageIoImageFitter implements ImageFitter {
             BufferedImage resized = resize(image, targetWidth, targetHeight, hasAlpha);
             byte[] encoded = encode(resized, targetType);
             if (limits.fits(targetWidth, targetHeight, encoded.length)) {
-                return new FittedImage(encoded, targetType, targetWidth, targetHeight);
+                return new FittedImage(encoded, targetType, targetWidth, targetHeight, true);
             }
             scale *= SHRINK_FACTOR;
         }

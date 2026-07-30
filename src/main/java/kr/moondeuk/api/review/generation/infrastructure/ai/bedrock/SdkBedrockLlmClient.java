@@ -2,10 +2,13 @@ package kr.moondeuk.api.review.generation.infrastructure.ai.bedrock;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Scope;
+import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
+import kr.moondeuk.api.content.domain.ImageType;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
@@ -15,6 +18,8 @@ import kr.moondeuk.api.review.generation.domain.McqPremisePolicy;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
@@ -29,6 +34,9 @@ import software.amazon.awssdk.services.bedrockruntime.model.ConverseResponse;
 import software.amazon.awssdk.services.bedrockruntime.model.DocumentBlock;
 import software.amazon.awssdk.services.bedrockruntime.model.DocumentFormat;
 import software.amazon.awssdk.services.bedrockruntime.model.DocumentSource;
+import software.amazon.awssdk.services.bedrockruntime.model.ImageBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ImageFormat;
+import software.amazon.awssdk.services.bedrockruntime.model.ImageSource;
 import software.amazon.awssdk.services.bedrockruntime.model.Message;
 import software.amazon.awssdk.services.bedrockruntime.model.OutputFormatStructure;
 import software.amazon.awssdk.services.bedrockruntime.model.OutputFormatType;
@@ -36,6 +44,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.SystemContentBlock;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -85,6 +94,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     private final String modelId;
     private final int maxTokens;
     private final boolean captureContent;
+    private final ImageDeliveryLimits imageDeliveryLimits;
 
     public SdkBedrockLlmClient(BedrockRuntimeClient bedrockClient,
                                QuizPromptProvider promptProvider,
@@ -92,7 +102,8 @@ public class SdkBedrockLlmClient implements LlmClient {
                                Tracer tracer,
                                @Value("${app.ai.bedrock.sdk.model-id}") String modelId,
                                @Value("${app.ai.bedrock.sdk.max-tokens}") int maxTokens,
-                               @Value("${app.observability.genai.capture-content}") boolean captureContent) {
+                               @Value("${app.observability.genai.capture-content}") boolean captureContent,
+                               ImageDeliveryLimits imageDeliveryLimits) {
         this.bedrockClient = bedrockClient;
         this.promptProvider = promptProvider;
         this.s3ContentReader = s3ContentReader;
@@ -100,10 +111,11 @@ public class SdkBedrockLlmClient implements LlmClient {
         this.modelId = modelId;
         this.maxTokens = maxTokens;
         this.captureContent = captureContent;
+        this.imageDeliveryLimits = imageDeliveryLimits;
     }
 
     @Override
-    public List<QuizCommand> generateQuizCommands(String documentUrl, String query) {
+    public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
         Span span = tracer.spanBuilder("chat " + modelId).startSpan();
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
@@ -118,7 +130,7 @@ public class SdkBedrockLlmClient implements LlmClient {
             if (appTraceId != null) {
                 span.setAttribute("langsmith.metadata.app_trace_id", appTraceId);
             }
-            return doGenerate(documentUrl, query, span);
+            return doGenerate(source, query, span);
         } catch (RuntimeException e) {
             span.recordException(e);
             span.setStatus(StatusCode.ERROR);
@@ -138,7 +150,8 @@ public class SdkBedrockLlmClient implements LlmClient {
                 ? e.awsErrorDetails().errorCode() : "UNKNOWN";
     }
 
-    private List<QuizCommand> doGenerate(String documentUrl, String query, Span span) {
+    private List<QuizCommand> doGenerate(QuizSourceDocument source, String query, Span span) {
+        String documentUrl = source.documentUrl();
         // 프리사인 URL 쿼리스트링에는 서명 자격증명이 있으므로 URL 전체가 아닌 파일 이름만 남긴다.
         span.setAttribute("langsmith.metadata.document_name", extractFileName(documentUrl));
         span.setAttribute("langsmith.metadata.document_format", inferFormat(documentUrl).toString());
@@ -151,21 +164,56 @@ public class SdkBedrockLlmClient implements LlmClient {
         // 업로드 시점 검증을 통과한 기존 0바이트 객체·S3 변조에 대한 최종 방어선.
         requireNonEmptyDocument(documentBytes, inferFormat(documentUrl));
 
+        // 첨부 가능한 것(OTHER 제외) 중 앞에서부터 상한(요청당 20장)까지만 첨부한다.
+        // 21장짜리 문서로 퀴즈를 못 만드는 건 과하다 — 초과분은 절단하되 조용히 넘어가지 않는다.
+        List<QuizSourceImage> attachable = source.images().stream()
+                .filter(image -> image.type().isAttachable())
+                .toList();
+        List<QuizSourceImage> attached = attachable.stream()
+                .limit(imageDeliveryLimits.maxCount())
+                .toList();
+        if (attachable.size() > attached.size()) {
+            log.warn("이미지 개수 상한 절단: 첨부 가능 {}장 중 앞 {}장만 첨부 [document={}]",
+                    attachable.size(), attached.size(), extractFileName(documentUrl));
+        }
+        // 페이지의 이미지 부하 관측용 — OTHER(미첨부)도 개수·크기·축소 통계에는 포함한다.
+        span.setAttribute("langsmith.metadata.image_count", source.images().size());
+        if (!source.images().isEmpty()) {
+            span.setAttribute(AttributeKey.doubleArrayKey("langsmith.metadata.image_sizes_mb"),
+                    source.images().stream().map(image -> toMegabytes(image.size())).toList());
+            span.setAttribute(AttributeKey.booleanArrayKey("langsmith.metadata.image_downscaled"),
+                    source.images().stream().map(QuizSourceImage::downscaled).toList());
+        }
+        span.setAttribute("langsmith.metadata.image_attached_count", attached.size());
+        span.setAttribute("langsmith.metadata.image_truncated_count", attachable.size() - attached.size());
+
         String systemPrompt = promptProvider.systemPrompt();
         String userPrompt = promptProvider.userPrompt(query);
         if (captureContent) {
             span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
         }
 
+        // 문서 → 이미지들 → 지시문 순서 (기존 문서-먼저 관례 유지)
+        List<ContentBlock> blocks = new ArrayList<>();
+        blocks.add(ContentBlock.fromDocument(DocumentBlock.builder()
+                .format(inferFormat(documentUrl))
+                .name("study-material")
+                .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(
+                        markImageReferences(documentBytes, source.images(), attached))))
+                .build()));
+        for (QuizSourceImage image : attached) {
+            // 우리 S3에서의 다운로드 실패는 인프라 결함 — 건너뛰지 않고 예외로 올린다.
+            // s3Location 참조는 Nova 계열만 지원하므로 바이트 인라인이 유일한 선택.
+            blocks.add(ContentBlock.fromImage(ImageBlock.builder()
+                    .format(toImageFormat(image.type()))
+                    .source(ImageSource.fromBytes(SdkBytes.fromByteArray(s3ContentReader.download(image.url()))))
+                    .build()));
+        }
+        blocks.add(ContentBlock.fromText(userPrompt));
+
         Message message = Message.builder()
                 .role(ConversationRole.USER)
-                .content(
-                        ContentBlock.fromDocument(DocumentBlock.builder()
-                                .format(inferFormat(documentUrl))
-                                .name("study-material")
-                                .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(documentBytes)))
-                                .build()),
-                        ContentBlock.fromText(userPrompt))
+                .content(blocks)
                 .build();
 
         ConverseResponse response;
@@ -199,6 +247,11 @@ public class SdkBedrockLlmClient implements LlmClient {
         return extractQuizCommands(response, span);
     }
 
+    // MiB 환산(3.75MB 상한 표기와 동일 기준), 소수 3자리 반올림 — LangSmith 표시용
+    private static double toMegabytes(long bytes) {
+        return Math.round(bytes / 1_048_576.0 * 1000.0) / 1000.0;
+    }
+
     private static long elapsedMs(long startNanos) {
         return (System.nanoTime() - startNanos) / 1_000_000;
     }
@@ -230,6 +283,35 @@ public class SdkBedrockLlmClient implements LlmClient {
         if (empty) {
             throw new EmptyQuizSourceException();
         }
+    }
+
+    // 모델은 문서 안의 S3 URL을 열어볼 수 없다 — 대응관계를 주지 않으면 도표가 여럿인 노트에서 실제로 틀린다.
+    // 전달 시점에만 ![캡션](S3 URL) → ![캡션][이미지 N]으로 치환한다(N = order+1, 첨부 순서와 동일).
+    // 미첨부분(OTHER·상한 절단)은 [이미지 N · 미첨부]로 표시한다 — 없는 첨부를 참조해 환각하지 않도록.
+    // S3에 저장된 원본 마크다운은 URL 그대로다(앱 렌더링 계약 불변).
+    private static byte[] markImageReferences(byte[] documentBytes, List<QuizSourceImage> images,
+                                              List<QuizSourceImage> attached) {
+        if (images.isEmpty()) {
+            return documentBytes;
+        }
+        String document = new String(documentBytes, StandardCharsets.UTF_8);
+        for (QuizSourceImage image : images) {
+            String marker = attached.contains(image)
+                    ? "[이미지 %d]".formatted(image.order() + 1)
+                    : "[이미지 %d · 미첨부]".formatted(image.order() + 1);
+            document = document.replace("(" + image.url() + ")", marker);
+        }
+        return document.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static ImageFormat toImageFormat(ImageType type) {
+        return switch (type) {
+            case PNG -> ImageFormat.PNG;
+            case JPEG -> ImageFormat.JPEG;
+            case GIF -> ImageFormat.GIF;
+            case WEBP -> ImageFormat.WEBP;
+            case OTHER -> throw new IllegalArgumentException("첨부 불가 형식: " + type);
+        };
     }
 
     // 확장자로 문서 포맷을 추론한다 (쿼리스트링 무시). 모르면 기존 동작대로 PDF.

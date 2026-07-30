@@ -39,6 +39,9 @@ class NotionImageJpaEntity {
     @Column(name = "image_size", nullable = false)
     long imageSize;
 
+    @Column(name = "downscaled", nullable = false)
+    boolean downscaled;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
 
@@ -46,7 +49,7 @@ class NotionImageJpaEntity {
     }
 
     NotionImageJpaEntity(String id, String fileId, int imageOrder, String objectKey,
-                         String url, ImageType fileType, long imageSize, Instant createdAt) {
+                         String url, ImageType fileType, long imageSize, boolean downscaled, Instant createdAt) {
         this.id = id;
         this.fileId = fileId;
         this.imageOrder = imageOrder;
@@ -54,6 +57,7 @@ class NotionImageJpaEntity {
         this.url = url;
         this.fileType = fileType;
         this.imageSize = imageSize;
+        this.downscaled = downscaled;
         this.createdAt = createdAt;
     }
 }

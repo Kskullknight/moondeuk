@@ -25,7 +25,7 @@ class NotionUploadRecorderIntegrationTest extends AbstractApiIntegrationTest {
     NotionImageRepository notionImageRepository;
 
     RelocatedImage relocated(int order, String objectKey) {
-        return new RelocatedImage(order, objectKey, "https://s3/" + objectKey, ImageType.PNG, 10L);
+        return new RelocatedImage(order, objectKey, "https://s3/" + objectKey, ImageType.PNG, 10L, false);
     }
 
     @Nested

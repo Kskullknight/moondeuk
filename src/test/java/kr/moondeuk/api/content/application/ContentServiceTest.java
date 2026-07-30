@@ -841,7 +841,7 @@ class ContentServiceTest {
     static class PassThroughFitter implements ImageFitter {
         @Override
         public FittedImage fit(byte[] source, ImageType type, ImageDeliveryLimits limits) {
-            return new FittedImage(source, type, 100, 100);
+            return new FittedImage(source, type, 100, 100, false);
         }
     }
 

@@ -6,6 +6,9 @@ import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.InvalidQuizChoicesException;
 import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.content.repository.NotionImageRepository;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
@@ -34,6 +37,7 @@ public class QuizGenerationService {
     private final QuizGenerationJobRepository jobRepository;
     private final QuizFolderRepository folderRepository;
     private final ContentRepository contentRepository;
+    private final NotionImageRepository notionImageRepository;
     private final LlmClient llmClient;
     private final ReviewCardService reviewCardService;
     private final PostHogAnalytics analytics;
@@ -41,12 +45,14 @@ public class QuizGenerationService {
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
                                  ContentRepository contentRepository,
+                                 NotionImageRepository notionImageRepository,
                                  @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
                                  ReviewCardService reviewCardService,
                                  PostHogAnalytics analytics) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
         this.contentRepository = contentRepository;
+        this.notionImageRepository = notionImageRepository;
         this.llmClient = llmClient;
         this.reviewCardService = reviewCardService;
         this.analytics = analytics;
@@ -73,7 +79,7 @@ public class QuizGenerationService {
                 if (content.isFromNotion()) {
                     anyNotion = true;
                 }
-                commands.addAll(llmClient.generateQuizCommands(content.getUrl(), ""));
+                commands.addAll(llmClient.generateQuizCommands(quizSource(content), ""));
                 job.fileSucceeded(file.getFileId());
             } catch (Exception e) {
                 log.error("파일 퀴즈 생성 실패: job={}, file={}", jobId, file.getFileId(), e);
@@ -119,6 +125,20 @@ public class QuizGenerationService {
             return "invalid_choices";
         }
         return "generation_error";
+    }
+
+    // 노션 유래 콘텐츠면 이관된 이미지를 등장 순서대로 실어 보낸다. 첨부 가능 여부·상한은 어댑터가 판단한다.
+    private QuizSourceDocument quizSource(Content content) {
+        if (!content.isFromNotion()) {
+            return QuizSourceDocument.withoutImages(content.getUrl());
+        }
+        List<QuizSourceImage> images = notionImageRepository
+                .findAllByFileIdOrderByImageOrderAsc(content.getId()).stream()
+                .map(image -> new QuizSourceImage(
+                        image.getUrl(), image.getImageType(), image.getImageSize(), image.getImageOrder(),
+                        image.isDownscaled()))
+                .toList();
+        return new QuizSourceDocument(content.getUrl(), images);
     }
 
     // 전 파일이 같은 사유로 실패했으면 그 사유를 그대로 노출해 원인(예: 빈 원본 자료)을 알 수 있게 한다.

@@ -1,6 +1,7 @@
 package kr.moondeuk.api.support;
 
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 
 import java.util.List;
@@ -13,9 +14,11 @@ public class FakeLlmClient implements LlmClient {
             List.of("도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계")));
     public boolean failNext;
     public RuntimeException error;
+    public QuizSourceDocument lastSource;
 
     @Override
-    public List<QuizCommand> generateQuizCommands(String documentUrl, String query) {
+    public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
+        lastSource = source;
         if (error != null) {
             throw error;
         }

@@ -4,6 +4,7 @@ import kr.moondeuk.api.review.generation.exception.S3DownloadException;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.content.Media;
 import org.springframework.core.ParameterizedTypeReference;
@@ -38,9 +39,10 @@ public class SpringAiBedrockLlmClient implements LlmClient {
         this.s3Utilities = s3Utilities;
     }
 
+    // 미사용 대체 구현(컴파일 대상) — 이미지 첨부는 지원하지 않는다. 사용 클라이언트는 SdkBedrockLlmClient.
     @Override
-    public List<QuizCommand> generateQuizCommands(String documentUrl, String query) {
-        URI presignedUrl = presign(documentUrl);
+    public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
+        URI presignedUrl = presign(source.documentUrl());
 
         return chatClient.prompt()
                 .system(promptProvider.systemPrompt())

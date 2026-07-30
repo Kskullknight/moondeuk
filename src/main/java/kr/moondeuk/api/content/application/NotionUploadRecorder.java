@@ -51,7 +51,8 @@ public class NotionUploadRecorder {
         notionImageRepository.deleteByFileId(content.getId());
         notionImageRepository.saveAll(images.stream()
                 .map(image -> NotionImage.create(UUID.randomUUID().toString(), content.getId(),
-                        image.order(), image.objectKey(), image.url(), image.type(), image.size()))
+                        image.order(), image.objectKey(), image.url(), image.type(), image.size(),
+                        image.downscaled()))
                 .toList());
 
         return new NotionUploadRecord(content, staleKeys);
