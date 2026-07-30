@@ -42,6 +42,7 @@ public class AuthService {
 
         Member member = memberRepository
                 .findByProviderAndExternalSubject(provider, verified.subject())
+                .map(existing -> restoreIfWithdrawn(existing))
                 .map(existing -> syncEmail(existing, verified))
                 .orElseGet(() -> memberRepository.save(
                         Member.register(provider, verified.subject(), new Email(verified.email()))));
@@ -50,6 +51,16 @@ public class AuthService {
                 tokenService.issueAccessToken(member.getMemberId()),
                 tokenService.issueRefreshToken(member.getMemberId()),
                 member.isOnboardCompleted());
+    }
+
+    // 유예 기간(30일) 중 재로그인 = 자동 복구. 유예 경과 회원은 배치가 하드 삭제하므로
+    // findByProviderAndExternalSubject에서 안 잡히고 신규 가입 경로를 탄다.
+    private Member restoreIfWithdrawn(Member member) {
+        if (member.isWithdrawn()) {
+            member.restore();
+            memberRepository.save(member);
+        }
+        return member;
     }
 
     private Member syncEmail(Member member, VerifiedIdToken verified) {

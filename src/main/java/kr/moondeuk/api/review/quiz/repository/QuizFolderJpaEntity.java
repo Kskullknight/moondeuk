@@ -25,7 +25,7 @@ import java.util.stream.Collectors;
 
 @Entity
 @Table(name = "quiz_folder")
-class QuizFolderJpaEntity {
+public class QuizFolderJpaEntity {
 
     @Id
     @Column(name = "folder_id")
@@ -128,6 +128,10 @@ class QuizFolderJpaEntity {
     void markDeleted() {
         this.deleted = true;
         quizzes.forEach(QuizJpaEntity::markDeleted);
+    }
+
+    public List<QuizJpaEntity> getQuizzes() {
+        return quizzes;
     }
 
     /** 관리 엔티티의 스칼라 필드를 in-place 업데이트한다. 퀴즈 컬렉션은 Impl에서 diff로 반영한다. */

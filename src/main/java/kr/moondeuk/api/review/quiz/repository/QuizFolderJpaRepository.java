@@ -6,7 +6,16 @@ import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 
-interface QuizFolderJpaRepository extends JpaRepository<QuizFolderJpaEntity, String> {
+public interface QuizFolderJpaRepository extends JpaRepository<QuizFolderJpaEntity, String> {
+
+    // 하드 삭제 purge 용 — soft-delete 여부와 무관하게 회원의 모든 폴더(+퀴즈)를 로드한다
+    @Query("""
+            SELECT DISTINCT f FROM QuizFolderJpaEntity f
+            LEFT JOIN FETCH f.quizzes
+            WHERE f.memberId = :memberId
+            """)
+    List<QuizFolderJpaEntity> findAllByMemberId(@Param("memberId") String memberId);
+
 
     // 목록 화면용 — 퀴즈 컬렉션을 fetch join으로 함께 로드해 N+1을 피한다
     @Query("""

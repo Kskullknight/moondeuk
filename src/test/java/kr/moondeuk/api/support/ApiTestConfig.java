@@ -1,6 +1,7 @@
 package kr.moondeuk.api.support;
 
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
+import kr.moondeuk.api.content.infrastructure.S3.S3FileDeleter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import kr.moondeuk.api.content.infrastructure.notion.RemoteImageDownloader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
@@ -49,6 +50,18 @@ public class ApiTestConfig {
     @Primary
     public S3UploadUrlIssuer fakeS3UploadUrlIssuer() {
         return new FakeS3UploadUrlIssuer();
+    }
+
+    // S3FileDeleter는 @Bean 팩토리 생성 — 테스트에서 실제 AWS 호출 없이 no-op으로 교체
+    @Bean
+    @Primary
+    public S3FileDeleter fakeS3FileDeleter() {
+        return new S3FileDeleter(null, "test-bucket") {
+            @Override
+            public void deleteQuietly(String url) {
+                // no-op in tests
+            }
+        };
     }
 
     // 실 HTTP 다운로드 금지 — 노션 이미지 이관은 URL별로 등록된 페이크 응답을 쓴다

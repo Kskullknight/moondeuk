@@ -41,6 +41,9 @@ public class Member {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
+
     public static Member register(LoginProvider provider, String externalSubject, Email email) {
         Member member = new Member();
         member.memberId = UUID.randomUUID().toString();
@@ -58,5 +61,17 @@ public class Member {
 
     public void completeOnboarding() {
         this.onboardCompleted = true;
+    }
+
+    public void withdraw() {
+        this.deletedAt = Instant.now();
+    }
+
+    public void restore() {
+        this.deletedAt = null;
+    }
+
+    public boolean isWithdrawn() {
+        return deletedAt != null;
     }
 }

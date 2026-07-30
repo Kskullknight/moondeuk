@@ -90,4 +90,35 @@ class MemberTest {
             assertThat(member.getEmail()).isEqualTo(new Email("new@example.com"));
         }
     }
+
+    @Nested
+    class 탈퇴_및_복구 {
+
+        @Test
+        void 탈퇴하면_deletedAt이_기록되고_isWithdrawn이_참이다() {
+            // given
+            Member member = Member.register(LoginProvider.GOOGLE, "sub-1", new Email("a@b.com"));
+
+            // when
+            member.withdraw();
+
+            // then
+            assertThat(member.isWithdrawn()).isTrue();
+            assertThat(member.getDeletedAt()).isNotNull();
+        }
+
+        @Test
+        void 복구하면_deletedAt이_해제된다() {
+            // given
+            Member member = Member.register(LoginProvider.GOOGLE, "sub-1", new Email("a@b.com"));
+            member.withdraw();
+
+            // when
+            member.restore();
+
+            // then
+            assertThat(member.isWithdrawn()).isFalse();
+            assertThat(member.getDeletedAt()).isNull();
+        }
+    }
 }

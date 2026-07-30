@@ -1,0 +1,26 @@
+package kr.moondeuk.api.member.application;
+
+import kr.moondeuk.api.member.domain.Member;
+import kr.moondeuk.api.member.domain.repository.MemberRepository;
+import kr.moondeuk.api.member.domain.repository.RefreshTokenRepository;
+import kr.moondeuk.api.member.exception.MemberNotFoundException;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@RequiredArgsConstructor
+public class MemberWithdrawalService {
+
+    private final MemberRepository memberRepository;
+    private final RefreshTokenRepository refreshTokenRepository;
+
+    @Transactional
+    public void withdraw(String memberId) {
+        Member member = memberRepository.findById(memberId)
+                .orElseThrow(() -> new MemberNotFoundException(memberId));
+        member.withdraw();
+        memberRepository.save(member);
+        refreshTokenRepository.deleteAllByMemberId(memberId);
+    }
+}

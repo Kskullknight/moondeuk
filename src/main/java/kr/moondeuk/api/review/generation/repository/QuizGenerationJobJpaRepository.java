@@ -4,7 +4,13 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
-interface QuizGenerationJobJpaRepository extends JpaRepository<QuizGenerationJobJpaEntity, String> {
+import java.util.List;
+
+public interface QuizGenerationJobJpaRepository extends JpaRepository<QuizGenerationJobJpaEntity, String> {
+
+    // 하드 삭제 purge 용
+    List<QuizGenerationJobJpaEntity> findAllByMemberId(String memberId);
+
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""

@@ -17,7 +17,7 @@ import java.time.Instant;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @Table(name = "notion_connection",
         uniqueConstraints = @UniqueConstraint(columnNames = {"member_id", "workspace_id"}))
-class NotionConnectionJpaEntity {
+public class NotionConnectionJpaEntity {
 
     @Id
     @Column(name = "id")
@@ -47,6 +47,10 @@ class NotionConnectionJpaEntity {
 
     @Column(name = "last_synced_at")
     Instant lastSyncedAt;
+
+    public String getId() {
+        return id;
+    }
 
     NotionConnectionJpaEntity(String id, String memberId, String workspaceId, String workspaceName,
                               String botId, String accessToken,

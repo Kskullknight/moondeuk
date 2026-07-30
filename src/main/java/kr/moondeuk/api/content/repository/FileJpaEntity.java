@@ -14,7 +14,7 @@ import java.time.Instant;
 @Entity
 @Table(name = "file", uniqueConstraints = @UniqueConstraint(name = "uk_file_member_notion_page",
         columnNames = {"member_id", "notion_page_id"}))
-class FileJpaEntity {
+public class FileJpaEntity {
 
     @Id
     @Column(name = "id")
@@ -56,5 +56,13 @@ class FileJpaEntity {
         this.url = url;
         this.createdAt = createdAt;
         this.notionPageId = notionPageId;
+    }
+
+    public String getUrl() {
+        return url;
+    }
+
+    public String getId() {
+        return id;
     }
 }

@@ -8,7 +8,7 @@ import org.springframework.data.repository.query.Param;
 import java.util.List;
 import java.util.Optional;
 
-interface NotionConnectionJpaRepository extends JpaRepository<NotionConnectionJpaEntity, String> {
+public interface NotionConnectionJpaRepository extends JpaRepository<NotionConnectionJpaEntity, String> {
 
     Optional<NotionConnectionJpaEntity> findByMemberIdAndWorkspaceId(String memberId, String workspaceId);
 

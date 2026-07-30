@@ -27,4 +27,9 @@ public class JpaRefreshTokenRepository implements RefreshTokenRepository {
     public void delete(RefreshToken refreshToken) {
         refreshTokenJpaRepository.delete(refreshToken);
     }
+
+    @Override
+    public void deleteAllByMemberId(String memberId) {
+        refreshTokenJpaRepository.deleteAllByMemberId(memberId);
+    }
 }

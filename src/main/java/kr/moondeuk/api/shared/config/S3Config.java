@@ -3,6 +3,7 @@ package kr.moondeuk.api.shared.config;
 import kr.moondeuk.api.content.infrastructure.S3.PresignedS3UploadUrlIssuer;
 import kr.moondeuk.api.content.infrastructure.S3.PrivateS3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
+import kr.moondeuk.api.content.infrastructure.S3.S3FileDeleter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -41,5 +42,10 @@ public class S3Config {
     public S3UploadUrlIssuer s3UploadUrlIssuer(S3Presigner s3Presigner, S3Client s3Client,
                                                @Value("${app.s3.bucket}") String bucket) {
         return new PresignedS3UploadUrlIssuer(s3Presigner, s3Client, bucket);
+    }
+
+    @Bean
+    public S3FileDeleter s3FileDeleter(S3Client s3Client, @Value("${app.s3.bucket}") String bucket) {
+        return new S3FileDeleter(s3Client, bucket);
     }
 }

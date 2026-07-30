@@ -5,10 +5,15 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
-interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEntity, String> {
+public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEntity, String> {
+
+    // 하드 삭제 purge 용
+    void deleteAllByQuizIdIn(Collection<String> quizIds);
+
 
     // 채점 대상 퀴즈의 소유자·활성/삭제 상태를 조인해 읽기 모델로 투영한다.
     // quiz 애그리거트 엔티티를 JPQL 이름으로 참조 — TodayReview 쿼리와 동일한 방식.

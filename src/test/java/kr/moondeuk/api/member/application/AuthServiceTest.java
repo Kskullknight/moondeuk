@@ -184,5 +184,10 @@ class AuthServiceTest {
         public void delete(RefreshToken refreshToken) {
             store.remove(refreshToken.getTokenHash());
         }
+
+        @Override
+        public void deleteAllByMemberId(String memberId) {
+            store.values().removeIf(token -> memberId.equals(token.getMemberId()));
+        }
     }
 }

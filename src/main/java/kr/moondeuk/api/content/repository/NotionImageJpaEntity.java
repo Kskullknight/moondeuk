@@ -14,7 +14,7 @@ import java.time.Instant;
 @Entity
 @Table(name = "notion_image", uniqueConstraints = @UniqueConstraint(name = "uk_notion_image_file_order",
         columnNames = {"file_id", "image_order"}))
-class NotionImageJpaEntity {
+public class NotionImageJpaEntity {
 
     @Id
     @Column(name = "id")
@@ -59,5 +59,9 @@ class NotionImageJpaEntity {
         this.imageSize = imageSize;
         this.downscaled = downscaled;
         this.createdAt = createdAt;
+    }
+
+    public String getUrl() {
+        return url;
     }
 }

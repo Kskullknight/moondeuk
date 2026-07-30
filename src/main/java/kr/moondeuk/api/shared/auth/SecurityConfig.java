@@ -17,6 +17,7 @@ import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 
+import kr.moondeuk.api.member.domain.repository.MemberRepository;
 import kr.moondeuk.api.shared.logging.MdcMemberIdFilter;
 
 import java.security.KeyFactory;
@@ -32,7 +33,8 @@ import java.util.Base64;
 public class SecurityConfig {
 
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain filterChain(HttpSecurity http,
+                                           MemberRepository memberRepository) throws Exception {
         http
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session ->
@@ -50,7 +52,8 @@ public class SecurityConfig {
                         .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**", "/v3/api-docs.yaml").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
-                .addFilterAfter(new MdcMemberIdFilter(), AuthorizationFilter.class);
+                .addFilterAfter(new MdcMemberIdFilter(), AuthorizationFilter.class)
+                .addFilterAfter(new WithdrawnMemberFilter(memberRepository), MdcMemberIdFilter.class);
         return http.build();
     }
 

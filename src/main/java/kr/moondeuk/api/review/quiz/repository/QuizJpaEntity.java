@@ -17,7 +17,7 @@ import java.util.List;
 
 @Entity
 @Table(name = "quiz")
-class QuizJpaEntity {
+public class QuizJpaEntity {
 
     @Id
     @Column(name = "quiz_id")
@@ -88,5 +88,9 @@ class QuizJpaEntity {
 
     void markDeleted() {
         this.deleted = true;
+    }
+
+    public String getId() {
+        return id;
     }
 }
