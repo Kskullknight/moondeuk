@@ -1,8 +1,6 @@
 package kr.moondeuk.api.connection.infrastructure.notion;
 
 import tools.jackson.databind.JsonNode;
-import kr.moondeuk.api.connection.domain.NotionParent;
-import kr.moondeuk.api.connection.domain.NotionTreePolicy;
 import kr.moondeuk.api.connection.exception.NotionApiException;
 import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
 import lombok.extern.slf4j.Slf4j;
@@ -47,13 +45,10 @@ public class RestClientNotionApiClient implements NotionApiClient {
 
     private final RestClient restClient;
     private final NotionProperties properties;
-    private final NotionTreePolicy treePolicy;
 
-    public RestClientNotionApiClient(RestClient notionRestClient, NotionProperties properties,
-                                     NotionTreePolicy treePolicy) {
+    public RestClientNotionApiClient(RestClient notionRestClient, NotionProperties properties) {
         this.restClient = notionRestClient;
         this.properties = properties;
-        this.treePolicy = treePolicy;
     }
 
     @Override
@@ -89,12 +84,22 @@ public class RestClientNotionApiClient implements NotionApiClient {
         String cursor = null;
         do {
             JsonNode response = search(accessToken, null, cursor);
+            failOnIncompleteResults(response);
             response.path("results").forEach(results::add);
             cursor = response.path("has_more").asBoolean(false)
                     ? response.path("next_cursor").asText(null)
                     : null;
         } while (cursor != null);
         return toNodes(results);
+    }
+
+    // 노션이 서버 사정으로 일부 결과를 뺐다는 표시. 불완전한 목록을 정상 수집으로 저장하면
+    // "권한 있는 모든 페이지" 보장이 조용히 깨지므로 수집을 실패시킨다(실시간 검색은 부분 결과 허용).
+    private void failOnIncompleteResults(JsonNode response) {
+        JsonNode reason = response.path("request_status").path("incomplete_reason");
+        if (!reason.isMissingNode() && !reason.isNull()) {
+            throw new NotionApiException("노션 검색 결과가 불완전합니다: " + reason.asText());
+        }
     }
 
     @Override
@@ -298,68 +303,29 @@ public class RestClientNotionApiClient implements NotionApiClient {
                 .body(JsonNode.class));
     }
 
-    // 2025-09-03 이후 파싱 규칙: page는 그대로, data_source는 소속 database 하나로 dedupe한다.
-    // 트리에서 어디에 놓을지(또는 뺄지)는 NotionTreePolicy가 정한다.
+    // 평탄 목록 규칙: 휴지통(in_trash)만 빼고 권한 있는 모든 페이지를 담는다. parent 타입은 보지 않는다.
+    // data_source(데이터베이스 컨테이너)는 목록 대상이 아니다 — 행 페이지가 일반 page로 따로 온다.
     private List<NotionPageNode> toNodes(List<JsonNode> results) {
         List<NotionPageNode> nodes = new ArrayList<>();
-        Set<String> seenDatabases = new HashSet<>();
-        int discarded = 0;
-        int unplaceable = 0;
+        int trashed = 0;
         for (JsonNode result : results) {
-            if (treePolicy.isDiscarded(result.path("in_trash").asBoolean(false),
-                    result.path("is_archived").asBoolean(false))) {
-                discarded++;
-                log.debug("휴지통·보관 항목을 건너뜁니다: {}", result.path("id").asText());
+            if (!result.path("object").asText().equals("page")) {
                 continue;
             }
-            String object = result.path("object").asText();
-            if (object.equals("page")) {
-                JsonNode parent = result.path("parent");
-                Optional<NotionTreePolicy.Placement> placement = treePolicy.placePage(parentOf(parent));
-                if (placement.isEmpty()) {
-                    unplaceable++;
-                    log.debug("트리에 놓을 자리가 없어 페이지를 뺍니다: {} (parent.type={})",
-                            result.path("id").asText(), parent.path("type").asText());
-                    continue;
-                }
-                nodes.add(new NotionPageNode(
-                        result.path("id").asText(),
-                        placement.get().parentId(),
-                        pageTitle(result),
-                        emojiIcon(result.path("icon"))));
-            } else if (object.equals("data_source")) {
-                String databaseId = result.path("parent").path("database_id").asText(null);
-                // 휴지통 data_source가 dedupe 자리를 선점하지 않도록 위 가드를 먼저 통과한 것만 등록한다
-                if (databaseId == null || !seenDatabases.add(databaseId)) {
-                    continue;
-                }
-                // 소속 database가 어디에 놓였는지는 database_parent에 함께 실려 온다 — 따로 조회하지 않는다
-                JsonNode databaseParent = result.path("database_parent");
-                Optional<NotionTreePolicy.Placement> placement = treePolicy.placeDatabase(parentOf(databaseParent));
-                if (placement.isEmpty()) {
-                    unplaceable++;
-                    log.debug("트리에 놓을 자리가 없어 데이터베이스를 뺍니다: {} (database_parent.type={})",
-                            databaseId, databaseParent.path("type").asText());
-                    continue;
-                }
-                nodes.add(new NotionPageNode(
-                        databaseId,
-                        placement.get().parentId(),
-                        joinPlainText(result.path("title")),
-                        emojiIcon(result.path("icon"))));
+            if (result.path("in_trash").asBoolean(false)) {
+                trashed++;
+                log.debug("휴지통 페이지를 건너뜁니다: {}", result.path("id").asText());
+                continue;
             }
+            nodes.add(new NotionPageNode(
+                    result.path("id").asText(),
+                    pageTitle(result),
+                    emojiIcon(result.path("icon"))));
         }
         // 제외는 예외가 아니라 조용히 일어난다 — 누락 진단을 위해 집계를 남긴다
-        log.info("노션 응답 {}건 중 {}건을 수집했습니다 (휴지통·보관 {}건, 배치 불가 {}건 제외)",
-                results.size(), nodes.size(), discarded, unplaceable);
+        log.info("노션 응답 {}건 중 페이지 {}건을 수집했습니다 (휴지통 {}건 제외)",
+                results.size(), nodes.size(), trashed);
         return nodes;
-    }
-
-    private NotionParent parentOf(JsonNode parent) {
-        return new NotionParent(
-                parent.path("type").asText(),
-                parent.path("page_id").asText(null),
-                parent.path("database_id").asText(null));
     }
 
     private String emojiIcon(JsonNode icon) {

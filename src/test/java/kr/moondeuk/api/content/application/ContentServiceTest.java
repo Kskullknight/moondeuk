@@ -42,6 +42,9 @@ import kr.moondeuk.api.shared.analytics.PostHogProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -95,7 +98,7 @@ class ContentServiceTest {
         connection = connectionRepository.save(
                 NotionConnection.connect("member-1", "ws-1", "워크스페이스", "bot-1", "token-1"));
         pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                NotionPage.of(connection.getId(), "page-1", null, "공부 노트")));
+                NotionPage.of(connection.getId(), "page-1", "공부 노트")));
     }
 
     @Nested
@@ -136,8 +139,8 @@ class ContentServiceTest {
         void 다른_페이지는_다른_키에_올라간다() {
             // given
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "page-1", null, "공부 노트"),
-                    NotionPage.of(connection.getId(), "page-2", null, "다른 노트")));
+                    NotionPage.of(connection.getId(), "page-1", "공부 노트"),
+                    NotionPage.of(connection.getId(), "page-2", "다른 노트")));
             notionApiClient.markdown = "# 내용";
 
             // when
@@ -217,7 +220,7 @@ class ContentServiceTest {
             notionApiClient.markdown = "# v1";
             Content first = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "page-1", null, "바뀐 제목")));
+                    NotionPage.of(connection.getId(), "page-1", "바뀐 제목")));
 
             // when
             Content second = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
@@ -960,9 +963,14 @@ class ContentServiceTest {
             store.put(connectionId, new ArrayList<>(pages));
         }
 
-        @Override
-        public List<NotionPage> findAllByConnectionId(String connectionId) {
+        List<NotionPage> findAllByConnectionId(String connectionId) {
             return store.getOrDefault(connectionId, List.of());
+        }
+
+        @Override
+        public Page<NotionPage> findByConnectionId(String connectionId, int page, int size) {
+            List<NotionPage> all = findAllByConnectionId(connectionId);
+            return new PageImpl<>(all, PageRequest.of(page, size), all.size());
         }
 
         @Override

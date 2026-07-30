@@ -17,8 +17,12 @@ import kr.moondeuk.api.connection.infrastructure.notion.NotionWorkspaceInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,23 +81,46 @@ class NotionConnectionServiceTest {
     class 페이지_목록_조회 {
 
         @Test
-        void 루트와_직계_자식까지_2계층만_반환한다() {
-            // given
+        void 계층과_무관하게_모든_페이지를_반환한다() {
+            // given - 트리였다면 손자는 걸러졌을 구성. 평탄 목록에서는 전부 나와야 한다
             NotionConnection connection = activeConnection();
             connection.completeSync();
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "root-1", null, "루트"),
-                    NotionPage.of(connection.getId(), "child-1", "root-1", "자식 표"),
-                    NotionPage.of(connection.getId(), "grandchild-1", "child-1", "손자")));
+                    NotionPage.of(connection.getId(), "root-1", "루트"),
+                    NotionPage.of(connection.getId(), "child-1", "자식 표"),
+                    NotionPage.of(connection.getId(), "grandchild-1", "손자")));
 
             // when
-            NotionPageListing listing = connectionService.getPages("member-1", connection.getId());
+            NotionPageListing listing = connectionService.getPages("member-1", connection.getId(), 0, 100);
 
             // then
             assertThat(listing.syncStatus()).isEqualTo(SyncStatus.COMPLETED);
             assertThat(listing.lastSyncedAt()).isNotNull();
-            assertThat(listing.pages()).extracting(NotionPage::getNotionPageId)
-                    .containsExactlyInAnyOrder("root-1", "child-1");
+            assertThat(listing.pages().getContent()).extracting(NotionPage::getNotionPageId)
+                    .containsExactlyInAnyOrder("root-1", "child-1", "grandchild-1");
+        }
+
+        @Test
+        void 페이지_크기를_넘으면_다음_페이지로_나뉜다() {
+            // given
+            NotionConnection connection = activeConnection();
+            pageRepository.replaceAllForConnection(connection.getId(), List.of(
+                    NotionPage.of(connection.getId(), "page-a", "가 노트"),
+                    NotionPage.of(connection.getId(), "page-b", "나 노트"),
+                    NotionPage.of(connection.getId(), "page-c", "다 노트")));
+
+            // when
+            NotionPageListing first = connectionService.getPages("member-1", connection.getId(), 0, 2);
+            NotionPageListing second = connectionService.getPages("member-1", connection.getId(), 1, 2);
+
+            // then - 제목 순 정렬로 페이지 경계가 결정된다
+            assertThat(first.pages().getContent()).extracting(NotionPage::getTitle)
+                    .containsExactly("가 노트", "나 노트");
+            assertThat(first.pages().hasNext()).isTrue();
+            assertThat(first.pages().getTotalElements()).isEqualTo(3);
+            assertThat(second.pages().getContent()).extracting(NotionPage::getTitle)
+                    .containsExactly("다 노트");
+            assertThat(second.pages().hasNext()).isFalse();
         }
 
         @Test
@@ -102,7 +129,7 @@ class NotionConnectionServiceTest {
             NotionConnection connection = activeConnection();
 
             // when
-            NotionPageListing listing = connectionService.getPages("member-1", connection.getId());
+            NotionPageListing listing = connectionService.getPages("member-1", connection.getId(), 0, 100);
 
             // then
             assertThat(listing.syncStatus()).isEqualTo(SyncStatus.NEVER_SYNCED);
@@ -112,7 +139,7 @@ class NotionConnectionServiceTest {
         @Test
         void 없는_커넥션이면_ConnectionNotFoundException을_던진다() {
             // when & then
-            assertThatThrownBy(() -> connectionService.getPages("member-1", "unknown"))
+            assertThatThrownBy(() -> connectionService.getPages("member-1", "unknown", 0, 100))
                     .isInstanceOf(ConnectionNotFoundException.class);
         }
 
@@ -122,7 +149,7 @@ class NotionConnectionServiceTest {
             NotionConnection connection = activeConnection();
 
             // when & then
-            assertThatThrownBy(() -> connectionService.getPages("member-2", connection.getId()))
+            assertThatThrownBy(() -> connectionService.getPages("member-2", connection.getId(), 0, 100))
                     .isInstanceOf(ConnectionAccessDeniedException.class);
         }
 
@@ -131,19 +158,19 @@ class NotionConnectionServiceTest {
             // given
             NotionConnection connection = activeConnection();
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "root-1", null, "루트")));
+                    NotionPage.of(connection.getId(), "root-1", "루트")));
 
             // when
-            NotionPageListing listing = connectionService.getPages("member-1", null);
+            NotionPageListing listing = connectionService.getPages("member-1", null, 0, 100);
 
             // then
-            assertThat(listing.pages()).hasSize(1);
+            assertThat(listing.pages().getContent()).hasSize(1);
         }
 
         @Test
         void connectionId_없이_조회할_때_연결이_없으면_ConnectionRequiredException을_던진다() {
             // when & then
-            assertThatThrownBy(() -> connectionService.getPages("member-1", null))
+            assertThatThrownBy(() -> connectionService.getPages("member-1", null, 0, 100))
                     .isInstanceOf(ConnectionRequiredException.class);
         }
 
@@ -155,7 +182,7 @@ class NotionConnectionServiceTest {
                     NotionConnection.connect("member-1", "ws-2", "두 번째", "bot-2", "token-2"));
 
             // when & then
-            assertThatThrownBy(() -> connectionService.getPages("member-1", null))
+            assertThatThrownBy(() -> connectionService.getPages("member-1", null, 0, 100))
                     .isInstanceOf(IllegalArgumentException.class);
         }
     }
@@ -168,7 +195,7 @@ class NotionConnectionServiceTest {
             // given
             NotionConnection connection = activeConnection();
             notionApiClient.pages = List.of(
-                    new NotionPageNode("found-1", "root-1", "3주차 정리", null));
+                    new NotionPageNode("found-1", "3주차 정리", null));
 
             // when
             List<NotionPageNode> results =
@@ -262,13 +289,20 @@ class NotionConnectionServiceTest {
         }
 
         @Override
-        public List<NotionPage> findAllByConnectionId(String connectionId) {
-            return store.getOrDefault(connectionId, List.of());
+        public Page<NotionPage> findByConnectionId(String connectionId, int page, int size) {
+            // 실제 저장소와 같은 정렬 계약(제목→노션 ID)을 흉내 낸다
+            List<NotionPage> sorted = store.getOrDefault(connectionId, List.<NotionPage>of()).stream()
+                    .sorted(Comparator.comparing(NotionPage::getTitle)
+                            .thenComparing(NotionPage::getNotionPageId))
+                    .toList();
+            int from = Math.min(page * size, sorted.size());
+            int to = Math.min(from + size, sorted.size());
+            return new PageImpl<>(sorted.subList(from, to), PageRequest.of(page, size), sorted.size());
         }
 
         @Override
         public Optional<NotionPage> findByConnectionIdAndNotionPageId(String connectionId, String notionPageId) {
-            return findAllByConnectionId(connectionId).stream()
+            return store.getOrDefault(connectionId, List.<NotionPage>of()).stream()
                     .filter(p -> p.getNotionPageId().equals(notionPageId))
                     .findFirst();
         }

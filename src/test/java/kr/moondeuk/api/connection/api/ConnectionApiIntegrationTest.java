@@ -151,31 +151,88 @@ class ConnectionApiIntegrationTest extends AbstractApiIntegrationTest {
     class 페이지_목록과_재동기화 {
 
         @Test
-        void 캐시된_페이지를_2계층_트리로_반환한다() throws Exception {
+        void 캐시된_페이지를_평탄_목록으로_반환한다() throws Exception {
             // given
             String accessToken = login("sub-conn-pages");
             String connectionId = connect(accessToken);
 
-            // when & then - 손자(grandchild-1)는 빠지고 자식은 루트의 children으로 중첩된다
+            // when & then - 트리였다면 빠졌을 손자(grandchild-1)까지 계층 없이 전부 나온다
             mockMvc.perform(get("/api/content/sources/notion/items")
                             .param("connectionId", connectionId)
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.status").value("COMPLETED"))
                     .andExpect(jsonPath("$.lastSyncedAt").doesNotExist())
-                    .andExpect(jsonPath("$.items.length()").value(1))
-                    .andExpect(jsonPath("$.items[0].id").value("root-1"))
-                    .andExpect(jsonPath("$.items[0].title").value("루트 페이지"))
+                    .andExpect(jsonPath("$.items.length()").value(3))
+                    .andExpect(jsonPath("$.items[*].id").value(
+                            org.hamcrest.Matchers.containsInAnyOrder("root-1", "child-1", "grandchild-1")))
+                    .andExpect(jsonPath("$.items[0].title").isNotEmpty())
                     .andExpect(jsonPath("$.items[0].parentId").doesNotExist())
-                    .andExpect(jsonPath("$.items[0].objectType").doesNotExist())
-                    .andExpect(jsonPath("$.items[0].children.length()").value(1))
-                    .andExpect(jsonPath("$.items[0].children[0].id").value("child-1"))
-                    .andExpect(jsonPath("$.items[0].children[0].title").value("자식 페이지"));
+                    .andExpect(jsonPath("$.items[0].children").doesNotExist())
+                    .andExpect(jsonPath("$.page").value(0))
+                    .andExpect(jsonPath("$.size").value(100))
+                    .andExpect(jsonPath("$.totalElements").value(3))
+                    .andExpect(jsonPath("$.hasNext").value(false));
         }
 
         @Test
-        void 트리에서_block에_중첩된_페이지와_database와_휴지통_페이지를_제외한다() throws Exception {
-            // given - 워크스페이스 직속 루트와 그 자식만 살아남아야 한다
+        void 페이지와_크기로_나눠_조회한다() throws Exception {
+            // given - 기본 캐시 3건(루트 페이지·자식 페이지·손자 페이지), 제목 순 정렬
+            String accessToken = login("sub-conn-paging");
+            String connectionId = connect(accessToken);
+
+            // when & then - 첫 페이지 2건 + 다음 페이지 있음
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
+                            .param("page", "0")
+                            .param("size", "2")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items.length()").value(2))
+                    .andExpect(jsonPath("$.page").value(0))
+                    .andExpect(jsonPath("$.size").value(2))
+                    .andExpect(jsonPath("$.totalElements").value(3))
+                    .andExpect(jsonPath("$.hasNext").value(true));
+
+            // when & then - 마지막 페이지 1건
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
+                            .param("page", "1")
+                            .param("size", "2")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items.length()").value(1))
+                    .andExpect(jsonPath("$.page").value(1))
+                    .andExpect(jsonPath("$.hasNext").value(false));
+        }
+
+        @Test
+        void 페이징_파라미터가_범위를_벗어나면_400을_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-conn-paging-400");
+            String connectionId = connect(accessToken);
+
+            // when & then
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
+                            .param("page", "-1")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
+                            .param("size", "0")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
+                            .param("size", "201")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        void block에_중첩된_페이지도_포함하고_데이터베이스와_휴지통_페이지는_제외한다() throws Exception {
+            // given - 휴지통(in_trash)과 데이터베이스 컨테이너(data_source)만 빠져야 한다
             NOTION.enqueueError("/v1/search", 200, """
                     {
                       "results": [
@@ -218,10 +275,9 @@ class ConnectionApiIntegrationTest extends AbstractApiIntegrationTest {
                             .param("connectionId", connectionId)
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.items.length()").value(1))
-                    .andExpect(jsonPath("$.items[0].id").value("root-1"))
-                    .andExpect(jsonPath("$.items[0].children.length()").value(1))
-                    .andExpect(jsonPath("$.items[0].children[0].id").value("child-1"));
+                    .andExpect(jsonPath("$.items.length()").value(3))
+                    .andExpect(jsonPath("$.items[*].id").value(
+                            org.hamcrest.Matchers.containsInAnyOrder("root-1", "child-1", "block-nested")));
         }
 
         @Test
@@ -373,7 +429,7 @@ class ConnectionApiIntegrationTest extends AbstractApiIntegrationTest {
             // given — COMPLETED 커넥션 + 캐시 페이지
             String accessToken = login("sub-conn-disconnect");
             String connectionId = connect(accessToken);
-            assertThat(pageRepository.findAllByConnectionId(connectionId)).isNotEmpty();
+            assertThat(pageRepository.findByConnectionId(connectionId, 0, 100).getContent()).isNotEmpty();
 
             // when
             mockMvc.perform(delete("/api/connections/" + connectionId)
@@ -381,7 +437,7 @@ class ConnectionApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(status().isNoContent());
 
             // then — 페이지 캐시 비고, 목록에서 사라짐
-            assertThat(pageRepository.findAllByConnectionId(connectionId)).isEmpty();
+            assertThat(pageRepository.findByConnectionId(connectionId, 0, 100).getContent()).isEmpty();
             mockMvc.perform(get("/api/connections")
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isOk())

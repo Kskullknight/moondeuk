@@ -17,6 +17,9 @@ import kr.moondeuk.api.connection.infrastructure.notion.NotionWorkspaceInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -124,7 +127,7 @@ class NotionPageSyncServiceTest {
             NotionConnection connection = activeConnection();
             syncService.tryMarkSyncing(connection.getId());
             notionApiClient.pages = List.of(
-                    new NotionPageNode("root-1", null, "공부 노트", null));
+                    new NotionPageNode("root-1", "공부 노트", null));
 
             // searchAllPages 호출 후 커넥션이 삭제된 상황을 시뮬레이션
             int[] saveCallCount = {0};
@@ -165,8 +168,8 @@ class NotionPageSyncServiceTest {
             NotionConnection connection = activeConnection();
             syncService.tryMarkSyncing(connection.getId());
             notionApiClient.pages = List.of(
-                    new NotionPageNode("root-1", null, "공부 노트", null),
-                    new NotionPageNode("db-1", "root-1", "정리 표", null));
+                    new NotionPageNode("root-1", "공부 노트", null),
+                    new NotionPageNode("row-1", "행 페이지", null));
 
             // when
             syncService.syncAsync(connection.getId());
@@ -175,7 +178,7 @@ class NotionPageSyncServiceTest {
             List<NotionPage> cached = pageRepository.findAllByConnectionId(connection.getId());
             assertThat(cached).hasSize(2);
             assertThat(cached).extracting(NotionPage::getNotionPageId)
-                    .containsExactlyInAnyOrder("root-1", "db-1");
+                    .containsExactlyInAnyOrder("root-1", "row-1");
             assertThat(connection.getSyncStatus()).isEqualTo(SyncStatus.COMPLETED);
             assertThat(connection.getLastSyncedAt()).isNotNull();
         }
@@ -272,9 +275,15 @@ class NotionPageSyncServiceTest {
             store.put(connectionId, new ArrayList<>(pages));
         }
 
-        @Override
-        public List<NotionPage> findAllByConnectionId(String connectionId) {
+        // 검증용 헬퍼 — 저장 내용을 페이징 없이 그대로 본다
+        List<NotionPage> findAllByConnectionId(String connectionId) {
             return store.getOrDefault(connectionId, List.of());
+        }
+
+        @Override
+        public Page<NotionPage> findByConnectionId(String connectionId, int page, int size) {
+            List<NotionPage> all = findAllByConnectionId(connectionId);
+            return new PageImpl<>(all, PageRequest.of(page, size), all.size());
         }
 
         @Override

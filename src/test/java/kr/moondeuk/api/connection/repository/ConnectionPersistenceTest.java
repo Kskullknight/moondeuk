@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import kr.moondeuk.api.support.AbstractPersistenceTest;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
 
 import java.util.List;
 import java.util.Optional;
@@ -131,18 +132,42 @@ class ConnectionPersistenceTest extends AbstractPersistenceTest {
             // given
             NotionConnection connection = saveConnection("member-1", "ws-1");
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "old-1", null, "옛 페이지")));
+                    NotionPage.of(connection.getId(), "old-1", "옛 페이지")));
 
             // when
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "new-1", null, "새 페이지"),
-                    NotionPage.of(connection.getId(), "new-2", "new-1", "새 표")));
+                    NotionPage.of(connection.getId(), "new-1", "새 페이지"),
+                    NotionPage.of(connection.getId(), "new-2", "새 표")));
 
             // then
-            List<NotionPage> pages = pageRepository.findAllByConnectionId(connection.getId());
+            List<NotionPage> pages = pageRepository
+                    .findByConnectionId(connection.getId(), 0, 100).getContent();
             assertThat(pages).hasSize(2);
             assertThat(pages).extracting(NotionPage::getNotionPageId)
                     .containsExactlyInAnyOrder("new-1", "new-2");
+        }
+
+        @Test
+        void 제목_뒤_노션_ID_순으로_정렬해_페이지를_나눈다() {
+            // given - 제목이 같아도 순서가 고정되어야 offset 페이지 경계가 흔들리지 않는다
+            NotionConnection connection = saveConnection("member-1", "ws-1");
+            pageRepository.replaceAllForConnection(connection.getId(), List.of(
+                    NotionPage.of(connection.getId(), "page-c", "나 노트"),
+                    NotionPage.of(connection.getId(), "page-b", "가 노트"),
+                    NotionPage.of(connection.getId(), "page-a", "나 노트")));
+
+            // when
+            Page<NotionPage> first = pageRepository.findByConnectionId(connection.getId(), 0, 2);
+            Page<NotionPage> second = pageRepository.findByConnectionId(connection.getId(), 1, 2);
+
+            // then
+            assertThat(first.getContent()).extracting(NotionPage::getNotionPageId)
+                    .containsExactly("page-b", "page-a");
+            assertThat(first.getTotalElements()).isEqualTo(3);
+            assertThat(first.hasNext()).isTrue();
+            assertThat(second.getContent()).extracting(NotionPage::getNotionPageId)
+                    .containsExactly("page-c");
+            assertThat(second.hasNext()).isFalse();
         }
 
         @Test
@@ -151,14 +176,14 @@ class ConnectionPersistenceTest extends AbstractPersistenceTest {
             NotionConnection mine = saveConnection("member-1", "ws-1");
             NotionConnection other = saveConnection("member-2", "ws-2");
             pageRepository.replaceAllForConnection(other.getId(), List.of(
-                    NotionPage.of(other.getId(), "other-1", null, "남의 페이지")));
+                    NotionPage.of(other.getId(), "other-1", "남의 페이지")));
 
             // when
             pageRepository.replaceAllForConnection(mine.getId(), List.of(
-                    NotionPage.of(mine.getId(), "mine-1", null, "내 페이지")));
+                    NotionPage.of(mine.getId(), "mine-1", "내 페이지")));
 
             // then
-            assertThat(pageRepository.findAllByConnectionId(other.getId())).hasSize(1);
+            assertThat(pageRepository.findByConnectionId(other.getId(), 0, 100).getContent()).hasSize(1);
         }
 
         @Test
@@ -166,14 +191,14 @@ class ConnectionPersistenceTest extends AbstractPersistenceTest {
             // given
             NotionConnection connection = saveConnection("member-1", "ws-1");
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "page-1", null, "공부 노트")));
+                    NotionPage.of(connection.getId(), "page-1", "공부 노트")));
 
             // when
             connectionJpaRepository.deleteById(connection.getId());
             connectionJpaRepository.flush();
 
             // then
-            assertThat(pageRepository.findAllByConnectionId(connection.getId())).isEmpty();
+            assertThat(pageRepository.findByConnectionId(connection.getId(), 0, 100).getContent()).isEmpty();
         }
 
         @Test
@@ -181,7 +206,7 @@ class ConnectionPersistenceTest extends AbstractPersistenceTest {
             // given
             NotionConnection connection = saveConnection("member-1", "ws-1");
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
-                    NotionPage.of(connection.getId(), "page-1", null, "공부 노트")));
+                    NotionPage.of(connection.getId(), "page-1", "공부 노트")));
 
             // when
             Optional<NotionPage> found =

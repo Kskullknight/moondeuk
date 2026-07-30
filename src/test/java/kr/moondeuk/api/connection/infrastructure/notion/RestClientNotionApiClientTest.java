@@ -1,7 +1,6 @@
 package kr.moondeuk.api.connection.infrastructure.notion;
 
 import com.sun.net.httpserver.HttpServer;
-import kr.moondeuk.api.connection.domain.NotionTreePolicy;
 import kr.moondeuk.api.connection.exception.NotionApiException;
 import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
 import org.junit.jupiter.api.AfterEach;
@@ -44,7 +43,7 @@ class RestClientNotionApiClientTest {
                 .baseUrl(properties.baseUrl())
                 .defaultHeader("Notion-Version", properties.apiVersion())
                 .build();
-        client = new RestClientNotionApiClient(restClient, properties, new NotionTreePolicy());
+        client = new RestClientNotionApiClient(restClient, properties);
     }
 
     @AfterEach
@@ -99,7 +98,7 @@ class RestClientNotionApiClientTest {
     class 전체_페이지_수집 {
 
         @Test
-        void 커서_페이지네이션을_따라가며_전부_수집하고_parent를_매핑한다() {
+        void 커서_페이지네이션을_따라가며_모든_페이지를_수집한다() {
             // given - 1페이지: 루트 페이지 + 자식 페이지, 2페이지: data_source 행 페이지 + data_source
             server.enqueue("/v1/search", """
                     {
@@ -144,20 +143,20 @@ class RestClientNotionApiClientTest {
             // when
             List<NotionPageNode> nodes = client.searchAllPages("token-1");
 
-            // then - emoji icon만 문자열로 오고, external icon이나 icon 없음은 null이다
+            // then - 계층 없이 페이지만 담고 data_source 컨테이너는 담지 않는다.
+            // emoji icon만 문자열로 오고, external icon이나 icon 없음은 null이다
             assertThat(nodes).containsExactlyInAnyOrder(
-                    new NotionPageNode("root-page", null, "공부 노트", "📔"),
-                    new NotionPageNode("child-page", "root-page", "1주차", null),
-                    new NotionPageNode("row-page", "db-1", "행 페이지", null),
-                    new NotionPageNode("db-1", "root-page", "정리 표", null));
+                    new NotionPageNode("root-page", "공부 노트", "📔"),
+                    new NotionPageNode("child-page", "1주차", null),
+                    new NotionPageNode("row-page", "행 페이지", null));
 
             assertThat(server.lastRequest("/v1/search").body()).contains("\"start_cursor\":\"cursor-1\"");
             assertThat(server.lastRequest("/v1/search").authorization()).isEqualTo("Bearer token-1");
         }
 
         @Test
-        void 같은_database의_data_source가_여러_개면_하나의_DATABASE_노드로_합친다() {
-            // given
+        void data_source는_수집하지_않는다() {
+            // given - 데이터베이스 컨테이너는 목록 대상이 아니다. 행 페이지가 일반 페이지로 따로 온다
             server.enqueue("/v1/search", """
                     {
                       "results": [
@@ -182,16 +181,14 @@ class RestClientNotionApiClientTest {
             // when
             List<NotionPageNode> nodes = client.searchAllPages("token-1");
 
-            // then - database_parent 로 판정하므로 추가 조회가 없다
-            assertThat(nodes).hasSize(1);
-            assertThat(nodes.get(0).notionPageId()).isEqualTo("db-1");
-            assertThat(nodes.get(0).parentId()).isNull();
+            // then - 판정에 추가 조회도 하지 않는다
+            assertThat(nodes).isEmpty();
             assertThat(server.requestCount("/v1/databases/db-1")).isZero();
         }
 
         @Test
-        void block에_중첩된_페이지는_수집에서_제외한다() {
-            // given - 토글·컬럼 안에 만든 페이지는 parent가 block_id로 온다
+        void block에_중첩된_페이지도_수집한다() {
+            // given - 토글·컬럼 안에 만든 페이지는 parent가 block_id로 온다. 계층이 없으니 배치 판정도 없다
             server.enqueue("/v1/search", """
                     {
                       "results": [
@@ -215,46 +212,14 @@ class RestClientNotionApiClientTest {
             List<NotionPageNode> nodes = client.searchAllPages("token-1");
 
             // then
-            assertThat(nodes).containsExactly(new NotionPageNode("root-page", null, "공부 노트", null));
-        }
-
-
-
-        @Test
-        void block에_중첩된_database는_노드를_만들지_않는다() {
-            // given - 소속 database의 parent가 block이면 트리에 올릴 자리가 없다
-            server.enqueue("/v1/search", """
-                    {
-                      "results": [
-                        {
-                          "object": "data_source", "id": "ds-1",
-                          "parent": {"type": "database_id", "database_id": "db-1"},
-                          "database_parent": {"type": "block_id", "block_id": "blk-1"},
-                          "title": [{"plain_text": "소스 A"}]
-                        },
-                        {
-                          "object": "data_source", "id": "ds-2",
-                          "parent": {"type": "database_id", "database_id": "db-1"},
-                          "database_parent": {"type": "block_id", "block_id": "blk-1"},
-                          "title": [{"plain_text": "소스 B"}]
-                        }
-                      ],
-                      "has_more": false,
-                      "next_cursor": null
-                    }
-                    """);
-
-            // when
-            List<NotionPageNode> nodes = client.searchAllPages("token-1");
-
-            // then - 판정에 추가 조회가 필요 없다
-            assertThat(nodes).isEmpty();
-            assertThat(server.requestCount("/v1/databases/db-1")).isZero();
+            assertThat(nodes).containsExactlyInAnyOrder(
+                    new NotionPageNode("root-page", "공부 노트", null),
+                    new NotionPageNode("block-nested", "토글 속 페이지", null));
         }
 
         @Test
-        void 휴지통이거나_보관된_페이지는_수집에서_제외한다() {
-            // given
+        void 휴지통_페이지는_수집에서_제외한다() {
+            // given - 2026-03-11 버전에서 휴지통 판정은 in_trash 하나다
             server.enqueue("/v1/search", """
                     {
                       "results": [
@@ -267,11 +232,6 @@ class RestClientNotionApiClientTest {
                           "object": "page", "id": "trashed-page", "in_trash": true,
                           "parent": {"type": "workspace", "workspace": true},
                           "properties": {"Name": {"type": "title", "title": [{"plain_text": "버린 페이지"}]}}
-                        },
-                        {
-                          "object": "page", "id": "archived-page", "is_archived": true,
-                          "parent": {"type": "workspace", "workspace": true},
-                          "properties": {"Name": {"type": "title", "title": [{"plain_text": "보관한 페이지"}]}}
                         }
                       ],
                       "has_more": false,
@@ -283,38 +243,32 @@ class RestClientNotionApiClientTest {
             List<NotionPageNode> nodes = client.searchAllPages("token-1");
 
             // then
-            assertThat(nodes).containsExactly(new NotionPageNode("root-page", null, "공부 노트", null));
+            assertThat(nodes).containsExactly(new NotionPageNode("root-page", "공부 노트", null));
         }
 
         @Test
-        void 휴지통_data_source는_건너뛰고_같은_database의_정상_data_source로_노드를_만든다() {
-            // given - 휴지통 data_source가 dedupe 자리를 선점해 database 노드를 없애면 안 된다
+        void 부분_결과_표시가_있으면_NotionApiException을_던진다() {
+            // given - 노션이 서버 사정으로 일부 결과를 뺐다는 표시.
+            // 불완전한 목록을 정상 수집으로 저장하면 "모든 페이지" 보장이 조용히 깨진다
             server.enqueue("/v1/search", """
                     {
                       "results": [
                         {
-                          "object": "data_source", "id": "ds-1", "in_trash": true,
-                          "parent": {"type": "database_id", "database_id": "db-1"},
-                          "database_parent": {"type": "workspace", "workspace": true},
-                          "title": [{"plain_text": "버린 소스"}]
-                        },
-                        {
-                          "object": "data_source", "id": "ds-2",
-                          "parent": {"type": "database_id", "database_id": "db-1"},
-                          "database_parent": {"type": "workspace", "workspace": true},
-                          "title": [{"plain_text": "정리 표"}]
+                          "object": "page", "id": "root-page",
+                          "parent": {"type": "workspace", "workspace": true},
+                          "properties": {"Name": {"type": "title", "title": [{"plain_text": "공부 노트"}]}}
                         }
                       ],
                       "has_more": false,
-                      "next_cursor": null
+                      "next_cursor": null,
+                      "request_status": {"incomplete_reason": "search_index_incomplete"}
                     }
                     """);
 
-            // when
-            List<NotionPageNode> nodes = client.searchAllPages("token-1");
-
-            // then
-            assertThat(nodes).containsExactly(new NotionPageNode("db-1", null, "정리 표", null));
+            // when & then
+            assertThatThrownBy(() -> client.searchAllPages("token-1"))
+                    .isInstanceOf(NotionApiException.class)
+                    .hasMessageContaining("search_index_incomplete");
         }
 
         @Test
@@ -364,14 +318,14 @@ class RestClientNotionApiClientTest {
 
             // then - has_more=true여도 추가 요청 없음
             assertThat(nodes).containsExactly(
-                    new NotionPageNode("found-page", "root-page", "3주차 정리", "📌"));
+                    new NotionPageNode("found-page", "3주차 정리", "📌"));
             assertThat(server.requestCount("/v1/search")).isEqualTo(1);
             assertThat(server.lastRequest("/v1/search").body()).contains("\"query\":\"3주차\"");
         }
 
         @Test
-        void 검색_결과에서도_block에_중첩된_페이지와_휴지통_페이지를_제외한다() {
-            // given - 온보딩 단일 선택과 복수 선택 경로에 같은 기준이 적용되어야 한다
+        void 검색_결과에서_휴지통_페이지만_제외하고_block에_중첩된_페이지는_포함한다() {
+            // given - 목록과 검색은 같은 포함 범위를 가져야 한다 (계층 없음 → 배치 제외 없음)
             server.enqueue("/v1/search", """
                     {
                       "results": [
@@ -401,7 +355,33 @@ class RestClientNotionApiClientTest {
 
             // then
             assertThat(nodes).containsExactly(
-                    new NotionPageNode("found-page", "root-page", "3주차 정리", null));
+                    new NotionPageNode("found-page", "3주차 정리", null),
+                    new NotionPageNode("block-nested", "3주차 토글", null));
+        }
+
+        @Test
+        void 검색은_부분_결과_표시가_있어도_받은_결과를_그대로_반환한다() {
+            // given - 실시간 검색은 부분 결과라도 보여주는 편이 낫다. 수집(searchAllPages)과 다른 정책
+            server.enqueue("/v1/search", """
+                    {
+                      "results": [
+                        {
+                          "object": "page", "id": "found-page",
+                          "parent": {"type": "page_id", "page_id": "root-page"},
+                          "properties": {"Name": {"type": "title", "title": [{"plain_text": "3주차 정리"}]}}
+                        }
+                      ],
+                      "has_more": false,
+                      "next_cursor": null,
+                      "request_status": {"incomplete_reason": "search_index_incomplete"}
+                    }
+                    """);
+
+            // when
+            List<NotionPageNode> nodes = client.searchPagesByQuery("token-1", "3주차");
+
+            // then
+            assertThat(nodes).containsExactly(new NotionPageNode("found-page", "3주차 정리", null));
         }
     }
 

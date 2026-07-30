@@ -260,7 +260,7 @@
 커넥션 내 노션 페이지를 실시간 검색한다(노션 API 직접 호출, 평면 목록).
 - 인증: **필요**
 - 성공 상태코드: **200**
-- 아래 items 목록과 **동일한 제외 기준**이 적용된다(블록에 중첩된 페이지·데이터베이스, 휴지통·보관 항목은 검색 결과에도 나오지 않는다).
+- 아래 items 목록과 **동일한 포함 범위**가 적용된다 — 휴지통(`in_trash`) 페이지와 데이터베이스 컨테이너만 빠지고, 블록에 중첩된 페이지·DB 행 페이지도 검색 결과에 나온다.
 
 경로/쿼리 파라미터
 
@@ -300,51 +300,51 @@
 ---
 
 #### GET /api/content/sources/notion/items
-수집(sync)되어 캐시된 노션 페이지 목록을 **2계층 트리(루트 + 자식)** 로 반환한다. (URL은 content 네임스페이스지만 connection 도메인이 구현)
+수집(sync)되어 캐시된 노션 페이지 목록을 **계층 없는 평탄 목록 + offset 페이지네이션**으로 반환한다. (URL은 content 네임스페이스지만 connection 도메인이 구현)
 - 인증: **필요**
 - 성공 상태코드: **200**
 
-**계층 판정과 제외 기준**
+**포함 범위**
 
-1계층(`items[]`)은 **워크스페이스 직속 항목**만이다. 페이지는 노션 parent 가 `workspace` 인 것, 데이터베이스는 그 데이터베이스의 parent 가 `workspace` 인 것이 여기 해당한다. 2계층(`items[].children[]`)은 1계층 페이지의 하위 페이지와, 1계층 데이터베이스의 행(row) 페이지다. 3계층 이하는 반환하지 않는다.
+권한 있는 **모든 페이지**가 항목이다 — 블록(토글·컬럼·콜아웃)에 중첩된 페이지, 깊은 계층의 페이지, 데이터베이스의 행(row) 페이지 모두 일반 페이지와 동일하게 포함된다. 제외되는 것은 다음 둘뿐이다.
 
-다음 항목은 목록에서 **제외**된다.
+- **휴지통 페이지** (`in_trash`)
+- **데이터베이스 컨테이너** (노션 search 의 `data_source` 객체) — 목록의 항목이 아니며, 행 페이지가 개별 항목으로 온다
 
-- 토글·컬럼·콜아웃 같은 **블록 안에 중첩된 페이지와 데이터베이스** (노션 parent 가 `block_id`). 실제 계층상 2계층이지만 트리에 올릴 자리가 없어 뺀다. 이들의 하위 페이지는 3계층이라 어차피 표시 대상이 아니므로 추가 손실은 없다.
-- **휴지통·보관된 항목** (`in_trash` 또는 `is_archived`).
-- 위 표에 없는 **알 수 없는 parent 타입**의 항목(예: `agent_id`).
-
-노션 데이터베이스의 행 페이지는 본문이 학습 자료인 경우가 많아 **제외하지 않고** 해당 데이터베이스의 자식으로 노출한다.
+정렬은 **제목 오름차순, 제목이 같으면 노션 페이지 id 오름차순**으로 고정되어 offset 페이지 경계가 결정적이다. 수집 중 노션이 부분 결과 표시(`request_status.incomplete_reason`)를 보내면 그 수집은 `FAILED` 로 기록된다 — 불완전한 목록을 정상 수집으로 저장하지 않는다.
 
 쿼리 파라미터
 
 | 이름 | 위치 | 타입 | 필수 | 설명 |
 |---|---|---|---|---|
 | connectionId | query | string | - | 생략 가능. 회원의 커넥션이 하나뿐이면 자동 선택 |
+| page | query | int | - | 페이지 번호(0부터). 기본 0 |
+| size | query | int | - | 페이지 크기(1~200). 기본 100 |
 
-응답 필드: `{ status, items }` 봉투
+응답 필드: `{ status, items, page, size, totalElements, hasNext }` 봉투
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
 | status | `SyncStatus` | 수집 상태 (NEVER_SYNCED / IN_PROGRESS / COMPLETED / FAILED) |
-| items[].id | string | 루트 페이지의 노션 원본 id |
-| items[].title | string | 루트 페이지 제목 |
-| items[].children[].id | string | 자식 페이지의 노션 원본 id |
-| items[].children[].title | string | 자식 페이지 제목 |
+| items[].id | string | 페이지의 노션 원본 id (그대로 퀴즈 생성 요청에 사용) |
+| items[].title | string | 페이지 제목 |
+| page | int | 현재 페이지 번호(0부터) |
+| size | int | 요청한 페이지 크기 |
+| totalElements | long | 전체 항목 수 |
+| hasNext | boolean | 다음 페이지 존재 여부 |
 
 응답 예시 (200)
 ```json
 {
   "status": "COMPLETED",
   "items": [
-    {
-      "id": "root-1",
-      "title": "루트 페이지",
-      "children": [
-        { "id": "child-1", "title": "자식 페이지" }
-      ]
-    }
-  ]
+    { "id": "root-1", "title": "루트 페이지" },
+    { "id": "child-1", "title": "자식 페이지" }
+  ],
+  "page": 0,
+  "size": 100,
+  "totalElements": 2,
+  "hasNext": false
 }
 ```
 
@@ -352,7 +352,7 @@
 
 | 상태 | 상황 |
 |---|---|
-| 400 | 커넥션이 여러 개인데 `connectionId` 를 생략 |
+| 400 | 커넥션이 여러 개인데 `connectionId` 를 생략 / `page` 가 음수 / `size` 가 1~200 범위 밖 |
 | 403 | 남의 커넥션 접근 |
 | 404 | 존재하지 않는 커넥션 |
 | 409 | 회원에게 연결된 커넥션이 없음 |
@@ -1331,7 +1331,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 1. `POST /api/auth/google` → 토큰쌍 획득
 2. `GET /api/connections/notion/authorize-url` → 브라우저로 노션 인가 → 콜백 딥링크에서 `connectionId` 획득
 3. (선택) `POST /api/connections/{connectionId}/sync` 로 재수집
-4. `GET /api/content/sources/notion/items` 로 수집된 페이지 트리 조회 (또는 `.../pages/search?query=` 로 검색)
+4. `GET /api/content/sources/notion/items` 로 수집된 페이지 평탄 목록 조회 (또는 `.../pages/search?query=` 로 검색)
 5. `POST /api/content/notion` (`connectionId` + `notionPageId`) → 콘텐츠 `fileId` 획득
 6. `POST /api/reviews` (`{ "folders": [{ "name": ..., "fileIds": [...] }] }`) 로 퀴즈 생성 시작 → 폴더별 `jobId` 획득
 7. `GET /api/reviews/jobs/{jobId}` 폴링 → `SUCCEEDED` 시 `folderId` 로 결과 접근

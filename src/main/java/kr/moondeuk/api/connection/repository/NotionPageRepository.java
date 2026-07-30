@@ -1,6 +1,7 @@
 package kr.moondeuk.api.connection.repository;
 
 import kr.moondeuk.api.connection.domain.NotionPage;
+import org.springframework.data.domain.Page;
 
 import java.util.List;
 import java.util.Optional;
@@ -10,7 +11,8 @@ public interface NotionPageRepository {
     // 재동기화는 한 트랜잭션 안에서 기존 캐시 전체 삭제 후 새로 삽입한다
     void replaceAllForConnection(String connectionId, List<NotionPage> pages);
 
-    List<NotionPage> findAllByConnectionId(String connectionId);
+    // 평탄 목록 한 페이지 — 정렬(제목→노션 ID)은 구현이 책임져 페이지 경계를 결정적으로 만든다
+    Page<NotionPage> findByConnectionId(String connectionId, int page, int size);
 
     Optional<NotionPage> findByConnectionIdAndNotionPageId(String connectionId, String notionPageId);
 

@@ -31,8 +31,9 @@ open http://localhost:8765
 - **① Google 로그인** — `POST /api/auth/google` · `POST /api/auth/refresh` · `POST /api/auth/logout`
 - **② 노션 연결** — `GET /api/connections` · `GET …/notion/authorize-url` (인가 → 자동 감지 폴링, ADR 0011)
 - **③ 페이지 목록·검색** — `POST /api/connections/{id}/sync`(202, 백그라운드 캐시 교체 ADR 0010)
-  · `GET /api/content/sources/notion/items`(`{status, items}` 봉투; IN_PROGRESS면 재조회, COMPLETED면 트리 렌더)
-  · `GET /api/connections/{id}/pages/search?query=`(매칭 페이지 평면 목록)
+  · `GET /api/content/sources/notion/items?page=&size=`(`{status, items, page, size, totalElements, hasNext}` 봉투;
+  계층 없는 평탄 목록 — 휴지통 제외 전 페이지, 제목 순 정렬, 기본 size 100·최대 200; IN_PROGRESS면 재조회)
+  · `GET /api/connections/{id}/pages/search?query=`(매칭 페이지 평면 목록, items와 같은 포함 범위)
 - **④ 콘텐츠 확보(→ fileId)** — `POST /api/content/notion`(노션 페이지 → 콘텐츠)
   · `POST /api/content/files/presign` → **S3 직접 PUT** → `POST /api/content/files/{contentId}/complete`
 - **⑤ 리뷰(퀴즈) 생성** — `POST /api/reviews`(`folders[{name?, fileIds}]`, 202 — 폴더당 잡 1개) → `GET /api/reviews/jobs/{jobId}` 폴링(folderId 산출)

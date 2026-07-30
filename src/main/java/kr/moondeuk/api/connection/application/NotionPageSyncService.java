@@ -64,15 +64,12 @@ public class NotionPageSyncService {
             }
 
             List<NotionPage> pages = nodes.stream()
-                    .map(node -> NotionPage.of(connectionId, node.notionPageId(),
-                            node.parentId(), node.title()))
+                    .map(node -> NotionPage.of(connectionId, node.notionPageId(), node.title()))
                     .toList();
             pageRepository.replaceAllForConnection(connectionId, pages);
             connection.completeSync();
             connectionRepository.save(connection);
-            long roots = pages.stream().filter(NotionPage::isRoot).count();
-            log.info("노션 페이지 수집을 마쳤습니다: {} — {}건 저장(1계층 {}건)",
-                    connectionId, pages.size(), roots);
+            log.info("노션 페이지 수집을 마쳤습니다: {} — {}건 저장", connectionId, pages.size());
         } catch (NotionUnauthorizedException e) {
             log.warn("노션 401 — 연동이 해지된 커넥션입니다: {}", connectionId);
             connection.failSync();

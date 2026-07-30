@@ -13,12 +13,11 @@ import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionPageNode;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -33,21 +32,12 @@ public class NotionConnectionService {
     }
 
     // connectionId가 null이면 단일 연결로 해석한다 (ADR 0011).
-    public NotionPageListing getPages(String memberId, String connectionId) {
+    public NotionPageListing getPages(String memberId, String connectionId, int page, int size) {
         NotionConnection connection = connectionId != null
                 ? findOwned(memberId, connectionId)
                 : findSole(memberId);
-        List<NotionPage> all = pageRepository.findAllByConnectionId(connection.getId());
-
-        Set<String> rootIds = all.stream()
-                .filter(NotionPage::isRoot)
-                .map(NotionPage::getNotionPageId)
-                .collect(Collectors.toSet());
-        List<NotionPage> twoLevels = all.stream()
-                .filter(page -> page.isRoot() || rootIds.contains(page.getParentId()))
-                .toList();
-
-        return new NotionPageListing(connection.getSyncStatus(), connection.getLastSyncedAt(), twoLevels);
+        Page<NotionPage> pages = pageRepository.findByConnectionId(connection.getId(), page, size);
+        return new NotionPageListing(connection.getSyncStatus(), connection.getLastSyncedAt(), pages);
     }
 
     // 실시간 프록시. 노션이 401을 주면 연동이 해지된 것이므로 409로 알린다.

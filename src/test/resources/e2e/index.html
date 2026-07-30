@@ -40,23 +40,15 @@
   details summary { cursor: pointer; font-size: .84rem; }
   .log-meta { font-family: ui-monospace, monospace; font-size: .8rem; }
   .st-2xx { color: var(--ok); font-weight: 700; } .st-4xx, .st-5xx { color: var(--err); font-weight: 700; }
-  /* 3단계: 최상위+직계 자식 2단계 트리 (ADR 0007) */
+  /* 3단계·검색·시험이 공용으로 쓰는 목록 행 스타일 */
   .tree-root { border: 1px solid var(--line); border-radius: 8px; margin: .6rem 0; overflow: hidden; }
   .tree-row { display: flex; align-items: flex-start; gap: .5rem; padding: .6rem .9rem; cursor: pointer; }
   .tree-row:hover { background: #f2f7ff; }
   .tree-row .title { font-weight: 700; font-size: .9rem; }
-  .tree-row.child .title { font-weight: 500; }
   .tree-row .pid { font-size: .72rem; }
   .tree-toggle { flex: none; width: 1.2rem; text-align: center; color: #999; user-select: none;
                  font-size: .75rem; padding-top: .15rem; border-radius: 4px; }
-  .tree-toggle.active:hover { background: #e4edfb; color: #1a73e8; }
   .tree-meta { margin-left: auto; flex: none; text-align: right; }
-  .count-badge { font-size: .7rem; background: #eef3fe; color: #1a73e8; border-radius: 99px; padding: .1rem .5rem; }
-  .tree-children { border-top: 1px solid var(--line); background: #fafbfc; }
-  .tree-children.hidden { display: none; }
-  .tree-row.child { padding-left: 1.2rem; }
-  .tree-row.child .tree-toggle { color: #c5cdd8; }
-  .tree-row.child + .tree-row.child { border-top: 1px dashed var(--line); }
 </style>
 </head>
 <body>
@@ -121,9 +113,11 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
   <code>status</code>(NEVER_SYNCED · IN_PROGRESS · COMPLETED · FAILED)로 진행 상황을 알려주니,
   진행 중이면 잠시 후 다시 눌러 확인하세요.
   조회는 캐시만 읽으므로 즉시 응답하고, <code>items</code>는 COMPLETED일 때만 채워집니다.
-  워크스페이스 직속 항목(최상위)과 그 직계 자식만 2단계 트리로 내려오고 (ADR 0007),
-  캐시는 제목만 저장하므로 아이콘·수정시각·kind는 없습니다.
-  ▸/▾로 접고 펼치며, 항목을 클릭하면 4단계 입력란에 ID가 채워집니다.
+  계층 없는 <strong>평탄 목록</strong>으로, 휴지통만 빼고 권한 있는 모든 페이지(블록에 중첩된 페이지·DB 행 페이지 포함)가
+  제목 순으로 내려옵니다. 데이터베이스 컨테이너는 항목이 아닙니다.
+  응답은 <code>{status, items, page, size, totalElements, hasNext}</code> 봉투이며(기본 size 100, 최대 200),
+  이 페이지는 <code>hasNext</code>를 따라 전 페이지를 모아서 보여줍니다.
+  캐시는 제목만 저장하므로 아이콘·수정시각은 없습니다. 항목을 클릭하면 4단계 입력란에 ID가 채워집니다.
   동기화 진행 중 재동기화는 <code>409</code>가 떨어져야 정상(에러 계약)입니다.
   <strong>동기화</strong>는 <code>connectionId</code>가 경로 변수라 연결 선택이 필요합니다 —
   2단계 목록에서 클릭해 선택하세요 (연결이 1개면 자동 사용).
@@ -472,13 +466,23 @@ $("btnSync").onclick = async () => {
 };
 async function fetchPageList() {
   setBadge("sList", "조회 중…", "wait");
-  const r = await call("GET", "/api/content/sources/notion/items" + connQuery());
+  // 평탄 목록 봉투 {status, items, page, size, totalElements, hasNext} —
+  // 로컬 필터를 위해 hasNext를 따라 전 페이지를 모은다 (한 번에 최대 200건).
+  const acc = [];
+  let pageNo = 0;
+  let r;
+  do {
+    r = await call("GET", "/api/content/sources/notion/items"
+        + connQuery() + (connQuery() ? "&" : "?") + "page=" + pageNo + "&size=200");
+    if (!(r.status === 200 && r.json && Array.isArray(r.json.items))) break;
+    acc.push(...r.json.items);
+    pageNo++;
+  } while (r.json.hasNext);
   if (r.status === 200 && r.json && Array.isArray(r.json.items)) {
     const status = r.json.status;
-    pageItems = r.json.items;
+    pageItems = acc;
     if (status === "COMPLETED") {
-      const total = pageItems.reduce((n, p) => n + 1 + (p.children || []).length, 0);
-      setBadge("sList", `성공 · ${total}개 (최상위 ${pageItems.length})`, "ok");
+      setBadge("sList", `성공 · ${r.json.totalElements}개`, "ok");
       $("pageFilter").disabled = false;
       renderPageList();
     } else if (status === "IN_PROGRESS") {
@@ -504,54 +508,32 @@ async function fetchPageList() {
 }
 $("btnPages").onclick = fetchPageList;
 $("pageFilter").oninput = renderPageList;
-const collapsed = new Set(); // 접힌 최상위 페이지 id — 필터 입력으로 다시 그려도 유지
 function renderPageList() {
   const f = $("pageFilter").value.trim().toLowerCase();
-  const match = p => !f || (p.title || "").toLowerCase().includes(f);
-  // 최상위 + 직계 자식의 2단계 트리 (ADR 0007). 부모가 걸리면 자식 전부, 자식만 걸리면 부모도 함께 보인다.
-  const shown = pageItems
-    .map(p => ({ ...p, children: (p.children || []).filter(c => match(c) || match(p)) }))
-    .filter(p => match(p) || p.children.length > 0);
-  const total = pageItems.reduce((n, p) => n + 1 + (p.children || []).length, 0);
-  const shownCount = shown.reduce((n, p) => n + 1 + p.children.length, 0);
-  $("pageCount").textContent = total ? `${shownCount}/${total}개 표시` : "";
+  // 계층 없는 평탄 목록 — 제목만으로 필터한다.
+  const shown = pageItems.filter(p => !f || (p.title || "").toLowerCase().includes(f));
+  $("pageCount").textContent = pageItems.length ? `${shown.length}/${pageItems.length}개 표시` : "";
   if (pageItems.length === 0) {
     // COMPLETED인데 0건 — 공유 범위가 빈 경우다 (다른 상태는 fetchPageList가 분기).
     $("pageList").innerHTML = '<p class="muted">동기화는 완료됐지만 페이지가 없습니다 — 연결 시 공유한 페이지만 보입니다. 노션 인가 화면에서 페이지를 추가로 공유하려면 재연결 후 재동기화하세요.</p>';
     return;
   }
-  // 캐시는 title만 저장한다 — 아이콘·수정시각·kind 없음 (ADR 0010).
-  const row = (p, isChild, toggle) => `
-    <div class="tree-row ${isChild ? "child" : "parent"} page-item" data-id="${p.id}">
-      <span class="tree-toggle${toggle ? " active" : ""}" ${toggle ? `data-toggle="${p.id}"` : ""}>${toggle ? (collapsed.has(p.id) ? "▸" : "▾") : (isChild ? "└" : "·")}</span>
-      <span>📄</span>
-      <div>
-        <div class="title">${esc(p.title) || "(제목 없음)"}</div>
-        <div class="muted pid">${esc(p.id)}</div>
-      </div>
-      <div class="tree-meta">
-        ${toggle ? `<span class="count-badge">하위 ${p.children.length}</span>` : ""}
-      </div>
-    </div>`;
+  // 캐시는 title만 저장한다 — 아이콘·수정시각 없음 (ADR 0010).
   $("pageList").innerHTML = shown.map(p => `
     <div class="tree-root">
-      ${row(p, false, p.children.length > 0)}
-      ${p.children.length ? `<div class="tree-children${collapsed.has(p.id) ? " hidden" : ""}">
-        ${p.children.map(c => row(c, true, false)).join("")}
-      </div>` : ""}
+      <div class="tree-row parent page-item" data-id="${p.id}">
+        <span class="tree-toggle">·</span>
+        <span>📄</span>
+        <div>
+          <div class="title">${esc(p.title) || "(제목 없음)"}</div>
+          <div class="muted pid">${esc(p.id)}</div>
+        </div>
+      </div>
     </div>`).join("");
   document.querySelectorAll(".page-item").forEach(el => el.onclick = () => {
-    // kind가 없어 컬렉션을 구분할 수 없다 — 컬렉션 id 가져오기는 서버에서 4xx로 답한다 (ADR 0010).
     $("pageInput").value = el.dataset.id;
     $("pageInput").dispatchEvent(new Event("input"));
     $("pageInput").scrollIntoView({ behavior: "smooth", block: "center" });
-  });
-  // 접기/펼치기 — 행 클릭(ID 채우기)과 분리
-  document.querySelectorAll(".tree-toggle[data-toggle]").forEach(el => el.onclick = e => {
-    e.stopPropagation();
-    const id = el.dataset.toggle;
-    collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id);
-    renderPageList();
   });
 }
 
@@ -583,7 +565,7 @@ function renderSearchList(items) {
     $("searchList").innerHTML = '<p class="muted">매칭된 페이지 없음 — 연결 시 공유한 페이지 안에서만 검색됩니다.</p>';
     return;
   }
-  // 평면 목록 — 목록 조회의 2단계 트리와 달리 깊이 제한 없이 매칭 페이지가 그대로 온다.
+  // 평면 목록 — 목록 조회와 같은 포함 범위(휴지통 제외 전부)로 매칭 페이지가 그대로 온다.
   $("searchList").innerHTML = items.map(p => `
     <div class="tree-root">
       <div class="tree-row parent search-item" data-id="${p.id}">
