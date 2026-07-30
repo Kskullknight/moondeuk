@@ -5,6 +5,7 @@ import kr.moondeuk.api.review.quiz.exception.EmptyQuizQuestionException;
 import lombok.Getter;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 
 @Getter
@@ -63,16 +64,21 @@ public class Quiz {
         this.updatedAt = Instant.now();
     }
 
-    // 정답 수정 — 새 정답은 기존 보기 중 하나여야 한다(보기 텍스트 → 번호로 환산).
+    // 정답 수정 (DEV-340) — 기존 보기 텍스트면 정답 재지정, 새 텍스트면 정답 보기의 내용을 교체한다.
+    // 앱의 정답 편집 UI 는 자유 텍스트라(보기 편집 화면 없음) 새 텍스트 거부는 곧 정답 수정 불가였다.
+    // 내용 교체 시 번호를 유지해 보기 중복이 생기지 않는다.
     public void editAnswer(String answer) {
         if (!Quiz.isValidAnswer(answer)){
             throw new EmptyQuizAnswerException();
         }
         int index = choices.indexOf(answer);
-        if (index < 0) {
-            throw new EmptyQuizAnswerException();
+        if (index >= 0) {
+            this.answerNumber = index;
+        } else {
+            List<String> updated = new ArrayList<>(choices);
+            updated.set(answerNumber, answer);
+            this.choices = List.copyOf(updated);
         }
-        this.answerNumber = index;
         this.updatedAt = Instant.now();
     }
 

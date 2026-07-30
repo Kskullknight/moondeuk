@@ -77,6 +77,40 @@ class QuizEditTest {
         }
 
         @Test
+        void 기존_보기_텍스트로_수정하면_정답이_재지정되고_보기는_그대로다() {
+            // given
+            QuizFolder folder = folder();
+            Quiz quiz = folder.getQuizzes().get(0);
+            List<String> before = quiz.getChoices();
+
+            // when
+            folder.editQuizAnswer(quiz.getId(), before.get(2));
+
+            // then
+            assertThat(quiz.getAnswerNumber()).isEqualTo(2);
+            assertThat(quiz.getChoices()).isEqualTo(before);
+        }
+
+        @Test
+        void 보기에_없는_새_정답이면_정답_보기_내용이_교체된다() {
+            // given
+            QuizFolder folder = folder();
+            Quiz quiz = folder.getQuizzes().get(0);
+            int answerNumber = quiz.getAnswerNumber();
+
+            // when — UI 의 정답 자유 편집 = 정답 보기 내용 수정 (DEV-340)
+            folder.editQuizAnswer(quiz.getId(), "도메인 주도 개발론");
+
+            // then — 정답 번호는 유지되고 그 보기의 텍스트만 바뀐다
+            assertThat(quiz.getAnswerNumber()).isEqualTo(answerNumber);
+            assertThat(quiz.getAnswer()).isEqualTo("도메인 주도 개발론");
+            assertThat(quiz.getChoices().get(answerNumber)).isEqualTo("도메인 주도 개발론");
+            assertThat(quiz.getChoices()).hasSize(4)
+                    .containsOnlyOnce("도메인 주도 개발론")
+                    .doesNotContain("도메인 주도 설계");
+        }
+
+        @Test
         void 빈_정답으로_수정하면_EmptyQuizAnswerException을_던진다() {
             // given
             QuizFolder folder = folder();

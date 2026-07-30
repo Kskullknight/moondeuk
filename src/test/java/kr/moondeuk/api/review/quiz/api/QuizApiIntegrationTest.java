@@ -289,6 +289,50 @@ class QuizApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
+        void 보기에_없는_새_정답으로_수정하면_정답_보기_내용이_교체된다() throws Exception {
+            // given
+            String accessToken = login("sub-quiz-editanswer");
+            QuizFolder folder = seedSingleQuizFolder(subjectOf(accessToken));
+            String quizId = folder.getQuizzes().get(0).getId();
+
+            // when & then — 앱의 정답 자유 편집(DEV-340): 정답 보기의 텍스트만 바뀐다
+            mockMvc.perform(patch("/api/quiz-folders/" + folder.getId() + "/quizzes/" + quizId)
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                            .content("{\"answer\": \"도메인 주도 개발론\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.answer").value("도메인 주도 개발론"))
+                    .andExpect(jsonPath("$.choices.length()").value(4))
+                    .andExpect(jsonPath("$.choices", hasItem("도메인 주도 개발론")))
+                    .andExpect(jsonPath("$.choices", not(hasItem("도메인 주도 설계"))));
+
+            // 재조회에도 영속 반영 — quiz_choices 행이 실제로 바뀌었는지 확인
+            mockMvc.perform(get("/api/quiz-folders/" + folder.getId() + "/quizzes/" + quizId)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(jsonPath("$.answer").value("도메인 주도 개발론"))
+                    .andExpect(jsonPath("$.choices", hasItem("도메인 주도 개발론")))
+                    .andExpect(jsonPath("$.choices", not(hasItem("도메인 주도 설계"))));
+        }
+
+        @Test
+        void 기존_다른_보기_텍스트로_수정하면_정답이_재지정된다() throws Exception {
+            // given
+            String accessToken = login("sub-quiz-repoint");
+            QuizFolder folder = seedSingleQuizFolder(subjectOf(accessToken));
+            String quizId = folder.getQuizzes().get(0).getId();
+
+            // when & then — 보기 목록은 그대로, 정답만 다른 보기로
+            mockMvc.perform(patch("/api/quiz-folders/" + folder.getId() + "/quizzes/" + quizId)
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                            .content("{\"answer\": \"도메인 주도 설계-b2\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.answer").value("도메인 주도 설계-b2"))
+                    .andExpect(jsonPath("$.choices.length()").value(4))
+                    .andExpect(jsonPath("$.choices", hasItem("도메인 주도 설계")));
+        }
+
+        @Test
         void 빈_본문이면_400을_반환한다() throws Exception {
             // given
             String accessToken = login("sub-quiz-editempty");

@@ -78,9 +78,13 @@ public class QuizJpaEntity {
         return Quiz.reconstitute(id, folderId, question, choices, answerNumber, active, createdAt, updatedAt);
     }
 
-    /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. (객관식 보기는 생성 후 불변) */
-    void updateFrom(String question, int answerNumber, boolean active, Instant updatedAt) {
+    /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. 보기는 정답 수정으로 내용이 바뀔 수 있다(DEV-340). */
+    void updateFrom(String question, List<String> choices, int answerNumber, boolean active, Instant updatedAt) {
         this.question = question;
+        if (!this.choices.equals(choices)) {
+            this.choices.clear();
+            this.choices.addAll(choices);
+        }
         this.answerNumber = answerNumber;
         this.active = active;
         this.updatedAt = updatedAt;
