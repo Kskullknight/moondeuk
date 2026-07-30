@@ -6,6 +6,7 @@ import lombok.NoArgsConstructor;
 
 import java.time.Instant;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 // S3에 저장된 콘텐츠(노션 페이지 마크다운·업로드 파일 공통)를 추적하는 도메인 객체. file 테이블에 매핑된다.
 @Getter
@@ -28,11 +29,34 @@ public class Content {
         return String.join("/",
                 memberId,
                 fileSource.directory(),
-                pageTitle + "." + fileType.extension());
+                sanitizeName(pageTitle) + "." + fileType.extension());
+    }
+
+    // 경로 구분자·URL 예약문자·제어문자가 key 계층이나 프리사인 URL을 오염시키지 못하도록,
+    // 문자·숫자·공백·(-_.()) 외에는 전부 _로 치환한다
+    private static final Pattern UNSAFE_NAME_CHARS = Pattern.compile("[^\\p{L}\\p{N} \\-_.()]");
+
+    private static String sanitizeName(String name) {
+        String sanitized = UNSAFE_NAME_CHARS.matcher(name).replaceAll("_").strip();
+        return sanitized.isEmpty() ? "untitled" : sanitized;
     }
 
 
+    // 업로드 파일명은 신뢰할 수 없는 입력이라 정제해 저장한다
     public static Content create(String contentId, String memberId, String name, FileType fileType, long fileSize, String url) {
+        return newContent(contentId, memberId, sanitizeName(name), fileType, fileSize, url);
+    }
+
+    // 노션 제목은 key에 쓰이지 않으므로(페이지 ID 사용) 표시용 원본을 그대로 보존한다 (DEV-293 결정 유지)
+    public static Content createFromNotion(String contentId, String memberId, String name, FileType fileType,
+                                           long fileSize, String url, String notionPageId) {
+        Content content = newContent(contentId, memberId, name, fileType, fileSize, url);
+        content.notionPageId = notionPageId;
+        return content;
+    }
+
+    private static Content newContent(String contentId, String memberId, String name,
+                                      FileType fileType, long fileSize, String url) {
         Content content = new Content();
         content.id = contentId;
         content.memberId = memberId;
@@ -41,13 +65,6 @@ public class Content {
         content.fileSize = fileSize;
         content.url = url;
         content.createdAt = Instant.now();
-        return content;
-    }
-
-    public static Content createFromNotion(String contentId, String memberId, String name, FileType fileType,
-                                           long fileSize, String url, String notionPageId) {
-        Content content = create(contentId, memberId, name, fileType, fileSize, url);
-        content.notionPageId = notionPageId;
         return content;
     }
 
