@@ -6,6 +6,7 @@ import kr.moondeuk.api.connection.exception.ConnectionRequiredException;
 import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
 import kr.moondeuk.api.connection.exception.ConnectionSyncInProgressException;
 import kr.moondeuk.api.connection.exception.NotionApiException;
+import kr.moondeuk.api.connection.exception.NotionPageIncompleteException;
 import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
@@ -60,6 +61,17 @@ public class GlobalExceptionHandler {
         problem.setProperty("code", "SOURCE_SIZE_EXCEEDED");
         problem.setProperty("limit", e.limitBytes());
         problem.setProperty("actual", e.actualBytes());
+        return problem;
+    }
+
+    // 읽지 못한 블록이 남은 페이지. 블록 ID만 주면 사용자가 손을 쓸 수 없으므로
+    // 노션 주소를 함께 내려 "이 링크를 연결에 추가하세요"까지 안내할 수 있게 한다.
+    @ExceptionHandler(NotionPageIncompleteException.class)
+    public ProblemDetail handleNotionPageIncomplete(NotionPageIncompleteException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
+        problem.setProperty("code", "NOTION_PAGE_INCOMPLETE");
+        problem.setProperty("inaccessibleUrls", e.getInaccessibleUrls());
+        problem.setProperty("unresolvedCount", e.getUnresolvedCount());
         return problem;
     }
 

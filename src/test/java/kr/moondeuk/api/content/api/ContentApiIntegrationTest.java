@@ -63,8 +63,10 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
             // given
             String accessToken = login("sub-notion-empty");
             String connectionId = connect(accessToken);
-            NOTION.enqueueError("/v1/blocks/root-1/children", 200,
-                    "{\"results\": [], \"has_more\": false, \"next_cursor\": null}");
+            NOTION.enqueueError("/v1/pages/root-1/markdown", 200, """
+                    {"object": "page_markdown", "id": "root-1", "markdown": "",
+                     "truncated": false, "unknown_block_ids": []}
+                    """);
 
             // when & then
             mockMvc.perform(post("/api/content/notion")
@@ -73,6 +75,29 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
                             .content("{\"connectionId\":\"" + connectionId + "\",\"notionPageId\":\"root-1\"}"))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.detail").value("노션 페이지에 학습할 콘텐츠가 없습니다. pageId=root-1"));
+        }
+
+        @Test
+        void 권한이_없어_읽지_못한_블록이_있으면_400과_노션_링크를_반환한다() throws Exception {
+            // given - 후속 조회가 404면 그 블록은 연결에 권한이 없다는 뜻이다
+            String accessToken = login("sub-notion-incomplete");
+            String connectionId = connect(accessToken);
+            NOTION.enqueueError("/v1/pages/root-1/markdown", 200, """
+                    {"object": "page_markdown", "id": "root-1",
+                     "markdown": "앞부분<unknown url=\\"https://notion.so/p/abc#def456\\"/>",
+                     "truncated": true, "unknown_block_ids": ["def456"]}
+                    """);
+            NOTION.enqueueError("/v1/pages/def456/markdown", 404, "{\"code\":\"object_not_found\"}");
+
+            // when & then - 블록 ID가 아니라 노션 주소를 줘야 사용자가 권한을 열 수 있다
+            mockMvc.perform(post("/api/content/notion")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"connectionId\":\"" + connectionId + "\",\"notionPageId\":\"root-1\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("NOTION_PAGE_INCOMPLETE"))
+                    .andExpect(jsonPath("$.unresolvedCount").value(1))
+                    .andExpect(jsonPath("$.inaccessibleUrls[0]").value("https://notion.so/p/abc#def456"));
         }
 
         @Test

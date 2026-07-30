@@ -6,6 +6,7 @@ import kr.moondeuk.api.connection.domain.SyncStatus;
 import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
 import kr.moondeuk.api.connection.exception.InvalidOauthStateException;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
+import kr.moondeuk.api.connection.infrastructure.notion.NotionPageMarkdown;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionPageNode;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionProperties;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionWorkspaceInfo;
@@ -38,7 +39,8 @@ class NotionOauthServiceTest {
                 new NotionWorkspaceInfo("token-1", "ws-1", "준수의 워크스페이스", "bot-1"));
         NotionProperties properties = new NotionProperties(
                 "client-id", "client-secret", "https://api.moondeuk.kr/api/connections/notion/callback",
-                null, null, null, Duration.ofMinutes(10), "test-secret-key-32bytes-minimum!!");
+                null, null, null, Duration.ofMinutes(10), "test-secret-key-32bytes-minimum!!",
+                null);
         oauthService = new NotionOauthService(
                 stateCodec, connectionRepository, notionApiClient, properties);
     }
@@ -199,8 +201,8 @@ class NotionOauthServiceTest {
         }
 
         @Override
-        public String fetchPageMarkdown(String accessToken, String notionPageId) {
-            return "";
+        public NotionPageMarkdown fetchPageMarkdown(String accessToken, String notionPageId) {
+            return NotionPageMarkdown.complete("");
         }
     }
 }

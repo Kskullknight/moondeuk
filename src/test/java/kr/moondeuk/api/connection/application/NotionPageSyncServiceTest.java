@@ -11,6 +11,7 @@ import kr.moondeuk.api.connection.exception.ConnectionSyncInProgressException;
 import kr.moondeuk.api.connection.exception.NotionApiException;
 import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
+import kr.moondeuk.api.connection.infrastructure.notion.NotionPageMarkdown;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionPageNode;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionWorkspaceInfo;
 import org.junit.jupiter.api.BeforeEach;
@@ -313,8 +314,8 @@ class NotionPageSyncServiceTest {
         }
 
         @Override
-        public String fetchPageMarkdown(String accessToken, String notionPageId) {
-            return "";
+        public NotionPageMarkdown fetchPageMarkdown(String accessToken, String notionPageId) {
+            return NotionPageMarkdown.complete("");
         }
     }
 }

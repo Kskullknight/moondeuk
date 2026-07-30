@@ -5,6 +5,7 @@ import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
 import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
 import kr.moondeuk.api.connection.exception.NotionApiException;
+import kr.moondeuk.api.connection.exception.NotionPageIncompleteException;
 import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
 import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
 import kr.moondeuk.api.content.application.dto.PresignedUpload;
@@ -53,7 +54,7 @@ public class ContentService {
         try {
             NotionPageReader.NotionPageContent page = notionPageReader.fetchPageMarkdown(memberId, connectionId, notionPageId);
 
-            if (page.markdown().isBlank()) {
+            if (page.hasNoContent()) {
                 log.warn("노션 페이지 콘텐츠 없음: memberId={}, pageId={}", memberId, notionPageId);
                 throw new EmptyNotionPageException(notionPageId);
             }
@@ -99,6 +100,7 @@ public class ContentService {
     private static String notionImportFailureReason(RuntimeException e) {
         if (e instanceof ConnectionRevokedException) return "connection_revoked";
         if (e instanceof NotionUnauthorizedException) return "unauthorized";
+        if (e instanceof NotionPageIncompleteException) return "notion_page_incomplete";
         if (e instanceof NotionApiException) return "notion_api_error";
         if (e instanceof ConnectionNotFoundException) return "connection_not_found";
         if (e instanceof NotionPageNotFoundException) return "page_not_found";

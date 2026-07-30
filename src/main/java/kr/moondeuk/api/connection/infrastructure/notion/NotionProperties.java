@@ -13,7 +13,8 @@ public record NotionProperties(
         String baseUrl,
         String appCallbackUrl,
         Duration stateTtl,
-        String stateSecret
+        String stateSecret,
+        Boolean includeTranscript
 ) {
 
     public NotionProperties {
@@ -21,5 +22,7 @@ public record NotionProperties(
         baseUrl = baseUrl != null ? baseUrl : "https://api.notion.com";
         appCallbackUrl = appCallbackUrl != null ? appCallbackUrl : "moondeuk://connections/notion";
         stateTtl = stateTtl != null ? stateTtl : Duration.ofMinutes(10);
+        // 미팅 노트 녹취록은 잡음이 커 기본은 끈다 — 켜고 끄는 판단은 배포 환경에 맡긴다
+        includeTranscript = includeTranscript != null ? includeTranscript : Boolean.FALSE;
     }
 }

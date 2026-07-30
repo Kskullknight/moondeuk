@@ -67,7 +67,8 @@ class NotionConfigTest {
     private NotionProperties properties(String apiVersion) {
         return new NotionProperties(
                 "client-id", "client-secret", "https://api.moondeuk.kr/api/connections/notion/callback",
-                apiVersion, server.baseUrl(), null, Duration.ofMinutes(10), "test-secret-key-32bytes-minimum!!");
+                apiVersion, server.baseUrl(), null, Duration.ofMinutes(10), "test-secret-key-32bytes-minimum!!",
+                null);
     }
 
     // 요청 헤더를 기록하는 최소 스텁 — support.FakeNotionServer는 헤더를 남기지 않는다

@@ -44,16 +44,13 @@ public class FakeNotionServer {
               "next_cursor": null
             }
             """;
-    static final String DEFAULT_BLOCKS_RESPONSE = """
+    static final String DEFAULT_MARKDOWN_RESPONSE = """
             {
-              "results": [
-                {
-                  "id": "block-1", "type": "paragraph", "has_children": false,
-                  "paragraph": {"rich_text": [{"plain_text": "통합 테스트 본문"}]}
-                }
-              ],
-              "has_more": false,
-              "next_cursor": null
+              "object": "page_markdown",
+              "id": "page-1",
+              "markdown": "통합 테스트 본문",
+              "truncated": false,
+              "unknown_block_ids": []
             }
             """;
 
@@ -93,8 +90,8 @@ public class FakeNotionServer {
         if (path.equals("/v1/search")) {
             return new Response(200, DEFAULT_SEARCH_RESPONSE);
         }
-        if (path.startsWith("/v1/blocks/") && path.endsWith("/children")) {
-            return new Response(200, DEFAULT_BLOCKS_RESPONSE);
+        if (path.startsWith("/v1/pages/") && path.endsWith("/markdown")) {
+            return new Response(200, DEFAULT_MARKDOWN_RESPONSE);
         }
         return new Response(404, "{\"code\":\"object_not_found\"}");
     }

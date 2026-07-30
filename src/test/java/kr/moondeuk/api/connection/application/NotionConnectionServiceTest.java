@@ -11,6 +11,7 @@ import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
 import kr.moondeuk.api.connection.exception.ConnectionRequiredException;
 import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
+import kr.moondeuk.api.connection.infrastructure.notion.NotionPageMarkdown;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionPageNode;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionWorkspaceInfo;
 import org.junit.jupiter.api.BeforeEach;
@@ -306,8 +307,8 @@ class NotionConnectionServiceTest {
         }
 
         @Override
-        public String fetchPageMarkdown(String accessToken, String notionPageId) {
-            return "";
+        public NotionPageMarkdown fetchPageMarkdown(String accessToken, String notionPageId) {
+            return NotionPageMarkdown.complete("");
         }
     }
 }

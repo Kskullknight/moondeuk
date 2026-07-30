@@ -12,6 +12,7 @@ public interface NotionApiClient {
     // 검색 프록시용 — 페이지리스트를 반환한다
     List<NotionPageNode> searchPagesByQuery(String accessToken, String query);
 
-    // 페이지 자기 블록만 추출한다 (child_page/child_database 미하강)
-    String fetchPageMarkdown(String accessToken, String notionPageId);
+    // 노션이 렌더한 페이지 마크다운을 받는다. 잘려 온 블록은 후속 조회로 채워 넣고,
+    // 끝내 못 채운 블록은 결과에 함께 실어 보낸다(조용히 부분 문서를 돌려주지 않는다).
+    NotionPageMarkdown fetchPageMarkdown(String accessToken, String notionPageId);
 }

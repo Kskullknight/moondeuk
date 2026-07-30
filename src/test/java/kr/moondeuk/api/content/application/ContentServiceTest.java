@@ -9,8 +9,10 @@ import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
 import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
 import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
+import kr.moondeuk.api.connection.exception.NotionPageIncompleteException;
 import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
+import kr.moondeuk.api.connection.infrastructure.notion.NotionPageMarkdown;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionPageNode;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionWorkspaceInfo;
 import kr.moondeuk.api.content.application.dto.PresignedUpload;
@@ -256,6 +258,45 @@ class ContentServiceTest {
             // when & then
             assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(EmptyNotionPageException.class);
+        }
+
+        @Test
+        void 자리표시자_태그만_남은_페이지도_EmptyNotionPageException을_던진다() {
+            // given - 북마크·임베드만 있는 페이지는 <unknown/>·<empty-block/>만 남는다
+            notionApiClient.markdown = "<unknown url=\"https://notion.com/abc#def\"/>\n<empty-block/>";
+
+            // when & then - 자리표시자는 내용이 아니므로 학습할 것이 없다
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(EmptyNotionPageException.class);
+            assertThat(s3ContentWriter.lastKey).isNull();
+        }
+
+        @Test
+        void 채워_넣지_못한_블록이_남으면_NotionPageIncompleteException을_던지고_S3에_올리지_않는다() {
+            // given - 결손된 자료를 정상 문서로 저장하면 그 상태로 퀴즈가 만들어진다
+            notionApiClient.markdown = "앞부분<unknown url=\"https://notion.com/abc#def\"/>";
+            notionApiClient.unresolvedBlocks = List.of(
+                    new NotionPageMarkdown.UnresolvedBlock("block-1", "https://notion.com/abc#def"));
+
+            // when & then
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(NotionPageIncompleteException.class)
+                    .extracting(e -> ((NotionPageIncompleteException) e).getInaccessibleUrls())
+                    .isEqualTo(List.of("https://notion.com/abc#def"));
+            assertThat(s3ContentWriter.lastKey).isNull();
+        }
+
+        @Test
+        void 불완전한_페이지_실패는_분석_이벤트에_사유로_남는다() {
+            // given
+            notionApiClient.unresolvedBlocks = List.of(
+                    new NotionPageMarkdown.UnresolvedBlock("block-1", null));
+
+            // when & then
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(NotionPageIncompleteException.class);
+            assertThat(analytics.events).contains("notion_import_failed");
+            assertThat(analytics.lastReason).isEqualTo("notion_page_incomplete");
         }
 
         @Test
@@ -727,6 +768,7 @@ class ContentServiceTest {
 
         String markdown = "본문";
         RuntimeException error;
+        List<NotionPageMarkdown.UnresolvedBlock> unresolvedBlocks = List.of();
 
         @Override
         public NotionWorkspaceInfo exchangeCode(String code) {
@@ -744,11 +786,11 @@ class ContentServiceTest {
         }
 
         @Override
-        public String fetchPageMarkdown(String accessToken, String notionPageId) {
+        public NotionPageMarkdown fetchPageMarkdown(String accessToken, String notionPageId) {
             if (error != null) {
                 throw error;
             }
-            return markdown;
+            return new NotionPageMarkdown(markdown, unresolvedBlocks);
         }
     }
 }

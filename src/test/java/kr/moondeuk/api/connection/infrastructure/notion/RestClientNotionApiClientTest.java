@@ -16,11 +16,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -35,7 +38,8 @@ class RestClientNotionApiClientTest {
         server = new FakeNotionServer();
         NotionProperties properties = new NotionProperties(
                 "client-id", "client-secret", "https://api.moondeuk.kr/api/connections/notion/callback",
-                null, server.baseUrl(), null, Duration.ofMinutes(10), "test-secret-key-32bytes-minimum!!");
+                null, server.baseUrl(), null, Duration.ofMinutes(10), "test-secret-key-32bytes-minimum!!",
+                null);
         RestClient restClient = RestClient.builder()
                 .baseUrl(properties.baseUrl())
                 .defaultHeader("Notion-Version", properties.apiVersion())
@@ -404,61 +408,281 @@ class RestClientNotionApiClientTest {
     @Nested
     class 페이지_마크다운_추출 {
 
+        // 태그 속 fragment는 하이픈이 없고 unknown_block_ids는 하이픈이 있다 — 정규화해서 대조해야 한다
+        static final String BLOCK_ID = "1a2b3c4d-5e6f-7081-9202-a3b4c5d6e7f8";
+        static final String BLOCK_FRAGMENT = "1a2b3c4d5e6f70819202a3b4c5d6e7f8";
+
+        static String markdownResponse(String markdown, String... unknownBlockIds) {
+            String ids = Arrays.stream(unknownBlockIds)
+                    .map(id -> "\"" + id + "\"")
+                    .collect(Collectors.joining(","));
+            return """
+                    {
+                      "object": "page_markdown",
+                      "id": "page-1",
+                      "markdown": "%s",
+                      "truncated": %s,
+                      "unknown_block_ids": [%s]
+                    }
+                    """.formatted(escape(markdown), unknownBlockIds.length > 0, ids);
+        }
+
+        static String escape(String raw) {
+            return raw.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t");
+        }
+
         @Test
-        void 자식_블록을_재귀로_따라가되_child_page는_하강하지_않는다() {
+        void 마크다운_엔드포인트를_한_번_호출해_본문을_받는다() {
             // given
-            server.enqueue("/v1/blocks/page-1/children", """
-                    {
-                      "results": [
-                        {
-                          "id": "b1", "type": "heading_1", "has_children": false,
-                          "heading_1": {"rich_text": [{"plain_text": "제목"}]}
-                        },
-                        {
-                          "id": "b2", "type": "toggle", "has_children": true,
-                          "toggle": {"rich_text": [{"plain_text": "토글"}]}
-                        },
-                        {
-                          "id": "b3", "type": "child_page", "has_children": true,
-                          "child_page": {"title": "자식 페이지"}
-                        }
-                      ],
-                      "has_more": false,
-                      "next_cursor": null
-                    }
-                    """);
-            server.enqueue("/v1/blocks/b2/children", """
-                    {
-                      "results": [
-                        {
-                          "id": "b2-1", "type": "paragraph", "has_children": false,
-                          "paragraph": {"rich_text": [{"plain_text": "토글 안 내용"}]}
-                        }
-                      ],
-                      "has_more": false,
-                      "next_cursor": null
-                    }
-                    """);
+            server.enqueue("/v1/pages/page-1/markdown", markdownResponse("# 제목\n본문"));
 
             // when
-            String markdown = client.fetchPageMarkdown("token-1", "page-1");
+            NotionPageMarkdown result = client.fetchPageMarkdown("token-1", "page-1");
 
-            // then - child_page(b3)의 children은 요청 자체가 없어야 한다
-            assertThat(markdown).isEqualTo("# 제목\n\n토글\n\n  토글 안 내용");
-            assertThat(server.requestCount("/v1/blocks/b3/children")).isEqualTo(0);
+            // then - 블록 트리 순회 없이 단일 호출로 끝난다
+            assertThat(result.markdown()).isEqualTo("# 제목\n본문");
+            assertThat(result.isComplete()).isTrue();
+            assertThat(server.requestCount("/v1/pages/page-1/markdown")).isEqualTo(1);
+            assertThat(server.lastRequest("/v1/pages/page-1/markdown").authorization()).isEqualTo("Bearer token-1");
+        }
+
+        @Test
+        void include_transcript를_설정값대로_전달한다() {
+            // given
+            server.enqueue("/v1/pages/page-1/markdown", markdownResponse("본문"));
+
+            // when
+            client.fetchPageMarkdown("token-1", "page-1");
+
+            // then
+            assertThat(server.lastRequest("/v1/pages/page-1/markdown").query())
+                    .isEqualTo("include_transcript=false");
+        }
+
+        @Test
+        void truncated면_unknown_블록을_조회해_태그_자리에_끼워_넣는다() {
+            // given
+            server.enqueue("/v1/pages/page-1/markdown", markdownResponse(
+                    "# 제목\n<unknown url=\"https://notion.com/abc#" + BLOCK_FRAGMENT + "\"/>\n끝",
+                    BLOCK_ID));
+            server.enqueue("/v1/pages/" + BLOCK_ID + "/markdown", markdownResponse("잘렸던 내용"));
+
+            // when
+            NotionPageMarkdown result = client.fetchPageMarkdown("token-1", "page-1");
+
+            // then
+            assertThat(result.markdown()).isEqualTo("# 제목\n잘렸던 내용\n끝");
+            assertThat(result.isComplete()).isTrue();
+        }
+
+        @Test
+        void 후속_응답이_또_truncated면_재귀로_해소한다() {
+            // given
+            String innerId = "2b3c4d5e-6f70-8192-a3b4-c5d6e7f80912";
+            String innerFragment = "2b3c4d5e6f708192a3b4c5d6e7f80912";
+            server.enqueue("/v1/pages/page-1/markdown", markdownResponse(
+                    "겉<unknown url=\"https://notion.so/abc#" + BLOCK_FRAGMENT + "\"/>", BLOCK_ID));
+            server.enqueue("/v1/pages/" + BLOCK_ID + "/markdown", markdownResponse(
+                    "중간<unknown url=\"https://notion.so/abc#" + innerFragment + "\"/>", innerId));
+            server.enqueue("/v1/pages/" + innerId + "/markdown", markdownResponse("속"));
+
+            // when
+            NotionPageMarkdown result = client.fetchPageMarkdown("token-1", "page-1");
+
+            // then
+            assertThat(result.markdown()).isEqualTo("겉중간속");
+            assertThat(result.isComplete()).isTrue();
+        }
+
+        @Test
+        void 같은_unknown_ID가_여러_번_나와도_조회는_한_번만_하고_모두_치환한다() {
+            // given
+            String tag = "<unknown url=\"https://notion.com/abc#" + BLOCK_FRAGMENT + "\"/>";
+            server.enqueue("/v1/pages/page-1/markdown",
+                    markdownResponse(tag + "\n" + tag, BLOCK_ID, BLOCK_ID));
+            server.enqueue("/v1/pages/" + BLOCK_ID + "/markdown", markdownResponse("내용"));
+
+            // when
+            NotionPageMarkdown result = client.fetchPageMarkdown("token-1", "page-1");
+
+            // then
+            assertThat(result.markdown()).isEqualTo("내용\n내용");
+            assertThat(server.requestCount("/v1/pages/" + BLOCK_ID + "/markdown")).isEqualTo(1);
+        }
+
+        @Test
+        void 호스트와_속성_순서가_달라도_fragment_UUID로_매칭한다() {
+            // given - alt가 앞에 오고 호스트가 app.notion.com이어도 같은 블록이다
+            server.enqueue("/v1/pages/page-1/markdown", markdownResponse(
+                    "<unknown alt=\"제목 없음\" url=\"https://app.notion.com/p/xyz#" + BLOCK_FRAGMENT + "\"/>",
+                    BLOCK_ID));
+            server.enqueue("/v1/pages/" + BLOCK_ID + "/markdown", markdownResponse("내용"));
+
+            // when
+            NotionPageMarkdown result = client.fetchPageMarkdown("token-1", "page-1");
+
+            // then
+            assertThat(result.markdown()).isEqualTo("내용");
+        }
+
+        @Test
+        void 목록_안의_태그를_치환할_때_들여쓰기를_보존한다() {
+            // given
+            server.enqueue("/v1/pages/page-1/markdown", markdownResponse(
+                    "- 상위\n\t- <unknown url=\"https://notion.com/abc#" + BLOCK_FRAGMENT + "\"/>",
+                    BLOCK_ID));
+            server.enqueue("/v1/pages/" + BLOCK_ID + "/markdown", markdownResponse("첫 줄\n둘째 줄"));
+
+            // when
+            NotionPageMarkdown result = client.fetchPageMarkdown("token-1", "page-1");
+
+            // then - 두 번째 줄도 같은 깊이에 놓여야 목록 구조가 깨지지 않는다
+            assertThat(result.markdown()).isEqualTo("- 상위\n\t- 첫 줄\n\t둘째 줄");
+        }
+
+        @Test
+        void 후속_조회가_404면_태그를_남기고_해소하지_못한_블록으로_보고한다() {
+            // given - 권한 없는 블록. 지워버리면 누락 흔적까지 사라진다
+            String tag = "<unknown url=\"https://notion.com/abc#" + BLOCK_FRAGMENT + "\"/>";
+            server.enqueue("/v1/pages/page-1/markdown", markdownResponse("앞\n" + tag, BLOCK_ID));
+            server.enqueueError("/v1/pages/" + BLOCK_ID + "/markdown", 404, "{\"code\":\"object_not_found\"}");
+
+            // when
+            NotionPageMarkdown result = client.fetchPageMarkdown("token-1", "page-1");
+
+            // then
+            assertThat(result.markdown()).contains(tag);
+            assertThat(result.isComplete()).isFalse();
+            assertThat(result.unresolvedBlocks()).hasSize(1);
+            assertThat(result.unresolvedBlocks().get(0).blockId()).isEqualTo(BLOCK_ID);
+            assertThat(result.unresolvedBlocks().get(0).notionUrl())
+                    .isEqualTo("https://notion.com/abc#" + BLOCK_FRAGMENT);
+        }
+
+        @Test
+        void 태그를_찾지_못하면_말미에_붙이지_않고_해소하지_못한_블록으로_보고한다() {
+            // given - 위치를 모르는 내용을 문서 끝에 붙이면 문맥이 뒤틀린다
+            server.enqueue("/v1/pages/page-1/markdown", markdownResponse("태그 없는 본문", BLOCK_ID));
+
+            // when
+            NotionPageMarkdown result = client.fetchPageMarkdown("token-1", "page-1");
+
+            // then
+            assertThat(result.markdown()).isEqualTo("태그 없는 본문");
+            assertThat(result.unresolvedBlocks()).extracting("blockId").containsExactly(BLOCK_ID);
+            assertThat(server.requestCount("/v1/pages/" + BLOCK_ID + "/markdown")).isZero();
+        }
+
+        @Test
+        void 요청_한도에_걸리면_RestClient가_Retry_After_뒤에_재시도해_성공한다() {
+            // given - 잘린 페이지는 후속 호출이 연쇄되어 레이트리밋에 걸릴 여지가 있다.
+            // 429 재시도는 RestClient가 Retry-After를 존중해 이미 해준다(직접 감싸면 요청이 곱해진다).
+            server.enqueueError("/v1/pages/page-1/markdown", 429, "{\"code\":\"rate_limited\"}",
+                    Map.of("Retry-After", "0"));
+            server.enqueue("/v1/pages/page-1/markdown", markdownResponse("본문"));
+
+            // when
+            NotionPageMarkdown result = client.fetchPageMarkdown("token-1", "page-1");
+
+            // then - 429는 우리 코드까지 올라오지 않고 재시도로 흡수된다
+            assertThat(result.markdown()).isEqualTo("본문");
+            assertThat(server.servedStatuses).containsExactly(429, 200);
+        }
+
+        @Test
+        void 재시도가_소진되어도_429면_NotionApiException을_던진다() {
+            // given - 재시도 뒤에도 한도가 풀리지 않은 경우
+            for (int i = 0; i < 5; i++) {
+                server.enqueueError("/v1/pages/page-1/markdown", 429, "{\"code\":\"rate_limited\"}",
+                        Map.of("Retry-After", "0"));
+            }
+
+            // when & then - 우리 쪽에서 덧붙여 재시도하지 않으므로 재시도 소진 지점에서 멈춘다
+            assertThatThrownBy(() -> client.fetchPageMarkdown("token-1", "page-1"))
+                    .isInstanceOf(NotionApiException.class);
+            assertThat(server.servedStatuses).containsExactly(429, 429);
+        }
+
+        @Test
+        void 중첩_깊이_상한을_넘으면_남은_블록을_해소하지_못한_블록으로_보고한다() {
+            // given - 깊이 3까지만 따라간다. 4단계째 블록은 조회하지 않는다
+            List<String> ids = List.of(
+                    "aaaaaaaa-0000-0000-0000-000000000001",
+                    "aaaaaaaa-0000-0000-0000-000000000002",
+                    "aaaaaaaa-0000-0000-0000-000000000003",
+                    "aaaaaaaa-0000-0000-0000-000000000004");
+            server.enqueue("/v1/pages/page-1/markdown", markdownResponse(tagFor(ids.get(0)), ids.get(0)));
+            for (int i = 0; i < 3; i++) {
+                server.enqueue("/v1/pages/" + ids.get(i) + "/markdown",
+                        markdownResponse(tagFor(ids.get(i + 1)), ids.get(i + 1)));
+            }
+
+            // when
+            NotionPageMarkdown result = client.fetchPageMarkdown("token-1", "page-1");
+
+            // then
+            assertThat(result.unresolvedBlocks()).extracting("blockId").containsExactly(ids.get(3));
+            assertThat(server.requestCount("/v1/pages/" + ids.get(3) + "/markdown")).isZero();
+        }
+
+        @Test
+        void 누적_호출_상한에_도달하면_남은_블록을_해소하지_못한_블록으로_보고한다() {
+            // given - 응답당 unknown_block_ids는 최대 100개다. 상한(200)을 넘는 팬아웃을 만든다
+            List<String> ids = new ArrayList<>();
+            StringBuilder body = new StringBuilder();
+            for (int i = 0; i < 250; i++) {
+                String id = "bbbbbbbb-0000-0000-0000-%012d".formatted(i);
+                ids.add(id);
+                body.append(tagFor(id));
+            }
+            server.enqueue("/v1/pages/page-1/markdown",
+                    markdownResponse(body.toString(), ids.toArray(String[]::new)));
+            ids.forEach(id -> server.enqueue("/v1/pages/" + id + "/markdown", markdownResponse("내용")));
+
+            // when
+            NotionPageMarkdown result = client.fetchPageMarkdown("token-1", "page-1");
+
+            // then - 조용히 성공하지 않고 남은 블록을 보고한다
+            assertThat(result.isComplete()).isFalse();
+            assertThat(result.unresolvedBlocks()).hasSize(50);
+        }
+
+        @Test
+        void 노션이_401을_반환하면_NotionUnauthorizedException을_던진다() {
+            // given
+            server.enqueueError("/v1/pages/page-1/markdown", 401, "{\"code\":\"unauthorized\"}");
+
+            // when & then
+            assertThatThrownBy(() -> client.fetchPageMarkdown("revoked-token", "page-1"))
+                    .isInstanceOf(NotionUnauthorizedException.class);
+        }
+
+        @Test
+        void 페이지_자체가_404면_NotionApiException을_던진다() {
+            // given - 최초 조회의 404는 후속 블록 404와 달리 관용하지 않는다
+            server.enqueueError("/v1/pages/page-1/markdown", 404, "{\"code\":\"object_not_found\"}");
+
+            // when & then
+            assertThatThrownBy(() -> client.fetchPageMarkdown("token-1", "page-1"))
+                    .isInstanceOf(NotionApiException.class);
+        }
+
+        static String tagFor(String blockId) {
+            return "<unknown url=\"https://notion.com/abc#" + blockId.replace("-", "") + "\"/>";
         }
     }
 
-    record RecordedRequest(String method, String path, String authorization, String body) {
+    record RecordedRequest(String method, String path, String query, String authorization, String body) {
     }
 
     static class FakeNotionServer {
 
         private final HttpServer httpServer;
         private final Map<String, Deque<Response>> responses = new HashMap<>();
-        private final List<RecordedRequest> requests = new ArrayList<>();
+        private final List<RecordedRequest> requests = Collections.synchronizedList(new ArrayList<>());
+        final List<Integer> servedStatuses = Collections.synchronizedList(new ArrayList<>());
 
-        record Response(int status, String body) {
+        record Response(int status, String body, Map<String, String> headers) {
         }
 
         FakeNotionServer() throws IOException {
@@ -467,15 +691,17 @@ class RestClientNotionApiClientTest {
                 String path = exchange.getRequestURI().getPath();
                 String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                 requests.add(new RecordedRequest(
-                        exchange.getRequestMethod(), path,
+                        exchange.getRequestMethod(), path, exchange.getRequestURI().getQuery(),
                         exchange.getRequestHeaders().getFirst("Authorization"), body));
 
                 Deque<Response> queue = responses.get(path);
                 Response response = (queue == null || queue.isEmpty())
-                        ? new Response(404, "{\"code\":\"object_not_found\"}")
+                        ? new Response(404, "{\"code\":\"object_not_found\"}", Map.of())
                         : queue.poll();
+                servedStatuses.add(response.status());
                 byte[] bytes = response.body().getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
+                response.headers().forEach((name, value) -> exchange.getResponseHeaders().add(name, value));
                 exchange.sendResponseHeaders(response.status(), bytes.length);
                 exchange.getResponseBody().write(bytes);
                 exchange.close();
@@ -488,11 +714,15 @@ class RestClientNotionApiClientTest {
         }
 
         void enqueue(String path, String body) {
-            responses.computeIfAbsent(path, k -> new ArrayDeque<>()).add(new Response(200, body));
+            responses.computeIfAbsent(path, k -> new ArrayDeque<>()).add(new Response(200, body, Map.of()));
         }
 
         void enqueueError(String path, int status, String body) {
-            responses.computeIfAbsent(path, k -> new ArrayDeque<>()).add(new Response(status, body));
+            enqueueError(path, status, body, Map.of());
+        }
+
+        void enqueueError(String path, int status, String body, Map<String, String> headers) {
+            responses.computeIfAbsent(path, k -> new ArrayDeque<>()).add(new Response(status, body, headers));
         }
 
         RecordedRequest lastRequest(String path) {

@@ -17,24 +17,37 @@ import org.springframework.web.client.RestClientException;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.StreamSupport;
 
 @Slf4j
 @Component
 public class RestClientNotionApiClient implements NotionApiClient {
 
+    // 잘린 블록 해소의 폭주 방지 — 응답당 unknown_block_ids는 최대 100개다
+    private static final int MAX_FOLLOW_UP_DEPTH = 3;
+    private static final int MAX_FOLLOW_UP_CALLS = 200;
+
+    // 마크다운 본문에 남는 자리표시자. embed·bookmark 같은 미지원 블록도 같은 태그로 오므로
+    // 해소 대상은 태그 스캔이 아니라 unknown_block_ids 배열이 정한다.
+    private static final Pattern UNKNOWN_TAG = Pattern.compile("<unknown\\b[^>]*/>");
+    private static final Pattern URL_ATTRIBUTE = Pattern.compile("url\\s*=\\s*\"([^\"]*)\"");
+
     private final RestClient restClient;
     private final NotionProperties properties;
     private final NotionTreePolicy treePolicy;
-    private final NotionBlockMarkdownConverter converter = new NotionBlockMarkdownConverter();
 
     public RestClientNotionApiClient(RestClient notionRestClient, NotionProperties properties,
                                      NotionTreePolicy treePolicy) {
@@ -93,8 +106,170 @@ public class RestClientNotionApiClient implements NotionApiClient {
     }
 
     @Override
-    public String fetchPageMarkdown(String accessToken, String notionPageId) {
-        return converter.toMarkdown(fetchChildren(accessToken, notionPageId));
+    public NotionPageMarkdown fetchPageMarkdown(String accessToken, String notionPageId) {
+        MarkdownPayload root = requestPageMarkdown(accessToken, notionPageId);
+
+        String markdown = root.markdown();
+        List<NotionPageMarkdown.UnresolvedBlock> unresolved = new ArrayList<>();
+        Set<String> visited = new HashSet<>();
+        Deque<PendingBlock> pending = new ArrayDeque<>();
+        root.unknownBlockIds().forEach(id -> pending.add(new PendingBlock(id, 1)));
+
+        int calls = 0;
+        while (!pending.isEmpty()) {
+            PendingBlock block = pending.poll();
+            String normalizedId = normalizeBlockId(block.blockId());
+            // 같은 블록이 본문에 여러 번 나와도 조회는 한 번이면 된다. 순환 참조도 여기서 끊긴다
+            if (!visited.add(normalizedId)) {
+                continue;
+            }
+
+            String tagUrl = findTagUrl(markdown, normalizedId);
+            if (tagUrl == null) {
+                // 자리를 못 찾은 내용을 문서 끝에 붙이면 문맥이 뒤틀린다 — 붙이지 않고 보고한다
+                unresolved.add(new NotionPageMarkdown.UnresolvedBlock(block.blockId(), null));
+                continue;
+            }
+            if (block.depth() > MAX_FOLLOW_UP_DEPTH || calls >= MAX_FOLLOW_UP_CALLS) {
+                unresolved.add(new NotionPageMarkdown.UnresolvedBlock(block.blockId(), tagUrl));
+                continue;
+            }
+
+            calls++;
+            Optional<MarkdownPayload> payload = requestBlockMarkdown(accessToken, block.blockId());
+            if (payload.isEmpty()) {
+                // 404 = 연결에 권한이 없는 블록. 태그를 지우면 누락 흔적까지 사라지므로 그대로 둔다
+                unresolved.add(new NotionPageMarkdown.UnresolvedBlock(block.blockId(), tagUrl));
+                continue;
+            }
+            markdown = replaceTags(markdown, normalizedId, payload.get().markdown());
+            int childDepth = block.depth() + 1;
+            payload.get().unknownBlockIds().forEach(id -> pending.add(new PendingBlock(id, childDepth)));
+        }
+
+        if (!unresolved.isEmpty()) {
+            log.warn("노션 페이지 {}의 블록 {}건을 채워 넣지 못했습니다 (조회 {}회)",
+                    notionPageId, unresolved.size(), calls);
+        }
+        return new NotionPageMarkdown(markdown, List.copyOf(unresolved));
+    }
+
+    // 잘린 블록은 응답당 최대 100개까지 실려 오고 후속 응답이 또 잘릴 수 있다.
+    // 한 페이지 때문에 노션 API를 무한정 두드리지 않도록 깊이와 총 호출 수를 함께 묶는다.
+    private record PendingBlock(String blockId, int depth) {
+    }
+
+    private record MarkdownPayload(String markdown, List<String> unknownBlockIds) {
+    }
+
+    // 페이지 자체가 없으면 진짜 실패다
+    private MarkdownPayload requestPageMarkdown(String accessToken, String notionPageId) {
+        try {
+            return requestMarkdown(accessToken, notionPageId);
+        } catch (BlockUnavailableException e) {
+            throw new NotionApiException("노션 마크다운 조회에 실패했습니다: 404 NOT_FOUND");
+        }
+    }
+
+    // 후속 블록의 404는 "연결에 권한이 없다"는 뜻이라 실패가 아니라 미해소로 다룬다
+    private Optional<MarkdownPayload> requestBlockMarkdown(String accessToken, String blockId) {
+        try {
+            return Optional.of(requestMarkdown(accessToken, blockId));
+        } catch (BlockUnavailableException e) {
+            return Optional.empty();
+        }
+    }
+
+    // 429 재시도는 직접 하지 않는다 — RestClient가 이미 Retry-After를 존중해 재시도한다.
+    // 여기서 또 감싸면 (프레임워크 재시도 × 우리 재시도)만큼 요청이 곱해져 오히려 한도를 더 밀어붙인다.
+    // 그래도 429가 올라오면 재시도가 소진된 것이므로 실패로 처리한다.
+    private MarkdownPayload requestMarkdown(String accessToken, String blockId) {
+        String uri = "/v1/pages/" + blockId + "/markdown?include_transcript=" + properties.includeTranscript();
+        JsonNode response = call(() -> restClient.get()
+                .uri(uri)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                .retrieve()
+                .onStatus(status -> status.value() == 401, (req, res) -> {
+                    logNotionError("마크다운 조회", req, res);
+                    throw new NotionUnauthorizedException();
+                })
+                .onStatus(status -> status.value() == 429, (req, res) -> {
+                    logNotionError("마크다운 조회", req, res);
+                    throw new NotionApiException("노션 요청 한도를 초과해 마크다운 조회에 실패했습니다.");
+                })
+                .onStatus(status -> status.value() == 404, (req, res) -> {
+                    logNotionError("마크다운 조회", req, res);
+                    throw new BlockUnavailableException();
+                })
+                .onStatus(HttpStatusCode::isError, (req, res) -> {
+                    logNotionError("마크다운 조회", req, res);
+                    throw new NotionApiException("노션 마크다운 조회에 실패했습니다: " + res.getStatusCode());
+                })
+                .body(JsonNode.class));
+
+        List<String> unknownBlockIds = new ArrayList<>();
+        response.path("unknown_block_ids").forEach(node -> unknownBlockIds.add(node.asText()));
+        return new MarkdownPayload(response.path("markdown").asText(""), unknownBlockIds);
+    }
+
+    // 태그 속 fragment는 하이픈이 없고 unknown_block_ids는 하이픈이 있다
+    private static String normalizeBlockId(String blockId) {
+        return blockId.replace("-", "").toLowerCase(Locale.ROOT);
+    }
+
+    private static String findTagUrl(String markdown, String normalizedId) {
+        Matcher matcher = UNKNOWN_TAG.matcher(markdown);
+        while (matcher.find()) {
+            String url = urlAttributeOf(matcher.group());
+            if (url != null && normalizedId.equals(fragmentOf(url))) {
+                return url;
+            }
+        }
+        return null;
+    }
+
+    private static String replaceTags(String markdown, String normalizedId, String replacement) {
+        Matcher matcher = UNKNOWN_TAG.matcher(markdown);
+        StringBuilder result = new StringBuilder();
+        int cursor = 0;
+        while (matcher.find()) {
+            String url = urlAttributeOf(matcher.group());
+            if (url == null || !normalizedId.equals(fragmentOf(url))) {
+                continue;
+            }
+            result.append(markdown, cursor, matcher.start());
+            result.append(indentContinuationLines(replacement, lineIndentBefore(markdown, matcher.start())));
+            cursor = matcher.end();
+        }
+        result.append(markdown.substring(cursor));
+        return result.toString();
+    }
+
+    // 태그가 목록·callout 안에 있으면 끼워 넣는 본문의 둘째 줄부터도 같은 깊이여야 구조가 안 깨진다
+    private static String lineIndentBefore(String markdown, int tagStart) {
+        int lineStart = markdown.lastIndexOf('\n', tagStart - 1) + 1;
+        int end = lineStart;
+        while (end < tagStart && (markdown.charAt(end) == ' ' || markdown.charAt(end) == '\t')) {
+            end++;
+        }
+        return markdown.substring(lineStart, end);
+    }
+
+    private static String indentContinuationLines(String text, String indent) {
+        return indent.isEmpty() ? text : text.replace("\n", "\n" + indent);
+    }
+
+    private static String urlAttributeOf(String tag) {
+        Matcher matcher = URL_ATTRIBUTE.matcher(tag);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    private static String fragmentOf(String url) {
+        int hash = url.lastIndexOf('#');
+        return hash < 0 ? null : normalizeBlockId(url.substring(hash + 1));
+    }
+
+    private static final class BlockUnavailableException extends RuntimeException {
     }
 
     private JsonNode search(String accessToken, String query, String cursor) {
@@ -189,43 +364,6 @@ public class RestClientNotionApiClient implements NotionApiClient {
 
     private String emojiIcon(JsonNode icon) {
         return icon.path("type").asText().equals("emoji") ? icon.path("emoji").asText(null) : null;
-    }
-
-    private List<BlockNode> fetchChildren(String accessToken, String blockId) {
-        List<BlockNode> nodes = new ArrayList<>();
-        String cursor = null;
-        do {
-            String uri = "/v1/blocks/" + blockId + "/children?page_size=100"
-                    + (cursor != null ? "&start_cursor=" + cursor : "");
-            JsonNode response = call(() -> restClient.get()
-                    .uri(uri)
-                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
-                    .retrieve()
-                    .onStatus(status -> status.value() == 401, (req, res) -> {
-                        logNotionError("블록 조회", req, res);
-                        throw new NotionUnauthorizedException();
-                    })
-                    .onStatus(HttpStatusCode::isError, (req, res) -> {
-                        logNotionError("블록 조회", req, res);
-                        throw new NotionApiException("노션 블록 조회에 실패했습니다: " + res.getStatusCode());
-                    })
-                    .body(JsonNode.class));
-
-            for (JsonNode block : response.path("results")) {
-                String type = block.path("type").asText();
-                boolean descend = block.path("has_children").asBoolean(false)
-                        && !type.equals("child_page")
-                        && !type.equals("child_database");
-                List<BlockNode> children = descend
-                        ? fetchChildren(accessToken, block.path("id").asText())
-                        : List.of();
-                nodes.add(new BlockNode(block, children));
-            }
-            cursor = response.path("has_more").asBoolean(false)
-                    ? response.path("next_cursor").asText(null)
-                    : null;
-        } while (cursor != null);
-        return nodes;
     }
 
     private String pageTitle(JsonNode page) {
