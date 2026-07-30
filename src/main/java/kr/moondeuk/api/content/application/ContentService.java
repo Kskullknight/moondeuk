@@ -16,9 +16,11 @@ import kr.moondeuk.api.content.domain.UploadLimitPolicy;
 import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.exception.FileSizeLimitExceededException;
+import kr.moondeuk.api.content.exception.NotionImageRelocationException;
 import kr.moondeuk.api.content.exception.NotionPageSizeLimitExceededException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
+import kr.moondeuk.api.content.infrastructure.notion.NotionImageRelocator;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.RequiredArgsConstructor;
@@ -28,6 +30,7 @@ import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 
 // 콘텐츠(노션 페이지 마크다운·업로드 파일)를 S3에 저장하고 file 레코드로 추적한다.
@@ -46,6 +49,8 @@ public class ContentService {
     private final NotionPageReader notionPageReader;
     private final PostHogAnalytics analytics;
     private final UploadLimitPolicy uploadLimitPolicy;
+    private final NotionImageRelocator notionImageRelocator;
+    private final NotionUploadRecorder notionUploadRecorder;
 
     // 노션 페이지를 서버가 직접 fetch해 마크다운으로 S3에 저장한다.
     // 이미 올린 페이지면 같은 키에 덮어쓰고 기존 file 레코드를 갱신한다(페이지당 객체·레코드 1개 유지).
@@ -54,12 +59,17 @@ public class ContentService {
         try {
             NotionPageReader.NotionPageContent page = notionPageReader.fetchPageMarkdown(memberId, connectionId, notionPageId);
 
-            if (page.hasNoContent()) {
+            // 이미지 이관을 빈 문서·크기 검증보다 먼저 — 치환된 본문 기준으로 판정해야 한다.
+            // 노션 이미지 URL은 1시간 만료라, 옮기지 못하면 업로드 전체가 실패한다(부분 성공 없음).
+            NotionImageRelocator.RelocatedMarkdown relocated =
+                    notionImageRelocator.relocate(memberId, notionPageId, page.markdown());
+
+            if (new NotionPageReader.NotionPageContent(page.title(), relocated.markdown()).hasNoContent()) {
                 log.warn("노션 페이지 콘텐츠 없음: memberId={}, pageId={}", memberId, notionPageId);
                 throw new EmptyNotionPageException(notionPageId);
             }
 
-            long size = page.markdown().getBytes(StandardCharsets.UTF_8).length;
+            long size = relocated.markdown().getBytes(StandardCharsets.UTF_8).length;
 
             if (uploadLimitPolicy.exceedsSourceSize(size)) {
                 log.warn("노션 페이지 크기 한도 초과: memberId={}, pageId={}, size={}, limit={}",
@@ -67,33 +77,41 @@ public class ContentService {
                 throw new NotionPageSizeLimitExceededException(size, uploadLimitPolicy.getMaxSourceSizeBytes());
             }
 
-            Content result = contentRepository.findByMemberIdAndNotionPageId(memberId, notionPageId)
-                    .map(existing -> {
-                        // 키는 페이지 ID 기반이라 항상 동일 — 같은 키에 putObject하면 S3가 덮어쓴다
-                        String key = Content.generateKey(memberId, FileSource.NOTION, existing.getNotionPageId(), FileType.MD);
-                        String url = s3ContentWriter.upload(key, page.markdown(), MARKDOWN_CONTENT_TYPE);
-                        existing.refreshContent(size, url);
-                        return contentRepository.save(existing);
-                    })
-                    .orElseGet(() -> {
-                        String contentId = UUID.randomUUID().toString();
-                        String key = Content.generateKey(memberId, FileSource.NOTION, notionPageId, FileType.MD);
-                        String url = s3ContentWriter.upload(key, page.markdown(), MARKDOWN_CONTENT_TYPE);
-                        Content content = Content.createFromNotion(contentId, memberId, page.title(),
-                                FileType.MD, size, url, notionPageId);
-                        try {
-                            return contentRepository.save(content);
-                        } catch (DataIntegrityViolationException e) {
-                            // 동시 중복 요청의 승자가 먼저 저장함 — 그 레코드를 반환해 멱등하게 응답한다
-                            return contentRepository.findByMemberIdAndNotionPageId(memberId, notionPageId)
-                                    .orElseThrow(() -> e);
-                        }
-                    });
+            // 키는 페이지 ID 기반이라 항상 동일 — 같은 키에 putObject하면 S3가 덮어쓴다.
+            // S3 IO는 트랜잭션(recorder) 밖 — 여기서 죽으면 객체만 남지만 키가 결정적이라 재시도가 덮어쓴다.
+            String key = Content.generateKey(memberId, FileSource.NOTION, notionPageId, FileType.MD);
+            String url = s3ContentWriter.upload(key, relocated.markdown(), MARKDOWN_CONTENT_TYPE);
+
+            NotionUploadRecorder.NotionUploadRecord recorded;
+            try {
+                recorded = notionUploadRecorder.record(memberId, notionPageId, page.title(), size, url,
+                        relocated.images());
+            } catch (DataIntegrityViolationException e) {
+                // 동시 중복 요청의 승자가 먼저 저장함 — 그 레코드를 반환해 멱등하게 응답한다.
+                // 승자의 이미지 행·객체는 건드리지 않는다(고아는 다음 업로드에서 다시 정리된다).
+                Content existing = contentRepository.findByMemberIdAndNotionPageId(memberId, notionPageId)
+                        .orElseThrow(() -> e);
+                analytics.notionImportCompleted(memberId);
+                return existing;
+            }
+
+            deleteStaleImages(recorded.staleKeys());
             analytics.notionImportCompleted(memberId);
-            return result;
+            return recorded.content();
         } catch (RuntimeException e) {
             analytics.notionImportFailed(memberId, notionImportFailureReason(e));
             throw e;
+        }
+    }
+
+    // 커밋 후 best-effort 정리 — 실패는 warn만 남긴다. 고아는 다음 업로드에서 차집합으로 다시 잡힌다.
+    private void deleteStaleImages(List<String> staleKeys) {
+        for (String staleKey : staleKeys) {
+            try {
+                s3ContentWriter.delete(staleKey);
+            } catch (RuntimeException e) {
+                log.warn("고아 이미지 객체 삭제 실패(다음 업로드에서 재정리): key={}", staleKey, e);
+            }
         }
     }
 
@@ -101,6 +119,8 @@ public class ContentService {
         if (e instanceof ConnectionRevokedException) return "connection_revoked";
         if (e instanceof NotionUnauthorizedException) return "unauthorized";
         if (e instanceof NotionPageIncompleteException) return "notion_page_incomplete";
+        // API 응답 reason(download_failed/upload_failed/timeout)과 동일 문자열을 쓴다
+        if (e instanceof NotionImageRelocationException relocation) return relocation.getReason();
         if (e instanceof NotionApiException) return "notion_api_error";
         if (e instanceof ConnectionNotFoundException) return "connection_not_found";
         if (e instanceof NotionPageNotFoundException) return "page_not_found";

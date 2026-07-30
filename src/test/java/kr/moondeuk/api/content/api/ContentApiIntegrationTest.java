@@ -1,8 +1,12 @@
 package kr.moondeuk.api.content.api;
 
 import com.jayway.jsonpath.JsonPath;
+import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
+import kr.moondeuk.api.content.infrastructure.notion.RemoteImageDownloader;
 import kr.moondeuk.api.support.AbstractApiIntegrationTest;
+import kr.moondeuk.api.support.FakeRemoteImageDownloader;
+import kr.moondeuk.api.support.FakeS3ContentWriter;
 import kr.moondeuk.api.support.FakeS3UploadUrlIssuer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,12 +29,24 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
     @Autowired
     S3UploadUrlIssuer uploadUrlIssuer;
 
+    @Autowired
+    S3ContentWriter contentWriter;
+
+    @Autowired
+    RemoteImageDownloader imageDownloader;
+
     FakeS3UploadUrlIssuer fakeIssuer;
+    FakeS3ContentWriter fakeWriter;
+    FakeRemoteImageDownloader fakeDownloader;
 
     @BeforeEach
-    void resetIssuer() {
+    void resetFakes() {
         fakeIssuer = (FakeS3UploadUrlIssuer) uploadUrlIssuer;
         fakeIssuer.reset();
+        fakeWriter = (FakeS3ContentWriter) contentWriter;
+        fakeWriter.reset();
+        fakeDownloader = (FakeRemoteImageDownloader) imageDownloader;
+        fakeDownloader.reset();
     }
 
     // 큐잉된 노션 응답이 다른 테스트로 새지 않도록 실패 시에도 정리한다
@@ -121,6 +137,64 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
                             .content(body))
                     .andExpect(status().isCreated())
                     .andExpect(jsonPath("$.fileId").value(firstFileId));
+        }
+
+        @Test
+        void 이미지가_있는_페이지는_이미지를_이관하고_본문_URL을_우리_S3로_치환한다() throws Exception {
+            // given
+            String accessToken = login("sub-notion-image");
+            String connectionId = connect(accessToken);
+            String notionImageUrl =
+                    "https://prod-files-secure.s3.us-west-2.amazonaws.com/ws/block/pic.png?X-Amz-Expires=3600";
+            // 실제 ImageIoImageFitter가 디코드하므로 진짜 PNG여야 한다 — 가짜 바이트는 OTHER로 강등된다
+            fakeDownloader.serve(notionImageUrl, realPng(), "image/png");
+            NOTION.enqueueError("/v1/pages/root-1/markdown", 200, """
+                    {"object": "page_markdown", "id": "root-1",
+                     "markdown": "# 노트\\n\\n![도표](%s)",
+                     "truncated": false, "unknown_block_ids": []}
+                    """.formatted(notionImageUrl));
+
+            // when & then
+            mockMvc.perform(post("/api/content/notion")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"connectionId\":\"" + connectionId + "\",\"notionPageId\":\"root-1\"}"))
+                    .andExpect(status().isCreated());
+            // 저장된 본문에는 만료될 노션 URL이 남지 않는다
+            assertThat(fakeWriter.lastTextContent).doesNotContain("prod-files-secure");
+            assertThat(fakeWriter.lastTextContent).contains("/notion-image/root-1/0.png");
+            assertThat(fakeWriter.binaryObjects.keySet())
+                    .anySatisfy(key -> assertThat(key).endsWith("/notion-image/root-1/0.png"));
+        }
+
+        @Test
+        void 이미지_이관에_실패하면_502와_사유를_반환한다() throws Exception {
+            // given — 다운로더에 등록하지 않은 URL이라 다운로드가 실패한다
+            String accessToken = login("sub-notion-image-fail");
+            String connectionId = connect(accessToken);
+            NOTION.enqueueError("/v1/pages/root-1/markdown", 200, """
+                    {"object": "page_markdown", "id": "root-1",
+                     "markdown": "![](https://prod-files-secure.s3.us-west-2.amazonaws.com/ws/block/gone.png)",
+                     "truncated": false, "unknown_block_ids": []}
+                    """);
+
+            // when & then
+            mockMvc.perform(post("/api/content/notion")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"connectionId\":\"" + connectionId + "\",\"notionPageId\":\"root-1\"}"))
+                    .andExpect(status().isBadGateway())
+                    .andExpect(jsonPath("$.code").value("NOTION_IMAGE_RELOCATION_FAILED"))
+                    .andExpect(jsonPath("$.reason").value("download_failed"))
+                    .andExpect(jsonPath("$.imageOrder").value(0));
+        }
+
+        byte[] realPng() throws Exception {
+            java.awt.image.BufferedImage image =
+                    new java.awt.image.BufferedImage(2, 2, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(image, "png", out);
+            return out.toByteArray();
         }
 
         // --- ConnectionApiIntegrationTest와 동일한 연동 헬퍼 (클래스 간 공유 설정 금지 규칙에 따라 복사) ---

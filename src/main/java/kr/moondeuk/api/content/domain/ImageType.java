@@ -10,6 +10,17 @@ public enum ImageType {
         return this != OTHER;
     }
 
+    // S3 키 확장자. 축소로 형식이 바뀌면 확장자도 그에 맞춰 바뀐다. OTHER는 형식을 모르므로 bin.
+    public String extension() {
+        return switch (this) {
+            case PNG -> "png";
+            case JPEG -> "jpg";
+            case GIF -> "gif";
+            case WEBP -> "webp";
+            case OTHER -> "bin";
+        };
+    }
+
     // 형식 판정은 magic bytes 우선 — 확장자가 없거나 실제 바이트와 다른 이미지가 실제로 있다.
     public static ImageType fromMagicBytes(byte[] head) {
         if (head == null) {

@@ -2,6 +2,7 @@ package kr.moondeuk.api.support;
 
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
+import kr.moondeuk.api.content.infrastructure.notion.RemoteImageDownloader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -48,5 +49,12 @@ public class ApiTestConfig {
     @Primary
     public S3UploadUrlIssuer fakeS3UploadUrlIssuer() {
         return new FakeS3UploadUrlIssuer();
+    }
+
+    // 실 HTTP 다운로드 금지 — 노션 이미지 이관은 URL별로 등록된 페이크 응답을 쓴다
+    @Bean
+    @Primary
+    public RemoteImageDownloader fakeRemoteImageDownloader() {
+        return new FakeRemoteImageDownloader();
     }
 }

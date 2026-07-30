@@ -14,6 +14,7 @@ import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.exception.FileNotUploadedException;
+import kr.moondeuk.api.content.exception.NotionImageRelocationException;
 import kr.moondeuk.api.content.exception.SourceSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.member.exception.InvalidIdTokenException;
@@ -109,5 +110,16 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(NotionApiException.class)
     public ProblemDetail handleBadGateway(NotionApiException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, e.getMessage());
+    }
+
+    // 이미지 이관 실패는 사용자 입력이 아니라 우리↔노션/S3 구간의 결함이므로 502로 구분한다.
+    // 원본 서명 URL(1시간 만료)을 남긴 채 성공 처리하면 곧 깨질 문서가 저장되므로 업로드 전체가 실패한다.
+    @ExceptionHandler(NotionImageRelocationException.class)
+    public ProblemDetail handleNotionImageRelocationFailed(NotionImageRelocationException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, e.getMessage());
+        problem.setProperty("code", "NOTION_IMAGE_RELOCATION_FAILED");
+        problem.setProperty("reason", e.getReason());
+        problem.setProperty("imageOrder", e.getImageOrder());
+        return problem;
     }
 }

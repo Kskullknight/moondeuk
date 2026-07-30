@@ -18,16 +18,25 @@ import kr.moondeuk.api.connection.infrastructure.notion.NotionWorkspaceInfo;
 import kr.moondeuk.api.content.application.dto.PresignedUpload;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
+import kr.moondeuk.api.content.domain.ImageType;
+import kr.moondeuk.api.content.domain.NotionImage;
 import kr.moondeuk.api.content.domain.UploadLimitPolicy;
 import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import kr.moondeuk.api.content.exception.FileSizeLimitExceededException;
+import kr.moondeuk.api.content.exception.NotionImageRelocationException;
 import kr.moondeuk.api.content.exception.NotionPageSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
+import kr.moondeuk.api.content.infrastructure.image.FittedImage;
+import kr.moondeuk.api.content.infrastructure.image.ImageFitter;
+import kr.moondeuk.api.content.infrastructure.notion.NotionImageRelocator;
+import kr.moondeuk.api.content.infrastructure.notion.RemoteImageDownloader;
 import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.content.repository.NotionImageRepository;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import kr.moondeuk.api.shared.analytics.PostHogProperties;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,10 +45,13 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -57,6 +69,8 @@ class ContentServiceTest {
     ContentService contentService;
     NotionPageReader notionPageReader;
     RecordingAnalytics analytics;
+    InMemoryNotionImageRepository notionImageRepository;
+    FakeImageDownloader imageDownloader;
 
     NotionConnection connection;
 
@@ -69,9 +83,14 @@ class ContentServiceTest {
         notionApiClient = new StubNotionApiClient();
         uploadUrlIssuer = new FakeS3UploadUrlIssuer();
         analytics = new RecordingAnalytics();
+        notionImageRepository = new InMemoryNotionImageRepository();
+        imageDownloader = new FakeImageDownloader();
         notionPageReader = new NotionPageReader(connectionRepository, pageRepository, notionApiClient);
+        NotionImageRelocator relocator = new NotionImageRelocator(imageDownloader, new PassThroughFitter(),
+                s3ContentWriter, new ImageDeliveryLimits(8000, 3_932_160L, 20));
+        NotionUploadRecorder recorder = new NotionUploadRecorder(contentRepository, notionImageRepository);
         contentService = new ContentService(contentRepository, s3ContentWriter, uploadUrlIssuer, notionPageReader,
-                analytics, new UploadLimitPolicy(SOURCE_SIZE_LIMIT));
+                analytics, new UploadLimitPolicy(SOURCE_SIZE_LIMIT), relocator, recorder);
 
         connection = connectionRepository.save(
                 NotionConnection.connect("member-1", "ws-1", "워크스페이스", "bot-1", "token-1"));
@@ -375,6 +394,133 @@ class ContentServiceTest {
     }
 
     @Nested
+    class 노션_이미지_이관 {
+
+        static final byte[] PNG_BYTES = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1};
+        static final byte[] JPEG_BYTES = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 2};
+
+        String notionUrl(String name) {
+            return "https://prod-files-secure.s3.us-west-2.amazonaws.com/ws/block/" + name;
+        }
+
+        @Test
+        void 이미지가_있는_페이지는_치환된_본문과_이미지_행이_함께_저장된다() {
+            // given
+            imageDownloader.serve(notionUrl("a.png"), PNG_BYTES);
+            imageDownloader.serve(notionUrl("b.png"), PNG_BYTES);
+            notionApiClient.markdown = "![](" + notionUrl("a.png") + ")\n![](" + notionUrl("b.png") + ")";
+
+            // when
+            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // then — 본문에는 만료될 노션 URL이 남지 않는다
+            assertThat(s3ContentWriter.lastContent).doesNotContain("prod-files-secure");
+            assertThat(s3ContentWriter.lastContent).contains("member-1/notion-image/page-1/0.png");
+            List<NotionImage> images = notionImageRepository.findAllByFileIdOrderByImageOrderAsc(content.getId());
+            assertThat(images).hasSize(2);
+            assertThat(images).extracting(NotionImage::getImageOrder).containsExactly(0, 1);
+            assertThat(images).extracting(NotionImage::getObjectKey).containsExactly(
+                    "member-1/notion-image/page-1/0.png", "member-1/notion-image/page-1/1.png");
+            assertThat(images).allSatisfy(image -> assertThat(image.getFileId()).isEqualTo(content.getId()));
+        }
+
+        @Test
+        void 같은_순번의_확장자가_바뀌면_이전_객체만_고아로_지운다() {
+            // given — png→jpg: 개수는 같아도 키가 달라진다. 개수 비교로는 못 잡는 경우다
+            imageDownloader.serve(notionUrl("pic"), PNG_BYTES);
+            notionApiClient.markdown = "![](" + notionUrl("pic") + ")";
+            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            imageDownloader.serve(notionUrl("pic"), JPEG_BYTES);
+
+            // when
+            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // then
+            assertThat(s3ContentWriter.deletedKeys).containsExactly("member-1/notion-image/page-1/0.png");
+            List<NotionImage> images = notionImageRepository.findAllByFileIdOrderByImageOrderAsc(content.getId());
+            assertThat(images).extracting(NotionImage::getObjectKey)
+                    .containsExactly("member-1/notion-image/page-1/0.jpg");
+        }
+
+        @Test
+        void 중간_이미지_삭제와_순서_변경은_차집합만_지운다() {
+            // given — 3장 → (3번째, 1번째) 재배열: 키가 순번 기반이라 0·1번 키는 재사용되고 2번만 고아가 된다
+            for (String name : List.of("a.png", "b.png", "c.png")) {
+                imageDownloader.serve(notionUrl(name), PNG_BYTES);
+            }
+            notionApiClient.markdown = "![](" + notionUrl("a.png") + ")\n![](" + notionUrl("b.png") + ")\n![]("
+                    + notionUrl("c.png") + ")";
+            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            notionApiClient.markdown = "![](" + notionUrl("c.png") + ")\n![](" + notionUrl("a.png") + ")";
+
+            // when
+            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // then
+            assertThat(s3ContentWriter.deletedKeys).containsExactly("member-1/notion-image/page-1/2.png");
+            assertThat(notionImageRepository.findAllByFileIdOrderByImageOrderAsc(content.getId())).hasSize(2);
+        }
+
+        @Test
+        void 장수가_늘어나면_지울_고아가_없다() {
+            // given
+            imageDownloader.serve(notionUrl("a.png"), PNG_BYTES);
+            imageDownloader.serve(notionUrl("b.png"), PNG_BYTES);
+            notionApiClient.markdown = "![](" + notionUrl("a.png") + ")";
+            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            notionApiClient.markdown = "![](" + notionUrl("a.png") + ")\n![](" + notionUrl("b.png") + ")";
+
+            // when
+            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // then
+            assertThat(s3ContentWriter.deletedKeys).isEmpty();
+            assertThat(notionImageRepository.findAllByFileIdOrderByImageOrderAsc(content.getId())).hasSize(2);
+        }
+
+        @Test
+        void 이미지는_올라갔지만_마크다운_업로드가_실패하면_DB에_아무것도_저장되지_않는다() {
+            // given — S3 IO는 트랜잭션 밖: 객체는 남지만 키가 결정적이라 재시도가 덮어쓴다
+            imageDownloader.serve(notionUrl("a.png"), PNG_BYTES);
+            notionApiClient.markdown = "![](" + notionUrl("a.png") + ")";
+            s3ContentWriter.failTextUpload = true;
+
+            // when & then
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(RuntimeException.class);
+            assertThat(contentRepository.count()).isZero();
+            assertThat(notionImageRepository.store).isEmpty();
+        }
+
+        @Test
+        void 이미지_다운로드_실패는_download_failed_사유로_기록되고_저장되지_않는다() {
+            // given — 등록하지 않은 URL은 다운로드가 실패한다
+            notionApiClient.markdown = "![](" + notionUrl("missing.png") + ")";
+
+            // when & then
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(NotionImageRelocationException.class);
+            assertThat(analytics.events).contains("notion_import_failed");
+            assertThat(analytics.lastReason).isEqualTo("download_failed");
+            assertThat(contentRepository.count()).isZero();
+            assertThat(s3ContentWriter.lastKey).isNull();
+        }
+
+        @Test
+        void 외부_호스트_이미지는_원본_URL을_유지한_채_저장된다() {
+            // given — 만료되지 않는 남의 URL은 이관 대상이 아니다
+            notionApiClient.markdown = "![외부](https://example.com/photo.png)";
+
+            // when
+            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // then
+            assertThat(s3ContentWriter.lastContent).contains("https://example.com/photo.png");
+            assertThat(notionImageRepository.findAllByFileIdOrderByImageOrderAsc(content.getId())).isEmpty();
+        }
+    }
+
+    @Nested
     class 파일_업로드_프리사인드 {
 
         @Test
@@ -645,13 +791,81 @@ class ContentServiceTest {
         String lastKey;
         String lastContent;
         String lastUrl;
+        boolean failTextUpload;
+        final Map<String, byte[]> binaryObjects = new ConcurrentHashMap<>();
+        final List<String> deletedKeys = new CopyOnWriteArrayList<>();
 
         @Override
         public String upload(String key, String content, String contentType) {
+            if (failTextUpload) {
+                throw new RuntimeException("마크다운 업로드 실패 주입");
+            }
             lastKey = key;
             lastContent = content;
             lastUrl = "https://test-bucket.s3.us-east-1.amazonaws.com/" + key;
             return lastUrl;
+        }
+
+        @Override
+        public String upload(String key, byte[] content, String contentType) {
+            binaryObjects.put(key, content);
+            return "https://test-bucket.s3.us-east-1.amazonaws.com/" + key;
+        }
+
+        @Override
+        public void delete(String key) {
+            deletedKeys.add(key);
+            binaryObjects.remove(key);
+        }
+    }
+
+    static class FakeImageDownloader implements RemoteImageDownloader {
+
+        final Map<String, DownloadedImage> responses = new ConcurrentHashMap<>();
+
+        void serve(String url, byte[] bytes) {
+            responses.put(url, new DownloadedImage(bytes, null, url));
+        }
+
+        @Override
+        public DownloadedImage download(String url) {
+            DownloadedImage image = responses.get(url);
+            if (image == null) {
+                throw new IllegalStateException("등록되지 않은 이미지 URL: " + url);
+            }
+            return image;
+        }
+    }
+
+    // 규격 내 이미지를 그대로 통과시키는 동작 — 형식·바이트 무변경
+    static class PassThroughFitter implements ImageFitter {
+        @Override
+        public FittedImage fit(byte[] source, ImageType type, ImageDeliveryLimits limits) {
+            return new FittedImage(source, type, 100, 100);
+        }
+    }
+
+    static class InMemoryNotionImageRepository implements NotionImageRepository {
+
+        final Map<String, List<NotionImage>> store = new HashMap<>();
+
+        @Override
+        public List<NotionImage> findAllByFileIdOrderByImageOrderAsc(String fileId) {
+            return store.getOrDefault(fileId, List.of()).stream()
+                    .sorted(Comparator.comparingInt(NotionImage::getImageOrder))
+                    .toList();
+        }
+
+        @Override
+        public void saveAll(List<NotionImage> images) {
+            for (NotionImage image : images) {
+                store.computeIfAbsent(image.getFileId(), k -> new ArrayList<>()).add(image);
+            }
+        }
+
+        @Override
+        public void deleteByFileId(String fileId) {
+            store.remove(fileId);
         }
     }
 

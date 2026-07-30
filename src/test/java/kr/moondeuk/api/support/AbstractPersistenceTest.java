@@ -3,6 +3,7 @@ package kr.moondeuk.api.support;
 import kr.moondeuk.api.connection.repository.NotionConnectionRepositoryImpl;
 import kr.moondeuk.api.connection.repository.NotionPageRepositoryImpl;
 import kr.moondeuk.api.content.repository.ContentRepositoryImpl;
+import kr.moondeuk.api.content.repository.NotionImageRepositoryImpl;
 import kr.moondeuk.api.exam.repository.ExamRepositoryImpl;
 import kr.moondeuk.api.member.infrastructure.persistence.JpaMemberRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.JpaRefreshTokenRepository;
@@ -33,6 +34,7 @@ import org.springframework.context.annotation.Import;
         NotionConnectionRepositoryImpl.class,
         NotionPageRepositoryImpl.class,
         ContentRepositoryImpl.class,
+        NotionImageRepositoryImpl.class,
         JpaMemberRepository.class,
         JpaRefreshTokenRepository.class,
         QuizReviewAccessReaderImpl.class,
