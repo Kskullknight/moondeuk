@@ -39,10 +39,10 @@ class QuizSourceQuizProviderTest {
     }
 
     @Test
-    void 활성_퀴즈의_저장된_보기를_소스로_내려준다() {
+    void 퀴즈의_저장된_보기를_소스로_내려준다() {
         QuizFolder folder = saveFolder("owner-1", "CS", mcq("q1", "a1"), mcq("q2", "a2"));
 
-        ExamSource src = provider.fetchActiveQuizzes("owner-1", List.of(folder.getId()));
+        ExamSource src = provider.fetchQuizzes("owner-1", List.of(folder.getId()));
 
         assertThat(src.folderNames()).containsExactly("CS");
         assertThat(src.sourceQuizzes()).hasSize(2);
@@ -56,7 +56,7 @@ class QuizSourceQuizProviderTest {
     void 다른_사용자의_폴더는_제외한다() {
         QuizFolder folder = saveFolder("owner-2", "남의 폴더", mcq("q", "a"));
 
-        ExamSource src = provider.fetchActiveQuizzes("owner-1", List.of(folder.getId()));
+        ExamSource src = provider.fetchQuizzes("owner-1", List.of(folder.getId()));
 
         assertThat(src.folderNames()).isEmpty();
         assertThat(src.sourceQuizzes()).isEmpty();
@@ -66,21 +66,22 @@ class QuizSourceQuizProviderTest {
     void 보기가_없는_퀴즈는_제외한다() {
         QuizFolder folder = saveFolder("owner-1", "혼합", mcq("있음", "a"), new QuizCommand("보기없음", "b"));
 
-        ExamSource src = provider.fetchActiveQuizzes("owner-1", List.of(folder.getId()));
+        ExamSource src = provider.fetchQuizzes("owner-1", List.of(folder.getId()));
 
         assertThat(src.sourceQuizzes()).hasSize(1);
         assertThat(src.sourceQuizzes().get(0).question()).isEqualTo("있음");
     }
 
     @Test
-    void 비활성_폴더의_퀴즈는_제외한다() {
+    void 비활성_폴더의_퀴즈도_출제한다() {
+        // DEV-344: 활성 토글은 복습 큐 제외 용도 — 모의고사 출제와 무관.
         QuizFolder folder = saveFolder("owner-1", "비활성", mcq("q", "a"));
         folder.deactivate();
         folderRepository.save(folder);
 
-        ExamSource src = provider.fetchActiveQuizzes("owner-1", List.of(folder.getId()));
+        ExamSource src = provider.fetchQuizzes("owner-1", List.of(folder.getId()));
 
-        assertThat(src.sourceQuizzes()).isEmpty();
+        assertThat(src.sourceQuizzes()).hasSize(1);
     }
 
     static class InMemoryFolderRepository implements QuizFolderRepository {

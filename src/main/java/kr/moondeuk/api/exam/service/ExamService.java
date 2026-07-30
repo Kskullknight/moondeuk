@@ -25,7 +25,7 @@ public class ExamService {
 
     public Exam createExam(String ownerId, List<String> folderIds) {
         validate(folderIds);
-        SourceQuizPort.ExamSource examSource = sourceQuizPort.fetchActiveQuizzes(ownerId, folderIds);
+        SourceQuizPort.ExamSource examSource = sourceQuizPort.fetchQuizzes(ownerId, folderIds);
         String examName = ExamNaming.generate(examSource.folderNames());
         Exam exam = Exam.create(ownerId, examSource.folderNames().size(), examName, examSource.sourceQuizzes(), shuffler);
         return examRepository.save(exam);
