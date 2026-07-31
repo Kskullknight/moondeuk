@@ -42,6 +42,8 @@ dependencies {
 	implementation 'io.micrometer:micrometer-tracing-bridge-brave'
 	implementation 'io.opentelemetry:opentelemetry-sdk'
 	implementation 'io.opentelemetry:opentelemetry-exporter-otlp'
+	implementation 'io.sentry:sentry-spring-boot-4-starter:8.51.0'
+	implementation 'io.sentry:sentry-logback:8.51.0'
 	compileOnly 'org.projectlombok:lombok'
 	runtimeOnly 'com.mysql:mysql-connector-j'
 	runtimeOnly 'org.flywaydb:flyway-mysql'
