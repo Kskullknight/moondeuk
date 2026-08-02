@@ -6,8 +6,6 @@ import lombok.NoArgsConstructor;
 
 import java.time.Instant;
 
-// DB의 parent_id 컬럼·idx_notion_page_parent 인덱스는 매핑하지 않는다 — 평탄 목록 전환으로
-// 코드에서 먼저 제거했고, 컬럼 DROP은 구 인스턴스 종료 확인 후 별도 마이그레이션으로 한다.
 @Entity
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @Table(name = "notion_page", indexes = {

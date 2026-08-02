@@ -1,5 +1,6 @@
 package kr.moondeuk.api.connection.repository;
 
+import jakarta.persistence.EntityManager;
 import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.NotionPage;
 import kr.moondeuk.api.connection.domain.SyncStatus;
@@ -26,6 +27,9 @@ class ConnectionPersistenceTest extends AbstractPersistenceTest {
 
     @Autowired
     NotionConnectionJpaRepository connectionJpaRepository;
+
+    @Autowired
+    EntityManager entityManager;
 
     NotionConnection saveConnection(String memberId, String workspaceId) {
         return connectionRepository.save(
@@ -215,6 +219,40 @@ class ConnectionPersistenceTest extends AbstractPersistenceTest {
             // then
             assertThat(found).isPresent();
             assertThat(found.get().getTitle()).isEqualTo("공부 노트");
+        }
+    }
+
+    @Nested
+    class 스키마_정리 {
+
+        @Test
+        void notion_page에_parent_id_컬럼이_없다() {
+            // given — 평탄 목록 전환(DEV-345) 후속으로 컬럼을 DROP한 스키마
+
+            // when
+            Number columnCount = (Number) entityManager.createNativeQuery(
+                            "SELECT COUNT(*) FROM information_schema.columns"
+                                    + " WHERE table_schema = DATABASE()"
+                                    + " AND table_name = 'notion_page' AND column_name = 'parent_id'")
+                    .getSingleResult();
+
+            // then
+            assertThat(columnCount.intValue()).isZero();
+        }
+
+        @Test
+        void notion_page에_idx_notion_page_parent_인덱스가_없다() {
+            // given — parent_id DROP과 함께 인덱스도 제거된 스키마
+
+            // when
+            Number indexCount = (Number) entityManager.createNativeQuery(
+                            "SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics"
+                                    + " WHERE table_schema = DATABASE()"
+                                    + " AND table_name = 'notion_page' AND index_name = 'idx_notion_page_parent'")
+                    .getSingleResult();
+
+            // then
+            assertThat(indexCount.intValue()).isZero();
         }
     }
 }
