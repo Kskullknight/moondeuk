@@ -164,7 +164,9 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
             assertThat(fakeWriter.lastTextContent).doesNotContain("prod-files-secure");
             assertThat(fakeWriter.lastTextContent).contains("/notion-image/root-1/0.png");
             assertThat(fakeWriter.binaryObjects.keySet())
-                    .anySatisfy(key -> assertThat(key).endsWith("/notion-image/root-1/0.png"));
+                    .anySatisfy(key -> assertThat(key)
+                            .startsWith("member/")
+                            .endsWith("/notion-image/root-1/0.png"));
         }
 
         @Test

@@ -125,8 +125,8 @@ class ContentTest {
             String notionKey = Content.generateKey("m1", FileSource.NOTION, "page-1", FileType.MD);
 
             // then
-            assertThat(fileKey).isEqualTo("m1/file/c1-note.pdf");
-            assertThat(notionKey).isEqualTo("m1/notion/page-1.md");
+            assertThat(fileKey).isEqualTo("member/m1/file/c1-note.pdf");
+            assertThat(notionKey).isEqualTo("member/m1/notion/page-1.md");
         }
 
         @Test
@@ -135,7 +135,7 @@ class ContentTest {
             String key = Content.generateKey("m1", FileSource.FILE, "c1-a/b/c", FileType.PDF);
 
             // then
-            assertThat(key).isEqualTo("m1/file/c1-a_b_c.pdf");
+            assertThat(key).isEqualTo("member/m1/file/c1-a_b_c.pdf");
         }
 
         @Test
@@ -144,7 +144,7 @@ class ContentTest {
             String key = Content.generateKey("m1", FileSource.FILE, "c1-a\\b", FileType.PDF);
 
             // then
-            assertThat(key).isEqualTo("m1/file/c1-a_b.pdf");
+            assertThat(key).isEqualTo("member/m1/file/c1-a_b.pdf");
         }
 
         @Test
@@ -153,7 +153,7 @@ class ContentTest {
             String key = Content.generateKey("m1", FileSource.FILE, "c1-정리 노트 (1) #final?\tv%", FileType.MD);
 
             // then
-            assertThat(key).isEqualTo("m1/file/c1-정리 노트 (1) _final__v_.md");
+            assertThat(key).isEqualTo("member/m1/file/c1-정리 노트 (1) _final__v_.md");
         }
 
         @Test
@@ -162,7 +162,7 @@ class ContentTest {
             String key = Content.generateKey("m1", FileSource.FILE, "  c1-note  ", FileType.MD);
 
             // then
-            assertThat(key).isEqualTo("m1/file/c1-note.md");
+            assertThat(key).isEqualTo("member/m1/file/c1-note.md");
         }
 
         @Test
@@ -171,7 +171,7 @@ class ContentTest {
             String key = Content.generateKey("m1", FileSource.FILE, "   ", FileType.MD);
 
             // then
-            assertThat(key).isEqualTo("m1/file/untitled.md");
+            assertThat(key).isEqualTo("member/m1/file/untitled.md");
         }
     }
 }

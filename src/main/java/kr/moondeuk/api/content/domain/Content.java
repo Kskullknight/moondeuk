@@ -27,6 +27,7 @@ public class Content {
                                      String pageTitle, FileType fileType) {
 
         return String.join("/",
+                "member",
                 memberId,
                 fileSource.directory(),
                 sanitizeName(pageTitle) + "." + fileType.extension());

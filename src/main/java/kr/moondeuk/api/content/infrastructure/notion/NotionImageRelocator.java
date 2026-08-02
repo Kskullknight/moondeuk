@@ -132,7 +132,7 @@ public class NotionImageRelocator {
         FittedImage fitted = imageFitter.fit(downloaded.bytes(), type, limits);
 
         // 결정적 키 — 재업로드가 곧 덮어쓰기 (Content.generateKey와 같은 원리)
-        String key = String.join("/", memberId, "notion-image", notionPageId,
+        String key = String.join("/", "member", memberId, "notion-image", notionPageId,
                 order + "." + fitted.type().extension());
         try {
             String s3Url = s3ContentWriter.upload(key, fitted.bytes(), contentTypeOf(fitted.type(), downloaded.contentType()));

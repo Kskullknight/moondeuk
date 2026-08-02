@@ -58,11 +58,11 @@ class NotionImageRelocatorTest {
             assertThat(result.images()).hasSize(1);
             NotionImageRelocator.RelocatedImage image = result.images().get(0);
             assertThat(image.order()).isZero();
-            assertThat(image.objectKey()).isEqualTo("member-1/notion-image/page-1/0.png");
+            assertThat(image.objectKey()).isEqualTo("member/member-1/notion-image/page-1/0.png");
             assertThat(image.type()).isEqualTo(ImageType.PNG);
             assertThat(image.size()).isEqualTo(PNG_BYTES.length);
             assertThat(result.markdown()).isEqualTo("# 제목\n\n![도표](" + image.url() + ")\n\n본문");
-            assertThat(writer.uploadedKeys).containsExactly("member-1/notion-image/page-1/0.png");
+            assertThat(writer.uploadedKeys).containsExactly("member/member-1/notion-image/page-1/0.png");
         }
 
         @Test
@@ -141,7 +141,7 @@ class NotionImageRelocatorTest {
                     .containsExactly(0, 1, 2, 3, 4, 5);
             for (int i = 0; i < 6; i++) {
                 assertThat(result.images().get(i).objectKey())
-                        .isEqualTo("member-1/notion-image/page-1/" + i + ".png");
+                        .isEqualTo("member/member-1/notion-image/page-1/" + i + ".png");
                 assertThat(result.markdown()).contains("![그림" + i + "](" + result.images().get(i).url() + ")");
             }
         }

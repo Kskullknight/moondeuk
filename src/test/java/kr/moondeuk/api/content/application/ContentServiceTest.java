@@ -117,7 +117,7 @@ class ContentServiceTest {
             assertThat(content.getName()).isEqualTo("공부 노트");
             assertThat(content.getFileType()).isEqualTo(FileType.MD);
             assertThat(content.getUrl()).isEqualTo(s3ContentWriter.lastUrl);
-            assertThat(s3ContentWriter.lastKey).startsWith("member-1/notion/").endsWith(".md");
+            assertThat(s3ContentWriter.lastKey).startsWith("member/member-1/notion/").endsWith(".md");
             assertThat(s3ContentWriter.lastContent).isEqualTo("# 공부 노트\n\n내용");
             assertThat(content.getNotionPageId()).isEqualTo("page-1");
             assertThat(contentRepository.findById(content.getId())).isPresent();
@@ -132,7 +132,7 @@ class ContentServiceTest {
             contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
-            assertThat(s3ContentWriter.lastKey).isEqualTo("member-1/notion/page-1.md");
+            assertThat(s3ContentWriter.lastKey).isEqualTo("member/member-1/notion/page-1.md");
         }
 
         @Test
@@ -149,8 +149,8 @@ class ContentServiceTest {
             contentService.uploadNotionPage("member-1", connection.getId(), "page-2");
 
             // then
-            assertThat(firstKey).isEqualTo("member-1/notion/page-1.md");
-            assertThat(s3ContentWriter.lastKey).isEqualTo("member-1/notion/page-2.md");
+            assertThat(firstKey).isEqualTo("member/member-1/notion/page-1.md");
+            assertThat(s3ContentWriter.lastKey).isEqualTo("member/member-1/notion/page-2.md");
         }
 
         @Test
@@ -180,7 +180,7 @@ class ContentServiceTest {
 
             // then
             assertThat(s3ContentWriter.lastKey).isEqualTo(firstKey);
-            assertThat(s3ContentWriter.lastKey).isEqualTo("member-1/notion/page-1.md");
+            assertThat(s3ContentWriter.lastKey).isEqualTo("member/member-1/notion/page-1.md");
             assertThat(s3ContentWriter.lastContent).isEqualTo("# v2 최신 내용");
         }
 
@@ -418,12 +418,12 @@ class ContentServiceTest {
 
             // then — 본문에는 만료될 노션 URL이 남지 않는다
             assertThat(s3ContentWriter.lastContent).doesNotContain("prod-files-secure");
-            assertThat(s3ContentWriter.lastContent).contains("member-1/notion-image/page-1/0.png");
+            assertThat(s3ContentWriter.lastContent).contains("member/member-1/notion-image/page-1/0.png");
             List<NotionImage> images = notionImageRepository.findAllByFileIdOrderByImageOrderAsc(content.getId());
             assertThat(images).hasSize(2);
             assertThat(images).extracting(NotionImage::getImageOrder).containsExactly(0, 1);
             assertThat(images).extracting(NotionImage::getObjectKey).containsExactly(
-                    "member-1/notion-image/page-1/0.png", "member-1/notion-image/page-1/1.png");
+                    "member/member-1/notion-image/page-1/0.png", "member/member-1/notion-image/page-1/1.png");
             assertThat(images).allSatisfy(image -> assertThat(image.getFileId()).isEqualTo(content.getId()));
         }
 
@@ -439,10 +439,10 @@ class ContentServiceTest {
             Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
-            assertThat(s3ContentWriter.deletedKeys).containsExactly("member-1/notion-image/page-1/0.png");
+            assertThat(s3ContentWriter.deletedKeys).containsExactly("member/member-1/notion-image/page-1/0.png");
             List<NotionImage> images = notionImageRepository.findAllByFileIdOrderByImageOrderAsc(content.getId());
             assertThat(images).extracting(NotionImage::getObjectKey)
-                    .containsExactly("member-1/notion-image/page-1/0.jpg");
+                    .containsExactly("member/member-1/notion-image/page-1/0.jpg");
         }
 
         @Test
@@ -460,7 +460,7 @@ class ContentServiceTest {
             Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
-            assertThat(s3ContentWriter.deletedKeys).containsExactly("member-1/notion-image/page-1/2.png");
+            assertThat(s3ContentWriter.deletedKeys).containsExactly("member/member-1/notion-image/page-1/2.png");
             assertThat(notionImageRepository.findAllByFileIdOrderByImageOrderAsc(content.getId())).hasSize(2);
         }
 
@@ -536,7 +536,7 @@ class ContentServiceTest {
             assertThat(result.uploadUrl()).isEqualTo(uploadUrlIssuer.lastPresignedUrl);
             assertThat(result.expiresInSeconds()).isEqualTo(300);
             assertThat(uploadUrlIssuer.lastKey)
-                    .startsWith("member-1/file/")
+                    .startsWith("member/member-1/file/")
                     .contains(result.contentId())
                     .endsWith("-note.md");
             assertThat(contentRepository.findById(result.contentId())).isEmpty();
