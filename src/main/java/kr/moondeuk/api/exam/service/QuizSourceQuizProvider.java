@@ -36,12 +36,15 @@ public class QuizSourceQuizProvider implements SourceQuizPort {
     }
 
     // 보기 없는 퀴즈만 제외한다(객관식 출제 불가 — 생성 정책상 없어야 하지만 방어).
+    // sourceRef 는 퀴즈의 생성 원본 소스 이름(DEV-373) — 폴더명은 실제 출처가 아니고 개명하면
+    // 스냅샷과 어긋나던 값이라, 출처 미기록 구퀴즈의 폴백으로만 쓴다.
     private void collect(QuizFolder folder, List<String> folderNames, List<SourceQuiz> sourceQuizzes) {
         folderNames.add(folder.getName());
         folder.getQuizzes().stream()
                 .filter(quiz -> !quiz.getChoices().isEmpty())
                 .forEach(quiz -> sourceQuizzes.add(new SourceQuiz(
                         quiz.getId(), quiz.getQuestion(), quiz.getChoices(),
-                        quiz.getAnswerNumber(), folder.getName())));
+                        quiz.getAnswerNumber(),
+                        quiz.getSourceName() != null ? quiz.getSourceName() : folder.getName())));
     }
 }

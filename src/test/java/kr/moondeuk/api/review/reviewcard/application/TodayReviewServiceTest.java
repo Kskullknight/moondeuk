@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.reviewcard.application;
 
+import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.reviewcard.application.dto.TodayReviewQuiz;
 import kr.moondeuk.api.review.reviewcard.repository.TodayReviewReader;
 import kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow;
@@ -22,7 +23,7 @@ class TodayReviewServiceTest {
         // given
         CapturingReader reader = new CapturingReader();
         reader.result = List.of(new TodayReviewRow("q1", "질문", "정답",
-                Instant.parse("2026-07-23T09:00:00Z")));
+                Instant.parse("2026-07-23T09:00:00Z"), "공부 노트", SourceType.NOTION));
         TodayReviewService service = new TodayReviewService(reader);
 
         // when
@@ -34,6 +35,8 @@ class TodayReviewServiceTest {
             assertThat(q.question()).isEqualTo("질문");
             assertThat(q.answer()).isEqualTo("정답");
             assertThat(q.dueAt()).isEqualTo(Instant.parse("2026-07-23T09:00:00Z"));
+            assertThat(q.sourceName()).isEqualTo("공부 노트");
+            assertThat(q.sourceType()).isEqualTo(SourceType.NOTION);
         });
 
         // then — 상한은 KST 자정에 정렬된 모레 0시, 하한 없음(연체 포함)

@@ -26,7 +26,9 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 // 파일 여러 개 → 폴더 1개 파이프라인(DEV-248). 파일별로 독립 시도 — 부분 실패 정책.
 // 단계별 잡 저장은 각각 짧은 트랜잭션 — 내부 LLM 장시간 호출이 있으므로 전체를 한 트랜잭션으로 묶지 않는다.
@@ -72,6 +74,7 @@ public class QuizGenerationService {
         // 파일별로 독립 시도 — 하나가 실패해도 나머지는 계속 (부분 실패 정책)
         boolean anyNotion = false;
         List<QuizCommand> commands = new ArrayList<>();
+        Map<String, Content> loadedContents = new HashMap<>();
         for (QuizGenerationJob.JobFile file : job.getFiles()) {
             try {
                 Content content = contentRepository.findById(file.getFileId())
@@ -79,7 +82,13 @@ public class QuizGenerationService {
                 if (content.isFromNotion()) {
                     anyNotion = true;
                 }
-                commands.addAll(llmClient.generateQuizCommands(quizSource(content), ""));
+                // 파일 경계가 살아 있는 이 지점에서 커맨드에 출처를 태깅한다(DEV-373) —
+                // 커맨드가 폴더 단위로 풀링된 뒤에는 어느 파일에서 왔는지 알 수 없다.
+                commands.addAll(llmClient.generateQuizCommands(quizSource(content), "").stream()
+                        .map(command -> command.withSource(
+                                content.getId(), content.getName(), sourceTypeOf(content)))
+                        .toList());
+                loadedContents.put(content.getId(), content);
                 job.fileSucceeded(file.getFileId());
             } catch (Exception e) {
                 log.error("파일 퀴즈 생성 실패: job={}, file={}", jobId, file.getFileId(), e);
@@ -99,8 +108,10 @@ public class QuizGenerationService {
         try {
             // 생성된 전 문항이 유효한 객관식 보기를 가져야 한다(정책) — 하나라도 불량이면 폴더 생성 실패로 처리(재시도).
             requireValidChoices(commands);
+            // 폴더 소스 타입도 실제 유래를 따른다 — 예전엔 노션 유래도 FILE 로 저장했다(DEV-373).
             List<QuizFolderSource> sources = job.succeededFileIds().stream()
-                    .map(fileId -> new QuizFolderSource(fileId, SourceType.FILE))
+                    .map(fileId -> new QuizFolderSource(fileId,
+                            sourceTypeOf(loadedContents.get(fileId))))
                     .toList();
             QuizFolder folder = QuizFolder.create(job.getMemberId(), job.getFolderName(),
                     sources, commands).folder();
@@ -125,6 +136,10 @@ public class QuizGenerationService {
             return "invalid_choices";
         }
         return "generation_error";
+    }
+
+    private static SourceType sourceTypeOf(Content content) {
+        return content.isFromNotion() ? SourceType.NOTION : SourceType.FILE;
     }
 
     // 노션 유래 콘텐츠면 이관된 이미지를 등장 순서대로 실어 보낸다. 첨부 가능 여부·상한은 어댑터가 판단한다.

@@ -48,6 +48,30 @@ class QuizFolderPersistenceTest extends AbstractPersistenceTest {
         }
 
         @Test
+        void 퀴즈의_출처_스냅샷이_저장되고_조회된다() {
+            // DEV-373: 커맨드에 태깅된 출처가 퀴즈 컬럼(source_*)으로 왕복한다. 미태깅 커맨드는 null 유지.
+            QuizFolder folder = QuizFolder.create("member-1", SourceType.NOTION, "file-1",
+                    "출처 폴더", List.of(
+                            new QuizCommand("q1", "a1", List.of("a1", "b", "c", "d"))
+                                    .withSource("file-1", "운영체제 3장", SourceType.NOTION),
+                            new QuizCommand("q2", "a2", List.of("a2", "b", "c", "d")))).folder();
+            folderRepository.save(folder);
+            em.flush();
+            em.clear();
+
+            QuizFolder found = folderRepository.findById(folder.getId()).orElseThrow();
+
+            Quiz tagged = found.getQuiz(folder.getQuizzes().get(0).getId()).orElseThrow();
+            assertThat(tagged.getSourceFileId()).isEqualTo("file-1");
+            assertThat(tagged.getSourceName()).isEqualTo("운영체제 3장");
+            assertThat(tagged.getSourceType()).isEqualTo(SourceType.NOTION);
+            Quiz untagged = found.getQuiz(folder.getQuizzes().get(1).getId()).orElseThrow();
+            assertThat(untagged.getSourceFileId()).isNull();
+            assertThat(untagged.getSourceName()).isNull();
+            assertThat(untagged.getSourceType()).isNull();
+        }
+
+        @Test
         void 조회한_폴더는_도메인_상태가_온전히_복원된다() {
             // given
             QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1",

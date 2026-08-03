@@ -29,7 +29,8 @@ public class TodayReviewService {
         Instant end = today.plusDays(2).atStartOfDay(KST).toInstant(); // 모레 0시(KST), 배타적
 
         return todayReviewReader.findDueBefore(memberId, end).stream()
-                .map(row -> new TodayReviewQuiz(row.quizId(), row.question(), row.answer(), row.dueAt()))
+                .map(row -> new TodayReviewQuiz(row.quizId(), row.question(), row.answer(), row.dueAt(),
+                        row.sourceName(), row.sourceType()))
                 .toList();
     }
 
@@ -37,7 +38,8 @@ public class TodayReviewService {
     @Transactional(readOnly = true)
     public List<TodayReviewQuiz> folderCards(String memberId, List<String> folderIds) {
         return todayReviewReader.findDueInFolders(memberId, folderIds, Instant.now()).stream()
-                .map(row -> new TodayReviewQuiz(row.quizId(), row.question(), row.answer(), row.dueAt()))
+                .map(row -> new TodayReviewQuiz(row.quizId(), row.question(), row.answer(), row.dueAt(),
+                        row.sourceName(), row.sourceType()))
                 .toList();
     }
 }

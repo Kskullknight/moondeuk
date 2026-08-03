@@ -25,7 +25,8 @@ public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEnti
     // 카드(due)와 퀴즈(내용)를 quiz_id로 조인하고, 소유자·활성/삭제·due 상한으로 걸러 due 오름차순 투영한다.
     // 연체(과거 due) 포함 — 하한을 두면 연체 카드가 잠금화면에서 영영 빠진다(DEV-254).
     // 정답 텍스트는 보기 번호(q.answerNumber)에 해당하는 보기(INDEX(ch) = answerNumber)를 조인해 투영한다.
-    @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow(c.quizId, q.question, ch, c.dueAt) "
+    @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow("
+            + "c.quizId, q.question, ch, c.dueAt, q.sourceName, q.sourceType) "
             + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q JOIN q.choices ch "
             + "WHERE c.quizId = q.id "
             + "AND INDEX(ch) = q.answerNumber "
@@ -38,7 +39,8 @@ public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEnti
                                        @Param("end") Instant end);
 
     // 폴더 복습: 지정 폴더들에서 due가 지난 카드만 due 오름차순 투영. 소유자·활성/삭제 필터는 동일.
-    @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow(c.quizId, q.question, ch, c.dueAt) "
+    @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow("
+            + "c.quizId, q.question, ch, c.dueAt, q.sourceName, q.sourceType) "
             + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q JOIN q.choices ch "
             + "WHERE c.quizId = q.id "
             + "AND INDEX(ch) = q.answerNumber "

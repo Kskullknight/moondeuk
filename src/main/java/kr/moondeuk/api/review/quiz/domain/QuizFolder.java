@@ -81,7 +81,8 @@ public class QuizFolder {
         // 정답 텍스트를 보기 번호로 환산해 저장한다(정답 검증은 생성/추가 시점에 선행).
         int answerNumber = command.choices().indexOf(command.answer());
         return new Quiz(UUID.randomUUID().toString(), folderId,
-                command.question(), command.choices(), answerNumber, true, now, now);
+                command.question(), command.choices(), answerNumber, true,
+                command.sourceFileId(), command.sourceName(), command.sourceType(), now, now);
     }
 
 

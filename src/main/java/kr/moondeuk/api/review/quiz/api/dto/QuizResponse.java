@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.quiz.api.dto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import kr.moondeuk.api.review.quiz.application.dto.QuizDetail;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
+import kr.moondeuk.api.review.quiz.domain.SourceType;
 
 import java.time.Instant;
 import java.util.List;
@@ -19,12 +20,18 @@ public record QuizResponse(
         @Schema(description = "마지막으로 채점한 시각. 아직 복습한 적이 없으면 null", nullable = true)
         Instant lastReviewedAt,
         @Schema(description = "다음 복습 예정 시각(FSRS 계산값). 복습 카드가 없으면 null", nullable = true)
-        Instant dueAt) {
+        Instant dueAt,
+        @Schema(description = "생성 원본 소스 이름(노션 페이지 제목/파일명, 생성 시점 스냅샷). 출처 미기록 퀴즈는 null",
+                nullable = true)
+        String sourceName,
+        @Schema(description = "생성 원본 소스 종류(NOTION/FILE). 출처 미기록 퀴즈는 null", nullable = true)
+        SourceType sourceType) {
 
     public static QuizResponse from(QuizDetail detail) {
         Quiz quiz = detail.quiz();
         return new QuizResponse(quiz.getId(), quiz.getQuestion(), quiz.getAnswer(),
                 quiz.getChoices(), quiz.isActive(), quiz.getUpdatedAt(),
-                detail.lastReviewedAt(), detail.dueAt());
+                detail.lastReviewedAt(), detail.dueAt(),
+                quiz.getSourceName(), quiz.getSourceType());
     }
 }

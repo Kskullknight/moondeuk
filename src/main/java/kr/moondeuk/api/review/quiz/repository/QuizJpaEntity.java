@@ -4,11 +4,14 @@ import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
+import kr.moondeuk.api.review.quiz.domain.SourceType;
 import org.hibernate.annotations.BatchSize;
 
 import java.time.Instant;
@@ -47,6 +50,17 @@ public class QuizJpaEntity {
     @Column(name = "is_deleted", nullable = false)
     boolean deleted;
 
+    // 생성 원본 소스 스냅샷(DEV-373). V18 이전 퀴즈는 null(복수 소스 폴더는 소급 불가).
+    @Column(name = "source_file_id", length = 36)
+    String sourceFileId;
+
+    @Column(name = "source_name", length = 1024)
+    String sourceName;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "source_type", length = 20)
+    SourceType sourceType;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
 
@@ -57,25 +71,31 @@ public class QuizJpaEntity {
     }
 
     QuizJpaEntity(String id, String question, List<String> choices, int answerNumber,
-                  boolean active, Instant createdAt, Instant updatedAt) {
+                  boolean active, String sourceFileId, String sourceName, SourceType sourceType,
+                  Instant createdAt, Instant updatedAt) {
         this.id = id;
         this.question = question;
         this.choices = choices == null ? new ArrayList<>() : new ArrayList<>(choices);
         this.answerNumber = answerNumber;
         this.active = active;
         this.deleted = false;
+        this.sourceFileId = sourceFileId;
+        this.sourceName = sourceName;
+        this.sourceType = sourceType;
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
     }
 
     static QuizJpaEntity from(Quiz quiz) {
         return new QuizJpaEntity(quiz.getId(), quiz.getQuestion(), quiz.getChoices(), quiz.getAnswerNumber(),
-                quiz.isActive(), quiz.getCreatedAt(), quiz.getUpdatedAt());
+                quiz.isActive(), quiz.getSourceFileId(), quiz.getSourceName(), quiz.getSourceType(),
+                quiz.getCreatedAt(), quiz.getUpdatedAt());
     }
 
     // folderId는 FK를 소유한 폴더 엔티티가 넘겨준다
     Quiz toQuiz(String folderId) {
-        return Quiz.reconstitute(id, folderId, question, choices, answerNumber, active, createdAt, updatedAt);
+        return Quiz.reconstitute(id, folderId, question, choices, answerNumber, active,
+                sourceFileId, sourceName, sourceType, createdAt, updatedAt);
     }
 
     /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. 보기는 정답 수정으로 내용이 바뀔 수 있다(DEV-340). */

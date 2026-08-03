@@ -9,6 +9,7 @@ import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.groups.Tuple.tuple;
 
 class QuizGenerationServiceTest {
 
@@ -168,6 +170,36 @@ class QuizGenerationServiceTest {
             assertThat(multiJob.failedFileNames()).containsExactly("b");
             assertThat(multiJob.hasAnySucceededFile()).isTrue();
             assertThat(multiJob.succeededFileIds()).containsExactly("f1");
+        }
+
+        @Test
+        void 생성된_퀴즈마다_원본_소스가_태깅되고_복수_파일도_파일별로_귀속된다() {
+            // given — 파일 업로드 1개 + 노션 1개를 한 폴더로 묶는 잡
+            Content notionContent = contentRepository.save(Content.createFromNotion(
+                    "file-notion", "member-1", "노션 노트", FileType.MD, 42L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/m/notion/page-1.md", "page-1"));
+            QuizGenerationJob mixedJob = jobRepository.save(QuizGenerationJob.start("member-1", "혼합 폴더",
+                    List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
+                            new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName()))));
+            llmClient.commands = List.of(mcq("q", "a"));
+
+            // when
+            generationService.generateAsync(mixedJob.getId());
+
+            // then — 퀴즈 2개가 각자 제 파일로 귀속된다(커맨드 풀링 전 태깅)
+            QuizFolder folder = folderRepository.findById(mixedJob.getFolderId()).orElseThrow();
+            assertThat(folder.getQuizzes()).hasSize(2);
+            assertThat(folder.getQuizzes())
+                    .extracting(q -> q.getSourceFileId(), q -> q.getSourceName(), q -> q.getSourceType())
+                    .containsExactlyInAnyOrder(
+                            tuple(content.getId(), "공부 노트", SourceType.FILE),
+                            tuple(notionContent.getId(), "노션 노트", SourceType.NOTION));
+            // 폴더 소스 타입도 실제 유래를 따른다 — 노션 유래를 FILE 로 저장하던 버그 회귀 방지
+            assertThat(folder.getSources())
+                    .extracting(s -> s.fileId(), s -> s.sourceType())
+                    .containsExactlyInAnyOrder(
+                            tuple(content.getId(), SourceType.FILE),
+                            tuple(notionContent.getId(), SourceType.NOTION));
         }
 
         @Test

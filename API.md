@@ -654,12 +654,14 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].question | string | 문제 |
 | quizzes[].answer | string | 정답 |
 | quizzes[].dueAt | string(ISO-8601) | 다음 복습 예정 시각(Instant, UTC) |
+| quizzes[].sourceName | string \| null | 생성 원본 소스 이름(노션 페이지 제목/파일명, 생성 시점 스냅샷 — DEV-373). 출처 미기록 퀴즈(V18 이전 복수 소스 폴더)는 null |
+| quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 null |
 
 응답 예시 (200)
 ```json
 {
   "quizzes": [
-    { "quizId": "quiz-1", "question": "FSRS의 R은?", "answer": "Retrievability", "dueAt": "2026-07-23T09:00:00Z" }
+    { "quizId": "quiz-1", "question": "FSRS의 R은?", "answer": "Retrievability", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "운영체제 3장", "sourceType": "NOTION" }
   ]
 }
 ```
@@ -685,12 +687,14 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].question | string | 문제 |
 | quizzes[].answer | string | 정답 |
 | quizzes[].dueAt | string(ISO-8601) | 다음 복습 예정 시각(Instant, UTC) |
+| quizzes[].sourceName | string \| null | 생성 원본 소스 이름(스냅샷 — DEV-373). 출처 미기록 퀴즈는 null |
+| quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 null |
 
 응답 예시 (200)
 ```json
 {
   "quizzes": [
-    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계", "dueAt": "2026-07-23T09:00:00Z" }
+    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "스프링 정리.md", "sourceType": "FILE" }
   ]
 }
 ```
@@ -850,8 +854,10 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].updatedAt | string(ISO-8601) | 마지막 수정 시각 |
 | quizzes[].lastReviewedAt | string(ISO-8601) \| null | **마지막으로 채점한 시각**. 아직 한 번도 복습하지 않았으면 `null` |
 | quizzes[].dueAt | string(ISO-8601) \| null | **다음 복습 예정 시각**(FSRS 계산값). 복습 카드가 없으면 `null` |
+| quizzes[].sourceName | string \| null | **생성 원본 소스 이름**(노션 페이지 제목/파일명, 생성 시점 스냅샷 — DEV-373). 출처 미기록 퀴즈(V18 이전 복수 소스 폴더)는 `null` |
+| quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 `null` |
 
-> `lastReviewedAt`·`dueAt` 은 복습 카드(`review_card`)에서 온다. 퀴즈는 생성·수동 추가 시점에 카드를 함께 받으므로 보통 `dueAt` 은 채워져 있고, `lastReviewedAt` 은 첫 채점 전까지 `null` 이다. 이 두 필드는 `QuizResponse` 를 쓰는 **모든 응답**(목록·단건·추가·수정)에 동일한 의미로 실린다.
+> `lastReviewedAt`·`dueAt` 은 복습 카드(`review_card`)에서 온다. 퀴즈는 생성·수동 추가 시점에 카드를 함께 받으므로 보통 `dueAt` 은 채워져 있고, `lastReviewedAt` 은 첫 채점 전까지 `null` 이다. 이 두 필드는 `QuizResponse` 를 쓰는 **모든 응답**(목록·단건·추가·수정)에 동일한 의미로 실린다. `sourceName`·`sourceType` 도 마찬가지로 `QuizResponse` 공통 — 폴더 이름과 무관한 **퀴즈별** 출처 스냅샷이라 폴더 개명·재구성에 영향받지 않는다.
 
 응답 예시 (200)
 ```json
@@ -862,7 +868,8 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
     { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계",
       "choices": ["도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계"],
       "active": true, "updatedAt": "2026-07-23T09:00:00Z",
-      "lastReviewedAt": "2026-07-25T09:00:00Z", "dueAt": "2026-07-29T09:00:00Z" }
+      "lastReviewedAt": "2026-07-25T09:00:00Z", "dueAt": "2026-07-29T09:00:00Z",
+      "sourceName": "스프링 정리.md", "sourceType": "FILE" }
   ]
 }
 ```
@@ -888,7 +895,8 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계",
   "choices": ["도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계"],
   "active": true, "updatedAt": "2026-07-23T09:00:00Z",
-  "lastReviewedAt": null, "dueAt": "2026-07-29T09:00:00Z" }
+  "lastReviewedAt": null, "dueAt": "2026-07-29T09:00:00Z",
+  "sourceName": "스프링 정리.md", "sourceType": "FILE" }
 ```
 
 주요 에러
@@ -1016,7 +1024,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | questions[].id | string | 문항(퀴즈) ID |
 | questions[].question | string | 문제 |
 | questions[].choices | string[] | 보기 목록 |
-| questions[].sourceRef | string | 출처 참조(원본 위치) |
+| questions[].sourceRef | string | 출처 — 퀴즈의 생성 원본 소스 이름(시험 생성 시점 스냅샷, DEV-373). 출처 미기록 구퀴즈는 당시 폴더명으로 폴백 |
 | questions[].selectedChoice | string \| null | 내가 고른 보기 — 미답 문항이면 `null` (풀이 재진입 시 채워짐) |
 | questions[].correct | boolean \| null | 정답 여부 — 답한 문항만, 미답이면 `null` |
 | questions[].correctChoice | string \| null | 정답 보기 — 답한 문항만 노출, 미답이면 `null`(정답 은닉) |
@@ -1028,7 +1036,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
   "id": "exam-1",
   "name": "2026-07-23 시험",
   "questions": [
-    { "id": "quiz-1", "question": "FSRS의 R은?", "choices": ["Recall", "Retrievability", "Rating"], "sourceRef": "folder-1/1" }
+    { "id": "quiz-1", "question": "FSRS의 R은?", "choices": ["Recall", "Retrievability", "Rating"], "sourceRef": "운영체제 3장" }
   ],
   "answeredCount": 0
 }
@@ -1174,7 +1182,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | questions[].id | string | 문항(퀴즈) ID |
 | questions[].question | string | 문제 |
 | questions[].choices | string[] | 보기 목록 |
-| questions[].sourceRef | string | 출처 참조 |
+| questions[].sourceRef | string | 출처 — 퀴즈의 생성 원본 소스 이름(스냅샷, DEV-373). 출처 미기록 구퀴즈는 당시 폴더명 폴백 |
 | questions[].selectedChoice | string \| null | 내가 고른 보기 — 미답 문항이면 `null` |
 | questions[].correct | boolean \| null | 정답 여부 — 답한 문항만, 미답이면 `null` |
 | questions[].correctChoice | string \| null | 정답 보기 — 답한 문항만 노출, 미답이면 `null`(정답 은닉) |

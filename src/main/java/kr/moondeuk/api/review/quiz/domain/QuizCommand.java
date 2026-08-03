@@ -4,7 +4,9 @@ import kr.moondeuk.api.review.quiz.exception.EmptyQuizChoicesException;
 
 import java.util.List;
 
-public record QuizCommand(String question, String answer, List<String> choices) {
+// 출처(source*)는 생성 파이프라인이 파일 루프에서 태깅한다(DEV-373) — LLM 응답 파싱 시점엔 없어 null 허용.
+public record QuizCommand(String question, String answer, List<String> choices,
+                          String sourceFileId, String sourceName, SourceType sourceType) {
 
     // choices 가 null 이면 조용히 빈 리스트로 만들지 않고 오류로 처리한다(비어 있음은 생성 시점 검증에서 거부).
     public QuizCommand {
@@ -14,9 +16,18 @@ public record QuizCommand(String question, String answer, List<String> choices) 
         choices = List.copyOf(choices);
     }
 
+    public QuizCommand(String question, String answer, List<String> choices) {
+        this(question, answer, choices, null, null, null);
+    }
+
     // 보기 없는 생성 호환용(빈 리스트). 빈 보기는 addQuiz/생성 검증에서 거부된다.
     public QuizCommand(String question, String answer) {
         this(question, answer, List.of());
+    }
+
+    // 이 커맨드를 만든 원본 소스를 태깅한 사본 — 퀴즈별 출처 저장(DEV-373)용.
+    public QuizCommand withSource(String sourceFileId, String sourceName, SourceType sourceType) {
+        return new QuizCommand(question, answer, choices, sourceFileId, sourceName, sourceType);
     }
 
     public boolean isValid() {

@@ -1,6 +1,7 @@
 package kr.moondeuk.api.review.reviewcard.api.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.reviewcard.application.dto.TodayReviewQuiz;
 
 import java.time.Instant;
@@ -9,12 +10,15 @@ import java.util.List;
 @Schema(description = "선택 폴더들의 due 도래 복습 카드 목록(due 오름차순, 연체 포함)")
 public record FolderReviewCardsResponse(List<Quiz> quizzes) {
 
-    public record Quiz(String quizId, String question, String answer, Instant dueAt) {
+    // sourceName/sourceType: 생성 원본 소스 스냅샷(DEV-373). 출처 미기록 퀴즈(V18 이전 복수 소스 폴더)는 null.
+    public record Quiz(String quizId, String question, String answer, Instant dueAt,
+                       String sourceName, SourceType sourceType) {
     }
 
     public static FolderReviewCardsResponse from(List<TodayReviewQuiz> quizzes) {
         return new FolderReviewCardsResponse(quizzes.stream()
-                .map(q -> new Quiz(q.quizId(), q.question(), q.answer(), q.dueAt()))
+                .map(q -> new Quiz(q.quizId(), q.question(), q.answer(), q.dueAt(),
+                        q.sourceName(), q.sourceType()))
                 .toList());
     }
 }

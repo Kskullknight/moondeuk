@@ -53,6 +53,19 @@ class QuizSourceQuizProviderTest {
     }
 
     @Test
+    void 출처가_기록된_퀴즈는_sourceRef가_소스_이름이다() {
+        // DEV-373: 폴더명이 아니라 생성 원본 소스 이름 — 폴더 개명에도 출처가 어긋나지 않는다.
+        QuizFolder folder = QuizFolder.create("owner-1", SourceType.NOTION, "file-1", "CS",
+                List.of(mcq("q1", "a1").withSource("file-1", "운영체제 3장", SourceType.NOTION))).folder();
+        folderRepository.save(folder);
+
+        ExamSource src = provider.fetchQuizzes("owner-1", List.of(folder.getId()));
+
+        assertThat(src.sourceQuizzes()).singleElement()
+                .satisfies(quiz -> assertThat(quiz.sourceRef()).isEqualTo("운영체제 3장"));
+    }
+
+    @Test
     void 다른_사용자의_폴더는_제외한다() {
         QuizFolder folder = saveFolder("owner-2", "남의 폴더", mcq("q", "a"));
 

@@ -19,25 +19,36 @@ public class Quiz {
     // 정답 보기 번호(choices 의 0-based 인덱스). 정답 텍스트는 choices.get(answerNumber) 로 해석.
     int answerNumber;
     boolean active;
+    // 이 퀴즈를 만든 원본 소스(DEV-373). 생성 시점 스냅샷 — 소스가 지워져도 표시가 유지된다.
+    // 저장 도입(V18) 전 퀴즈는 셋 다 null 일 수 있다(복수 소스 폴더는 소급 불가).
+    String sourceFileId;
+    String sourceName;
+    SourceType sourceType;
     Instant createdAt;
     Instant updatedAt;
 
     Quiz(String id, String folderId, String question, List<String> choices, int answerNumber,
-         boolean active, Instant createdAt, Instant updatedAt) {
+         boolean active, String sourceFileId, String sourceName, SourceType sourceType,
+         Instant createdAt, Instant updatedAt) {
         this.id = id;
         this.folderId = folderId;
         this.question = question;
         this.choices = List.copyOf(choices);
         this.answerNumber = answerNumber;
         this.active = active;
+        this.sourceFileId = sourceFileId;
+        this.sourceName = sourceName;
+        this.sourceType = sourceType;
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
     }
 
     public static Quiz reconstitute(String id, String folderId, String question, List<String> choices,
                                     int answerNumber, boolean active,
+                                    String sourceFileId, String sourceName, SourceType sourceType,
                                     Instant createdAt, Instant updatedAt) {
-        return new Quiz(id, folderId, question, choices, answerNumber, active, createdAt, updatedAt);
+        return new Quiz(id, folderId, question, choices, answerNumber, active,
+                sourceFileId, sourceName, sourceType, createdAt, updatedAt);
     }
 
     // 정답 텍스트 — 보기 번호로 해석. 조회 응답은 지금처럼 이 값을 텍스트로 내려준다.
