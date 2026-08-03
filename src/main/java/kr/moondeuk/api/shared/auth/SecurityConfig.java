@@ -46,9 +46,6 @@ public class SecurityConfig {
                         // 공개 차단은 ALB 리스너 규칙(/actuator/* → 404)이 담당.
                         .requestMatchers("/actuator/prometheus").permitAll()
                         .requestMatchers("/api/auth/**").permitAll()
-                        // Sentry 연동 검증용 임시 엔드포인트 (SentryTestController, dev 프로파일 한정).
-                        // 검증 후 이 규칙과 컨트롤러를 함께 제거한다.
-                        .requestMatchers("/api/dev/**").permitAll()
                         // 노션 OAuth redirect는 브라우저가 토큰 없이 도착한다
                         .requestMatchers("/api/connections/notion/callback").permitAll()
                         // Swagger UI/OpenAPI 문서 - 실제 노출은 springdoc enabled 플래그(dev 프로파일)로만 제어된다

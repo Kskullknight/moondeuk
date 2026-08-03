@@ -8,7 +8,6 @@ import java.util.List;
 public record QuizCommand(String question, String answer, List<String> choices,
                           String sourceFileId, String sourceName, SourceType sourceType) {
 
-    // choices 가 null 이면 조용히 빈 리스트로 만들지 않고 오류로 처리한다(비어 있음은 생성 시점 검증에서 거부).
     public QuizCommand {
         if (choices == null) {
             throw new EmptyQuizChoicesException();
