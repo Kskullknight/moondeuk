@@ -1,0 +1,9 @@
+# CI 런타임 패키징 전용 (self-contained 아님).
+# 컴파일·테스트·bootJar 는 파이프라인의 Build & Test 스테이지(gradlew build, 증분 컴파일)에서 수행되고,
+# 여기서는 이미 만들어진 실행 가능 fat jar(build/libs/*.jar)를 런타임 이미지로 감싸기만 한다.
+# → build/libs 에 jar 가 존재해야 빌드된다. 컨텍스트는 Dockerfile.runtime.dockerignore 가 build/libs 로 한정.
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+COPY build/libs/*.jar app.jar
+EXPOSE 8080
+ENTRYPOINT ["java", "-jar", "app.jar"]

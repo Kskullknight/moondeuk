@@ -1,0 +1,79 @@
+plugins {
+	id 'java'
+	id 'org.springframework.boot' version '4.1.0'
+	id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'kr.moondeuk'
+version = '0.0.1-SNAPSHOT'
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(21)
+	}
+}
+
+repositories {
+	mavenCentral()
+}
+
+ext {
+	set('springAiVersion', "2.0.0")
+}
+
+dependencies {
+	implementation 'org.springframework.boot:spring-boot-starter-actuator'
+	implementation 'io.micrometer:micrometer-registry-prometheus'
+	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+	implementation 'org.springframework.boot:spring-boot-starter-security-oauth2-resource-server'
+	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	implementation 'org.springframework.ai:spring-ai-starter-model-bedrock-converse'
+	implementation 'software.amazon.awssdk:s3'
+	implementation 'software.amazon.awssdk:bedrockruntime'
+	implementation 'org.springframework.ai:spring-ai-starter-model-openai'
+	implementation 'io.github.open-spaced-repetition:fsrs:1.0.0'
+	implementation 'com.posthog.java:posthog:1.1.1'
+	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.0.3'
+	implementation 'org.springframework.boot:spring-boot-starter-flyway'
+	implementation 'net.logstash.logback:logstash-logback-encoder:8.1'
+	// JDK 기본 ImageIO는 WebP를 못 읽는다 — 노션 이미지 축소(ImageFitter)에 필요. 순수 자바 SPI 자동 등록.
+	implementation 'com.twelvemonkeys.imageio:imageio-webp:3.12.0'
+	implementation 'org.springframework.boot:spring-boot-micrometer-tracing-brave'
+	implementation 'io.micrometer:micrometer-tracing-bridge-brave'
+	implementation 'io.opentelemetry:opentelemetry-sdk'
+	implementation 'io.opentelemetry:opentelemetry-exporter-otlp'
+	implementation 'io.sentry:sentry-spring-boot-4-starter:8.51.0'
+	implementation 'io.sentry:sentry-logback:8.51.0'
+	compileOnly 'org.projectlombok:lombok'
+	runtimeOnly 'com.mysql:mysql-connector-j'
+	runtimeOnly 'org.flywaydb:flyway-mysql'
+	annotationProcessor 'org.projectlombok:lombok'
+	testImplementation 'org.springframework.boot:spring-boot-starter-data-jpa-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-security-oauth2-resource-server-test'
+	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+	testImplementation 'org.springframework.boot:spring-boot-testcontainers'
+	testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
+	testImplementation 'org.testcontainers:testcontainers-mysql'
+	testImplementation 'io.opentelemetry:opentelemetry-sdk-testing'
+	testCompileOnly 'org.projectlombok:lombok'
+	testRuntimeOnly 'com.h2database:h2'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+	testAnnotationProcessor 'org.projectlombok:lombok'
+}
+
+dependencyManagement {
+	imports {
+		mavenBom "org.springframework.ai:spring-ai-bom:${springAiVersion}"
+		mavenBom "software.amazon.awssdk:bom:2.41.22"
+	}
+}
+
+tasks.named('test') {
+	useJUnitPlatform()
+}
+
+// 실행 가능한 fat jar(bootJar)만 산출한다. plain jar 는 배포에 불필요하고,
+// `gradle build` 시 build/libs 에 *.jar 가 두 개 생겨 런타임 이미지의 COPY 를 모호하게 만든다.
+tasks.named('jar') {
+	enabled = false
+}

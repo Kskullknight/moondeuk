@@ -1,0 +1,1365 @@
+# moondeuk API 스펙
+
+이 문서는 `moondeuk/api` 백엔드가 **실제로 구현한** REST API를 협업자(프론트/앱) 관점에서 정리한 것입니다.
+경로·상태코드·필드명은 모두 컨트롤러와 DTO(`record`) 정의, 통합 테스트를 근거로 작성되었습니다.
+
+---
+
+## 1. 개요
+
+- **Base URL**: 환경별 호스트 (예: `http://localhost:8080`)
+- **공통 Content-Type**: `application/json` (요청/응답 모두). 에러는 `application/problem+json`
+- **인증**: 자체 발급 JWT를 `Authorization: Bearer <accessToken>` 헤더로 전달
+- **도메인 7개**
+  - **Auth** (`/api/auth/*`) — 구글 로그인, 토큰 재발급/로그아웃
+  - **Members** (`/api/members/*`) — 회원 설정(잠금화면·알림) 조회·수정
+  - **Connections** (`/api/connections/*`, `/api/content/sources/notion/*`) — 노션 워크스페이스 연동·페이지 조회
+  - **Content** (`/api/content/*`) — 노션 페이지·파일을 S3에 저장해 복습 생성에 쓸 **콘텐츠(파일)** 를 만든다
+  - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점
+  - **Quiz Folders** (`/api/quiz-folders/*`) — 생성된 퀴즈 폴더·퀴즈의 관리(조회·수동 추가·수정·삭제·활성/비활성)
+  - **Exam** (`/api/exams/*`) — 폴더(복습 묶음)로 시험 세션을 만들어 풀이·채점
+
+> 퀴즈(복습) 생성은 **비동기 잡(job) 모델**입니다. 생성 요청은 `202 Accepted`로 즉시 **폴더별** `jobId`를 돌려주고, 클라이언트가 `GET /api/reviews/jobs/{jobId}`로 폴링해 완료를 확인합니다. 생성의 입력은 노션 페이지가 아니라 **업로드된 콘텐츠(파일) ID**(`Content` 도메인이 발급)입니다.
+
+---
+
+## 2. 인증 (Authentication)
+
+- **방식**: OAuth2 Resource Server + 자체 발급 JWT (RS256, RSA 키쌍)
+- **요청 헤더**: 인증이 필요한 모든 엔드포인트에 `Authorization: Bearer <accessToken>`
+- **토큰 종류**
+  - `accessToken` — JWT. `subject`가 `memberId`. 짧은 만료(TTL, 예: 15분)
+  - `refreshToken` — 랜덤 문자열. 서버는 **원문을 저장하지 않고 SHA-256 해시만 저장**하며, 재발급 시 **회전(rotate)** 됩니다(이전 토큰 폐기)
+- **로그인 → 사용 → 갱신 → 로그아웃 흐름**
+  1. `POST /api/auth/google` 에 구글 `idToken` 전달 → `accessToken` + `refreshToken` 수령
+  2. 보호된 API 호출 시 `accessToken`을 Bearer 헤더로 전달
+  3. `accessToken` 만료 시 `POST /api/auth/refresh` 로 새 토큰쌍 발급(회전)
+  4. `POST /api/auth/logout` 으로 `refreshToken` 폐기
+- **인증 불필요(permitAll) 경로**
+  - `/api/auth/**` (google, refresh, logout)
+  - `/api/connections/notion/callback` (브라우저가 토큰 없이 도착하는 노션 OAuth 리다이렉트)
+  - 인프라/문서 경로: `/actuator/health`, `/swagger-ui/**`·`/swagger-ui.html`, `/v3/api-docs/**`·`/v3/api-docs.yaml` (Swagger UI 자체는 `dev` 프로파일에서만 마운트)
+- 그 외 모든 경로는 유효한 `accessToken` 이 없으면 **Spring Security가 기본 401** 을 반환합니다.
+
+---
+
+## 3. 엔드포인트
+
+### 3.1 인증 (Auth)
+
+#### POST /api/auth/google
+구글 `idToken` 으로 로그인/회원가입 후 서비스 토큰쌍을 발급한다. (신규 가입도 이 엔드포인트가 처리)
+- 인증: **불필요**
+- 성공 상태코드: **200**
+
+요청 필드
+
+| 필드    | 타입   | 필수 | 설명                       |
+|---------|--------|------|----------------------------|
+| idToken | string | O    | 구글에서 받은 ID 토큰(JWT) |
+
+요청 예시
+```json
+{ "idToken": "eyJhbGciOiJSUzI1NiIsImtpZCI6..." }
+```
+
+응답 필드
+
+| 필드             | 타입    | 설명                                    |
+|------------------|---------|-----------------------------------------|
+| accessToken      | string  | 서비스 액세스 토큰(JWT)                 |
+| refreshToken     | string  | 서비스 리프레시 토큰                    |
+| onboardCompleted | boolean | 온보딩 완료 여부(신규 가입자는 `false`) |
+
+응답 예시 (200)
+```json
+{
+  "accessToken": "eyJ...",
+  "refreshToken": "b1f3...e9",
+  "onboardCompleted": false
+}
+```
+
+주요 에러
+
+| 상태 | 상황                       |
+|------|----------------------------|
+| 401  | 위조/유효하지 않은 ID 토큰 |
+
+---
+
+#### POST /api/auth/refresh
+리프레시 토큰으로 새 토큰쌍을 발급한다. 발급 시 기존 리프레시 토큰은 폐기된다(회전).
+- 인증: **불필요** (body의 refreshToken으로 검증)
+- 성공 상태코드: **200**
+
+요청 필드
+
+| 필드         | 타입   | 필수 | 설명                   |
+|--------------|--------|------|------------------------|
+| refreshToken | string | O    | 발급받은 리프레시 토큰 |
+
+요청 예시
+```json
+{ "refreshToken": "b1f3...e9" }
+```
+
+응답 필드
+
+| 필드         | 타입   | 설명                     |
+|--------------|--------|--------------------------|
+| accessToken  | string | 새 액세스 토큰           |
+| refreshToken | string | 새 리프레시 토큰(회전됨) |
+
+응답 예시 (200)
+```json
+{ "accessToken": "eyJ...", "refreshToken": "9c2a...4d" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 401 | 만료·무효·이미 회전되어 재사용된 리프레시 토큰 |
+
+---
+
+#### POST /api/auth/logout
+리프레시 토큰을 폐기한다. 멱등하며, 존재하지 않는 토큰이어도 성공(204)한다.
+- 인증: **불필요**
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+요청 필드
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| refreshToken | string | O | 폐기할 리프레시 토큰 |
+
+요청 예시
+```json
+{ "refreshToken": "b1f3...e9" }
+```
+
+응답: body 없음 (204)
+
+---
+
+### 3.2 노션 커넥션 (Connections)
+
+#### GET /api/connections
+로그인한 회원이 연결한 노션 워크스페이스 목록을 반환한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답: `ConnectionResponse` 배열
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| connectionId | string | 커넥션 식별자(이후 sync/search/생성 API에 사용) |
+| workspaceId | string | 노션 워크스페이스 ID |
+| workspaceName | string | 노션 워크스페이스 이름 |
+
+응답 예시 (200)
+```json
+[
+  { "connectionId": "conn-1", "workspaceId": "ws-1", "workspaceName": "내 워크스페이스" }
+]
+```
+
+---
+
+#### GET /api/connections/notion/authorize-url
+노션 OAuth 인가 URL을 발급한다. 앱은 이 URL을 브라우저/웹뷰로 열어 사용자 동의를 받는다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| authorizeUrl | string | 노션 인가 URL. CSRF 방지용 `state` 파라미터가 포함됨 |
+
+응답 예시 (200)
+```json
+{ "authorizeUrl": "https://api.notion.com/v1/oauth/authorize?client_id=...&state=abc123&..." }
+```
+
+---
+
+#### GET /api/connections/notion/callback
+노션이 사용자 동의 후 리다이렉트하는 콜백. **앱이 직접 호출하지 않으며**, 브라우저가 도착하는 전용 경로다.
+- 인증: **불필요** (permitAll)
+- 성공/실패 모두 **200 OK + 앱 복귀 HTML 페이지**(`text/html;charset=UTF-8`)를 반환한다. 페이지에는 결과를 담은 앱 딥링크로의 **자동 이동 스크립트 + 수동 복귀 버튼**이 들어 있다. 예외를 body로 노출하지 않는다.
+
+> 302 리다이렉트가 아닌 이유: WebKit(iOS 26 확인)이 사용자 제스처 없는 커스텀 스킴 리다이렉트를 다운로드로 강등하는 경우가 있어, 페이지를 거쳐 딥링크로 이동한다.
+
+쿼리 파라미터
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| code | query | string | - | 노션 authorization code |
+| state | query | string | - | authorize-url에서 발급한 state |
+| error | query | string | - | 사용자가 거부한 경우 노션이 전달 |
+
+딥링크 쿼리 (딥링크 예: `moondeuk://connections/notion?...`)
+
+| 상황 | 쿼리 |
+|---|---|
+| 성공 | `?status=success&connectionId=<id>` |
+| 사용자 거부 / code·state 누락 | `?status=error&reason=denied` |
+| 알 수 없는 state | `?status=error&reason=invalid_state` |
+| 토큰 교환 실패 | `?status=error&reason=notion_error` |
+
+> 콜백 성공 시 서버가 곧바로 해당 커넥션의 페이지 수집(sync)을 비동기로 시작한다.
+
+---
+
+#### POST /api/connections/{connectionId}/sync
+지정한 커넥션의 노션 페이지를 다시 수집(재동기화)한다. 비동기로 시작만 하고 즉시 반환한다.
+- 인증: **필요**
+- 성공 상태코드: **202 Accepted** (응답 body 없음)
+
+경로 파라미터
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| connectionId | path | string | O | 커넥션 식별자 |
+
+응답: body 없음 (202). 수집 진행 상태는 `GET /api/content/sources/notion/items` 의 `status` 로 확인.
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 남의 커넥션 접근 |
+| 404 | 존재하지 않는 커넥션 |
+| 409 | 이미 수집 진행 중 / 연결이 해제됨 |
+
+---
+
+#### DELETE /api/connections/{connectionId}
+연동을 해제하고 저장된 노션 토큰과 페이지 캐시를 삭제한다. **그 연동으로 만든 콘텐츠·퀴즈 폴더는 유지된다.** 없는 ID와 남의 연동은 모두 **404로 위장**한다(소유권 노출 방지).
+- 인증: **필요**
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+경로 파라미터
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| connectionId | path | string | O | 커넥션 식별자 |
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 연동이 없거나 내 연동이 아님 |
+
+---
+
+#### GET /api/connections/{connectionId}/pages/search
+커넥션 내 노션 페이지를 실시간 검색한다(노션 API 직접 호출, 평면 목록).
+- 인증: **필요**
+- 성공 상태코드: **200**
+- 아래 items 목록과 **동일한 포함 범위**가 적용된다 — 휴지통(`in_trash`) 페이지와 데이터베이스 컨테이너만 빠지고, 블록에 중첩된 페이지·DB 행 페이지도 검색 결과에 나온다.
+- 단, 실시간 검색은 노션 search 인덱스를 그대로 타므로 **최근 공유된 페이지(특히 새로 권한을 준 데이터베이스의 행 페이지)는 인덱스 반영 전까지 안 나올 수 있다.** 확실한 목록이 필요하면 sync 후 items 목록을 사용한다.
+
+경로/쿼리 파라미터
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| connectionId | path | string | O | 커넥션 식별자 |
+| query | query | string | O | 검색어 |
+
+응답 필드: `{ pages: PageResponse[] }`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| pages[].id | string | 노션 원본 페이지 id (그대로 퀴즈 생성 요청에 사용) |
+| pages[].title | string | 페이지 제목 |
+| pages[].icon | string \| null | 이모지 아이콘. 이모지가 없으면 `null` |
+
+응답 예시 (200)
+```json
+{
+  "pages": [
+    { "id": "root-1", "title": "루트 페이지", "icon": "📄" },
+    { "id": "child-1", "title": "자식 페이지", "icon": null }
+  ]
+}
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | 빈 검색어 |
+| 403 | 남의 커넥션 접근 |
+| 404 | 존재하지 않는 커넥션 |
+| 409 | 연결이 해제됨(노션 401 → 커넥션 REVOKED 처리) |
+| 502 | 노션 API 호출 실패 |
+
+---
+
+#### GET /api/content/sources/notion/items
+수집(sync)되어 캐시된 노션 페이지 목록을 **계층 없는 평탄 목록 + offset 페이지네이션**으로 반환한다. (URL은 content 네임스페이스지만 connection 도메인이 구현)
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+**포함 범위**
+
+권한 있는 **모든 페이지**가 항목이다 — 블록(토글·컬럼·콜아웃)에 중첩된 페이지, 깊은 계층의 페이지, 데이터베이스의 행(row) 페이지 모두 일반 페이지와 동일하게 포함된다. 제외되는 것은 다음 둘뿐이다.
+
+- **휴지통 페이지** (`in_trash`)
+- **데이터베이스 컨테이너** (노션 search 의 `data_source` 객체) — 목록의 항목이 아니며, 행 페이지가 개별 항목으로 온다
+- **접근 불가(404) 데이터베이스** — 수집 중 확장 질의가 404 를 받으면 그 데이터베이스만 건너뛴다(로그 기록)
+
+데이터베이스의 행 페이지는 search 인덱스에 의존하지 않는다 — 수집(sync)이 search 결과의 `data_source` 마다 `POST /v1/data_sources/{id}/query` 를 직접 호출해 행 페이지를 수집·병합하므로, **권한을 방금 추가한 데이터베이스도 sync 직후 목록에 나온다.** Wiki 안에 중첩된 데이터베이스도 재귀적으로 질의한다.
+
+정렬은 **제목 오름차순, 제목이 같으면 노션 페이지 id 오름차순**으로 고정되어 offset 페이지 경계가 결정적이다. 수집 중 노션이 부분 결과 표시(`request_status.incomplete_reason`)를 보내면 그 수집은 `FAILED` 로 기록된다 — 불완전한 목록을 정상 수집으로 저장하지 않는다. 데이터소스 확장 질의의 실패(접근 불가 404 제외)와 질의 호출 예산(수집당 200회) 소진도 마찬가지로 `FAILED` 다. 수집이 실패하면 **기존 캐시 목록은 그대로 보존된다.**
+
+쿼리 파라미터
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| connectionId | query | string | - | 생략 가능. 회원의 커넥션이 하나뿐이면 자동 선택 |
+| page | query | int | - | 페이지 번호(0부터). 기본 0 |
+| size | query | int | - | 페이지 크기(1~200). 기본 100 |
+
+응답 필드: `{ status, items, page, size, totalElements, hasNext }` 봉투
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| status | `SyncStatus` | 수집 상태 (NEVER_SYNCED / IN_PROGRESS / COMPLETED / FAILED) |
+| items[].id | string | 페이지의 노션 원본 id (그대로 퀴즈 생성 요청에 사용) |
+| items[].title | string | 페이지 제목 |
+| page | int | 현재 페이지 번호(0부터) |
+| size | int | 요청한 페이지 크기 |
+| totalElements | long | 전체 항목 수 |
+| hasNext | boolean | 다음 페이지 존재 여부 |
+
+응답 예시 (200)
+```json
+{
+  "status": "COMPLETED",
+  "items": [
+    { "id": "root-1", "title": "루트 페이지" },
+    { "id": "child-1", "title": "자식 페이지" }
+  ],
+  "page": 0,
+  "size": 100,
+  "totalElements": 2,
+  "hasNext": false
+}
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | 커넥션이 여러 개인데 `connectionId` 를 생략 / `page` 가 음수 / `size` 가 1~200 범위 밖 |
+| 403 | 남의 커넥션 접근 |
+| 404 | 존재하지 않는 커넥션 |
+| 409 | 회원에게 연결된 커넥션이 없음 |
+
+`status` 값 (`SyncStatus`) — 노션 페이지 수집 상태
+
+| 값 | 의미 |
+|---|---|
+| `NEVER_SYNCED` | 한 번도 수집한 적 없음 |
+| `IN_PROGRESS` | 수집 진행 중 |
+| `COMPLETED` | 수집 완료 |
+| `FAILED` | 수집 실패 |
+
+---
+
+### 3.3 콘텐츠 업로드 (Content)
+
+노션 페이지 또는 파일(MD/PDF)을 S3에 저장하고, 복습 생성(`POST /api/reviews`)의 입력이 되는 **콘텐츠(파일)** 를 만든다. 세 엔드포인트 모두 성공 시 **201 Created**.
+
+> **소스 크기 제한(DEV-261)**: 파일·노션 공통으로 소스 하나당 **4,718,592바이트(4.5MB, Bedrock Converse 문서당 한도)** 를 넘을 수 없다. 기준값은 서버 설정(`app.content.upload.max-source-size-bytes`, 환경변수 `MAX_SOURCE_SIZE_BYTES`)으로 배포 없이 조정된다.
+
+**업로드 제한 에러 코드** — 아래 400 에러는 RFC 9457 ProblemDetail 기본 필드에 더해 클라이언트가 안내 문구를 조립할 수 있는 추가 프로퍼티를 내린다.
+
+| code | 상황 | 추가 프로퍼티 |
+|---|---|---|
+| `SOURCE_SIZE_EXCEEDED` | 소스(파일·노션 페이지) 크기가 한도 초과 | `limit`(허용 바이트), `actual`(실제 바이트) |
+| `UNSUPPORTED_FILE_TYPE` | 허용되지 않은 확장자 | `fileName`(요청 파일명), `allowedExtensions`(허용 확장자 배열, 예: `["md","pdf"]`) |
+
+크기 초과는 **소스 종류와 무관하게 같은 `code`** 를 쓰고, 사람이 읽는 `detail` 문구만 달라진다(파일 → "파일 크기가…", 노션 → "노션 페이지 크기가…"). 클라이언트는 호출한 엔드포인트로 소스를 이미 알 수 있으므로 `code` 분기는 하나면 된다.
+
+에러 응답 예시 (400 — presign)
+```json
+{
+  "type": "about:blank", "title": "Bad Request", "status": 400,
+  "detail": "파일 크기가 업로드 한도를 초과했습니다. actual=5242880, limit=4718592",
+  "instance": "/api/content/files/presign",
+  "code": "SOURCE_SIZE_EXCEEDED", "limit": 4718592, "actual": 5242880
+}
+```
+
+#### POST /api/content/notion
+선택한 노션 페이지의 마크다운을 서버가 가져와 S3에 저장하고 콘텐츠를 생성한다. **같은 페이지를 다시 업로드하면 새 콘텐츠를 만들지 않고 기존 콘텐츠를 최신 내용으로 덮어쓰며, 같은 `fileId` 를 반환한다**(멱등).
+- 인증: **필요**
+- 성공 상태코드: **201 Created** (재업로드 갱신도 동일)
+
+요청 필드
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| connectionId | string | O | 노션 연동 ID |
+| notionPageId | string | O | 업로드할 노션 페이지 ID (`items`/`search` 응답의 `id`) |
+
+요청 예시
+```json
+{ "connectionId": "conn-1", "notionPageId": "root-1" }
+```
+
+응답 필드: `ContentResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| fileId | string | 저장된 콘텐츠(파일) ID — 복습 생성 요청의 `fileIds` 에 사용 |
+| name | string | 콘텐츠 이름(노션 페이지 제목 또는 원본 파일명) |
+| fileType | `FileType` | 파일 형식 (`MD` / `PDF`) |
+| url | string | S3 저장 URL |
+
+응답 예시 (201)
+```json
+{ "fileId": "file-1", "name": "루트 페이지", "fileType": "MD", "url": "https://.../file-1.md" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | 노션 페이지에 학습할 콘텐츠가 없음(본문 블록이 비어 있음) |
+| 400 | 페이지 마크다운이 크기 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함. 기존 콘텐츠는 보존됨 |
+| 403 | 남의 연동 접근 |
+| 404 | 연동 또는 노션 페이지를 찾을 수 없음 |
+| 409 | 연동이 폐기됨 |
+
+---
+
+#### POST /api/content/files/presign
+MD/PDF 파일을 S3에 **직접 PUT** 할 수 있는 프리사인드 URL을 발급한다. 이 시점엔 DB에 저장하지 않고, `complete` 호출 때 확정한다.
+- 인증: **필요**
+- 성공 상태코드: **201 Created**
+
+요청 필드
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| fileName | string | O | 원본 파일명. 확장자로 형식 검증(MD/PDF만 허용) |
+| contentType | string | O | 업로드할 파일의 Content-Type. 서명에 바인딩되므로 실제 PUT 시 헤더가 일치해야 함 |
+| fileSize | long | O | 업로드할 파일의 바이트 크기. 한도 검증 후 서명(`Content-Length`)에 바인딩되므로 **실제 PUT 바디 크기와 일치해야 함**(다르면 S3가 서명 불일치로 거부) |
+
+> ⚠️ **Breaking change(DEV-261)**: `fileSize` 는 필수다. 누락하거나 0 이하이면 400.
+
+요청 예시
+```json
+{ "fileName": "lecture.pdf", "contentType": "application/pdf", "fileSize": 2048576 }
+```
+
+응답 필드: `PresignUploadResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| contentId | string | 발급된 콘텐츠 ID — `complete` 호출 시 그대로 전달 |
+| uploadUrl | string | 이 URL로 파일 바이트를 PUT (요청 시 준 `contentType` 을 `Content-Type` 헤더로) |
+| expiresInSeconds | long | URL 만료까지 남은 초(기본 300초) |
+
+응답 예시 (201)
+```json
+{ "contentId": "content-1", "uploadUrl": "https://s3.../content-1?X-Amz-...", "expiresInSeconds": 300 }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | 지원하지 않는 파일 형식(MD/PDF 외) — `code=UNSUPPORTED_FILE_TYPE`, `fileName`·`allowedExtensions` 포함 |
+| 400 | `fileSize` 누락 또는 0 이하 |
+| 400 | `fileSize` 가 크기 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함 (업로드 시작 전 거부) |
+
+> **클라이언트 흐름**: `presign` → 받은 `uploadUrl` 로 파일을 **S3에 직접 `PUT`**(같은 `Content-Type` 헤더) → `complete` 로 확정.
+
+---
+
+#### POST /api/content/files/{contentId}/complete
+S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한다.
+- 인증: **필요**
+- 성공 상태코드: **201 Created**
+
+경로/요청 필드
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| contentId | path | string | O | `presign` 이 발급한 콘텐츠 ID |
+| fileName | body | string | O | `presign` 때와 동일한 원본 파일명 |
+
+요청 예시
+```json
+{ "fileName": "lecture.pdf" }
+```
+
+응답 필드: `ContentResponse` (위 `POST /api/content/notion` 과 동일 구조)
+
+응답 예시 (201)
+```json
+{ "fileId": "content-1", "name": "lecture.pdf", "fileType": "PDF", "url": "https://.../content-1.pdf" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | 업로드된 파일을 S3에서 찾을 수 없음(PUT 누락/만료) 또는 업로드된 파일이 0바이트로 비어 있음 |
+| 400 | 실제 업로드된 크기가 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함 |
+
+> 0바이트·한도 초과로 거부된 S3 객체는 서버가 **즉시 삭제**한다(고아 객체 방지).
+
+`FileType` 값 — 지원 파일 형식
+
+| 값 | 확장자 |
+|---|---|
+| `MD` | `.md` |
+| `PDF` | `.pdf` |
+
+---
+
+### 3.4 복습/퀴즈 생성 (Reviews)
+
+#### POST /api/reviews
+업로드된 콘텐츠(파일)들을 **폴더 단위로 묶어** 퀴즈 생성 잡을 시작한다. **폴더당 잡 1개**를 만들고 즉시 반환한다(비동기). 한 폴더에 여러 파일을 묶을 수 있다.
+- 인증: **필요**
+- 성공 상태코드: **202 Accepted**
+
+요청 필드
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| folders | object[] | O | 생성할 폴더 목록(폴더당 잡 1개). 빈 배열 불가 |
+| folders[].name | string | - | 폴더 이름. 생략하면 자동 명명(아래 규칙 참조) |
+| folders[].fileIds | string[] | O | 폴더로 묶을 콘텐츠(파일) ID 목록. `Content` 응답의 `fileId` 를 그대로 사용 |
+
+폴더 이름 규칙 (DEV-293)
+
+- **자동 명명**(`name` 생략): 첫 콘텐츠 이름을 기반으로 하고, 파일이 2개 이상이면 `" 외 N개"` 접미사를 붙인다(파일 1개: `첫 콘텐츠명`, N개: `"{첫 콘텐츠명} 외 N-1개"`).
+  - **파일 업로드 유래** 콘텐츠는 이름에서 **마지막 확장자를 제거**한다(`note.pdf` → `note`). **노션 유래**는 페이지 제목을 그대로 쓴다.
+  - 결과가 빈 문자열이면 기본값 **`"제목 없음"`** 을 쓴다.
+- 이름이 **255자(UTF-16)** 를 넘으면 **자소(grapheme) 경계에서 절단**한다 — 이모지·결합 문자가 중간에서 깨지지 않는다. 자동 명명의 `" 외 N개"` 접미사는 절단 시에도 보존되고 앞부분이 줄어든다.
+- `name` 을 직접 지정한 경우에도 앞뒤 공백 제거(trim)와 255자 절단은 동일하게 적용된다(확장자 제거는 없음).
+
+요청 예시
+```json
+{
+  "folders": [
+    { "name": "스프링 노트", "fileIds": ["file-1", "content-1"] },
+    { "fileIds": ["file-2"] }
+  ]
+}
+```
+
+응답 필드: `{ jobs: [...] }` (`StartedJobsResponse`)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| jobs[].folderName | string | 해당 잡이 만들 폴더 이름(자동 명명 포함) |
+| jobs[].jobId | string | 생성된 잡 식별자(폴링에 사용) |
+| jobs[].status | `QuizGenerationStatus` | 접수 직후 상태(`PENDING`) |
+
+응답 예시 (202)
+```json
+{
+  "jobs": [
+    { "folderName": "스프링 노트", "jobId": "job-1", "status": "PENDING" },
+    { "folderName": "file-2", "jobId": "job-2", "status": "PENDING" }
+  ]
+}
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | `folders` 누락 / 폴더의 `fileIds` 가 비어 있음 |
+| 403 | 콘텐츠 소유자가 아님 |
+| 404 | 콘텐츠를 찾을 수 없음 |
+
+---
+
+#### GET /api/reviews/jobs/{jobId}
+퀴즈 생성 잡의 진행 상태를 조회한다(폴링용).
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+경로 파라미터
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| jobId | path | string | O | 잡 식별자 |
+
+응답 필드
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| status | `QuizGenerationStatus` | PENDING / RUNNING / SUCCEEDED / FAILED |
+| progress | int | 진행률 0–100 |
+| folderId | string \| null | 성공 시 생성된 퀴즈 폴더 id, 그 외 `null` |
+| folderName | string \| null | 확정된 폴더 이름 |
+| failedFiles | string[] | 생성에 실패한 파일 이름 목록(부분 실패 시 채워짐, 없으면 빈 배열) |
+| failedFileDetails | object[] | 실패 파일별 상세 — `{ fileName, errorMessage }`(없으면 빈 배열) |
+| errorMessage | string \| null | 실패 시 에러 메시지, 그 외 `null`. 전 파일이 같은 사유로 실패하면 그 사유가 그대로 담긴다 |
+
+응답 예시 — 성공 (200)
+```json
+{ "status": "SUCCEEDED", "progress": 100, "folderId": "folder-1", "folderName": "스프링 노트", "failedFiles": [], "failedFileDetails": [], "errorMessage": null }
+```
+
+응답 예시 — 실패 (200)
+```json
+{ "status": "FAILED", "progress": 50, "folderId": null, "folderName": "스프링 노트", "failedFiles": ["broken.pdf"],
+  "failedFileDetails": [ { "fileName": "broken.pdf", "errorMessage": "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다." } ],
+  "errorMessage": "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다." }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 남의 잡 접근 |
+| 404 | 존재하지 않는 잡 |
+
+`status` 값 (`QuizGenerationStatus`) — 퀴즈 생성 잡 상태 (위 `POST /api/reviews` 응답도 동일 enum 사용)
+
+| 값 | 의미 |
+|---|---|
+| `PENDING` | 생성 요청 접수됨(대기) |
+| `RUNNING` | 생성 진행 중 |
+| `SUCCEEDED` | 생성 완료(결과 `folderId` 존재) |
+| `FAILED` | 생성 실패(`errorMessage` 존재) |
+
+---
+
+#### GET /api/reviews/today
+모레 0시(KST) 전에 풀어야 하는 복습 카드를 **due 오름차순 평면 리스트**로 반환한다. **연체(지난 due) 카드도 포함**되며, due 오름차순 정렬이므로 연체 카드가 앞에 온다. (DEV-254)
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드: `{ quizzes: [...] }`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| quizzes[].quizId | string | 퀴즈(복습 카드) ID — 채점(`.../cards/{quizId}/complete`)에 사용 |
+| quizzes[].question | string | 문제 |
+| quizzes[].answer | string | 정답 |
+| quizzes[].dueAt | string(ISO-8601) | 다음 복습 예정 시각(Instant, UTC) |
+| quizzes[].sourceName | string \| null | 생성 원본 소스 이름(노션 페이지 제목/파일명, 생성 시점 스냅샷 — DEV-373). 출처 미기록 퀴즈(V18 이전 복수 소스 폴더)는 null |
+| quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 null |
+
+응답 예시 (200)
+```json
+{
+  "quizzes": [
+    { "quizId": "quiz-1", "question": "FSRS의 R은?", "answer": "Retrievability", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "운영체제 3장", "sourceType": "NOTION" }
+  ]
+}
+```
+
+---
+
+#### GET /api/reviews/cards
+선택한 폴더(들)에서 **복습 주기가 도래한(연체 포함)** 카드만 due 오름차순으로 반환한다. 홈의 폴더별 복습 진입에 사용한다. 없는 폴더·남의 폴더·빈 폴더는 조용히 걸러져 빈 목록이 된다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+쿼리 파라미터
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| folderIds | query | string[] | O | 조회할 퀴즈 폴더 ID 목록(쉼표 구분: `?folderIds=folder-1,folder-2`) |
+
+응답 필드: `{ quizzes: [...] }` (`FolderReviewCardsResponse` — `GET /api/reviews/today` 와 동일한 `Quiz` 구조)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| quizzes[].quizId | string | 퀴즈(복습 카드) ID — 채점(`.../cards/{quizId}/complete`)에 사용 |
+| quizzes[].question | string | 문제 |
+| quizzes[].answer | string | 정답 |
+| quizzes[].dueAt | string(ISO-8601) | 다음 복습 예정 시각(Instant, UTC) |
+| quizzes[].sourceName | string \| null | 생성 원본 소스 이름(스냅샷 — DEV-373). 출처 미기록 퀴즈는 null |
+| quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 null |
+
+응답 예시 (200)
+```json
+{
+  "quizzes": [
+    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "스프링 정리.md", "sourceType": "FILE" }
+  ]
+}
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | `folderIds` 누락 |
+
+> `GET /api/reviews/today` 는 오늘·내일(연체 포함)의 **전체** 복습 카드를, 이 엔드포인트는 **선택 폴더**의 due 도래(연체 포함) 카드를 준다.
+
+---
+
+#### POST /api/reviews/cards/{quizId}/complete
+퀴즈를 `grade`로 채점해 FSRS로 다음 복습일을 갱신하고 복습 로그를 남긴다. **due가 미래인 카드(이미 채점되어 다음 주기를 기다리는 카드)는 409로 거부**한다 — 낡은 클라이언트 큐에서 온 중복 채점이 FSRS 기록을 오염시키지 않게 하기 위함이다. (DEV-253)
+- 인증: **필요**
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+경로/요청 필드
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| quizId | path | string | O | 복습 카드가 붙은 퀴즈 ID(`GET /api/reviews/today` 의 `quizId`) |
+| grade | body | `Grade` | O | 회상 성공도 평가(FSRS Rating) |
+
+요청 예시
+```json
+{ "grade": "GOOD" }
+```
+
+응답: body 없음 (204)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 해당 복습 카드 소유자가 아님 |
+| 404 | 복습 카드를 찾을 수 없음 |
+| 409 | 비활성·삭제된 카드이거나, 이미 채점되어 다음 주기를 기다리는 카드(due 미래) |
+
+`grade` 값 (`Grade`) — 회상 성공도(FSRS Rating, 사용자가 스스로 매기는 4단계)
+
+| 값 | 의미 |
+|---|---|
+| `AGAIN` | 실패(다시) |
+| `HARD` | 어렵게 회상 |
+| `GOOD` | 무난히 회상 |
+| `EASY` | 쉽게 회상 |
+
+---
+
+### 3.5 퀴즈·폴더 관리 (Quiz Folders)
+
+퀴즈 생성(3.4)이 만든 **폴더와 퀴즈를 관리**한다. 모든 엔드포인트는 인증(Bearer JWT)이 필요하고, 폴더 소유자가 아니면 **403**, 폴더가 없거나 삭제되었으면 **404** 를 반환한다.
+
+> **삭제는 전부 soft-delete** 다(복습 이력 보존). 삭제된 폴더/퀴즈는 이 API들과 오늘의 복습(3.4)에서 즉시 사라지지만 서버에는 행이 남는다. **폴더 비활성화**는 삭제와 달리 되돌릴 수 있으며, 포함된 퀴즈 전체를 복습 대기열에서 제외한다.
+
+#### GET /api/quiz-folders
+내 퀴즈 폴더 목록을 **최근 수정순**으로 반환한다. 홈 화면 폴더 표시와 모의고사(3.6) 폴더 선택에 사용한다. (삭제된 폴더 제외)
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드 (`QuizFoldersResponse`)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| folders[].folderId | string | 폴더 ID |
+| folders[].name | string | 폴더 이름 |
+| folders[].active | boolean | 활성 여부 |
+| folders[].quizCount | int | 폴더 내 퀴즈 수(삭제된 퀴즈 제외) |
+| folders[].progress | int | **진척도(0~100)** — 마지막 채점이 `EASY`(쉬움)인 퀴즈의 비율. 채점 이력 없는 퀴즈는 분자에서 제외 |
+| folders[].updatedAt | string(ISO-8601) | 마지막 수정 시각 |
+
+응답 예시 (200)
+```json
+{
+  "folders": [
+    { "folderId": "folder-1", "name": "스프링 노트", "active": true, "quizCount": 12, "progress": 42, "updatedAt": "2026-07-23T09:00:00Z" }
+  ]
+}
+```
+
+---
+
+#### PATCH /api/quiz-folders/{folderId}
+폴더를 **부분 수정**한다 — 포함된 필드만 변경되고, 생략(null)한 필드는 유지된다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+요청 필드 (최소 하나는 포함)
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| name | string | - | 새 폴더 이름. 빈 문자열 불가 |
+| active | boolean | - | 활성 여부. **포함된 퀴즈 전체에 전파**되어 복습 대기열 포함/제외가 일괄 처리됨 |
+
+요청 예시
+```json
+{ "active": false }
+```
+
+응답 필드 (`QuizFolderResponse`)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| folderId | string | 폴더 ID |
+| name | string | 폴더 이름 |
+| active | boolean | 활성 여부 |
+| updatedAt | string(ISO-8601) | 마지막 수정 시각 |
+
+응답 예시 (200)
+```json
+{ "folderId": "folder-1", "name": "스프링 노트", "active": false, "updatedAt": "2026-07-23T09:00:00Z" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | `name`·`active` 둘 다 생략 / 빈 폴더 이름 |
+| 403 | 남의 폴더 |
+| 404 | 존재하지 않거나 삭제된 폴더 |
+
+---
+
+#### DELETE /api/quiz-folders/{folderId}
+폴더와 포함된 퀴즈 전체를 삭제한다(soft-delete). 관련 복습 카드는 오늘의 복습 대기열에서 제외된다.
+- 인증: **필요**
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 남의 폴더 |
+| 404 | 존재하지 않거나 이미 삭제된 폴더 |
+
+---
+
+#### GET /api/quiz-folders/{folderId}/quizzes
+폴더 정보와 폴더에 속한 퀴즈 목록을 반환한다. (삭제된 퀴즈는 제외)
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드 (`QuizzesResponse`)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| folderId | string | 폴더 ID |
+| name | string | 폴더 이름 |
+| quizzes[].quizId | string | 퀴즈 ID (수정/삭제에 사용) |
+| quizzes[].question | string | 질문 |
+| quizzes[].answer | string | 정답 (객관식 보기 중 정답과 동일한 텍스트) |
+| quizzes[].choices | string[] | 객관식 보기(생성 순서). 정답은 `answer` 와 일치하는 보기. 복습은 `question`+`answer` 주관식 카드로, 모의고사는 이 보기로 객관식 풀이. 보기 없는 퀴즈(수동 추가 등)는 빈 배열 |
+| quizzes[].active | boolean | 복습 대상 여부 (폴더 활성/비활성에 따라 일괄 변경됨) |
+| quizzes[].updatedAt | string(ISO-8601) | 마지막 수정 시각 |
+| quizzes[].lastReviewedAt | string(ISO-8601) \| null | **마지막으로 채점한 시각**. 아직 한 번도 복습하지 않았으면 `null` |
+| quizzes[].dueAt | string(ISO-8601) \| null | **다음 복습 예정 시각**(FSRS 계산값). 복습 카드가 없으면 `null` |
+| quizzes[].sourceName | string \| null | **생성 원본 소스 이름**(노션 페이지 제목/파일명, 생성 시점 스냅샷 — DEV-373). 출처 미기록 퀴즈(V18 이전 복수 소스 폴더)는 `null` |
+| quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 `null` |
+
+> `lastReviewedAt`·`dueAt` 은 복습 카드(`review_card`)에서 온다. 퀴즈는 생성·수동 추가 시점에 카드를 함께 받으므로 보통 `dueAt` 은 채워져 있고, `lastReviewedAt` 은 첫 채점 전까지 `null` 이다. 이 두 필드는 `QuizResponse` 를 쓰는 **모든 응답**(목록·단건·추가·수정)에 동일한 의미로 실린다. `sourceName`·`sourceType` 도 마찬가지로 `QuizResponse` 공통 — 폴더 이름과 무관한 **퀴즈별** 출처 스냅샷이라 폴더 개명·재구성에 영향받지 않는다.
+
+응답 예시 (200)
+```json
+{
+  "folderId": "folder-1",
+  "name": "스프링 노트",
+  "quizzes": [
+    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계",
+      "choices": ["도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계"],
+      "active": true, "updatedAt": "2026-07-23T09:00:00Z",
+      "lastReviewedAt": "2026-07-25T09:00:00Z", "dueAt": "2026-07-29T09:00:00Z",
+      "sourceName": "스프링 정리.md", "sourceType": "FILE" }
+  ]
+}
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 남의 폴더 |
+| 404 | 존재하지 않거나 삭제된 폴더 |
+
+---
+
+#### GET /api/quiz-folders/{folderId}/quizzes/{quizId}
+폴더에 속한 퀴즈 **한 건**을 반환한다. 퀴즈 상세·수정 화면이 폴더 전체 목록을 받지 않아도 되게 하는 용도.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답: `QuizResponse` — `GET .../quizzes` 의 `quizzes[]` 원소와 동일 구조(`lastReviewedAt`·`dueAt` 포함)
+
+응답 예시 (200)
+```json
+{ "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계",
+  "choices": ["도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계"],
+  "active": true, "updatedAt": "2026-07-23T09:00:00Z",
+  "lastReviewedAt": null, "dueAt": "2026-07-29T09:00:00Z",
+  "sourceName": "스프링 정리.md", "sourceType": "FILE" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 남의 폴더 |
+| 404 | 존재하지 않거나 삭제된 폴더·퀴즈 (삭제된 퀴즈는 조회되지 않는다) |
+
+---
+
+#### POST /api/quiz-folders/{folderId}/quizzes
+질문/정답을 직접 입력해 폴더에 퀴즈를 추가한다. **추가 즉시 복습 카드가 생성**되어 오늘의 복습 대상이 된다. 비활성 폴더에 추가하면 새 퀴즈도 비활성으로 시작한다.
+- 인증: **필요**
+- 성공 상태코드: **201 Created**
+
+> ⚠️ **현재 outdated**: 퀴즈는 객관식 보기(필수)를 가져야 한다는 정책(DEV-244)이 적용됐으나, 이 요청 DTO 는 아직 보기(`choices`) 입력을 받지 않는다. 따라서 현재 수동 추가는 항상 **400**(보기 없음)으로 거부된다. 요청에 보기 입력을 추가하는 것은 후속 작업.
+
+요청 필드
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| question | string | O | 질문. 빈 문자열 불가 |
+| answer | string | O | 정답. 빈 문자열 불가 |
+
+요청 예시
+```json
+{ "question": "OOP란?", "answer": "객체 지향 프로그래밍" }
+```
+
+응답: 추가된 퀴즈 (`QuizResponse` — `GET .../quizzes` 의 `quizzes[]` 원소와 동일 구조)
+
+응답 예시 (201)
+```json
+{ "quizId": "quiz-2", "question": "OOP란?", "answer": "객체 지향 프로그래밍", "active": true,
+  "updatedAt": "2026-07-23T09:00:00Z", "lastReviewedAt": null, "dueAt": "2026-07-23T09:00:00Z" }
+```
+> 추가 즉시 복습 카드가 생기므로 `dueAt` 은 추가 시각과 같고, `lastReviewedAt` 은 `null` 이다.
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | 빈 질문/정답, **또는 객관식 보기 없음(현재 항상 해당 — 위 outdated 참조)** |
+| 403 | 남의 폴더 |
+| 404 | 존재하지 않거나 삭제된 폴더 |
+
+---
+
+#### PATCH /api/quiz-folders/{folderId}/quizzes/{quizId}
+퀴즈의 질문/정답을 **부분 수정**한다 — 포함된 필드만 변경되고, 생략(null)한 필드는 유지된다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+요청 필드 (최소 하나는 포함)
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| question | string | - | 수정할 질문. 빈 문자열 불가 |
+| answer | string | - | 수정할 정답. 빈 문자열 불가 |
+
+> **정답 수정 시맨틱 (DEV-340)**: `answer` 가 **기존 보기 중 하나와 일치하면 그 보기로 정답을 재지정**하고 보기 목록은 그대로 둔다. **일치하는 보기가 없으면 정답 보기의 내용을 새 텍스트로 교체**한다(번호 유지 — 보기 중복이 생기지 않는다). 앱의 정답 편집 UI 는 자유 텍스트 입력이므로 후자가 일반 경로다. 이미 생성된 모의고사 스냅샷(`exam_question_choices`)에는 소급되지 않는다.
+
+요청 예시
+```json
+{ "question": "JPA 영속성 컨텍스트란?" }
+```
+
+응답: 수정된 퀴즈 (`QuizResponse`)
+
+응답 예시 (200)
+```json
+{ "quizId": "quiz-1", "question": "JPA 영속성 컨텍스트란?", "answer": "도메인 주도 설계",
+  "choices": ["도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계"],
+  "active": true, "updatedAt": "2026-07-23T10:00:00Z",
+  "lastReviewedAt": "2026-07-25T09:00:00Z", "dueAt": "2026-07-29T09:00:00Z" }
+```
+> 질문·정답 수정은 복습 스케줄을 건드리지 않는다 — `lastReviewedAt`·`dueAt` 은 수정 전 값 그대로다.
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | `question`·`answer` 둘 다 생략 / 빈 값 |
+| 403 | 남의 폴더 |
+| 404 | 폴더 또는 퀴즈를 찾을 수 없음 |
+
+---
+
+#### DELETE /api/quiz-folders/{folderId}/quizzes/{quizId}
+퀴즈를 삭제한다(soft-delete). 해당 퀴즈의 복습 카드는 오늘의 복습 대기열에서 제외된다.
+- 인증: **필요**
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 남의 폴더 |
+| 404 | 폴더 또는 퀴즈를 찾을 수 없음 |
+
+---
+
+### 3.6 시험 (Exam)
+
+복습 콘텐츠 폴더(들)를 묶어 **시험 세션**을 만들고, 문항을 풀며 답안을 제출하고 채점한다. 인증(Bearer JWT) 필요. 응답의 필드명은 모두 record 컴포넌트명 그대로다.
+
+#### POST /api/exams
+선택한 폴더(들)의 **퀴즈(삭제 제외, 활성 여부 무관 — DEV-344)**를 스냅샷·셔플해 시험 세션을 생성한다. 활성 토글은 FSRS 복습 큐 제외 용도이고, 모의고사는 사용자가 폴더를 명시적으로 고르므로 비활성 폴더/퀴즈도 출제한다. 각 문항의 보기는 **퀴즈 생성 시점에 저장된 객관식 보기(`quiz_choices`)를 그대로 복사**한다(모의고사에서 재생성하지 않음). 보기가 없는 퀴즈는 출제 대상에서 제외된다(생성 정책상 존재하지 않아야 하는 방어 규칙).
+- 인증: **필요**
+- 성공 상태코드: **201 Created**
+
+요청 필드
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| folderIds | string[] | O | 시험에 포함할 복습 폴더 ID 목록 |
+
+응답 필드: `ExamSessionResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| id | string | 시험 세션 ID |
+| name | string | 시험 이름(서버가 부여) |
+| questions[].id | string | 문항(퀴즈) ID |
+| questions[].question | string | 문제 |
+| questions[].choices | string[] | 보기 목록 |
+| questions[].sourceRef | string | 출처 — 퀴즈의 생성 원본 소스 이름(시험 생성 시점 스냅샷, DEV-373). 출처 미기록 구퀴즈는 당시 폴더명으로 폴백 |
+| questions[].selectedChoice | string \| null | 내가 고른 보기 — 미답 문항이면 `null` (풀이 재진입 시 채워짐) |
+| questions[].correct | boolean \| null | 정답 여부 — 답한 문항만, 미답이면 `null` |
+| questions[].correctChoice | string \| null | 정답 보기 — 답한 문항만 노출, 미답이면 `null`(정답 은닉) |
+| answeredCount | int | 현재까지 답한 문항 수 |
+
+응답 예시 (201)
+```json
+{
+  "id": "exam-1",
+  "name": "2026-07-23 시험",
+  "questions": [
+    { "id": "quiz-1", "question": "FSRS의 R은?", "choices": ["Recall", "Retrievability", "Rating"], "sourceRef": "운영체제 3장" }
+  ],
+  "answeredCount": 0
+}
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | 문항이 없어 시험을 만들 수 없음 |
+
+---
+
+#### GET /api/exams
+로그인한 회원의 시험 세션 목록(요약)을 반환한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답: `ExamSummaryResponse` 배열
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| id | string | 시험 세션 ID |
+| name | string | 시험 이름 |
+| folderCount | int | 포함된 폴더 수 |
+| lastActivityAt | string(ISO-8601) | 마지막 활동 시각(Instant) |
+| answeredCount | int | 답한 문항 수 |
+| totalCount | int | 전체 문항 수 |
+| status | string | 진행 상태 (`IN_PROGRESS` / `COMPLETED`) |
+
+---
+
+#### GET /api/exams/{id}
+시험 세션 상세(문항 포함)를 조회한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+경로 파라미터: `id`(path, 시험 세션 ID)
+
+응답: `ExamSessionResponse` (위 `POST /api/exams` 와 동일 구조)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 존재하지 않는 시험 |
+
+---
+
+#### PATCH /api/exams/{id}/answers
+한 문항에 선택지를 기록하고 **즉시 정오·정답을 반환**한다. 한 번 답한 문항은 잠겨 변경 불가. **마지막 문항에 답하면 시험이 자동 완료**되며 `examCompleted=true` 로 표시된다.
+- 인증: **필요**
+- 성공 상태코드: **200** (응답 body 있음)
+
+경로/요청 필드
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| id | path | string | O | 시험 세션 ID |
+| quizId | body | string | O | 답할 문항(퀴즈) ID |
+| selectedNumber | body | int | O | 선택한 보기 번호(choices 의 **0-based 인덱스**) |
+
+요청 예시
+```json
+{ "quizId": "quiz-1", "selectedNumber": 1 }
+```
+
+응답 필드: `AnswerFeedbackResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| quizId | string | 답을 기록한 문항(퀴즈) ID |
+| correct | boolean | 정답 여부 |
+| correctChoice | string | 정답 보기 텍스트 |
+| examCompleted | boolean | 이 제출로 시험이 자동 완료됐는지 — `true` 면 결과 화면으로 전환 |
+
+응답 예시 (200)
+```json
+{ "quizId": "quiz-1", "correct": true, "correctChoice": "Retrievability", "examCompleted": false }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | 보기에 없는 선택지 또는 `selectedNumber` 누락(null) |
+| 404 | 존재하지 않는 시험 / 해당 시험에 없는 문항 |
+| 409 | 이미 답한 문항(잠금) 또는 이미 완료된 시험 |
+
+---
+
+#### 시험 완료 — 별도 엔드포인트 없음 (자동)
+마지막 문항에 답(`PATCH /api/exams/{id}/answers`)하면 시험이 **자동 완료**되며, 답안 응답의 `examCompleted=true` 로 표시된다. 별도의 완료 호출 엔드포인트는 없다. 완료된 시험의 결과는 아래 `GET /api/exams/{id}/result` 로 조회한다.
+
+**`ExamResultResponse` 구조** (결과 조회 응답)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| examId | string | 시험 세션 ID |
+| name | string | 시험 이름 |
+| totalCount | int | 전체 문항 수 |
+| answeredCount | int | 답한 문항 수 |
+| correctCount | int | 정답 수 |
+| incorrectCount | int | 오답 수 |
+
+응답 예시
+```json
+{ "examId": "exam-1", "name": "2026-07-23 시험", "totalCount": 10, "answeredCount": 10, "correctCount": 7, "incorrectCount": 3 }
+```
+
+---
+
+#### GET /api/exams/{id}/result
+완료된 시험의 결과를 조회한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+경로 파라미터: `id`(path, 시험 세션 ID)
+
+응답: `ExamResultResponse` (위 "시험 완료" 절의 `ExamResultResponse` 구조와 동일)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 존재하지 않는 시험 |
+
+---
+
+#### GET /api/exams/{id}/review
+완료된 시험의 **문항별 상세 복습**을 조회한다(읽기 전용). 각 문항의 내 선택·정오·정답을 함께 준다. 결과 화면의 "자세히 보기"에 사용한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+경로 파라미터: `id`(path, 시험 세션 ID)
+
+응답 필드: `ExamReviewResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| examId | string | 시험 세션 ID |
+| name | string | 시험 이름 |
+| questions[].id | string | 문항(퀴즈) ID |
+| questions[].question | string | 문제 |
+| questions[].choices | string[] | 보기 목록 |
+| questions[].sourceRef | string | 출처 — 퀴즈의 생성 원본 소스 이름(스냅샷, DEV-373). 출처 미기록 구퀴즈는 당시 폴더명 폴백 |
+| questions[].selectedChoice | string \| null | 내가 고른 보기 — 미답 문항이면 `null` |
+| questions[].correct | boolean \| null | 정답 여부 — 답한 문항만, 미답이면 `null` |
+| questions[].correctChoice | string \| null | 정답 보기 — 답한 문항만 노출, 미답이면 `null`(정답 은닉) |
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 존재하지 않는 시험 |
+| 409 | 아직 완료되지 않은 시험 |
+
+---
+
+#### POST /api/exams/{id}/restart
+시험을 다시 시작(답안 초기화)하고 새 세션 상태를 반환한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+경로 파라미터: `id`(path, 시험 세션 ID)
+
+응답: `ExamSessionResponse`
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 존재하지 않는 시험 |
+
+---
+
+#### DELETE /api/exams/{id}
+시험 세션을 삭제한다.
+- 인증: **필요**
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+경로 파라미터: `id`(path, 시험 세션 ID)
+
+응답: body 없음 (204)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 존재하지 않는 시험 |
+
+---
+
+### 3.7 회원 (Members)
+
+로그인한 회원 본인의 설정(잠금화면 위젯 사용 여부·알림 권한 상태)과 온보딩 완료 여부를 서버에 저장·조회한다. 대상은 항상 **토큰의 회원 본인**(`me`)이다.
+
+#### GET /api/members/me/settings
+내 설정을 조회한다. 저장된 설정이 없으면 **기본값(둘 다 `false`)** 을 반환한다(별도 행을 만들지 않음).
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드: `MemberSettingResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| lockscreenEnabled | boolean | 잠금화면 복습 위젯 사용 여부 |
+| notificationGranted | boolean | 알림 권한 허용 상태 |
+
+응답 예시 (200)
+```json
+{ "lockscreenEnabled": false, "notificationGranted": false }
+```
+
+---
+
+#### PATCH /api/members/me/settings
+내 설정을 **부분 수정**한다 — 포함된 필드만 변경되고, 생략(null)한 필드는 유지된다. 저장된 설정이 없으면 기본값에서 시작해 생성한다(upsert).
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+요청 필드 (최소 하나는 포함)
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| lockscreenEnabled | boolean | - | 잠금화면 위젯 사용 여부 |
+| notificationGranted | boolean | - | 알림 권한 허용 상태 |
+
+요청 예시
+```json
+{ "notificationGranted": true }
+```
+
+응답: 수정된 설정 (`MemberSettingResponse`, 위와 동일 구조)
+
+응답 예시 (200)
+```json
+{ "lockscreenEnabled": false, "notificationGranted": true }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | `lockscreenEnabled`·`notificationGranted` 둘 다 생략 |
+
+---
+
+#### GET /api/members/me/onboarding
+내 계정의 **온보딩 완료 여부**를 조회한다. 완료 여부는 기기가 아닌 **계정 단위**로 저장되며, 로그인 응답의 `onboardCompleted` 필드(→ `POST /api/auth/google`)와 같은 값이다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드: `OnboardingStatusResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| onboardCompleted | boolean | 온보딩 완료 여부 |
+
+응답 예시 (200)
+```json
+{ "onboardCompleted": false }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 토큰이 가리키는 회원이 존재하지 않음 |
+
+---
+
+#### POST /api/members/me/onboarding/complete
+내 계정의 온보딩을 **완료 상태로 전환**한다(요청 바디 없음). 클라이언트가 온보딩 마지막 단계에서 호출하며, **일방향 전이**로 되돌리는 API는 없다. 이미 완료된 계정이 다시 호출해도 같은 200 응답을 반환한다(**멱등** — 재시도·기기 교체에 안전).
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답: `OnboardingStatusResponse` (위와 동일 구조)
+
+응답 예시 (200)
+```json
+{ "onboardCompleted": true }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 토큰이 가리키는 회원이 존재하지 않음 |
+
+---
+
+## 4. 참고 · 문서 범위
+
+- 3장의 엔드포인트는 모두 **현재 호출 가능한 실제 구현**이며, 경로·상태코드·필드명은 컨트롤러/DTO(`record`) 정의를 근거로 한다. DTO에 `@JsonProperty` 가 없어 **JSON 필드명 = record 컴포넌트명** 이다.
+- 수동 E2E 하네스(`src/test/resources/e2e/index.html`, `README.md`)는 3장의 실제 API와 정렬되어 있어, 브라우저에서 전체 흐름을 직접 호출·검증할 수 있다.
+- Swagger UI(springdoc)는 **dev 프로파일 한정**으로 노출된다(`--spring.profiles.active=dev`, `GET /v3/api-docs`, `/swagger-ui.html`). 모든 도메인(Exam 포함)이 OpenAPI 주석을 갖추고 있다.
+
+---
+
+## 부록 · 전형적인 사용 순서
+
+**노션 페이지 기반**
+1. `POST /api/auth/google` → 토큰쌍 획득
+2. `GET /api/connections/notion/authorize-url` → 브라우저로 노션 인가 → 콜백 딥링크에서 `connectionId` 획득
+3. (선택) `POST /api/connections/{connectionId}/sync` 로 재수집
+4. `GET /api/content/sources/notion/items` 로 수집된 페이지 평탄 목록 조회 (또는 `.../pages/search?query=` 로 검색)
+5. `POST /api/content/notion` (`connectionId` + `notionPageId`) → 콘텐츠 `fileId` 획득
+6. `POST /api/reviews` (`{ "folders": [{ "name": ..., "fileIds": [...] }] }`) 로 퀴즈 생성 시작 → 폴더별 `jobId` 획득
+7. `GET /api/reviews/jobs/{jobId}` 폴링 → `SUCCEEDED` 시 `folderId` 로 결과 접근
+
+**파일 업로드 기반**
+1. `POST /api/auth/google` → 토큰쌍 획득
+2. `POST /api/content/files/presign` (`fileName` + `contentType` + `fileSize`) → `contentId` + `uploadUrl`
+3. `uploadUrl` 로 파일을 **S3에 직접 `PUT`**(동일 `Content-Type` 헤더)
+4. `POST /api/content/files/{contentId}/complete` (`fileName`) → 콘텐츠 `fileId` 확정
+5. `POST /api/reviews` → `jobId` 획득 → `GET /api/reviews/jobs/{jobId}` 폴링
+
+**퀴즈·폴더 관리**
+- `GET /api/quiz-folders` 로 내 폴더 목록 조회(홈 화면·모의고사 폴더 선택) → `GET /api/quiz-folders/{folderId}/quizzes` 로 폴더 내 퀴즈 조회(`GET .../quizzes/{quizId}` 로 단건 조회) → `POST`(수동 추가) / `PATCH`(질문·정답 수정) / `DELETE`(삭제).
+- 퀴즈 응답의 `lastReviewedAt`·`dueAt` 으로 "복습 여부 표시"와 "다음 복습 예정일"을 그린다 — 별도 복습 로그 조회 없이 이 두 필드로 충분하다.
+- `PATCH /api/quiz-folders/{folderId}` (`{ "name": ... }` / `{ "active": false }`) 로 폴더 이름 수정·활성 토글, `DELETE /api/quiz-folders/{folderId}` 로 폴더 삭제(포함 퀴즈 연쇄).
+
+**복습·시험**
+- `GET /api/reviews/today` 로 오늘의 복습 카드 조회 → 각 카드를 `POST /api/reviews/cards/{quizId}/complete` (`{ "grade": ... }`) 로 채점(FSRS 갱신).
+- `POST /api/exams` (`folderIds`) 로 시험 생성 → `PATCH /api/exams/{id}/answers` 로 답안 제출(마지막 문항 제출 시 자동 완료) → `GET /api/exams/{id}/result` 로 채점 결과 확인.

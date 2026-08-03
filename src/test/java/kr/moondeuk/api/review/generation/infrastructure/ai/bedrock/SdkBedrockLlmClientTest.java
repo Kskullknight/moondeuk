@@ -1,0 +1,711 @@
+package kr.moondeuk.api.review.generation.infrastructure.ai.bedrock;
+
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import kr.moondeuk.api.review.generation.exception.BedrockApiException;
+import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
+import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
+import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
+import kr.moondeuk.api.content.domain.ImageType;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage;
+import kr.moondeuk.api.review.quiz.domain.QuizCommand;
+import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
+import org.slf4j.MDC;
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.core.exception.SdkClientException;
+import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
+import software.amazon.awssdk.services.bedrockruntime.model.ContentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseOutput;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseRequest;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseResponse;
+import software.amazon.awssdk.services.bedrockruntime.model.ImageFormat;
+import software.amazon.awssdk.services.bedrockruntime.model.Message;
+import software.amazon.awssdk.services.bedrockruntime.model.StopReason;
+import software.amazon.awssdk.services.bedrockruntime.model.TokenUsage;
+import software.amazon.awssdk.services.bedrockruntime.model.ValidationException;
+
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.stream.IntStream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+class SdkBedrockLlmClientTest {
+
+    static final ImageDeliveryLimits LIMITS = new ImageDeliveryLimits(8000, 3_932_160L, 20);
+
+    private static QuizCommand quiz(String question, String answer, List<String> choices) {
+        return new QuizCommand(question, answer, choices);
+    }
+
+    private static QuizCommand validQuiz(int index) {
+        return quiz("질문 " + index, "정답 " + index,
+                List.of("정답 " + index, "오답A" + index, "오답B" + index, "오답C" + index));
+    }
+
+    @Test
+    void 스키마에_Bedrock_미지원_배열_제약_키워드가_없다() {
+        assertThat(SdkBedrockLlmClient.QUIZZES_SCHEMA)
+                .doesNotContain("maxItems")
+                .doesNotContain("minItems");
+    }
+
+    @Test
+    void sanitize_보기_4개가_아닌_문항은_제외한다() {
+        QuizCommand threeChoices = quiz("질문", "정답", List.of("정답", "오답A", "오답B"));
+        QuizCommand valid = validQuiz(1);
+
+        List<QuizCommand> result = SdkBedrockLlmClient.sanitize(List.of(threeChoices, valid));
+
+        assertThat(result).containsExactly(valid);
+    }
+
+    @Test
+    void sanitize_정답이_보기에_없는_문항은_제외한다() {
+        QuizCommand answerNotInChoices = quiz("질문", "정답",
+                List.of("오답A", "오답B", "오답C", "오답D"));
+        QuizCommand valid = validQuiz(1);
+
+        List<QuizCommand> result = SdkBedrockLlmClient.sanitize(List.of(answerNotInChoices, valid));
+
+        assertThat(result).containsExactly(valid);
+    }
+
+    @Test
+    void sanitize_15문항_초과분은_절단한다() {
+        List<QuizCommand> twenty = IntStream.rangeClosed(1, 20)
+                .mapToObj(SdkBedrockLlmClientTest::validQuiz)
+                .toList();
+
+        List<QuizCommand> result = SdkBedrockLlmClient.sanitize(twenty);
+
+        assertThat(result).hasSize(15);
+        assertThat(result.get(0).question()).isEqualTo("질문 1");
+    }
+
+    @Test
+    void sanitize_유효한_문항이_하나도_없으면_NoValidQuiz예외를_던진다() {
+        QuizCommand invalid = quiz("질문", "정답", List.of("오답A", "오답B", "오답C", "오답D"));
+
+        assertThatThrownBy(() -> SdkBedrockLlmClient.sanitize(List.of(invalid)))
+                .isInstanceOf(NoValidQuizException.class);
+    }
+
+    @Nested
+    class LLM_호출_스팬_계측 {
+
+        private final BedrockRuntimeClient bedrockClient = mock(BedrockRuntimeClient.class);
+        private final QuizPromptProvider promptProvider = mock(QuizPromptProvider.class);
+        private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
+        private final InMemorySpanExporter spanExporter = InMemorySpanExporter.create();
+        private final Tracer tracer = SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(spanExporter))
+                .build()
+                .get("test");
+        private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
+                bedrockClient, promptProvider, s3ContentReader, tracer, "test-model-id", 1024, false, LIMITS);
+
+        @BeforeEach
+        void setUp() {
+            when(s3ContentReader.download(anyString())).thenReturn("학습 자료".getBytes());
+            when(promptProvider.systemPrompt()).thenReturn("system");
+            when(promptProvider.userPrompt(anyString())).thenReturn("user");
+        }
+
+        private void converse가_응답하도록(ConverseResponse response) {
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenReturn(response);
+        }
+
+        private static ConverseResponse 정상_응답(String quizzesJson, TokenUsage usage) {
+            return ConverseResponse.builder()
+                    .output(ConverseOutput.fromMessage(Message.builder()
+                            .role(ConversationRole.ASSISTANT)
+                            .content(ContentBlock.fromText(quizzesJson))
+                            .build()))
+                    .stopReason(StopReason.END_TURN)
+                    .usage(usage)
+                    .build();
+        }
+
+        private static String 퀴즈_JSON(int count) {
+            StringBuilder items = new StringBuilder();
+            for (int i = 1; i <= count; i++) {
+                if (i > 1) {
+                    items.append(",");
+                }
+                items.append("""
+                        {"question": "질문 %d", "answer": "정답 %d",
+                         "choices": ["정답 %d", "오답A%d", "오답B%d", "오답C%d"]}
+                        """.formatted(i, i, i, i, i, i));
+            }
+            return "{\"quizzes\": [" + items + "]}";
+        }
+
+        private SpanData 유일한_스팬() {
+            List<SpanData> spans = spanExporter.getFinishedSpanItems();
+            assertThat(spans).hasSize(1);
+            return spans.get(0);
+        }
+
+        private static TokenUsage 기본_사용량() {
+            return TokenUsage.builder().inputTokens(100).outputTokens(50).totalTokens(150).build();
+        }
+
+        @Test
+        void converse_성공_시_gen_ai_토큰_사용량_태그를_스팬에_기록한다() {
+            // given
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), TokenUsage.builder()
+                    .inputTokens(18734).outputTokens(1592).totalTokens(20326).build()));
+
+            // when
+            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+
+            // then
+            SpanData span = 유일한_스팬();
+            assertThat(span.getName()).isEqualTo("chat test-model-id");
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.system"))).isEqualTo("aws.bedrock");
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.operation.name"))).isEqualTo("chat");
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.request.model"))).isEqualTo("test-model-id");
+            assertThat(span.getAttributes().get(AttributeKey.longKey("gen_ai.request.max_tokens"))).isEqualTo(1024L);
+            assertThat(span.getAttributes().get(AttributeKey.longKey("gen_ai.usage.input_tokens"))).isEqualTo(18734L);
+            assertThat(span.getAttributes().get(AttributeKey.longKey("gen_ai.usage.output_tokens"))).isEqualTo(1592L);
+            assertThat(span.getAttributes().get(AttributeKey.longKey("gen_ai.usage.total_tokens"))).isEqualTo(20326L);
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.response.finish_reasons"))).isEqualTo("end_turn");
+        }
+
+        @Test
+        void LangSmith_가격표_매칭용_ls_provider를_스팬에_기록한다() {
+            // given
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
+
+            // when
+            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+
+            // then
+            SpanData span = 유일한_스팬();
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.ls_provider")))
+                    .isEqualTo("amazon_bedrock");
+        }
+
+        @Test
+        void 첨부_문서의_이름_포맷_크기를_스팬에_기록한다() {
+            // given
+            when(s3ContentReader.download(anyString())).thenReturn(new byte[123]);
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
+            String presignedUrl =
+                    "https://bucket.s3.amazonaws.com/uploads/42/%EC%8A%A4%ED%94%84%EB%A7%81-%EC%A0%95%EB%A6%AC.pdf"
+                            + "?X-Amz-Signature=secret-signature";
+
+            // when
+            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages(presignedUrl), "");
+
+            // then
+            SpanData span = 유일한_스팬();
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.document_name")))
+                    .isEqualTo("스프링-정리.pdf");
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.document_format")))
+                    .isEqualTo("pdf");
+            assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.document_size_bytes")))
+                    .isEqualTo(123L);
+        }
+
+        @Test
+        void 생성_문항_수와_드롭된_문항_수를_스팬에_기록한다() {
+            // given — 유효 2문항 + 보기 3개짜리 불량 1문항
+            String json = """
+                    {"quizzes": [
+                      {"question": "질문 1", "answer": "정답 1", "choices": ["정답 1", "오답A1", "오답B1", "오답C1"]},
+                      {"question": "질문 2", "answer": "정답 2", "choices": ["정답 2", "오답A2", "오답B2", "오답C2"]},
+                      {"question": "불량", "answer": "정답", "choices": ["정답", "오답A", "오답B"]}
+                    ]}
+                    """;
+            converse가_응답하도록(정상_응답(json, 기본_사용량()));
+
+            // when
+            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+
+            // then
+            SpanData span = 유일한_스팬();
+            assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.quiz_count")))
+                    .isEqualTo(2L);
+            assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.quiz_dropped_count")))
+                    .isEqualTo(1L);
+        }
+
+        @Test
+        void 이미지_개수와_각_이미지의_MB_크기와_축소_여부를_스팬에_기록한다() {
+            // given — OTHER(미첨부)도 개수·크기·축소 통계에는 포함된다: 페이지가 어떤 이미지 부하를 갖는지가 관심사다
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
+            QuizSourceDocument source = new QuizSourceDocument("https://bucket/doc.md", List.of(
+                    new QuizSourceImage("https://s3/0.png", ImageType.PNG, 1_048_576L, 0, true),
+                    new QuizSourceImage("https://s3/1.svg", ImageType.OTHER, 524_288L, 1, false),
+                    new QuizSourceImage("https://s3/2.jpg", ImageType.JPEG, 3_145_728L, 2, false)));
+
+            // when
+            llmClient.generateQuizCommands(source, "");
+
+            // then — 크기(MiB 기준)·축소 여부는 순번 순서대로
+            SpanData span = 유일한_스팬();
+            assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.image_count")))
+                    .isEqualTo(3L);
+            assertThat(span.getAttributes().get(AttributeKey.doubleArrayKey("langsmith.metadata.image_sizes_mb")))
+                    .containsExactly(1.0, 0.5, 3.0);
+            assertThat(span.getAttributes().get(AttributeKey.booleanArrayKey("langsmith.metadata.image_downscaled")))
+                    .containsExactly(true, false, false);
+            assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.image_attached_count")))
+                    .isEqualTo(2L);
+        }
+
+        @Test
+        void 이미지가_없으면_개수_0을_기록하고_크기_축소_목록은_남기지_않는다() {
+            // given
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
+
+            // when
+            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+
+            // then
+            SpanData span = 유일한_스팬();
+            assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.image_count")))
+                    .isEqualTo(0L);
+            assertThat(span.getAttributes().get(AttributeKey.doubleArrayKey("langsmith.metadata.image_sizes_mb")))
+                    .isNull();
+            assertThat(span.getAttributes().get(AttributeKey.booleanArrayKey("langsmith.metadata.image_downscaled")))
+                    .isNull();
+        }
+
+        @Test
+        void 다운로드_시간과_Bedrock_호출_시간을_스팬에_기록한다() {
+            // given
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
+
+            // when
+            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+
+            // then
+            SpanData span = 유일한_스팬();
+            assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.download_ms")))
+                    .isNotNull()
+                    .isGreaterThanOrEqualTo(0L);
+            assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.bedrock_ms")))
+                    .isNotNull()
+                    .isGreaterThanOrEqualTo(0L);
+        }
+
+        @Test
+        void 빈_문서면_Bedrock을_호출하지_않고_EmptyQuizSourceException을_던진다() {
+            // given
+            when(s3ContentReader.download(anyString())).thenReturn(new byte[0]);
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
+                    .isInstanceOf(EmptyQuizSourceException.class);
+            verifyNoInteractions(bedrockClient);
+            SpanData span = 유일한_스팬();
+            assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("error.type")))
+                    .isEqualTo("EmptyQuizSourceException");
+        }
+
+        @Test
+        void 공백만_있는_MD_문서도_빈_문서로_거부한다() {
+            // given
+            when(s3ContentReader.download(anyString())).thenReturn("  \n\n  ".getBytes());
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/note.md"), ""))
+                    .isInstanceOf(EmptyQuizSourceException.class);
+            verifyNoInteractions(bedrockClient);
+        }
+
+        @Test
+        void 내용이_있는_MD_문서는_거부하지_않는다() {
+            // given
+            when(s3ContentReader.download(anyString())).thenReturn("# 학습 자료".getBytes());
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
+
+            // when
+            List<QuizCommand> commands = llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/note.md"), "");
+
+            // then
+            assertThat(commands).hasSize(1);
+        }
+
+        @Test
+        void converse_실패_시_오류_유형과_AWS_코드_HTTP_상태를_스팬에_기록한다() {
+            // given
+            ValidationException aws = ValidationException.builder()
+                    .message("Too many requests.")
+                    .statusCode(429)
+                    .awsErrorDetails(AwsErrorDetails.builder()
+                            .errorCode("ThrottlingException")
+                            .errorMessage("Too many requests.")
+                            .build())
+                    .build();
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenThrow(aws);
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
+                    .isInstanceOf(BedrockApiException.class);
+            SpanData span = 유일한_스팬();
+            assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("error.type")))
+                    .isEqualTo("BedrockApiException");
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.aws_error_code")))
+                    .isEqualTo("ThrottlingException");
+            assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.http_status")))
+                    .isEqualTo(429L);
+            assertThat(span.getEvents())
+                    .anySatisfy(event -> assertThat(event.getName()).isEqualTo("exception"));
+        }
+
+        @Test
+        void captureContent_활성_시_프롬프트와_응답_원문을_스팬에_기록한다() {
+            // given
+            SdkBedrockLlmClient capturingClient = new SdkBedrockLlmClient(
+                    bedrockClient, promptProvider, s3ContentReader, tracer, "test-model-id", 1024, true, LIMITS);
+            String json = 퀴즈_JSON(1);
+            converse가_응답하도록(정상_응답(json, 기본_사용량()));
+
+            // when
+            capturingClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+
+            // then
+            SpanData span = 유일한_스팬();
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.prompt")))
+                    .isEqualTo("system\n\nuser");
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.completion")))
+                    .isEqualTo(json);
+        }
+
+        @Test
+        void 기본값에서는_프롬프트와_응답_원문을_스팬에_담지_않는다() {
+            // given — llmClient는 captureContent=false로 생성됨
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
+
+            // when
+            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+
+            // then
+            SpanData span = 유일한_스팬();
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.prompt"))).isNull();
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.completion"))).isNull();
+        }
+
+        @Test
+        void MDC의_traceId를_스팬에_실어_애플리케이션_로그와_교차_추적할_수_있다() {
+            // given
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
+            MDC.put("traceId", "0af7651916cd43dd");
+
+            // when
+            try {
+                llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+            } finally {
+                MDC.remove("traceId");
+            }
+
+            // then
+            SpanData span = 유일한_스팬();
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.app_trace_id")))
+                    .isEqualTo("0af7651916cd43dd");
+        }
+    }
+
+    @Nested
+    class Bedrock_호출_실패 {
+
+        private final BedrockRuntimeClient bedrockClient = mock(BedrockRuntimeClient.class);
+        private final QuizPromptProvider promptProvider = mock(QuizPromptProvider.class);
+        private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
+        private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
+                bedrockClient, promptProvider, s3ContentReader,
+                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, false, LIMITS);
+
+        @BeforeEach
+        void setUp() {
+            when(s3ContentReader.download(anyString())).thenReturn("학습 자료".getBytes());
+            when(promptProvider.systemPrompt()).thenReturn("system");
+            when(promptProvider.userPrompt(anyString())).thenReturn("user");
+        }
+
+        private void converse가_던지도록(RuntimeException exception) {
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenThrow(exception);
+        }
+
+        @Test
+        void converse가_AwsServiceException을_던지면_에러코드를_메시지에_담아_BedrockApiException으로_감싼다() {
+            // given
+            ValidationException aws = ValidationException.builder()
+                    .message("The provided model identifier is invalid.")
+                    .statusCode(400)
+                    .awsErrorDetails(AwsErrorDetails.builder()
+                            .errorCode("ValidationException")
+                            .errorMessage("The provided model identifier is invalid.")
+                            .build())
+                    .build();
+            converse가_던지도록(aws);
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
+                    .isInstanceOf(BedrockApiException.class)
+                    .hasMessageContaining("ValidationException")
+                    .hasMessageContaining("400")
+                    .hasCause(aws);
+        }
+
+        @Test
+        void awsErrorDetails가_없어도_UNKNOWN_코드로_메시지를_만든다() {
+            // given
+            AwsServiceException aws = AwsServiceException.builder()
+                    .statusCode(500)
+                    .build();
+            converse가_던지도록(aws);
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
+                    .isInstanceOf(BedrockApiException.class)
+                    .hasMessageContaining("UNKNOWN")
+                    .hasMessageContaining("500");
+        }
+
+        @Test
+        void converse가_SdkClientException을_던지면_연결_오류_메시지의_BedrockApiException으로_감싼다() {
+            // given
+            SdkClientException network = SdkClientException.create("Unable to execute HTTP request");
+            converse가_던지도록(network);
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
+                    .isInstanceOf(BedrockApiException.class)
+                    .hasMessageContaining("Bedrock 연결 오류")
+                    .hasCause(network);
+        }
+    }
+
+    @Nested
+    class 응답_파싱_실패 {
+
+        private final BedrockRuntimeClient bedrockClient = mock(BedrockRuntimeClient.class);
+        private final QuizPromptProvider promptProvider = mock(QuizPromptProvider.class);
+        private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
+        private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
+                bedrockClient, promptProvider, s3ContentReader,
+                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, false, LIMITS);
+
+        @BeforeEach
+        void setUp() {
+            when(s3ContentReader.download(anyString())).thenReturn("학습 자료".getBytes());
+            when(promptProvider.systemPrompt()).thenReturn("system");
+            when(promptProvider.userPrompt(anyString())).thenReturn("user");
+        }
+
+        private void converse가_응답하도록(ConverseResponse response) {
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenReturn(response);
+        }
+
+        @Test
+        void 응답_JSON_파싱에_실패하면_중단_사유를_메시지에_담아_QuizJsonParseException을_던진다() {
+            // given
+            ConverseResponse truncated = ConverseResponse.builder()
+                    .output(ConverseOutput.fromMessage(Message.builder()
+                            .role(ConversationRole.ASSISTANT)
+                            .content(ContentBlock.fromText("{\"quizzes\": ["))
+                            .build()))
+                    .stopReason(StopReason.MAX_TOKENS)
+                    .build();
+            converse가_응답하도록(truncated);
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
+                    .isInstanceOf(QuizJsonParseException.class)
+                    .hasMessageContaining("max_tokens");
+        }
+    }
+
+    @Nested
+    class 이미지_첨부 {
+
+        private final BedrockRuntimeClient bedrockClient = mock(BedrockRuntimeClient.class);
+        private final QuizPromptProvider promptProvider = mock(QuizPromptProvider.class);
+        private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
+        private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
+                bedrockClient, promptProvider, s3ContentReader,
+                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, false, LIMITS);
+
+        private static final String DOC_URL = "https://bucket/doc.md";
+
+        @BeforeEach
+        void setUp() {
+            when(promptProvider.systemPrompt()).thenReturn("system");
+            when(promptProvider.userPrompt(anyString())).thenReturn("user");
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenReturn(ConverseResponse.builder()
+                            .output(ConverseOutput.fromMessage(Message.builder()
+                                    .role(ConversationRole.ASSISTANT)
+                                    .content(ContentBlock.fromText(
+                                            "{\"quizzes\": [{\"question\": \"질문\", \"answer\": \"정답\","
+                                                    + " \"choices\": [\"정답\", \"오답A\", \"오답B\", \"오답C\"]}]}"))
+                                    .build()))
+                            .stopReason(StopReason.END_TURN)
+                            .build());
+        }
+
+        private static QuizSourceImage image(String url, ImageType type, int order) {
+            return new QuizSourceImage(url, type, 10L, order, false);
+        }
+
+        @SuppressWarnings("unchecked")
+        private List<ContentBlock> converse가_받은_블록들() {
+            ArgumentCaptor<Consumer<ConverseRequest.Builder>> captor = ArgumentCaptor.forClass(Consumer.class);
+            verify(bedrockClient).converse(captor.capture());
+            ConverseRequest.Builder builder = ConverseRequest.builder();
+            captor.getValue().accept(builder);
+            return builder.build().messages().get(0).content();
+        }
+
+        private String 문서_블록_본문(List<ContentBlock> blocks) {
+            return blocks.get(0).document().source().bytes().asUtf8String();
+        }
+
+        @Test
+        void 이미지가_없으면_블록은_문서와_지시문_2개다() {
+            // given
+            when(s3ContentReader.download(anyString())).thenReturn("# 자료".getBytes());
+
+            // when
+            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages(DOC_URL), "");
+
+            // then
+            List<ContentBlock> blocks = converse가_받은_블록들();
+            assertThat(blocks).hasSize(2);
+            assertThat(blocks.get(0).document()).isNotNull();
+            assertThat(blocks.get(1).text()).isEqualTo("user");
+        }
+
+        @Test
+        void 이미지는_문서와_지시문_사이에_순서와_포맷대로_첨부된다() {
+            // given
+            when(s3ContentReader.download(DOC_URL))
+                    .thenReturn("![a](https://s3/img0) ![b](https://s3/img1)".getBytes());
+            when(s3ContentReader.download("https://s3/img0")).thenReturn(new byte[]{1});
+            when(s3ContentReader.download("https://s3/img1")).thenReturn(new byte[]{2});
+            QuizSourceDocument source = new QuizSourceDocument(DOC_URL, List.of(
+                    image("https://s3/img0", ImageType.PNG, 0),
+                    image("https://s3/img1", ImageType.WEBP, 1)));
+
+            // when
+            llmClient.generateQuizCommands(source, "");
+
+            // then — 문서 → 이미지들 → 지시문 순서
+            List<ContentBlock> blocks = converse가_받은_블록들();
+            assertThat(blocks).hasSize(4);
+            assertThat(blocks.get(0).document()).isNotNull();
+            assertThat(blocks.get(1).image().format()).isEqualTo(ImageFormat.PNG);
+            assertThat(blocks.get(1).image().source().bytes().asByteArray()).containsExactly(1);
+            assertThat(blocks.get(2).image().format()).isEqualTo(ImageFormat.WEBP);
+            assertThat(blocks.get(2).image().source().bytes().asByteArray()).containsExactly(2);
+            assertThat(blocks.get(3).text()).isEqualTo("user");
+        }
+
+        @Test
+        void 본문의_이미지_링크는_표식으로_치환되어_문서_블록에_실린다() {
+            // given — 모델은 문서 안 S3 URL을 열어볼 수 없다: 표식이 본문↔첨부 대응관계를 만든다
+            when(s3ContentReader.download(DOC_URL)).thenReturn("앞 ![도표](https://s3/img0) 뒤".getBytes());
+            when(s3ContentReader.download("https://s3/img0")).thenReturn(new byte[]{1});
+            QuizSourceDocument source = new QuizSourceDocument(DOC_URL,
+                    List.of(image("https://s3/img0", ImageType.PNG, 0)));
+
+            // when
+            llmClient.generateQuizCommands(source, "");
+
+            // then
+            List<ContentBlock> blocks = converse가_받은_블록들();
+            assertThat(문서_블록_본문(blocks)).isEqualTo("앞 ![도표][이미지 1] 뒤");
+        }
+
+        @Test
+        void 상한_초과분은_앞에서부터_절단하고_미첨부_표식을_남긴다() {
+            // given — 21장: 앞 20장만 첨부, 21번째는 미첨부 표식 (조용한 절단 금지)
+            StringBuilder markdown = new StringBuilder();
+            java.util.List<QuizSourceImage> images = new java.util.ArrayList<>();
+            for (int i = 0; i < 21; i++) {
+                markdown.append("![](https://s3/img").append(i).append(")\n");
+                images.add(image("https://s3/img" + i, ImageType.PNG, i));
+            }
+            when(s3ContentReader.download(anyString())).thenReturn(new byte[]{9});
+            when(s3ContentReader.download(DOC_URL)).thenReturn(markdown.toString().getBytes());
+
+            // when
+            llmClient.generateQuizCommands(new QuizSourceDocument(DOC_URL, images), "");
+
+            // then — 문서 1 + 이미지 20 + 지시문 1
+            List<ContentBlock> blocks = converse가_받은_블록들();
+            assertThat(blocks).hasSize(22);
+            String document = 문서_블록_본문(blocks);
+            assertThat(document).contains("![][이미지 20]");
+            assertThat(document).contains("![][이미지 21 · 미첨부]");
+        }
+
+        @Test
+        void OTHER_형식은_첨부하지_않고_미첨부_표식을_남긴다() {
+            // given — SVG 등은 저장은 됐지만 Bedrock이 못 받는다
+            when(s3ContentReader.download(DOC_URL))
+                    .thenReturn("![a](https://s3/img0) ![b](https://s3/img1)".getBytes());
+            when(s3ContentReader.download("https://s3/img0")).thenReturn(new byte[]{1});
+            QuizSourceDocument source = new QuizSourceDocument(DOC_URL, List.of(
+                    image("https://s3/img0", ImageType.PNG, 0),
+                    image("https://s3/img1", ImageType.OTHER, 1)));
+
+            // when
+            llmClient.generateQuizCommands(source, "");
+
+            // then
+            List<ContentBlock> blocks = converse가_받은_블록들();
+            assertThat(blocks).hasSize(3);
+            String document = 문서_블록_본문(blocks);
+            assertThat(document).contains("![a][이미지 1]");
+            assertThat(document).contains("![b][이미지 2 · 미첨부]");
+        }
+
+        @Test
+        void 우리_S3에서_이미지_다운로드가_실패하면_예외를_전파한다() {
+            // given — 우리 저장소 결함은 건너뛸 문제가 아니다
+            when(s3ContentReader.download(DOC_URL)).thenReturn("![](https://s3/img0)".getBytes());
+            when(s3ContentReader.download("https://s3/img0")).thenThrow(new RuntimeException("S3 다운로드 실패"));
+            QuizSourceDocument source = new QuizSourceDocument(DOC_URL,
+                    List.of(image("https://s3/img0", ImageType.PNG, 0)));
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.generateQuizCommands(source, ""))
+                    .isInstanceOf(RuntimeException.class)
+                    .hasMessageContaining("S3 다운로드 실패");
+        }
+    }
+}

@@ -1,0 +1,151 @@
+package kr.moondeuk.api.member.api;
+
+import com.jayway.jsonpath.JsonPath;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import kr.moondeuk.api.support.AbstractApiIntegrationTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MvcResult;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+class AuthApiIntegrationTest extends AbstractApiIntegrationTest {
+
+    @Nested
+    class 구글_로그인 {
+
+        @Test
+        void 유효한_ID_토큰이면_토큰_쌍과_온보딩_상태를_반환한다() throws Exception {
+            // given
+            String idToken = googleIdToken("sub-login-1", "login1@example.com");
+
+            // when & then
+            mockMvc.perform(post("/api/auth/google")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\"" + idToken + "\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                    .andExpect(jsonPath("$.refreshToken").isNotEmpty())
+                    .andExpect(jsonPath("$.onboardCompleted").value(false));
+        }
+
+        @Test
+        void 위조된_ID_토큰이면_401을_반환한다() throws Exception {
+            // when & then
+            mockMvc.perform(post("/api/auth/google")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\"forged-token\"}"))
+                    .andExpect(status().isUnauthorized());
+        }
+    }
+
+    @Nested
+    class 보호_자원_접근 {
+
+        @Test
+        void 토큰_없이_접근하면_401을_반환한다() throws Exception {
+            // when & then
+            mockMvc.perform(get("/api/some-protected-resource"))
+                    .andExpect(status().isUnauthorized());
+        }
+
+        @Test
+        void 발급받은_액세스_토큰으로는_인증을_통과한다() throws Exception {
+            // given
+            LoginTokens tokens = loginTokens("sub-access-1", "access1@example.com");
+
+            // when & then - 핸들러가 없는 경로라 404지만, 인증 자체는 통과(401 아님)
+            mockMvc.perform(get("/api/some-protected-resource")
+                            .header("Authorization", "Bearer " + tokens.accessToken()))
+                    .andExpect(status().isNotFound());
+        }
+    }
+
+    @Nested
+    class 토큰_재발급 {
+
+        @Test
+        void 리프레시_토큰으로_새_토큰_쌍을_받는다() throws Exception {
+            // given
+            LoginTokens tokens = loginTokens("sub-refresh-1", "refresh1@example.com");
+            String refreshToken = tokens.refreshToken();
+
+            // when & then
+            mockMvc.perform(post("/api/auth/refresh")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                    .andExpect(jsonPath("$.refreshToken").isNotEmpty());
+        }
+
+        @Test
+        void 한번_쓴_리프레시_토큰을_재사용하면_401을_반환한다() throws Exception {
+            // given
+            LoginTokens tokens = loginTokens("sub-refresh-2", "refresh2@example.com");
+            String refreshToken = tokens.refreshToken();
+            mockMvc.perform(post("/api/auth/refresh")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
+                    .andExpect(status().isOk());
+
+            // when & then
+            mockMvc.perform(post("/api/auth/refresh")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
+                    .andExpect(status().isUnauthorized());
+        }
+    }
+
+    @Nested
+    class 로그아웃 {
+
+        @Test
+        void 로그아웃하면_리프레시_토큰이_폐기된다() throws Exception {
+            // given
+            LoginTokens tokens = loginTokens("sub-logout-1", "logout1@example.com");
+            String refreshToken = tokens.refreshToken();
+
+            // when
+            mockMvc.perform(post("/api/auth/logout")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
+                    .andExpect(status().isNoContent());
+
+            // then
+            mockMvc.perform(post("/api/auth/refresh")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
+                    .andExpect(status().isUnauthorized());
+        }
+
+        @Test
+        void 존재하지_않는_토큰으로_로그아웃해도_성공한다() throws Exception {
+            // when & then
+            mockMvc.perform(post("/api/auth/logout")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"refreshToken\":\"unknown\"}"))
+                    .andExpect(status().isNoContent());
+        }
+    }
+
+    LoginTokens loginTokens(String subject, String email) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/auth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"idToken\":\"" + googleIdToken(subject, email) + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String body = result.getResponse().getContentAsString();
+        LoginTokens tokens = new LoginTokens(
+                JsonPath.read(body, "$.accessToken"), JsonPath.read(body, "$.refreshToken"));
+        assertThat(tokens.accessToken()).isNotBlank();
+        return tokens;
+    }
+
+    record LoginTokens(String accessToken, String refreshToken) {
+    }
+}

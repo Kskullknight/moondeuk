@@ -1,0 +1,50 @@
+package kr.moondeuk.api.support;
+
+import kr.moondeuk.api.connection.repository.NotionConnectionRepositoryImpl;
+import kr.moondeuk.api.connection.repository.NotionPageRepositoryImpl;
+import kr.moondeuk.api.content.repository.ContentRepositoryImpl;
+import kr.moondeuk.api.content.repository.NotionImageRepositoryImpl;
+import kr.moondeuk.api.exam.repository.ExamRepositoryImpl;
+import kr.moondeuk.api.member.infrastructure.persistence.JpaMemberRepository;
+import kr.moondeuk.api.member.infrastructure.persistence.JpaRefreshTokenRepository;
+import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepositoryImpl;
+import kr.moondeuk.api.review.quiz.repository.FolderProgressReaderImpl;
+import kr.moondeuk.api.review.quiz.repository.QuizFolderRepositoryImpl;
+import kr.moondeuk.api.review.reviewcard.repository.QuizReviewAccessReaderImpl;
+import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepositoryImpl;
+import kr.moondeuk.api.review.reviewcard.repository.TodayReviewReaderImpl;
+import kr.moondeuk.api.review.reviewlog.repository.ReviewLogRepositoryImpl;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.context.annotation.Import;
+
+/**
+ * 영속성(@DataJpaTest) 테스트 공용 베이스.
+ *
+ * <p>클래스마다 자기 리포지토리만 @Import하면 컨텍스트 캐시 키가 갈라져 클래스 수만큼
+ * 컨텍스트가 부팅되므로, 전 도메인 리포지토리 구현체를 여기서 한 번에 올려
+ * <b>모든 영속성 테스트가 하나의 컨텍스트를 재사용</b>하게 한다.
+ * 서브클래스에는 클래스 레벨 컨텍스트 설정(@Import 포함)을 추가하지 말 것.
+ *
+ * <p>@DataJpaTest는 테스트별 트랜잭션 롤백이므로 컨텍스트를 공유해도 데이터 간섭이 없다.
+ */
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@Import({
+        NotionConnectionRepositoryImpl.class,
+        NotionPageRepositoryImpl.class,
+        ContentRepositoryImpl.class,
+        NotionImageRepositoryImpl.class,
+        JpaMemberRepository.class,
+        JpaRefreshTokenRepository.class,
+        QuizReviewAccessReaderImpl.class,
+        QuizFolderRepositoryImpl.class,
+        ReviewCardRepositoryImpl.class,
+        TodayReviewReaderImpl.class,
+        FolderProgressReaderImpl.class,
+        ReviewLogRepositoryImpl.class,
+        QuizGenerationJobRepositoryImpl.class,
+        ExamRepositoryImpl.class
+})
+public abstract class AbstractPersistenceTest extends AbstractIntegrationTest {
+}

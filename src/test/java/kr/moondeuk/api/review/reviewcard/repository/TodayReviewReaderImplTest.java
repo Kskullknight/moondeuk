@@ -1,0 +1,134 @@
+package kr.moondeuk.api.review.reviewcard.repository;
+
+import kr.moondeuk.api.review.quiz.domain.QuizCommand;
+import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
+import kr.moondeuk.api.review.reviewcard.domain.ReviewCardState;
+import kr.moondeuk.api.review.quiz.domain.SourceType;
+import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import kr.moondeuk.api.support.AbstractPersistenceTest;
+import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
+
+import java.time.Instant;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class TodayReviewReaderImplTest extends AbstractPersistenceTest {
+
+    // 조회 상한: 7/25 0시(모레, 배타적) — 연체 포함, 그 전 due 전부 (DEV-254)
+    static final Instant END = Instant.parse("2026-07-25T00:00:00Z");
+
+    @Autowired
+    TodayReviewReader reader;
+
+    @Autowired
+    QuizFolderRepository folderRepository;
+
+    @Autowired
+    ReviewCardRepository cardRepository;
+
+    @Autowired
+    TestEntityManager em;
+
+    @Test
+    void 상한_전의_카드를_연체_포함_due_오름차순으로_돌려주고_질문과_정답을_함께_준다() {
+        // given — member-1 폴더에 퀴즈 4개, 카드 due: 어제(연체)/오늘/내일/모레(상한 밖)
+        QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1", "폴더",
+                List.of(new QuizCommand("q0", "a0", java.util.List.of("a0", "a0-b2", "a0-b3", "a0-b4")), new QuizCommand("q1", "a1", java.util.List.of("a1", "a1-b2", "a1-b3", "a1-b4")),
+                        new QuizCommand("q2", "a2", java.util.List.of("a2", "a2-b2", "a2-b3", "a2-b4")), new QuizCommand("q3", "a3", java.util.List.of("a3", "a3-b2", "a3-b3", "a3-b4")))).folder();
+        folderRepository.save(folder);
+        List<String> ids = folder.getQuizzes().stream().map(q -> q.getId()).toList();
+        saveCard(ids.get(0), Instant.parse("2026-07-22T12:00:00Z")); // 어제 — 연체, 포함
+        saveCard(ids.get(1), Instant.parse("2026-07-24T09:00:00Z")); // 내일
+        saveCard(ids.get(2), Instant.parse("2026-07-23T09:00:00Z")); // 오늘
+        saveCard(ids.get(3), Instant.parse("2026-07-25T09:00:00Z")); // 모레 — 제외(상한 밖)
+
+        // when
+        List<TodayReviewRow> rows = reader.findDueBefore("member-1", END);
+
+        // then — 연체·오늘·내일 3건, due 오름차순(연체 먼저)
+        assertThat(rows).extracting(TodayReviewRow::quizId)
+                .containsExactly(ids.get(0), ids.get(2), ids.get(1));
+        assertThat(rows.get(1).question()).isEqualTo("q2");
+        assertThat(rows.get(1).answer()).isEqualTo("a2");
+        assertThat(rows.get(1).dueAt()).isEqualTo(Instant.parse("2026-07-23T09:00:00Z"));
+    }
+
+    @Test
+    void 타인의_카드와_삭제된_폴더의_카드는_제외한다() {
+        // given — 타인(member-2) 카드: 오늘 due
+        QuizFolder others = QuizFolder.create("member-2", SourceType.FILE, "file-2", "타인폴더",
+                List.of(new QuizCommand("q", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
+        folderRepository.save(others);
+        saveCard(others.getQuizzes().get(0).getId(), Instant.parse("2026-07-23T09:00:00Z"));
+
+        // 내(member-1) 카드지만 폴더가 삭제됨: 오늘 due
+        QuizFolder mine = QuizFolder.create("member-1", SourceType.FILE, "file-3", "삭제될폴더",
+                List.of(new QuizCommand("q", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
+        folderRepository.save(mine);
+        saveCard(mine.getQuizzes().get(0).getId(), Instant.parse("2026-07-23T09:00:00Z"));
+        markFolderDeleted(mine.getId());
+
+        // when
+        List<TodayReviewRow> rows = reader.findDueBefore("member-1", END);
+
+        // then
+        assertThat(rows).isEmpty();
+    }
+
+    @Test
+    void 비활성화된_폴더의_카드는_제외한다() {
+        // given — 오늘 due 카드가 있는 폴더를 비활성화
+        QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-5", "비활성폴더",
+                List.of(new QuizCommand("q", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
+        folderRepository.save(folder);
+        saveCard(folder.getQuizzes().get(0).getId(), Instant.parse("2026-07-23T09:00:00Z"));
+
+        folder.deactivate();
+        folderRepository.save(folder);
+
+        // when
+        List<TodayReviewRow> rows = reader.findDueBefore("member-1", END);
+
+        // then
+        assertThat(rows).isEmpty();
+    }
+
+    @Test
+    void 삭제된_퀴즈의_카드는_제외한다() {
+        // given — 퀴즈 2개 중 1개를 soft-delete, 카드는 둘 다 오늘 due
+        QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-4", "폴더",
+                List.of(new QuizCommand("남는 퀴즈", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")), new QuizCommand("지운 퀴즈", "a", java.util.List.of("a", "a-b2", "a-b3", "a-b4")))).folder();
+        folderRepository.save(folder);
+        String keptId = folder.getQuizzes().get(0).getId();
+        String removedId = folder.getQuizzes().get(1).getId();
+        saveCard(keptId, Instant.parse("2026-07-23T09:00:00Z"));
+        saveCard(removedId, Instant.parse("2026-07-23T09:00:00Z"));
+
+        folder.removeQuiz(removedId);
+        folderRepository.save(folder);
+
+        // when
+        List<TodayReviewRow> rows = reader.findDueBefore("member-1", END);
+
+        // then — 삭제된 퀴즈의 카드는 대기열에서 빠진다
+        assertThat(rows).extracting(TodayReviewRow::quizId).containsExactly(keptId);
+    }
+
+    private void saveCard(String quizId, Instant dueAt) {
+        cardRepository.save(ReviewCard.reconstitute(quizId, null, null,
+                ReviewCardState.LEARNING, dueAt, null));
+    }
+
+    private void markFolderDeleted(String folderId) {
+        em.getEntityManager()
+                .createQuery("update QuizFolderJpaEntity f set f.deleted = true where f.id = :id")
+                .setParameter("id", folderId)
+                .executeUpdate();
+        em.flush();
+        em.clear();
+    }
+}

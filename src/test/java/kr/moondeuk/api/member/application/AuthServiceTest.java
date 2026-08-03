@@ -1,0 +1,193 @@
+package kr.moondeuk.api.member.application;
+
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+import kr.moondeuk.api.member.application.dto.LoginResult;
+import kr.moondeuk.api.member.application.dto.VerifiedIdToken;
+import kr.moondeuk.api.member.domain.Email;
+import kr.moondeuk.api.member.domain.LoginProvider;
+import kr.moondeuk.api.member.domain.Member;
+import kr.moondeuk.api.member.domain.RefreshToken;
+import kr.moondeuk.api.member.domain.repository.MemberRepository;
+import kr.moondeuk.api.member.domain.repository.RefreshTokenRepository;
+import kr.moondeuk.api.member.exception.UnsupportedLoginProviderException;
+import kr.moondeuk.api.shared.auth.AuthProperties;
+import kr.moondeuk.api.shared.auth.TokenService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
+
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class AuthServiceTest {
+
+    InMemoryMemberRepository memberRepository;
+    NimbusJwtDecoder jwtDecoder;
+    AuthService authService;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair keyPair = generator.generateKeyPair();
+        RSAKey rsaKey = new RSAKey.Builder((RSAPublicKey) keyPair.getPublic())
+                .privateKey((RSAPrivateKey) keyPair.getPrivate())
+                .keyID("test-key")
+                .build();
+
+        memberRepository = new InMemoryMemberRepository();
+        jwtDecoder = NimbusJwtDecoder.withPublicKey((RSAPublicKey) keyPair.getPublic()).build();
+        TokenService tokenService = new TokenService(
+                new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(rsaKey))),
+                new InMemoryRefreshTokenRepository(),
+                new AuthProperties(null, Duration.ofMinutes(15), Duration.ofDays(14), null));
+
+        StubGoogleVerifier googleVerifier = new StubGoogleVerifier(
+                new VerifiedIdToken("google-sub-1", "user@example.com"));
+        authService = new AuthService(List.of(googleVerifier), memberRepository, tokenService);
+    }
+
+    @Nested
+    class 로그인 {
+
+        @Test
+        void 처음_로그인하면_회원이_자동_가입되고_토큰_쌍이_발급된다() {
+            // when
+            LoginResult result = authService.login(LoginProvider.GOOGLE, "valid-id-token");
+
+            // then
+            Member member = memberRepository
+                    .findByProviderAndExternalSubject(LoginProvider.GOOGLE, "google-sub-1")
+                    .orElseThrow();
+            assertThat(member.getEmail()).isEqualTo(new Email("user@example.com"));
+            assertThat(result.onboardCompleted()).isFalse();
+            assertThat(jwtDecoder.decode(result.accessToken()).getSubject())
+                    .isEqualTo(member.getMemberId());
+            assertThat(result.refreshToken()).isNotBlank();
+        }
+
+        @Test
+        void 기존_회원이_다시_로그인하면_새_회원을_만들지_않는다() {
+            // given
+            LoginResult first = authService.login(LoginProvider.GOOGLE, "valid-id-token");
+
+            // when
+            LoginResult second = authService.login(LoginProvider.GOOGLE, "valid-id-token");
+
+            // then
+            assertThat(memberRepository.count()).isEqualTo(1);
+            assertThat(jwtDecoder.decode(second.accessToken()).getSubject())
+                    .isEqualTo(jwtDecoder.decode(first.accessToken()).getSubject());
+        }
+
+        @Test
+        void 구글_계정_이메일이_바뀌었으면_갱신한다() {
+            // given
+            Member existing = memberRepository.save(
+                    Member.register(LoginProvider.GOOGLE, "google-sub-1", new Email("old@example.com")));
+
+            // when
+            authService.login(LoginProvider.GOOGLE, "valid-id-token");
+
+            // then
+            assertThat(existing.getEmail()).isEqualTo(new Email("user@example.com"));
+        }
+
+        @Test
+        void 검증기가_없는_프로바이더면_UnsupportedLoginProviderException을_던진다() {
+            // when & then
+            assertThatThrownBy(() -> authService.login(LoginProvider.APPLE, "apple-id-token"))
+                    .isInstanceOf(UnsupportedLoginProviderException.class);
+        }
+    }
+
+    static class StubGoogleVerifier implements IdTokenVerifier {
+
+        private final VerifiedIdToken result;
+
+        StubGoogleVerifier(VerifiedIdToken result) {
+            this.result = result;
+        }
+
+        @Override
+        public LoginProvider provider() {
+            return LoginProvider.GOOGLE;
+        }
+
+        @Override
+        public VerifiedIdToken verify(String idToken) {
+            return result;
+        }
+    }
+
+    static class InMemoryMemberRepository implements MemberRepository {
+
+        private final List<Member> store = new ArrayList<>();
+
+        @Override
+        public Optional<Member> findByProviderAndExternalSubject(LoginProvider provider, String externalSubject) {
+            return store.stream()
+                    .filter(m -> m.getProvider() == provider && m.getExternalSubject().equals(externalSubject))
+                    .findFirst();
+        }
+
+        @Override
+        public Optional<Member> findById(String memberId) {
+            return store.stream()
+                    .filter(m -> m.getMemberId().equals(memberId))
+                    .findFirst();
+        }
+
+        @Override
+        public Member save(Member member) {
+            store.remove(member);
+            store.add(member);
+            return member;
+        }
+
+        int count() {
+            return store.size();
+        }
+    }
+
+    static class InMemoryRefreshTokenRepository implements RefreshTokenRepository {
+
+        private final Map<String, RefreshToken> store = new HashMap<>();
+
+        @Override
+        public Optional<RefreshToken> findByTokenHash(String tokenHash) {
+            return Optional.ofNullable(store.get(tokenHash));
+        }
+
+        @Override
+        public RefreshToken save(RefreshToken refreshToken) {
+            store.put(refreshToken.getTokenHash(), refreshToken);
+            return refreshToken;
+        }
+
+        @Override
+        public void delete(RefreshToken refreshToken) {
+            store.remove(refreshToken.getTokenHash());
+        }
+
+        @Override
+        public void deleteAllByMemberId(String memberId) {
+            store.values().removeIf(token -> memberId.equals(token.getMemberId()));
+        }
+    }
+}
