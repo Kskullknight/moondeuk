@@ -21,6 +21,7 @@ import java.util.Base64;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -37,6 +38,10 @@ public class RestClientNotionApiClient implements NotionApiClient {
     // 잘린 블록 해소의 폭주 방지 — 응답당 unknown_block_ids는 최대 100개다
     private static final int MAX_FOLLOW_UP_DEPTH = 3;
     private static final int MAX_FOLLOW_UP_CALLS = 200;
+
+    // 데이터소스 확장 질의의 폭주 방지 — 200회 × 100건 = 행 2만 건이면 현재 스케일을 크게 웃돈다.
+    // 상한 도달은 목록이 불완전하다는 뜻이므로 수집을 실패시킨다(불완전 목록을 저장하지 않는다).
+    private static final int MAX_DATA_SOURCE_QUERY_CALLS = 200;
 
     // 마크다운 본문에 남는 자리표시자. embed·bookmark 같은 미지원 블록도 같은 태그로 오므로
     // 해소 대상은 태그 스캔이 아니라 unknown_block_ids 배열이 정한다.
@@ -81,16 +86,82 @@ public class RestClientNotionApiClient implements NotionApiClient {
     @Override
     public List<NotionPageNode> searchAllPages(String accessToken) {
         List<JsonNode> results = new ArrayList<>();
+        Set<String> visitedDataSourceIds = new HashSet<>();
+        Deque<String> pendingDataSourceIds = new ArrayDeque<>();
         String cursor = null;
         do {
             JsonNode response = search(accessToken, null, cursor);
             failOnIncompleteResults(response);
-            response.path("results").forEach(results::add);
+            for (JsonNode result : response.path("results")) {
+                results.add(result);
+                enqueueDataSource(result, visitedDataSourceIds, pendingDataSourceIds);
+            }
             cursor = response.path("has_more").asBoolean(false)
                     ? response.path("next_cursor").asText(null)
                     : null;
         } while (cursor != null);
-        return toNodes(results);
+
+        // 데이터소스 확장: search 인덱스 지연으로 안 잡힌 행 페이지를 직접 질의로 가져온다.
+        // Wiki 질의 결과에는 하위 데이터소스가 섞여 올 수 있어 큐로 재귀 확장한다(visited로 순환 차단).
+        int[] remainingCalls = {MAX_DATA_SOURCE_QUERY_CALLS};
+        while (!pendingDataSourceIds.isEmpty()) {
+            String dataSourceId = pendingDataSourceIds.poll();
+            for (JsonNode row : collectDataSourceRows(accessToken, dataSourceId, remainingCalls)) {
+                results.add(row);
+                enqueueDataSource(row, visitedDataSourceIds, pendingDataSourceIds);
+            }
+        }
+        if (!visitedDataSourceIds.isEmpty()) {
+            log.info("노션 데이터소스 {}곳을 확장 질의했습니다 (질의 {}회)",
+                    visitedDataSourceIds.size(), MAX_DATA_SOURCE_QUERY_CALLS - remainingCalls[0]);
+        }
+
+        // 같은 행이 search와 질의 양쪽에 있으면 뒤에 붙인 질의 결과가 덮어쓴다 —
+        // 이 수집의 전제가 search 인덱스 지연이므로 질의 쪽 제목·아이콘이 더 최신이다.
+        Map<String, NotionPageNode> merged = new LinkedHashMap<>();
+        for (NotionPageNode node : toNodes(results)) {
+            merged.put(node.notionPageId(), node);
+        }
+        return List.copyOf(merged.values());
+    }
+
+    private void enqueueDataSource(JsonNode result, Set<String> visited, Deque<String> pending) {
+        if (!result.path("object").asText().equals("data_source")) {
+            return;
+        }
+        if (result.path("in_trash").asBoolean(false)) {
+            return;
+        }
+        String dataSourceId = result.path("id").asText();
+        if (visited.add(dataSourceId)) {
+            pending.add(dataSourceId);
+        }
+    }
+
+    // 완주했을 때만 행을 반환한다 — 중간 실패에 부분 결과를 흘리면 전체 교체 저장이 캐시를 어중간하게 만든다.
+    // 접근 불가(404)만 "그 데이터소스는 계약 밖"이라는 뜻이라 건너뛰고, 그 외 실패는 수집 전체를 실패시킨다.
+    private List<JsonNode> collectDataSourceRows(String accessToken, String dataSourceId, int[] remainingCalls) {
+        List<JsonNode> rows = new ArrayList<>();
+        String cursor = null;
+        try {
+            do {
+                if (remainingCalls[0] <= 0) {
+                    throw new NotionApiException(
+                            "노션 데이터소스 질의가 호출 상한(" + MAX_DATA_SOURCE_QUERY_CALLS + ")에 도달했습니다: " + dataSourceId);
+                }
+                remainingCalls[0]--;
+                JsonNode response = queryDataSource(accessToken, dataSourceId, cursor);
+                failOnIncompleteResults(response);
+                response.path("results").forEach(rows::add);
+                cursor = response.path("has_more").asBoolean(false)
+                        ? response.path("next_cursor").asText(null)
+                        : null;
+            } while (cursor != null);
+        } catch (DataSourceInaccessibleException e) {
+            log.warn("접근할 수 없는 노션 데이터소스를 건너뜁니다: {}", dataSourceId);
+            return List.of();
+        }
+        return rows;
     }
 
     // 노션이 서버 사정으로 일부 결과를 뺐다는 표시. 불완전한 목록을 정상 수집으로 저장하면
@@ -277,6 +348,9 @@ public class RestClientNotionApiClient implements NotionApiClient {
     private static final class BlockUnavailableException extends RuntimeException {
     }
 
+    private static final class DataSourceInaccessibleException extends RuntimeException {
+    }
+
     private JsonNode search(String accessToken, String query, String cursor) {
         Map<String, Object> body = new HashMap<>();
         body.put("page_size", 100);
@@ -303,8 +377,35 @@ public class RestClientNotionApiClient implements NotionApiClient {
                 .body(JsonNode.class));
     }
 
+    private JsonNode queryDataSource(String accessToken, String dataSourceId, String cursor) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("page_size", 100);
+        if (cursor != null) {
+            body.put("start_cursor", cursor);
+        }
+        return call(() -> restClient.post()
+                .uri("/v1/data_sources/" + dataSourceId + "/query")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body)
+                .retrieve()
+                .onStatus(status -> status.value() == 401, (req, res) -> {
+                    logNotionError("데이터소스 질의", req, res);
+                    throw new NotionUnauthorizedException();
+                })
+                .onStatus(status -> status.value() == 404, (req, res) -> {
+                    logNotionError("데이터소스 질의", req, res);
+                    throw new DataSourceInaccessibleException();
+                })
+                .onStatus(HttpStatusCode::isError, (req, res) -> {
+                    logNotionError("데이터소스 질의", req, res);
+                    throw new NotionApiException("노션 데이터소스 질의에 실패했습니다: " + res.getStatusCode());
+                })
+                .body(JsonNode.class));
+    }
+
     // 평탄 목록 규칙: 휴지통(in_trash)만 빼고 권한 있는 모든 페이지를 담는다. parent 타입은 보지 않는다.
-    // data_source(데이터베이스 컨테이너)는 목록 대상이 아니다 — 행 페이지가 일반 page로 따로 온다.
+    // data_source(데이터베이스 컨테이너)는 목록 대상이 아니라 수집 리드다 — 행 페이지는 확장 질의로 열거한다.
     private List<NotionPageNode> toNodes(List<JsonNode> results) {
         List<NotionPageNode> nodes = new ArrayList<>();
         int trashed = 0;

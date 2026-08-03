@@ -139,6 +139,8 @@ class RestClientNotionApiClientTest {
                       "next_cursor": null
                     }
                     """);
+            server.enqueue("/v1/data_sources/ds-1/query",
+                    "{\"results\": [], \"has_more\": false, \"next_cursor\": null}");
 
             // when
             List<NotionPageNode> nodes = client.searchAllPages("token-1");
@@ -152,38 +154,6 @@ class RestClientNotionApiClientTest {
 
             assertThat(server.lastRequest("/v1/search").body()).contains("\"start_cursor\":\"cursor-1\"");
             assertThat(server.lastRequest("/v1/search").authorization()).isEqualTo("Bearer token-1");
-        }
-
-        @Test
-        void data_source는_수집하지_않는다() {
-            // given - 데이터베이스 컨테이너는 목록 대상이 아니다. 행 페이지가 일반 페이지로 따로 온다
-            server.enqueue("/v1/search", """
-                    {
-                      "results": [
-                        {
-                          "object": "data_source", "id": "ds-1",
-                          "parent": {"type": "database_id", "database_id": "db-1"},
-                          "database_parent": {"type": "workspace", "workspace": true},
-                          "title": [{"plain_text": "소스 A"}]
-                        },
-                        {
-                          "object": "data_source", "id": "ds-2",
-                          "parent": {"type": "database_id", "database_id": "db-1"},
-                          "database_parent": {"type": "workspace", "workspace": true},
-                          "title": [{"plain_text": "소스 B"}]
-                        }
-                      ],
-                      "has_more": false,
-                      "next_cursor": null
-                    }
-                    """);
-
-            // when
-            List<NotionPageNode> nodes = client.searchAllPages("token-1");
-
-            // then - 판정에 추가 조회도 하지 않는다
-            assertThat(nodes).isEmpty();
-            assertThat(server.requestCount("/v1/databases/db-1")).isZero();
         }
 
         @Test
@@ -289,6 +259,286 @@ class RestClientNotionApiClientTest {
             // when & then
             assertThatThrownBy(() -> client.searchAllPages("token-1"))
                     .isInstanceOf(NotionApiException.class);
+        }
+    }
+
+    @Nested
+    class 데이터소스_행_확장 {
+
+        static final String EMPTY_LIST = "{\"results\": [], \"has_more\": false, \"next_cursor\": null}";
+
+        static String dataSource(String id) {
+            return """
+                    {
+                      "object": "data_source", "id": "%s",
+                      "parent": {"type": "database_id", "database_id": "db-1"},
+                      "title": [{"plain_text": "정리 표"}]
+                    }""".formatted(id);
+        }
+
+        static String rowPage(String id, String title) {
+            return """
+                    {
+                      "object": "page", "id": "%s",
+                      "parent": {"type": "data_source_id", "data_source_id": "ds-1"},
+                      "properties": {"이름": {"type": "title", "title": [{"plain_text": "%s"}]}}
+                    }""".formatted(id, title);
+        }
+
+        static String listResponse(String nextCursor, String... results) {
+            return """
+                    {"results": [%s], "has_more": %s, "next_cursor": %s}"""
+                    .formatted(String.join(",", results), nextCursor != null,
+                            nextCursor == null ? "null" : "\"" + nextCursor + "\"");
+        }
+
+        static String searchWith(String... results) {
+            return listResponse(null, results);
+        }
+
+        @Test
+        void 데이터소스의_행_페이지를_질의로_수집하고_컨테이너는_담지_않는다() {
+            // given - search 인덱스에 행 페이지가 아직 없어도 질의로 직접 가져온다
+            server.enqueue("/v1/search", searchWith("""
+                    {
+                      "object": "page", "id": "normal-page",
+                      "parent": {"type": "workspace", "workspace": true},
+                      "properties": {"Name": {"type": "title", "title": [{"plain_text": "일반 페이지"}]}}
+                    }""", dataSource("ds-1")));
+            server.enqueue("/v1/data_sources/ds-1/query",
+                    listResponse(null, rowPage("row-1", "행 하나"), """
+                            {
+                              "object": "page", "id": "row-2",
+                              "icon": {"type": "emoji", "emoji": "📊"},
+                              "parent": {"type": "data_source_id", "data_source_id": "ds-1"},
+                              "properties": {"이름": {"type": "title", "title": [{"plain_text": "행 둘"}]}}
+                            }"""));
+
+            // when
+            List<NotionPageNode> nodes = client.searchAllPages("token-1");
+
+            // then
+            assertThat(nodes).containsExactlyInAnyOrder(
+                    new NotionPageNode("normal-page", "일반 페이지", null),
+                    new NotionPageNode("row-1", "행 하나", null),
+                    new NotionPageNode("row-2", "행 둘", "📊"));
+
+            RecordedRequest request = server.lastRequest("/v1/data_sources/ds-1/query");
+            assertThat(request.authorization()).isEqualTo("Bearer token-1");
+            assertThat(request.body()).contains("\"page_size\":100");
+        }
+
+        @Test
+        void 질의_커서_페이지네이션을_따라간다() {
+            // given
+            server.enqueue("/v1/search", searchWith(dataSource("ds-1")));
+            server.enqueue("/v1/data_sources/ds-1/query",
+                    listResponse("ds-cursor-1", rowPage("row-a", "앞 행")));
+            server.enqueue("/v1/data_sources/ds-1/query",
+                    listResponse(null, rowPage("row-b", "뒷 행")));
+
+            // when
+            List<NotionPageNode> nodes = client.searchAllPages("token-1");
+
+            // then
+            assertThat(nodes).containsExactlyInAnyOrder(
+                    new NotionPageNode("row-a", "앞 행", null),
+                    new NotionPageNode("row-b", "뒷 행", null));
+            assertThat(server.requestCount("/v1/data_sources/ds-1/query")).isEqualTo(2);
+            assertThat(server.lastRequest("/v1/data_sources/ds-1/query").body())
+                    .contains("\"start_cursor\":\"ds-cursor-1\"");
+        }
+
+        @Test
+        void 질의_중간_페이지가_실패하면_전체_수집이_실패한다() {
+            // given - 일부 행만 남긴 채 성공 처리하면 전체 교체 저장에서 기존 캐시가 파괴된다
+            server.enqueue("/v1/search", searchWith(dataSource("ds-1")));
+            server.enqueue("/v1/data_sources/ds-1/query",
+                    listResponse("ds-cursor-1", rowPage("row-a", "앞 행")));
+            server.enqueueError("/v1/data_sources/ds-1/query", 500, "{\"code\":\"internal_server_error\"}");
+
+            // when & then
+            assertThatThrownBy(() -> client.searchAllPages("token-1"))
+                    .isInstanceOf(NotionApiException.class);
+        }
+
+        @Test
+        void search와_질의에_같은_페이지가_있으면_질의_결과를_우선한다() {
+            // given - search 인덱스가 지연됐다는 전제이므로 질의 쪽 제목·아이콘이 더 최신이다
+            server.enqueue("/v1/search", searchWith(
+                    rowPage("row-1", "옛 제목"), dataSource("ds-1")));
+            server.enqueue("/v1/data_sources/ds-1/query",
+                    listResponse(null, rowPage("row-1", "새 제목"), rowPage("row-2", "행 둘")));
+
+            // when
+            List<NotionPageNode> nodes = client.searchAllPages("token-1");
+
+            // then - 중복 없이 한 건, 값은 질의 결과
+            assertThat(nodes).containsExactlyInAnyOrder(
+                    new NotionPageNode("row-1", "새 제목", null),
+                    new NotionPageNode("row-2", "행 둘", null));
+        }
+
+        @Test
+        void 질의_결과의_중첩_데이터소스도_재귀로_확장하고_중복_질의는_하지_않는다() {
+            // given - Wiki 데이터소스 질의 결과에는 하위 data_source가 섞여 올 수 있다.
+            // ds-2는 search와 ds-1 질의 양쪽에서 발견되지만 한 번만 질의해야 한다
+            server.enqueue("/v1/search", searchWith(dataSource("ds-1"), dataSource("ds-2")));
+            server.enqueue("/v1/data_sources/ds-1/query",
+                    listResponse(null, rowPage("row-1", "위키 행"), dataSource("ds-2")));
+            server.enqueue("/v1/data_sources/ds-2/query",
+                    listResponse(null, rowPage("row-2", "중첩 행")));
+
+            // when
+            List<NotionPageNode> nodes = client.searchAllPages("token-1");
+
+            // then
+            assertThat(nodes).containsExactlyInAnyOrder(
+                    new NotionPageNode("row-1", "위키 행", null),
+                    new NotionPageNode("row-2", "중첩 행", null));
+            assertThat(server.requestCount("/v1/data_sources/ds-1/query")).isEqualTo(1);
+            assertThat(server.requestCount("/v1/data_sources/ds-2/query")).isEqualTo(1);
+        }
+
+        @Test
+        void 접근_불가_404_데이터소스는_건너뛰고_계속한다() {
+            // given - 미공유 데이터소스는 계약 대상이 아니다. 그 하나 때문에 전체를 실패시키지 않는다
+            server.enqueue("/v1/search", searchWith("""
+                    {
+                      "object": "page", "id": "normal-page",
+                      "parent": {"type": "workspace", "workspace": true},
+                      "properties": {"Name": {"type": "title", "title": [{"plain_text": "일반 페이지"}]}}
+                    }""", dataSource("ds-1"), dataSource("ds-2")));
+            server.enqueueError("/v1/data_sources/ds-1/query", 404, "{\"code\":\"object_not_found\"}");
+            server.enqueue("/v1/data_sources/ds-2/query",
+                    listResponse(null, rowPage("row-2", "행 둘")));
+
+            // when
+            List<NotionPageNode> nodes = client.searchAllPages("token-1");
+
+            // then
+            assertThat(nodes).containsExactlyInAnyOrder(
+                    new NotionPageNode("normal-page", "일반 페이지", null),
+                    new NotionPageNode("row-2", "행 둘", null));
+        }
+
+        @Test
+        void 질의가_400이면_NotionApiException을_던진다() {
+            // given - 잘못된 요청은 구현 오류다. 건너뛰면 실패가 조용히 묻힌다
+            server.enqueue("/v1/search", searchWith(dataSource("ds-1")));
+            server.enqueueError("/v1/data_sources/ds-1/query", 400, "{\"code\":\"validation_error\"}");
+
+            // when & then
+            assertThatThrownBy(() -> client.searchAllPages("token-1"))
+                    .isInstanceOf(NotionApiException.class);
+        }
+
+        @Test
+        void 질의가_403이면_NotionApiException을_던진다() {
+            // given - read content capability 부족은 통합 설정 문제다
+            server.enqueue("/v1/search", searchWith(dataSource("ds-1")));
+            server.enqueueError("/v1/data_sources/ds-1/query", 403, "{\"code\":\"restricted_resource\"}");
+
+            // when & then
+            assertThatThrownBy(() -> client.searchAllPages("token-1"))
+                    .isInstanceOf(NotionApiException.class);
+        }
+
+        @Test
+        void 질의가_401이면_NotionUnauthorizedException을_던진다() {
+            // given - 토큰 자체가 무효인 것이므로 데이터소스 건너뛰기로 흡수하면 안 된다
+            server.enqueue("/v1/search", searchWith(dataSource("ds-1")));
+            server.enqueueError("/v1/data_sources/ds-1/query", 401, "{\"code\":\"unauthorized\"}");
+
+            // when & then
+            assertThatThrownBy(() -> client.searchAllPages("revoked-token"))
+                    .isInstanceOf(NotionUnauthorizedException.class);
+        }
+
+        @Test
+        void 질의_결과의_휴지통_행은_제외한다() {
+            // given
+            server.enqueue("/v1/search", searchWith(dataSource("ds-1")));
+            server.enqueue("/v1/data_sources/ds-1/query",
+                    listResponse(null, rowPage("row-1", "남는 행"), """
+                            {
+                              "object": "page", "id": "trashed-row", "in_trash": true,
+                              "parent": {"type": "data_source_id", "data_source_id": "ds-1"},
+                              "properties": {"이름": {"type": "title", "title": [{"plain_text": "버린 행"}]}}
+                            }"""));
+
+            // when
+            List<NotionPageNode> nodes = client.searchAllPages("token-1");
+
+            // then
+            assertThat(nodes).containsExactly(new NotionPageNode("row-1", "남는 행", null));
+        }
+
+        @Test
+        void 휴지통_데이터소스는_질의하지_않는다() {
+            // given
+            server.enqueue("/v1/search", searchWith("""
+                    {
+                      "object": "data_source", "id": "ds-1", "in_trash": true,
+                      "parent": {"type": "database_id", "database_id": "db-1"},
+                      "title": [{"plain_text": "버린 표"}]
+                    }"""));
+
+            // when
+            List<NotionPageNode> nodes = client.searchAllPages("token-1");
+
+            // then
+            assertThat(nodes).isEmpty();
+            assertThat(server.requestCount("/v1/data_sources/ds-1/query")).isZero();
+        }
+
+        @Test
+        void 질의_응답에_부분_결과_표시가_있으면_NotionApiException을_던진다() {
+            // given - 질의 응답도 불완전하면 "모든 페이지" 보장이 깨진다. search와 같은 정책
+            server.enqueue("/v1/search", searchWith(dataSource("ds-1")));
+            server.enqueue("/v1/data_sources/ds-1/query", """
+                    {
+                      "results": [],
+                      "has_more": false,
+                      "next_cursor": null,
+                      "request_status": {"incomplete_reason": "max_results_exceeded"}
+                    }
+                    """);
+
+            // when & then
+            assertThatThrownBy(() -> client.searchAllPages("token-1"))
+                    .isInstanceOf(NotionApiException.class)
+                    .hasMessageContaining("max_results_exceeded");
+        }
+
+        @Test
+        void 질의_호출_상한을_넘으면_NotionApiException을_던진다() {
+            // given - 폭주 방지선(200회)에 걸렸다는 것은 목록이 불완전하다는 뜻이므로 실패시킨다
+            server.enqueue("/v1/search", searchWith(dataSource("ds-1")));
+            for (int i = 0; i < 200; i++) {
+                server.enqueue("/v1/data_sources/ds-1/query", listResponse("c-" + i));
+            }
+
+            // when & then
+            assertThatThrownBy(() -> client.searchAllPages("token-1"))
+                    .isInstanceOf(NotionApiException.class);
+            assertThat(server.requestCount("/v1/data_sources/ds-1/query")).isEqualTo(200);
+        }
+
+        @Test
+        void has_more가_true여도_next_cursor가_없으면_종료한다() {
+            // given - 비정상 응답으로 무한 루프에 빠지지 않는다 (search 루프와 같은 방어)
+            server.enqueue("/v1/search", searchWith(dataSource("ds-1")));
+            server.enqueue("/v1/data_sources/ds-1/query", """
+                    {"results": [%s], "has_more": true, "next_cursor": null}"""
+                    .formatted(rowPage("row-1", "행 하나")));
+
+            // when
+            List<NotionPageNode> nodes = client.searchAllPages("token-1");
+
+            // then
+            assertThat(nodes).containsExactly(new NotionPageNode("row-1", "행 하나", null));
+            assertThat(server.requestCount("/v1/data_sources/ds-1/query")).isEqualTo(1);
         }
     }
 

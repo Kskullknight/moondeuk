@@ -93,6 +93,10 @@ public class FakeNotionServer {
         if (path.startsWith("/v1/pages/") && path.endsWith("/markdown")) {
             return new Response(200, DEFAULT_MARKDOWN_RESPONSE);
         }
+        // 404 기본값이면 데이터소스 확장이 "접근 불가 스킵" 경로를 타므로 빈 목록을 기본으로 준다
+        if (path.startsWith("/v1/data_sources/") && path.endsWith("/query")) {
+            return new Response(200, "{\"results\": [], \"has_more\": false, \"next_cursor\": null}");
+        }
         return new Response(404, "{\"code\":\"object_not_found\"}");
     }
 

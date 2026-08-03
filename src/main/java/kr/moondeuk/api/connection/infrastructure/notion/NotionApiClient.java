@@ -6,7 +6,8 @@ public interface NotionApiClient {
 
     NotionWorkspaceInfo exchangeCode(String code);
 
-    // 전체 수집용 — 커서 페이지네이션을 내부에서 전부 따라간다
+    // 전체 수집용 — 커서 페이지네이션을 내부에서 전부 따라간다.
+    // search 결과의 data_source(데이터베이스)는 직접 질의로 행 페이지까지 확장 수집한다(인덱스 지연 우회).
     List<NotionPageNode> searchAllPages(String accessToken);
 
     // 검색 프록시용 — 페이지리스트를 반환한다

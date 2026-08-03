@@ -231,8 +231,9 @@ class ConnectionApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
-        void block에_중첩된_페이지도_포함하고_데이터베이스와_휴지통_페이지는_제외한다() throws Exception {
-            // given - 휴지통(in_trash)과 데이터베이스 컨테이너(data_source)만 빠져야 한다
+        void 데이터소스_행_페이지는_질의로_포함하고_컨테이너와_휴지통_페이지는_제외한다() throws Exception {
+            // given - 휴지통(in_trash)과 데이터베이스 컨테이너(data_source)만 빠져야 하고,
+            // 컨테이너의 행 페이지는 search 인덱스에 없어도 확장 질의로 수집돼야 한다
             NOTION.enqueueError("/v1/search", 200, """
                     {
                       "results": [
@@ -267,6 +268,19 @@ class ConnectionApiIntegrationTest extends AbstractApiIntegrationTest {
                       "next_cursor": null
                     }
                     """);
+            NOTION.enqueueError("/v1/data_sources/ds-x/query", 200, """
+                    {
+                      "results": [
+                        {
+                          "object": "page", "id": "row-x",
+                          "parent": {"type": "data_source_id", "data_source_id": "ds-x"},
+                          "properties": {"이름": {"type": "title", "title": [{"plain_text": "표 행 페이지"}]}}
+                        }
+                      ],
+                      "has_more": false,
+                      "next_cursor": null
+                    }
+                    """);
             String accessToken = login("sub-conn-exclude");
             String connectionId = connect(accessToken);
 
@@ -275,9 +289,48 @@ class ConnectionApiIntegrationTest extends AbstractApiIntegrationTest {
                             .param("connectionId", connectionId)
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items.length()").value(4))
+                    .andExpect(jsonPath("$.items[*].id").value(
+                            org.hamcrest.Matchers.containsInAnyOrder(
+                                    "root-1", "child-1", "block-nested", "row-x")));
+        }
+
+        @Test
+        void 데이터소스_질의가_실패하면_동기화는_FAILED가_되고_기존_목록은_보존된다() throws Exception {
+            // given - 1차 동기화로 기본 캐시 3건이 형성된 상태
+            String accessToken = login("sub-conn-preserve");
+            String connectionId = connect(accessToken);
+
+            // 2차 동기화: search는 data_source를 주지만 그 질의가 서버 오류로 실패한다
+            NOTION.enqueueError("/v1/search", 200, """
+                    {
+                      "results": [
+                        {
+                          "object": "data_source", "id": "ds-y",
+                          "parent": {"type": "database_id", "database_id": "db-y"},
+                          "title": [{"plain_text": "표"}]
+                        }
+                      ],
+                      "has_more": false,
+                      "next_cursor": null
+                    }
+                    """);
+            NOTION.enqueueError("/v1/data_sources/ds-y/query", 500, "{\"code\":\"internal_server_error\"}");
+
+            // when
+            mockMvc.perform(post("/api/connections/" + connectionId + "/sync")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isAccepted());
+
+            // then - 불완전한 목록으로 교체하지 않고 기존 캐시를 지킨다
+            mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("FAILED"))
                     .andExpect(jsonPath("$.items.length()").value(3))
                     .andExpect(jsonPath("$.items[*].id").value(
-                            org.hamcrest.Matchers.containsInAnyOrder("root-1", "child-1", "block-nested")));
+                            org.hamcrest.Matchers.containsInAnyOrder("root-1", "child-1", "grandchild-1")));
         }
 
         @Test
