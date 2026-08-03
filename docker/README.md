@@ -22,6 +22,13 @@ cp docker/.env.example docker/.env
 채워야 할 실값: `MYSQL_*` 비밀번호, 실 `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, dev `S3_BUCKET`,
 `NOTION_*`, `GOOGLE_WEB_CLIENT_ID`(콤마 구분 aud 목록), 그리고 아래에서 생성하는 JWT 키.
 
+`NOTION_STATE_SECRET`(노션 OAuth state 서명키)은 값이 없으면 **앱이 기동을 거부한다**.
+환경마다 다른 임의 값을 쓴다:
+
+```bash
+echo "NOTION_STATE_SECRET=$(openssl rand -base64 32)"
+```
+
 ### JWT 키 생성 (RSA 2048)
 
 앱은 `app.auth.jwt.private-key`/`public-key` 를 **PEM 또는 base64(DER)** 로 받는다.

@@ -26,6 +26,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class NotionPropertiesBindingTest extends AbstractApiIntegrationTest {
 
+    private static final String VALID_STATE_SECRET =
+            "app.connection.notion.state-secret=state-secret-32bytes-minimum!!!!";
+
     @Autowired
     NotionProperties notionProperties;
 
@@ -74,7 +77,7 @@ class NotionPropertiesBindingTest extends AbstractApiIntegrationTest {
         @Test
         void 설정_키로_지정한_버전이_그대로_바인딩된다() {
             // given & when & then - NOTION_API_VERSION 환경변수 override가 타는 경로와 동일하다
-            runner.withPropertyValues("app.connection.notion.api-version=2025-09-03")
+            runner.withPropertyValues("app.connection.notion.api-version=2025-09-03", VALID_STATE_SECRET)
                     .run(context -> assertThat(context.getBean(NotionProperties.class).apiVersion())
                             .isEqualTo("2025-09-03"));
         }
@@ -82,8 +85,63 @@ class NotionPropertiesBindingTest extends AbstractApiIntegrationTest {
         @Test
         void 설정_키가_없으면_코드_기본값인_현재_버전으로_떨어진다() {
             // when & then
-            runner.run(context -> assertThat(context.getBean(NotionProperties.class).apiVersion())
-                    .isEqualTo("2026-03-11"));
+            runner.withPropertyValues(VALID_STATE_SECRET)
+                    .run(context -> assertThat(context.getBean(NotionProperties.class).apiVersion())
+                            .isEqualTo("2026-03-11"));
+        }
+    }
+
+    /**
+     * state 서명키는 없으면 기동을 막아야 한다.
+     *
+     * <p>main 설정이 {@code ${NOTION_STATE_SECRET}} 로 선언돼 있는데, 스프링은 값을 못 찾은
+     * 플레이스홀더를 예외 없이 <b>리터럴 문자열 그대로</b> 바인딩한다. 그래서 환경변수를 빠뜨려도
+     * 앱이 정상 기동하고, 누구나 아는 문자열이 OAuth state 의 HMAC 키가 된다
+     * (= state 위조 가능). 조용히 넘어가지 않도록 여기서 잠근다.
+     */
+    @Nested
+    class 상태_서명키_검증 {
+
+        private final ApplicationContextRunner runner = new ApplicationContextRunner()
+                .withConfiguration(org.springframework.boot.autoconfigure.AutoConfigurations
+                        .of(ConfigurationPropertiesAutoConfiguration.class))
+                .withUserConfiguration(NotionPropertiesConfig.class);
+
+        @Test
+        void 미해결_플레이스홀더가_그대로_들어오면_기동에_실패한다() {
+            // given & when & then - 환경변수를 주입하지 않은 운영 환경에서 실제로 바인딩되는 값
+            runner.withPropertyValues("app.connection.notion.state-secret=${NOTION_STATE_SECRET}")
+                    .run(context -> assertThat(context).hasFailed()
+                            .getFailure()
+                            .rootCause()
+                            .hasMessageContaining("NOTION_STATE_SECRET"));
+        }
+
+        @Test
+        void 설정_키가_아예_없으면_기동에_실패한다() {
+            // when & then
+            runner.run(context -> assertThat(context).hasFailed()
+                    .getFailure()
+                    .rootCause()
+                    .hasMessageContaining("NOTION_STATE_SECRET"));
+        }
+
+        @Test
+        void 빈_값이면_기동에_실패한다() {
+            // when & then
+            runner.withPropertyValues("app.connection.notion.state-secret=   ")
+                    .run(context -> assertThat(context).hasFailed()
+                            .getFailure()
+                            .rootCause()
+                            .hasMessageContaining("NOTION_STATE_SECRET"));
+        }
+
+        @Test
+        void 실제_값이_주입되면_그대로_바인딩된다() {
+            // when & then
+            runner.withPropertyValues(VALID_STATE_SECRET)
+                    .run(context -> assertThat(context.getBean(NotionProperties.class).stateSecret())
+                            .isEqualTo("state-secret-32bytes-minimum!!!!"));
         }
     }
 
