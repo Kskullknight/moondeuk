@@ -38,7 +38,9 @@ public class WithdrawnMemberFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         // 로그인·재발급 경로는 복구(재로그인) 흐름이 지나가야 한다
-        return request.getRequestURI().startsWith("/api/auth/");
+        return request.getRequestURI().startsWith("/api/auth/")
+                ||("PATCH".equals(request.getMethod())
+                    && "/api/members/me/restore".equals(request.getRequestURI()));
     }
 
     @Override

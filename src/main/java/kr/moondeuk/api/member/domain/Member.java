@@ -7,12 +7,17 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import kr.moondeuk.api.member.exception.MemberNotWithdrawnException;
+import kr.moondeuk.api.member.exception.RestoreGracePeriodExpiredException;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
+
+
 
 @Entity
 @Table(name = "member",
@@ -44,6 +49,8 @@ public class Member {
     @Column(name = "deleted_at")
     private Instant deletedAt;
 
+    public static final Duration RESTORE_GRACE_PERIOD = Duration.ofDays(30);
+
     public static Member register(LoginProvider provider, String externalSubject, Email email) {
         Member member = new Member();
         member.memberId = UUID.randomUUID().toString();
@@ -67,7 +74,23 @@ public class Member {
         this.deletedAt = Instant.now();
     }
 
+    public boolean isGracePeriodExpired() {
+        return deletedAt != null
+                && deletedAt.isBefore(Instant.now().minus(RESTORE_GRACE_PERIOD));
+    }
+
+    public boolean isRestorable() {
+        return deletedAt != null
+                && !deletedAt.isBefore(Instant.now().minus(RESTORE_GRACE_PERIOD));
+    }
+
     public void restore() {
+        if (!isWithdrawn()) {                       // 이미 있는 메서드 재사용
+            throw new MemberNotWithdrawnException(memberId);
+        }
+        if (isGracePeriodExpired()) {
+            throw new RestoreGracePeriodExpiredException(memberId);
+        }
         this.deletedAt = null;
     }
 

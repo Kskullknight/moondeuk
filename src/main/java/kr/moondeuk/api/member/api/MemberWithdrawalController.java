@@ -9,10 +9,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.ResponseStatus;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 @Tag(name = "회원", description = "회원 탈퇴")
 @RestController
@@ -32,5 +29,17 @@ public class MemberWithdrawalController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void withdraw(@AuthenticationPrincipal Jwt jwt) {
         memberWithdrawalService.withdraw(jwt.getSubject());
+    }
+
+    @Operation(summary = "회원 복구",
+            description = "유예 기간중에 사용자가 복구를 요청하면 계정의 삭제 상태를 무효화 한다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "복구 완료"),
+            @ApiResponse(responseCode = "401", description = "미인증 회원")
+    })
+    @PatchMapping("/restore")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void restoreMember(@AuthenticationPrincipal Jwt jwt) {
+        memberWithdrawalService.restore(jwt.getSubject());
     }
 }

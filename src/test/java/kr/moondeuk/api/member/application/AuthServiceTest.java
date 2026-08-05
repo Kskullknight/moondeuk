@@ -84,6 +84,7 @@ class AuthServiceTest {
             assertThat(jwtDecoder.decode(result.accessToken()).getSubject())
                     .isEqualTo(member.getMemberId());
             assertThat(result.refreshToken()).isNotBlank();
+            assertThat(result.deleted()).isFalse();
         }
 
         @Test

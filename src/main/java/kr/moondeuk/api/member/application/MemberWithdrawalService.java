@@ -4,6 +4,8 @@ import kr.moondeuk.api.member.domain.Member;
 import kr.moondeuk.api.member.domain.repository.MemberRepository;
 import kr.moondeuk.api.member.domain.repository.RefreshTokenRepository;
 import kr.moondeuk.api.member.exception.MemberNotFoundException;
+import kr.moondeuk.api.member.exception.MemberNotWithdrawnException;
+import kr.moondeuk.api.member.exception.RestoreGracePeriodExpiredException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,5 +24,18 @@ public class MemberWithdrawalService {
         member.withdraw();
         memberRepository.save(member);
         refreshTokenRepository.deleteAllByMemberId(memberId);
+    }
+
+    public void restore(String memberId) {
+        Member member = memberRepository.findById(memberId)
+                .orElseThrow(() -> new MemberNotFoundException(memberId));
+        try {
+            member.restore();
+        } catch (MemberNotWithdrawnException e) {
+            throw new MemberNotWithdrawnException(memberId);
+        } catch (RestoreGracePeriodExpiredException e){
+            throw new RestoreGracePeriodExpiredException(memberId);
+        }
+        memberRepository.save(member);
     }
 }

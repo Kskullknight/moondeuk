@@ -8,6 +8,7 @@ import kr.moondeuk.api.connection.exception.ConnectionSyncInProgressException;
 import kr.moondeuk.api.connection.exception.NotionApiException;
 import kr.moondeuk.api.connection.exception.NotionPageIncompleteException;
 import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
+import kr.moondeuk.api.member.exception.*;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.content.domain.FileType;
@@ -17,8 +18,6 @@ import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import kr.moondeuk.api.content.exception.NotionImageRelocationException;
 import kr.moondeuk.api.content.exception.SourceSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
-import kr.moondeuk.api.member.exception.InvalidIdTokenException;
-import kr.moondeuk.api.member.exception.MemberNotFoundException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizAnswerException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizChoicesException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizQuestionException;
@@ -30,7 +29,6 @@ import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAccessDeniedExcepti
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAlreadyReviewedException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotActiveException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotFoundException;
-import kr.moondeuk.api.member.exception.InvalidRefreshTokenException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -122,4 +120,19 @@ public class GlobalExceptionHandler {
         problem.setProperty("imageOrder", e.getImageOrder());
         return problem;
     }
+
+    @ExceptionHandler(RestoreGracePeriodExpiredException.class)
+    public ProblemDetail handleRestoreGracePeriodExpired(RestoreGracePeriodExpiredException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "RESTORE_GRACE_PERIOD_EXPIRED");
+        return problem;
+    }
+
+    @ExceptionHandler(MemberNotWithdrawnException.class)
+    public ProblemDetail handleMemberNotWithdrawn(MemberNotWithdrawnException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "MEMBER_NOT_WITHDRAWN");
+        return problem;
+    }
+
 }
