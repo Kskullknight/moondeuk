@@ -27,6 +27,8 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
 	implementation 'org.springframework.boot:spring-boot-starter-security-oauth2-resource-server'
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	// @Valid 요청 검증 - springdoc 전이 의존성에 기대지 않도록 직접 선언
+	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.ai:spring-ai-starter-model-bedrock-converse'
 	implementation 'software.amazon.awssdk:s3'
 	implementation 'software.amazon.awssdk:bedrockruntime'

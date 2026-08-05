@@ -62,6 +62,9 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
     @Autowired
     protected MockMvc mockMvc;
 
+    @org.springframework.beans.factory.annotation.Value("${app.terms.current-version}")
+    protected String currentTermsVersion;
+
     // --- 공용 헬퍼 ---
 
     protected String login(String subject) throws Exception {
@@ -73,14 +76,44 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
     /**
      * 가입 시드(DEV-394 예시 폴더)를 유지한 채 로그인한다 — 시드 자체를 검증하는 테스트 전용.
      * 나머지 테스트는 클린 슬레이트 가정이라 [login]이 시드 폴더를 지우고 시작한다.
+     *
+     * <p>미동의·미탈퇴 회원이면 약관 동의까지 마친다(DEV-383) — 미동의 상태로는 MemberAccessFilter가
+     * 일반 API를 403으로 막는다. 탈퇴 회원 재로그인(deleted=true)은 동의 API도 401이라 건너뛴다.
      */
     protected String loginKeepingSeed(String subject) throws Exception {
+        String body = rawLogin(subject);
+        String token = JsonPath.read(body, "$.accessToken");
+        boolean termsAgreed = JsonPath.read(body, "$.termsAgreed");
+        boolean deleted = JsonPath.read(body, "$.deleted");
+        if (!termsAgreed && !deleted) {
+            agreeToCurrentTerms(token);
+        }
+        return token;
+    }
+
+    /**
+     * 약관 미동의 상태가 필요한 테스트 전용(약관 API·차단 필터·로그인 분기 검증).
+     * 미동의 상태로는 폴더 API가 403이므로 시드 정리도 하지 않는다.
+     */
+    protected String loginWithoutTermsAgreement(String subject) throws Exception {
+        return JsonPath.read(rawLogin(subject), "$.accessToken");
+    }
+
+    protected void agreeToCurrentTerms(String accessToken) throws Exception {
+        mockMvc.perform(post("/api/members/me/terms/agree")
+                        .header("Authorization", "Bearer " + accessToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"termsVersion\":\"" + currentTermsVersion + "\"}"))
+                .andExpect(status().isOk());
+    }
+
+    private String rawLogin(String subject) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/google")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"idToken\":\"" + googleIdToken(subject) + "\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
-        return JsonPath.read(result.getResponse().getContentAsString(), "$.accessToken");
+        return result.getResponse().getContentAsString();
     }
 
     // 가입 시드(예시 폴더 DEV-394 + 예시 모의고사 DEV-397)를 지운다 — login() 의 클린 슬레이트 계약.

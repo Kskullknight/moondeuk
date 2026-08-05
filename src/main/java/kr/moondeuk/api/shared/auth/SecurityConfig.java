@@ -3,6 +3,7 @@ package kr.moondeuk.api.shared.auth;
 import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -34,7 +35,10 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http,
-                                           MemberRepository memberRepository) throws Exception {
+                                           MemberRepository memberRepository,
+                                           @Value("${app.terms.current-version}") String currentTermsVersion,
+                                           @Value("${app.terms.enforce-current-version}") boolean enforceCurrentTermsVersion)
+            throws Exception {
         http
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session ->
@@ -53,7 +57,8 @@ public class SecurityConfig {
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
                 .addFilterAfter(new MdcMemberIdFilter(), AuthorizationFilter.class)
-                .addFilterAfter(new WithdrawnMemberFilter(memberRepository), MdcMemberIdFilter.class);
+                .addFilterAfter(new MemberAccessFilter(memberRepository, currentTermsVersion,
+                        enforceCurrentTermsVersion), MdcMemberIdFilter.class);
         return http.build();
     }
 

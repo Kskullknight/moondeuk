@@ -135,4 +135,13 @@ public class GlobalExceptionHandler {
         return problem;
     }
 
+    // 구버전 앱이 보지 않은 약관에 동의 처리되는 것을 막는 계약 — 클라이언트는 currentVersion으로 최신 약관을 다시 표시한다.
+    @ExceptionHandler(TermsVersionMismatchException.class)
+    public ProblemDetail handleTermsVersionMismatch(TermsVersionMismatchException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "TERMS_VERSION_MISMATCH");
+        problem.setProperty("currentVersion", e.getCurrentVersion());
+        return problem;
+    }
+
 }

@@ -11,9 +11,12 @@ public record LoginResponse(
         @Schema(description = "온보딩 완료 여부")
         boolean onboardCompleted,
         @Schema(description = "삭제 여부")
-        boolean deleted) {
+        boolean deleted,
+        @Schema(description = "현재 버전 약관 동의 여부. false면(미동의 또는 약관 개정) 클라이언트는 약관 동의 화면을 노출한다.")
+        boolean termsAgreed) {
 
     public static LoginResponse from(LoginResult result) {
-        return new LoginResponse(result.accessToken(), result.refreshToken(), result.onboardCompleted(), result.deleted());
+        return new LoginResponse(result.accessToken(), result.refreshToken(), result.onboardCompleted(),
+                result.deleted(), result.termsAgreed());
     }
 }

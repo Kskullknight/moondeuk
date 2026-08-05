@@ -40,6 +40,10 @@
   - `/api/connections/notion/callback` (브라우저가 토큰 없이 도착하는 노션 OAuth 리다이렉트)
   - 인프라/문서 경로: `/actuator/health`, `/swagger-ui/**`·`/swagger-ui.html`, `/v3/api-docs/**`·`/v3/api-docs.yaml` (Swagger UI 자체는 `dev` 프로파일에서만 마운트)
 - 그 외 모든 경로는 유효한 `accessToken` 이 없으면 **Spring Security가 기본 401** 을 반환합니다.
+- **회원 상태에 따른 전역 차단** (인증을 통과해도 회원 상태를 검사해 차단합니다)
+  - **탈퇴 회원**: 잔여 액세스 토큰으로 접근하면 `401` + `{"code":"MEMBER_WITHDRAWN"}`. 예외: `/api/auth/**`, `PATCH /api/members/me/restore`(복구 흐름)
+  - **약관 미동의 회원**: 일반 API 접근 시 `403` + `{"code":"TERMS_NOT_AGREED"}`. 클라이언트는 이 코드를 받으면 약관 동의 화면으로 보냅니다. 예외(미동의 상태에서도 허용): `/api/auth/**`, `/api/members/me/terms/**`(동의 경로), `DELETE /api/members/me`(탈퇴), `PATCH /api/members/me/restore`(복구)
+  - 차단 기준은 **동의 여부(불리언)** 입니다. 약관 개정(버전 상향) 시 재동의 유도는 로그인 응답의 `termsAgreed=false` 분기로 이루어지며, 재로그인 없이 오래 유지되는 세션을 위해 **앱 시작 시 `GET /api/members/me/terms` 호출을 권장**합니다.
 
 ---
 
@@ -70,13 +74,17 @@
 | accessToken      | string  | 서비스 액세스 토큰(JWT)                 |
 | refreshToken     | string  | 서비스 리프레시 토큰                    |
 | onboardCompleted | boolean | 온보딩 완료 여부(신규 가입자는 `false`) |
+| deleted          | boolean | 탈퇴(soft delete) 상태 여부. `true`면 복구(`PATCH /api/members/me/restore`) 또는 안내 화면으로 분기한다 |
+| termsAgreed      | boolean | **현재 버전** 약관 동의 여부. `false`(미동의 또는 약관 개정)면 약관 동의 화면을 노출한다(→ `GET /api/members/me/terms`) |
 
 응답 예시 (200)
 ```json
 {
   "accessToken": "eyJ...",
   "refreshToken": "b1f3...e9",
-  "onboardCompleted": false
+  "onboardCompleted": false,
+  "deleted": false,
+  "termsAgreed": false
 }
 ```
 
@@ -1254,7 +1262,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ### 3.7 회원 (Members)
 
-로그인한 회원 본인의 설정(잠금화면 위젯 사용 여부·알림 권한 상태)과 온보딩 완료 여부를 서버에 저장·조회한다. 대상은 항상 **토큰의 회원 본인**(`me`)이다.
+로그인한 회원 본인의 설정(잠금화면 위젯 사용 여부·알림 권한 상태)과 온보딩 완료 여부·약관 동의 상태를 서버에 저장·조회한다. 대상은 항상 **토큰의 회원 본인**(`me`)이다.
 
 #### GET /api/members/me/settings
 내 설정을 조회한다. 저장된 설정이 없으면 **기본값(둘 다 `false`)** 을 반환한다(별도 행을 만들지 않음).
@@ -1348,6 +1356,64 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 상태 | 상황 |
 |---|---|
 | 404 | 토큰이 가리키는 회원이 존재하지 않음 |
+
+---
+
+#### GET /api/members/me/terms
+내 계정의 **약관 동의 상태**를 조회한다. `termsAgreed`는 저장된 동의 버전과 **서버의 현재 약관 버전이 완전 일치**할 때만 `true`다(구버전에만 동의한 계정은 `false` — 약관 개정 시 자동으로 재동의 대상이 된다). 로그인 응답의 `termsAgreed` 필드(→ `POST /api/auth/google`)와 같은 값이며, 재로그인 없이 오래 유지되는 세션을 위해 **앱 시작 시 호출을 권장**한다.
+- 인증: **필요** (약관 미동의 상태에서도 호출 가능 — 전역 차단 예외 경로)
+- 성공 상태코드: **200**
+
+응답 필드: `TermsStatusResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| termsAgreed | boolean | 현재 버전 약관 동의 여부 |
+| currentVersion | string | 현재 약관 버전(약관 시행일, 예: `2026-08-05`). 동의 요청 시 이 값을 그대로 `termsVersion`으로 보낸다 |
+
+응답 예시 (200)
+```json
+{ "termsAgreed": false, "currentVersion": "2026-08-05" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 토큰이 가리키는 회원이 존재하지 않음 |
+
+---
+
+#### POST /api/members/me/terms/agree
+내 계정의 **약관 동의를 기록**한다. 클라이언트는 사용자가 실제로 본 약관의 버전을 `termsVersion`으로 보내야 하며, **서버가 내려준 `currentVersion`을 그대로 에코**한다(클라이언트에 버전 하드코딩 금지). 서버 현재 버전과 다르면 409를 반환한다 — 구버전 앱이 보지 않은 신판 약관에 동의 처리되는 것을 막는 계약이다. 같은 버전 재요청은 **멱등**이며 최초 동의 시각을 보존한다.
+- 인증: **필요** (약관 미동의 상태에서도 호출 가능 — 전역 차단 예외 경로)
+- 성공 상태코드: **200**
+
+요청 필드: `AgreeTermsRequest`
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| termsVersion | string | O | 사용자가 본 약관 버전(`GET /api/members/me/terms`의 `currentVersion` 값) |
+
+요청 예시
+```json
+{ "termsVersion": "2026-08-05" }
+```
+
+응답: `TermsStatusResponse` (위와 동일 구조)
+
+응답 예시 (200)
+```json
+{ "termsAgreed": true, "currentVersion": "2026-08-05" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | `termsVersion` 누락·공백 |
+| 404 | 토큰이 가리키는 회원이 존재하지 않음 |
+| 409 | 약관 버전 불일치 — `{"code":"TERMS_VERSION_MISMATCH","currentVersion":"..."}`. 클라이언트는 `currentVersion`으로 최신 약관을 다시 표시한 뒤 재요청한다 |
 
 ---
 

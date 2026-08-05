@@ -64,7 +64,7 @@ class AuthServiceTest {
         publishedEvents = new ArrayList<>();
         ApplicationEventPublisher eventPublisher = publishedEvents::add;
         authService = new AuthService(List.of(googleVerifier), memberRepository, tokenService,
-                eventPublisher);
+                eventPublisher, "2026-08-05");
     }
 
     @Nested
@@ -85,6 +85,35 @@ class AuthServiceTest {
                     .isEqualTo(member.getMemberId());
             assertThat(result.refreshToken()).isNotBlank();
             assertThat(result.deleted()).isFalse();
+            assertThat(result.termsAgreed()).isFalse();
+        }
+
+        @Test
+        void 약관에_동의한_회원이_재로그인하면_termsAgreed가_참이다() {
+            // given
+            Member member = memberRepository.save(
+                    Member.register(LoginProvider.GOOGLE, "google-sub-1", new Email("user@example.com")));
+            member.agreeToTerms("2026-08-05");
+
+            // when
+            LoginResult result = authService.login(LoginProvider.GOOGLE, "valid-id-token");
+
+            // then
+            assertThat(result.termsAgreed()).isTrue();
+        }
+
+        @Test
+        void 구버전_약관에만_동의한_회원은_termsAgreed가_거짓이다() {
+            // given
+            Member member = memberRepository.save(
+                    Member.register(LoginProvider.GOOGLE, "google-sub-1", new Email("user@example.com")));
+            member.agreeToTerms("2025-12-01");
+
+            // when
+            LoginResult result = authService.login(LoginProvider.GOOGLE, "valid-id-token");
+
+            // then — 버전 개정 시 재동의를 유도한다
+            assertThat(result.termsAgreed()).isFalse();
         }
 
         @Test

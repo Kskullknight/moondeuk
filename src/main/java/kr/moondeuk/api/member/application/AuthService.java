@@ -8,6 +8,7 @@ import kr.moondeuk.api.member.domain.Member;
 import kr.moondeuk.api.member.domain.repository.MemberRepository;
 import kr.moondeuk.api.member.exception.UnsupportedLoginProviderException;
 import kr.moondeuk.api.shared.auth.TokenService;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,16 +25,19 @@ public class AuthService {
     private final MemberRepository memberRepository;
     private final TokenService tokenService;
     private final ApplicationEventPublisher eventPublisher;
+    private final String currentTermsVersion;
 
     public AuthService(List<IdTokenVerifier> verifiers,
                        MemberRepository memberRepository,
                        TokenService tokenService,
-                       ApplicationEventPublisher eventPublisher) {
+                       ApplicationEventPublisher eventPublisher,
+                       @Value("${app.terms.current-version}") String currentTermsVersion) {
         this.verifiers = verifiers.stream()
                 .collect(Collectors.toUnmodifiableMap(IdTokenVerifier::provider, Function.identity()));
         this.memberRepository = memberRepository;
         this.tokenService = tokenService;
         this.eventPublisher = eventPublisher;
+        this.currentTermsVersion = currentTermsVersion;
     }
 
     @Transactional
@@ -53,7 +57,8 @@ public class AuthService {
                 tokenService.issueAccessToken(member.getMemberId()),
                 tokenService.issueRefreshToken(member.getMemberId()),
                 member.isOnboardCompleted(),
-                member.isWithdrawn());
+                member.isWithdrawn(),
+                member.hasAgreedTo(currentTermsVersion));
     }
 
     // 신규 가입 — 가입 1회성 초기화(예시 폴더 시드 DEV-394)가 구독하는 이벤트를 여기서만 발행한다.

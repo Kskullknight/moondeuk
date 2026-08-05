@@ -30,7 +30,8 @@ class AuthApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.accessToken").isNotEmpty())
                     .andExpect(jsonPath("$.refreshToken").isNotEmpty())
-                    .andExpect(jsonPath("$.onboardCompleted").value(false));
+                    .andExpect(jsonPath("$.onboardCompleted").value(false))
+                    .andExpect(jsonPath("$.termsAgreed").value(false));
         }
 
         @Test
@@ -55,8 +56,9 @@ class AuthApiIntegrationTest extends AbstractApiIntegrationTest {
 
         @Test
         void 발급받은_액세스_토큰으로는_인증을_통과한다() throws Exception {
-            // given
+            // given — 미동의면 MemberAccessFilter가 403으로 막으므로 동의까지 마친다
             LoginTokens tokens = loginTokens("sub-access-1", "access1@example.com");
+            agreeToCurrentTerms(tokens.accessToken());
 
             // when & then - 핸들러가 없는 경로라 404지만, 인증 자체는 통과(401 아님)
             mockMvc.perform(get("/api/some-protected-resource")

@@ -43,6 +43,15 @@ public class Member {
     @Column(name = "onboard_completed", nullable = false)
     private boolean onboardCompleted;
 
+    @Column(name = "terms_agreed", nullable = false)
+    private boolean termsAgreed;
+
+    @Column(name = "terms_agreed_at")
+    private Instant termsAgreedAt;
+
+    @Column(name = "terms_version", length = 20)
+    private String termsVersion;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -58,6 +67,7 @@ public class Member {
         member.externalSubject = externalSubject;
         member.email = email;
         member.onboardCompleted = false;
+        member.termsAgreed = false;
         member.createdAt = Instant.now();
         return member;
     }
@@ -68,6 +78,20 @@ public class Member {
 
     public void completeOnboarding() {
         this.onboardCompleted = true;
+    }
+
+    // 동시 요청 시 시각은 나중 요청으로 기록될 수 있다(상태 기준 멱등만 보장 - 낙관적 잠금 없음)
+    public void agreeToTerms(String version) {
+        if (termsAgreed && version.equals(termsVersion)) {
+            return; // 같은 버전 재동의는 최초 동의 시각을 보존한다
+        }
+        this.termsAgreed = true;
+        this.termsVersion = version;
+        this.termsAgreedAt = Instant.now();
+    }
+
+    public boolean hasAgreedTo(String currentVersion) {
+        return termsAgreed && currentVersion.equals(termsVersion);
     }
 
     public void withdraw() {
