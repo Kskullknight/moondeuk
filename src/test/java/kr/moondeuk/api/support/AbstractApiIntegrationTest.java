@@ -66,7 +66,7 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
 
     protected String login(String subject) throws Exception {
         String token = loginKeepingSeed(subject);
-        deleteSeededExampleFolders(token);
+        deleteSeededExampleData(token);
         return token;
     }
 
@@ -83,7 +83,9 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
         return JsonPath.read(result.getResponse().getContentAsString(), "$.accessToken");
     }
 
-    private void deleteSeededExampleFolders(String token) throws Exception {
+    // 가입 시드(예시 폴더 DEV-394 + 예시 모의고사 DEV-397)를 지운다 — login() 의 클린 슬레이트 계약.
+    // 시험은 이 시점(로그인 직후)에 시드분만 존재하므로 전량 삭제해도 안전하다.
+    private void deleteSeededExampleData(String token) throws Exception {
         MvcResult folders = mockMvc.perform(get("/api/quiz-folders")
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
@@ -92,6 +94,17 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
                 "$.folders[?(@.example == true)].folderId");
         for (String folderId : exampleIds) {
             mockMvc.perform(delete("/api/quiz-folders/" + folderId)
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isNoContent());
+        }
+
+        MvcResult exams = mockMvc.perform(get("/api/exams")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn();
+        List<String> examIds = JsonPath.read(exams.getResponse().getContentAsString(), "$[*].id");
+        for (String examId : examIds) {
+            mockMvc.perform(delete("/api/exams/" + examId)
                             .header("Authorization", "Bearer " + token))
                     .andExpect(status().isNoContent());
         }

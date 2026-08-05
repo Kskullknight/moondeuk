@@ -1,5 +1,10 @@
 package kr.moondeuk.api.review.quiz.application;
 
+import kr.moondeuk.api.exam.domain.DefaultShuffler;
+import kr.moondeuk.api.exam.domain.Exam;
+import kr.moondeuk.api.exam.repository.ExamRepository;
+import kr.moondeuk.api.exam.service.ExamService;
+import kr.moondeuk.api.exam.service.QuizSourceQuizProvider;
 import kr.moondeuk.api.member.application.MemberRegisteredEvent;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
@@ -22,8 +27,11 @@ class ExampleQuizFolderSeederTest {
 
     InMemoryQuizFolderRepository folderRepository = new InMemoryQuizFolderRepository();
     InMemoryReviewCardRepository cardRepository = new InMemoryReviewCardRepository();
+    InMemoryExamRepository examRepository = new InMemoryExamRepository();
     ExampleQuizFolderSeeder seeder = new ExampleQuizFolderSeeder(
-            folderRepository, new ReviewCardService(cardRepository));
+            folderRepository, new ReviewCardService(cardRepository),
+            new ExamService(examRepository, new QuizSourceQuizProvider(folderRepository),
+                    new DefaultShuffler()));
 
     @Test
     void 가입_이벤트가_오면_예시_폴더와_5문항을_시드한다() {
@@ -68,6 +76,18 @@ class ExampleQuizFolderSeederTest {
     }
 
     @Test
+    void 예시_모의고사도_함께_시드된다() {
+        // when
+        seeder.onMemberRegistered(new MemberRegisteredEvent("member-1"));
+
+        // then — 일반 생성 경로와 동일 규칙(ExamNaming·5문항 스냅샷, DEV-397)
+        List<Exam> exams = examRepository.findByOwnerId("member-1");
+        assertThat(exams).hasSize(1);
+        assertThat(exams.get(0).getName()).isEqualTo("문득 사용법 모의고사");
+        assertThat(exams.get(0).getQuestions()).hasSize(5);
+    }
+
+    @Test
     void 다른_이벤트로_같은_회원이_다시_오지_않는_한_시드는_1회다() {
         // 이벤트는 신규 가입에서만 발행된다(AuthService) — 여기서는 이벤트당 1폴더임만 고정.
         seeder.onMemberRegistered(new MemberRegisteredEvent("member-1"));
@@ -102,6 +122,34 @@ class ExampleQuizFolderSeederTest {
             return store.values().stream()
                     .filter(folder -> folder.isOwnedBy(memberId))
                     .toList();
+        }
+    }
+
+    static class InMemoryExamRepository implements ExamRepository {
+
+        final Map<String, Exam> store = new HashMap<>();
+
+        @Override
+        public Exam save(Exam exam) {
+            store.put(exam.getId(), exam);
+            return exam;
+        }
+
+        @Override
+        public Optional<Exam> findById(String id) {
+            return Optional.ofNullable(store.get(id));
+        }
+
+        @Override
+        public List<Exam> findByOwnerId(String ownerId) {
+            return store.values().stream()
+                    .filter(exam -> exam.getOwnerId().equals(ownerId))
+                    .toList();
+        }
+
+        @Override
+        public void deleteById(String id) {
+            store.remove(id);
         }
     }
 

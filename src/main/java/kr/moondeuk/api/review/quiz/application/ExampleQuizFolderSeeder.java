@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.quiz.application;
 
+import kr.moondeuk.api.exam.service.ExamService;
 import kr.moondeuk.api.member.application.MemberRegisteredEvent;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
@@ -21,6 +22,10 @@ import java.util.List;
  * 복습 카드는 현재 시각 due 로 만들어 바로 오늘의 복습에 실리지만, 예시 폴더({@code example=true})는
  * 클라이언트가 잠금화면 큐에서만 제외한다(DEV-379 정책 — 홈·복습·모의고사는 일반 폴더와 동일).
  * 삭제·비활성화도 일반 폴더와 동일하게 동작한다(자동 정리 없음).
+ *
+ * 예시 폴더로 **예시 모의고사도 함께 시드**한다(DEV-397) — 신규 유저의 빈 모의고사 탭 방지.
+ * 이름·문항은 일반 생성 경로({@link ExamService#createExam})와 동일 규칙("문득 사용법 모의고사",
+ * 5문항 셔플 스냅샷)이라 이후 폴더를 지우거나 꺼도 시험은 일반 시험처럼 남는다.
  */
 @Component
 public class ExampleQuizFolderSeeder {
@@ -46,11 +51,14 @@ public class ExampleQuizFolderSeeder {
 
     private final QuizFolderRepository folderRepository;
     private final ReviewCardService reviewCardService;
+    private final ExamService examService;
 
     public ExampleQuizFolderSeeder(QuizFolderRepository folderRepository,
-                                   ReviewCardService reviewCardService) {
+                                   ReviewCardService reviewCardService,
+                                   ExamService examService) {
         this.folderRepository = folderRepository;
         this.reviewCardService = reviewCardService;
+        this.examService = examService;
     }
 
     @EventListener
@@ -59,5 +67,6 @@ public class ExampleQuizFolderSeeder {
         folderRepository.save(folder);
         reviewCardService.initializeCards(
                 folder.getQuizzes().stream().map(Quiz::getId).toList(), Instant.now());
+        examService.createExam(event.memberId(), List.of(folder.getId()));
     }
 }

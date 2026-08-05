@@ -41,6 +41,17 @@ class ExampleSeedApiIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     @Test
+    void 예시_모의고사도_함께_시드된다() throws Exception {
+        String token = loginKeepingSeed("seed-user-5");
+
+        mockMvc.perform(get("/api/exams").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].name", is("문득 사용법 모의고사")))
+                .andExpect(jsonPath("$[0].totalCount", is(5)));
+    }
+
+    @Test
     void 재로그인해도_예시_폴더는_다시_시드되지_않는다() throws Exception {
         loginKeepingSeed("seed-user-3");
         String token = loginKeepingSeed("seed-user-3");
