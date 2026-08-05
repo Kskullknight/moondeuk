@@ -30,7 +30,7 @@ public class TodayReviewService {
 
         return todayReviewReader.findDueBefore(memberId, end).stream()
                 .map(row -> new TodayReviewQuiz(row.quizId(), row.question(), row.answer(), row.dueAt(),
-                        row.sourceName(), row.sourceType()))
+                        row.sourceName(), row.sourceType(), row.example()))
                 .toList();
     }
 
@@ -39,7 +39,7 @@ public class TodayReviewService {
     public List<TodayReviewQuiz> folderCards(String memberId, List<String> folderIds) {
         return todayReviewReader.findDueInFolders(memberId, folderIds, Instant.now()).stream()
                 .map(row -> new TodayReviewQuiz(row.quizId(), row.question(), row.answer(), row.dueAt(),
-                        row.sourceName(), row.sourceType()))
+                        row.sourceName(), row.sourceType(), row.example()))
                 .toList();
     }
 }

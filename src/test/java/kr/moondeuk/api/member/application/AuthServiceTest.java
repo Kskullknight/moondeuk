@@ -12,6 +12,7 @@ import kr.moondeuk.api.member.domain.RefreshToken;
 import kr.moondeuk.api.member.domain.repository.MemberRepository;
 import kr.moondeuk.api.member.domain.repository.RefreshTokenRepository;
 import kr.moondeuk.api.member.exception.UnsupportedLoginProviderException;
+import org.springframework.context.ApplicationEventPublisher;
 import kr.moondeuk.api.shared.auth.AuthProperties;
 import kr.moondeuk.api.shared.auth.TokenService;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,6 +40,7 @@ class AuthServiceTest {
     InMemoryMemberRepository memberRepository;
     NimbusJwtDecoder jwtDecoder;
     AuthService authService;
+    List<Object> publishedEvents;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -59,7 +61,10 @@ class AuthServiceTest {
 
         StubGoogleVerifier googleVerifier = new StubGoogleVerifier(
                 new VerifiedIdToken("google-sub-1", "user@example.com"));
-        authService = new AuthService(List.of(googleVerifier), memberRepository, tokenService);
+        publishedEvents = new ArrayList<>();
+        ApplicationEventPublisher eventPublisher = publishedEvents::add;
+        authService = new AuthService(List.of(googleVerifier), memberRepository, tokenService,
+                eventPublisher);
     }
 
     @Nested
@@ -79,6 +84,32 @@ class AuthServiceTest {
             assertThat(jwtDecoder.decode(result.accessToken()).getSubject())
                     .isEqualTo(member.getMemberId());
             assertThat(result.refreshToken()).isNotBlank();
+        }
+
+        @Test
+        void 처음_로그인하면_가입_이벤트가_발행된다() {
+            // when — 예시 폴더 시드(DEV-394) 등 가입 1회성 초기화가 이 이벤트를 구독한다
+            authService.login(LoginProvider.GOOGLE, "valid-id-token");
+
+            // then
+            Member member = memberRepository
+                    .findByProviderAndExternalSubject(LoginProvider.GOOGLE, "google-sub-1")
+                    .orElseThrow();
+            assertThat(publishedEvents)
+                    .containsExactly(new MemberRegisteredEvent(member.getMemberId()));
+        }
+
+        @Test
+        void 재로그인에서는_가입_이벤트가_발행되지_않는다() {
+            // given
+            authService.login(LoginProvider.GOOGLE, "valid-id-token");
+            publishedEvents.clear();
+
+            // when
+            authService.login(LoginProvider.GOOGLE, "valid-id-token");
+
+            // then — 재시드 방지(DEV-394): 이벤트는 신규 가입에서만
+            assertThat(publishedEvents).isEmpty();
         }
 
         @Test

@@ -656,12 +656,13 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].dueAt | string(ISO-8601) | 다음 복습 예정 시각(Instant, UTC) |
 | quizzes[].sourceName | string \| null | 생성 원본 소스 이름(노션 페이지 제목/파일명, 생성 시점 스냅샷 — DEV-373). 출처 미기록 퀴즈(V18 이전 복수 소스 폴더)는 null |
 | quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 null |
+| quizzes[].example | boolean | 가입 시 시드된 예시 폴더의 카드 여부(DEV-394). 클라이언트는 **잠금화면 큐에서만 제외**한다(홈·복습·모의고사는 일반과 동일 — DEV-379) |
 
 응답 예시 (200)
 ```json
 {
   "quizzes": [
-    { "quizId": "quiz-1", "question": "FSRS의 R은?", "answer": "Retrievability", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "운영체제 3장", "sourceType": "NOTION" }
+    { "quizId": "quiz-1", "question": "FSRS의 R은?", "answer": "Retrievability", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "운영체제 3장", "sourceType": "NOTION", "example": false }
   ]
 }
 ```
@@ -689,12 +690,13 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].dueAt | string(ISO-8601) | 다음 복습 예정 시각(Instant, UTC) |
 | quizzes[].sourceName | string \| null | 생성 원본 소스 이름(스냅샷 — DEV-373). 출처 미기록 퀴즈는 null |
 | quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 null |
+| quizzes[].example | boolean | 예시 폴더의 카드 여부(DEV-394) — `GET /api/reviews/today` 와 동일 |
 
 응답 예시 (200)
 ```json
 {
   "quizzes": [
-    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "스프링 정리.md", "sourceType": "FILE" }
+    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "스프링 정리.md", "sourceType": "FILE", "example": false }
   ]
 }
 ```
@@ -767,13 +769,14 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | folders[].active | boolean | 활성 여부 |
 | folders[].quizCount | int | 폴더 내 퀴즈 수(삭제된 퀴즈 제외) |
 | folders[].progress | int | **진척도(0~100)** — 마지막 채점이 `EASY`(쉬움)인 퀴즈의 비율. 채점 이력 없는 퀴즈는 분자에서 제외 |
+| folders[].example | boolean | **가입 시 시드된 예시 폴더 여부(DEV-394)** — 신규 회원 첫 로그인 때 "문득 사용법" 폴더(5문항, 즉시 due 카드 포함)가 자동 생성된다. 삭제·비활성화는 일반 폴더와 동일하고 재로그인·복구 시 재시드되지 않는다. 클라이언트는 이 플래그의 카드를 **잠금화면 큐에서만 제외**한다(DEV-379) |
 | folders[].updatedAt | string(ISO-8601) | 마지막 수정 시각 |
 
 응답 예시 (200)
 ```json
 {
   "folders": [
-    { "folderId": "folder-1", "name": "스프링 노트", "active": true, "quizCount": 12, "progress": 42, "updatedAt": "2026-07-23T09:00:00Z" }
+    { "folderId": "folder-1", "name": "스프링 노트", "active": true, "quizCount": 12, "progress": 42, "example": false, "updatedAt": "2026-07-23T09:00:00Z" }
   ]
 }
 ```

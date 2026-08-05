@@ -24,6 +24,7 @@ public record QuizFoldersResponse(
             @Schema(description = "활성 여부") boolean active,
             @Schema(description = "폴더 내 퀴즈 수") int quizCount,
             @Schema(description = "진척도(0~100) — 마지막 채점이 '쉬움'(EASY)인 퀴즈의 비율") int progress,
+            @Schema(description = "가입 시 시드된 예시 폴더 여부 — 클라이언트는 잠금화면 큐에서만 제외(DEV-394)") boolean example,
             @Schema(description = "마지막 수정 시각") Instant updatedAt) {
 
         static QuizFolderSummaryResponse from(FolderSummary summary) {
@@ -32,7 +33,7 @@ public record QuizFoldersResponse(
             int progress = quizCount == 0 ? 0
                     : (int) Math.round(summary.masteredCount() * 100.0 / quizCount);
             return new QuizFolderSummaryResponse(folder.getId(), folder.getName(),
-                    folder.isActive(), quizCount, progress, folder.getUpdatedAt());
+                    folder.isActive(), quizCount, progress, folder.isExample(), folder.getUpdatedAt());
         }
     }
 }

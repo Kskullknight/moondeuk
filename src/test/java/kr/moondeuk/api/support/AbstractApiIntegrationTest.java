@@ -24,7 +24,10 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Date;
+import java.util.List;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -62,12 +65,36 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
     // --- 공용 헬퍼 ---
 
     protected String login(String subject) throws Exception {
+        String token = loginKeepingSeed(subject);
+        deleteSeededExampleFolders(token);
+        return token;
+    }
+
+    /**
+     * 가입 시드(DEV-394 예시 폴더)를 유지한 채 로그인한다 — 시드 자체를 검증하는 테스트 전용.
+     * 나머지 테스트는 클린 슬레이트 가정이라 [login]이 시드 폴더를 지우고 시작한다.
+     */
+    protected String loginKeepingSeed(String subject) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/google")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"idToken\":\"" + googleIdToken(subject) + "\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
         return JsonPath.read(result.getResponse().getContentAsString(), "$.accessToken");
+    }
+
+    private void deleteSeededExampleFolders(String token) throws Exception {
+        MvcResult folders = mockMvc.perform(get("/api/quiz-folders")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn();
+        List<String> exampleIds = JsonPath.read(folders.getResponse().getContentAsString(),
+                "$.folders[?(@.example == true)].folderId");
+        for (String folderId : exampleIds) {
+            mockMvc.perform(delete("/api/quiz-folders/" + folderId)
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isNoContent());
+        }
     }
 
     protected static String subjectOf(String accessToken) {

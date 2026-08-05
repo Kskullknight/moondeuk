@@ -23,7 +23,7 @@ class TodayReviewServiceTest {
         // given
         CapturingReader reader = new CapturingReader();
         reader.result = List.of(new TodayReviewRow("q1", "질문", "정답",
-                Instant.parse("2026-07-23T09:00:00Z"), "공부 노트", SourceType.NOTION));
+                Instant.parse("2026-07-23T09:00:00Z"), "공부 노트", SourceType.NOTION, true));
         TodayReviewService service = new TodayReviewService(reader);
 
         // when
@@ -37,6 +37,7 @@ class TodayReviewServiceTest {
             assertThat(q.dueAt()).isEqualTo(Instant.parse("2026-07-23T09:00:00Z"));
             assertThat(q.sourceName()).isEqualTo("공부 노트");
             assertThat(q.sourceType()).isEqualTo(SourceType.NOTION);
+            assertThat(q.example()).isTrue();
         });
 
         // then — 상한은 KST 자정에 정렬된 모레 0시, 하한 없음(연체 포함)
