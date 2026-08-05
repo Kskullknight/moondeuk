@@ -27,7 +27,7 @@ public record QuizFoldersResponse(
             @Schema(description = "가입 시 시드된 예시 폴더 여부 — 클라이언트는 잠금화면 큐에서만 제외(DEV-394)") boolean example,
             @Schema(description = "마지막 수정 시각") Instant updatedAt) {
 
-        static QuizFolderSummaryResponse from(FolderSummary summary) {
+        public static QuizFolderSummaryResponse from(FolderSummary summary) {
             QuizFolder folder = summary.folder();
             int quizCount = folder.getQuizzes().size();
             int progress = quizCount == 0 ? 0

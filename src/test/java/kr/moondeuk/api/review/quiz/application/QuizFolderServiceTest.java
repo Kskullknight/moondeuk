@@ -208,6 +208,38 @@ class QuizFolderServiceTest {
         }
     }
 
+    @Nested
+    class 폴더_단건_조회 {
+
+        @Test
+        void 목록_항목과_동일한_요약을_반환한다() {
+            // given
+            QuizFolder folder = savedFolder("member-1");
+            progressReader.rows.add(new kr.moondeuk.api.review.quiz.repository.FolderMasteredRow(folder.getId(), 1L));
+
+            // when
+            var summary = folderService.summary("member-1", folder.getId());
+
+            // then — 목록 조회와 같은 값(DEV-401 완료 조건)
+            var listed = folderService.list("member-1").get(0);
+            assertThat(summary.folder().getId()).isEqualTo(listed.folder().getId());
+            assertThat(summary.masteredCount()).isEqualTo(listed.masteredCount());
+        }
+
+        @Test
+        void 남의_폴더면_접근_거부다() {
+            QuizFolder folder = savedFolder("member-1");
+            assertThatThrownBy(() -> folderService.summary("member-2", folder.getId()))
+                    .isInstanceOf(QuizFolderAccessDeniedException.class);
+        }
+
+        @Test
+        void 없는_폴더면_찾을_수_없음이다() {
+            assertThatThrownBy(() -> folderService.summary("member-1", "nope"))
+                    .isInstanceOf(QuizFolderNotFoundException.class);
+        }
+    }
+
     static class FakeFolderProgressReader implements kr.moondeuk.api.review.quiz.repository.FolderProgressReader {
 
         final List<kr.moondeuk.api.review.quiz.repository.FolderMasteredRow> rows = new java.util.ArrayList<>();
@@ -215,6 +247,14 @@ class QuizFolderServiceTest {
         @Override
         public List<kr.moondeuk.api.review.quiz.repository.FolderMasteredRow> masteredCountsByMember(String memberId) {
             return rows;
+        }
+
+        @Override
+        public long masteredCount(String folderId) {
+            return rows.stream()
+                    .filter(row -> row.folderId().equals(folderId))
+                    .mapToLong(kr.moondeuk.api.review.quiz.repository.FolderMasteredRow::masteredCount)
+                    .sum();
         }
     }
 

@@ -77,6 +77,49 @@ class QuizFolderApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
+        void 단건_조회는_목록_항목과_동일한_요약을_반환한다() throws Exception {
+            // given — 퀴즈 2개 중 1개 EASY 채점(진척도 50%)까지 재현해 값 동일성 검증(DEV-401)
+            String accessToken = login("sub-folder-single");
+            QuizFolder folder = seedFolder(subjectOf(accessToken));
+            String quizId = folder.getQuizzes().get(0).getId();
+            reviewCardService.initializeCard(quizId, java.time.Instant.now());
+            mockMvc.perform(post("/api/reviews/cards/" + quizId + "/complete")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"grade\": \"EASY\"}"))
+                    .andExpect(status().isNoContent());
+
+            // when & then — 목록 항목과 같은 스키마·값
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .get("/api/quiz-folders/" + folder.getId())
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.folderId").value(folder.getId()))
+                    .andExpect(jsonPath("$.name").value("원래 이름"))
+                    .andExpect(jsonPath("$.active").value(true))
+                    .andExpect(jsonPath("$.quizCount").value(2))
+                    .andExpect(jsonPath("$.progress").value(50))
+                    .andExpect(jsonPath("$.example").value(false));
+        }
+
+        @Test
+        void 단건_조회_남의_폴더는_403_없는_폴더는_404다() throws Exception {
+            String accessToken = login("sub-folder-single403");
+            QuizFolder folder = seedFolder(subjectOf(accessToken));
+            String strangerToken = login("sub-folder-single-x");
+
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .get("/api/quiz-folders/" + folder.getId())
+                            .header("Authorization", "Bearer " + strangerToken))
+                    .andExpect(status().isForbidden());
+
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .get("/api/quiz-folders/nope")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isNotFound());
+        }
+
+        @Test
         void 삭제한_폴더는_목록에서_빠진다() throws Exception {
             // given
             String accessToken = login("sub-folder-listdel");

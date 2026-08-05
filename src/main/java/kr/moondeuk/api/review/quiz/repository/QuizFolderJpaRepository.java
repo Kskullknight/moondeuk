@@ -39,4 +39,16 @@ public interface QuizFolderJpaRepository extends JpaRepository<QuizFolderJpaEnti
             GROUP BY f.id
             """)
     List<FolderMasteredRow> countMasteredByMember(@Param("memberId") String memberId);
+
+    // 단건 조회(DEV-401)용 — 위와 같은 기준을 폴더 하나로 한정해 집계한다.
+    @Query("""
+            SELECT COUNT(DISTINCT q.id)
+            FROM QuizFolderJpaEntity f JOIN f.quizzes q, ReviewLogJpaEntity l
+            WHERE l.quizId = q.id
+              AND f.id = :folderId AND f.deleted = false AND q.deleted = false
+              AND l.grade = kr.moondeuk.api.review.reviewlog.domain.Grade.EASY
+              AND l.reviewedAt = (SELECT MAX(l2.reviewedAt) FROM ReviewLogJpaEntity l2
+                                  WHERE l2.quizId = q.id)
+            """)
+    long countMasteredInFolder(@Param("folderId") String folderId);
 }

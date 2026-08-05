@@ -783,6 +783,23 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ---
 
+#### GET /api/quiz-folders/{folderId}
+퀴즈 폴더 **하나의 요약**을 반환한다 — 목록 항목과 동일 스키마(folderId·name·active·quizCount·progress·example·updatedAt). 진척도 집계를 해당 폴더 범위로만 수행해 목록 조회보다 가볍다. 폴더 1개의 이름·진척도만 필요한 화면(폴더 상세·퀴즈 상세·복습 세션)용. (DEV-401)
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 예시 (200)
+```json
+{ "folderId": "folder-1", "name": "스프링 노트", "active": true, "quizCount": 12, "progress": 42, "example": false, "updatedAt": "2026-07-23T09:00:00Z" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 본인 소유가 아닌 폴더 |
+| 404 | 폴더 없음(삭제 포함) |
+
 #### PATCH /api/quiz-folders/{folderId}
 폴더를 **부분 수정**한다 — 포함된 필드만 변경되고, 생략(null)한 필드는 유지된다.
 - 인증: **필요**

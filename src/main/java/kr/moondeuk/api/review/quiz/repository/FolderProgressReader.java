@@ -6,4 +6,7 @@ import java.util.List;
 public interface FolderProgressReader {
 
     List<FolderMasteredRow> masteredCountsByMember(String memberId);
+
+    // 폴더 하나의 진척도 분자 — 단건 조회(DEV-401)가 전 폴더 집계를 피하기 위해 분리
+    long masteredCount(String folderId);
 }

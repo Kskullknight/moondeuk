@@ -31,6 +31,12 @@ public class QuizFolderService {
                 .toList();
     }
 
+    // 단건 조회(DEV-401) — 목록과 같은 요약 스키마, 진척도 집계는 이 폴더 범위로만.
+    public FolderSummary summary(String memberId, String folderId) {
+        QuizFolder folder = loadOwnedFolder(memberId, folderId);
+        return new FolderSummary(folder, progressReader.masteredCount(folderId));
+    }
+
     // 부분 수정: 포함된 필드만 반영한다. name·active 둘 다 없으면 400
     public QuizFolder update(String memberId, String folderId, String name, Boolean active) {
         if (name == null && active == null) {
