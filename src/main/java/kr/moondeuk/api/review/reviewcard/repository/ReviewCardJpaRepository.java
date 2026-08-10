@@ -53,4 +53,20 @@ public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEnti
     List<TodayReviewRow> findDueInFolders(@Param("memberId") String memberId,
                                           @Param("folderIds") List<String> folderIds,
                                           @Param("now") Instant now);
+
+    // 큐 카드들의 객관식 보기 배치 조회(DEV-412) — 카드당 조회(N+1)를 피하고 한 번에 읽는다.
+    // choice_order(@OrderColumn) 오름차순으로 정렬해 저장 순서를 보존한다.
+    @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.QuizChoiceRow("
+            + "q.id, INDEX(ch), ch) "
+            + "FROM QuizFolderJpaEntity f JOIN f.quizzes q JOIN q.choices ch "
+            + "WHERE q.id IN :quizIds "
+            + "ORDER BY q.id ASC, INDEX(ch) ASC")
+    List<QuizChoiceRow> findChoicesByQuizIds(@Param("quizIds") Collection<String> quizIds);
+
+    // 큐 카드들의 누적 채점 횟수(DEV-412) — 퀴즈별 상관 서브쿼리 대신 한 번의 group-by 집계.
+    @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.QuizGradedCountRow("
+            + "l.quizId, COUNT(l)) "
+            + "FROM ReviewLogJpaEntity l WHERE l.quizId IN :quizIds "
+            + "GROUP BY l.quizId")
+    List<QuizGradedCountRow> countGradedByQuizIds(@Param("quizIds") Collection<String> quizIds);
 }

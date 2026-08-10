@@ -665,12 +665,14 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].sourceName | string \| null | 생성 원본 소스 이름(노션 페이지 제목/파일명, 생성 시점 스냅샷 — DEV-373). 출처 미기록 퀴즈(V18 이전 복수 소스 폴더)는 null |
 | quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 null |
 | quizzes[].example | boolean | 가입 시 시드된 예시 폴더의 카드 여부(DEV-394). 클라이언트는 **잠금화면 큐에서만 제외**한다(홈·복습·모의고사는 일반과 동일 — DEV-379) |
+| quizzes[].choices | string[] | **객관식 보기(생성 시 저장된 `quiz_choices`, 저장 순서 그대로 — DEV-412)**. 정답 위치는 내려주지 않는다 — 클라이언트가 `answer` 문자열을 보기와 대조해 판정한다. 표시 셔플은 클라이언트 몫(quizId 기반 결정적 셔플) |
+| quizzes[].gradedCount | int | **누적 채점 횟수**(`review_log` 행 수 — DEV-412). 클라이언트는 2 미만이면 객관식, 이상이면 회상 카드로 낸다(복습 2단계 전환) |
 
 응답 예시 (200)
 ```json
 {
   "quizzes": [
-    { "quizId": "quiz-1", "question": "FSRS의 R은?", "answer": "Retrievability", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "운영체제 3장", "sourceType": "NOTION", "example": false }
+    { "quizId": "quiz-1", "question": "FSRS의 R은?", "answer": "Retrievability", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "운영체제 3장", "sourceType": "NOTION", "example": false, "choices": ["Retrievability", "Stability", "Difficulty", "Interval"], "gradedCount": 1 }
   ]
 }
 ```
@@ -699,12 +701,14 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].sourceName | string \| null | 생성 원본 소스 이름(스냅샷 — DEV-373). 출처 미기록 퀴즈는 null |
 | quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 null |
 | quizzes[].example | boolean | 예시 폴더의 카드 여부(DEV-394) — `GET /api/reviews/today` 와 동일 |
+| quizzes[].choices | string[] | 객관식 보기(DEV-412) — `GET /api/reviews/today` 와 동일 |
+| quizzes[].gradedCount | int | 누적 채점 횟수(DEV-412) — `GET /api/reviews/today` 와 동일 |
 
 응답 예시 (200)
 ```json
 {
   "quizzes": [
-    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "스프링 정리.md", "sourceType": "FILE", "example": false }
+    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "스프링 정리.md", "sourceType": "FILE", "example": false, "choices": ["도메인 주도 설계", "데이터 주도 설계", "문서 주도 설계", "디자인 주도 개발"], "gradedCount": 0 }
   ]
 }
 ```
@@ -776,7 +780,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | folders[].name | string | 폴더 이름 |
 | folders[].active | boolean | 활성 여부 |
 | folders[].quizCount | int | 폴더 내 퀴즈 수(삭제된 퀴즈 제외) |
-| folders[].progress | int | **진척도(0~100)** — 마지막 채점이 `EASY`(쉬움)인 퀴즈의 비율. 채점 이력 없는 퀴즈는 분자에서 제외 |
+| folders[].progress | int | **진척도(0~100, DEV-412)** — `Σ min(max_stability / 7, 1) / quizCount × 100`. "일주일 뒤에도 90% 이상 확률로 기억나는 상태(S ≥ 7)에 도달한 적 있는 퀴즈"의 부분 점수 평균. `max_stability` 는 카드의 역대 최고 stability 라 `AGAIN` 을 받아도 **내려가지 않는다**(단조 증가 — 학습 진도 달성 지표). 미복습 퀴즈는 분자 0, 분모에는 포함. 목표값 7은 서버 상수(`FolderProgress.TARGET_STABILITY_DAYS`) |
 | folders[].example | boolean | **가입 시 시드된 예시 폴더 여부(DEV-394)** — 신규 회원 첫 로그인 때 "문득 사용법" 폴더(5문항, 즉시 due 카드 포함)가 자동 생성된다. 삭제·비활성화는 일반 폴더와 동일하고 재로그인·복구 시 재시드되지 않는다. 클라이언트는 이 플래그의 카드를 **잠금화면 큐에서만 제외**한다(DEV-379) |
 | folders[].updatedAt | string(ISO-8601) | 마지막 수정 시각 |
 
