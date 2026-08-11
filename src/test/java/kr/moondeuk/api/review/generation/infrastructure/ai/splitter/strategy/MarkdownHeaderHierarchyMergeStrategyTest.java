@@ -11,8 +11,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MarkdownHeaderHierarchyMergeStrategyTest {
 
+    // 기본 병합 규칙(min/max·sealed) 검증용 — 강제 병합이 결과를 오염하지 않도록 force=0으로 끈다.
     private static MarkdownHeaderHierarchyMergeStrategy strategy(int minChars, int maxChars) {
-        return new MarkdownHeaderHierarchyMergeStrategy(new MarkdownHeaderSplitStrategy(), minChars, maxChars);
+        return strategy(minChars, maxChars, 0);
+    }
+
+    private static MarkdownHeaderHierarchyMergeStrategy strategy(int minChars, int maxChars, int forceMergeChars) {
+        return new MarkdownHeaderHierarchyMergeStrategy(
+                new MarkdownHeaderSplitStrategy(), minChars, maxChars, forceMergeChars);
     }
 
     private static List<String> textsOf(List<Chunk> chunks) {
@@ -33,6 +39,20 @@ class MarkdownHeaderHierarchyMergeStrategyTest {
         void max가_min보다_작으면_예외가_발생한다() {
             // when & then
             assertThatThrownBy(() -> strategy(10, 9))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        void 강제_병합_임계값이_음수면_예외가_발생한다() {
+            // when & then
+            assertThatThrownBy(() -> strategy(20, 60, -1))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        void 강제_병합_임계값이_min보다_크면_예외가_발생한다() {
+            // when & then
+            assertThatThrownBy(() -> strategy(20, 60, 21))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
@@ -232,6 +252,80 @@ class MarkdownHeaderHierarchyMergeStrategyTest {
 
             // then
             assertThat(textsOf(chunks)).containsExactly("# A\na\n\n## A1\nx\n\n# B\nb");
+        }
+    }
+
+    @Nested
+    class 강제_병합 {
+
+        // 픽스처: # A 서브트리가 [57자, "## A2\nx"(7자)] 두 조각으로 남고(봉인), # B는 12자.
+        private static final String SEALED_TAIL_DOC =
+                "# A\na\n## A1\n" + "라".repeat(44) + "\n## A2\nx\n# B\n가나다라마바사아";
+
+        @Test
+        void 임계값_미만_꼬리는_max를_넘어도_앞_조각에_병합된다() {
+            // given — 강제 병합이 없으면 [57(봉인), 7(봉인), 12] 세 조각. 7자 꼬리는 임계값(10) 미만.
+            // when
+            List<Chunk> chunks = strategy(20, 60, 10).split(SEALED_TAIL_DOC);
+
+            // then — 자기 레벨(# A)에서 앞 조각에 흡수되고(66자 > max 60도 허용), 12자 # B는 그대로.
+            assertThat(textsOf(chunks)).containsExactly(
+                    "# A\na\n\n## A1\n" + "라".repeat(44) + "\n\n## A2\nx",
+                    "# B\n가나다라마바사아");
+            assertThat(chunks.get(0).getText()).hasSize(66);
+        }
+
+        @Test
+        void 임계값_미만_부모_헤더는_봉인된_자식_조각에_병합되고_봉인은_유지된다() {
+            // given — ## C 서브트리가 [51, 12] 두 조각으로 봉인되어 올라오고, 부모 # P는 5자(임계값 미만)
+            String markdown = "# P\np\n## C\n" + "다".repeat(46) + "\n### D\n가나다라마바";
+
+            // when
+            List<Chunk> chunks = strategy(20, 60, 10).split(markdown);
+
+            // then — 부모 헤더는 봉인된 첫 조각에 흡수되되, 그 결과가 뒤 조각(### D)까지 끌어들이지는 않는다
+            assertThat(textsOf(chunks)).containsExactly(
+                    "# P\np\n\n## C\n" + "다".repeat(46),
+                    "### D\n가나다라마바");
+        }
+
+        @Test
+        void 첫_조각이_임계값_미만이면_다음_조각에_병합된다() {
+            // given — 서두(2자)와 58자 섹션: 일반 병합은 합계 62 > max(60)라 불가
+            String markdown = "서두\n# A\n" + "가".repeat(54);
+
+            // when
+            List<Chunk> chunks = strategy(20, 60, 10).split(markdown);
+
+            // then — 앞 조각이 없으므로 다음 조각으로 흡수된다 (max 무시)
+            assertThat(textsOf(chunks)).containsExactly("서두\n\n# A\n" + "가".repeat(54));
+        }
+
+        @Test
+        void 임계값과_같은_크기는_강제_병합하지_않는다() {
+            // given — 꼬리 조각이 정확히 임계값(10자)인 문서
+            String markdown = "# A\na\n## A1\n" + "라".repeat(44) + "\n## A2\n가나다라\n# B\n가나다라마바사아";
+
+            // when
+            List<Chunk> chunks = strategy(20, 60, 10).split(markdown);
+
+            // then — 강제 병합은 임계값 '미만'에만 적용된다
+            assertThat(textsOf(chunks)).containsExactly(
+                    "# A\na\n\n## A1\n" + "라".repeat(44),
+                    "## A2\n가나다라",
+                    "# B\n가나다라마바사아");
+        }
+
+        @Test
+        void 임계값_0은_강제_병합을_끈다() {
+            // when
+            List<Chunk> chunks = strategy(20, 60, 0).split(SEALED_TAIL_DOC);
+
+            // then — 봉인 규칙이 그대로 유지된다
+            assertThat(textsOf(chunks)).containsExactly(
+                    "# A\na\n\n## A1\n" + "라".repeat(44),
+                    "## A2\nx",
+                    "# B\n가나다라마바사아");
         }
     }
 

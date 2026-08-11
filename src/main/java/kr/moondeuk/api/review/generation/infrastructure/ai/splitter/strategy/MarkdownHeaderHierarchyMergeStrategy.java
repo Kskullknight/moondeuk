@@ -25,17 +25,24 @@ public class MarkdownHeaderHierarchyMergeStrategy implements SplitStrategy {
     private final MarkdownHeaderSplitStrategy inner;
     private final int minChars;
     private final int maxChars;
+    private final int forceMergeChars;
 
-    public MarkdownHeaderHierarchyMergeStrategy(MarkdownHeaderSplitStrategy inner, int minChars, int maxChars) {
+    public MarkdownHeaderHierarchyMergeStrategy(MarkdownHeaderSplitStrategy inner,
+                                                int minChars, int maxChars, int forceMergeChars) {
         if (minChars <= 0) {
             throw new IllegalArgumentException("min은 1 이상이어야 합니다: " + minChars);
         }
         if (maxChars < minChars) {
             throw new IllegalArgumentException("max는 min 이상이어야 합니다: min=" + minChars + ", max=" + maxChars);
         }
+        if (forceMergeChars < 0 || forceMergeChars > minChars) {
+            throw new IllegalArgumentException(
+                    "forceMerge는 0 이상 min 이하여야 합니다: min=" + minChars + ", forceMerge=" + forceMergeChars);
+        }
         this.inner = Objects.requireNonNull(inner, "inner");
         this.minChars = minChars;
         this.maxChars = maxChars;
+        this.forceMergeChars = forceMergeChars;
     }
 
     @Override
@@ -96,13 +103,15 @@ public class MarkdownHeaderHierarchyMergeStrategy implements SplitStrategy {
         return coalesce(units);
     }
 
-    // 왼쪽부터 그리디 1패스 — 병합 결과는 다시 병합 후보가 된다.
+    // 왼쪽부터 그리디 1패스. 병합 결과는 양쪽이 모두 병합 가능(완결)일 때만 다시 병합 후보가 된다 —
+    // 봉인된 조각이 강제 병합으로 파편을 흡수해도 봉인은 유지되어, 봉인 경계가 연쇄 병합으로 뚫리지 않는다.
     private List<Piece> coalesce(List<Piece> units) {
         List<Piece> out = new ArrayList<>();
         for (Piece unit : units) {
             Piece last = out.isEmpty() ? null : out.get(out.size() - 1);
-            if (last != null && canMerge(last, unit)) {
-                out.set(out.size() - 1, new Piece(last.text() + JOIN + unit.text(), true));
+            if (last != null && (canMerge(last, unit) || mustForceMerge(last, unit))) {
+                out.set(out.size() - 1,
+                        new Piece(last.text() + JOIN + unit.text(), last.mergeable() && unit.mergeable()));
             } else {
                 out.add(unit);
             }
@@ -115,6 +124,13 @@ public class MarkdownHeaderHierarchyMergeStrategy implements SplitStrategy {
         return left.mergeable() && right.mergeable()
                 && (left.length() < minChars || right.length() < minChars)
                 && left.length() + JOIN.length() + right.length() <= maxChars;
+    }
+
+    // 임계값 미만 파편은 봉인·max와 무관하게 이웃에 흡수한다 — "파편을 남기지 않는다"가 다른 규칙보다
+    // 우선한다. 각 레벨의 coalesce에서 적용되므로 부모 units 밖(다른 부모 아래)으로는 넘어가지 않는다.
+    // 임계값 0이면 항상 거짓(비활성).
+    private boolean mustForceMerge(Piece left, Piece right) {
+        return left.length() < forceMergeChars || right.length() < forceMergeChars;
     }
 
     private record Node(int level, String text, List<Node> children) {

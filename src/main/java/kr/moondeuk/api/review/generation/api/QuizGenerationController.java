@@ -81,7 +81,8 @@ public class QuizGenerationController {
     public SplitPreviewResponse splitPreview(@AuthenticationPrincipal Jwt jwt,
                                              @RequestBody SplitPreviewRequest request) {
         return SplitPreviewResponse.from(splitPreviewService.preview(
-                jwt.getSubject(), request.fileId(), request.minChars(), request.maxChars()));
+                jwt.getSubject(), request.fileId(),
+                request.minChars(), request.maxChars(), request.forceMergeChars()));
     }
 
     @Operation(summary = "적층(롤링 요약) 생성 미리보기 — 실험(DEV-415)",

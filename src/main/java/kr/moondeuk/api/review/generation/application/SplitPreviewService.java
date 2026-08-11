@@ -20,8 +20,10 @@ public class SplitPreviewService {
     private final ContentRepository contentRepository;
     private final FileSplitterFactory fileSplitterFactory;
 
-    // minChars/maxChars는 병합 기준 실험용 오버라이드 — null이면 기본값을 쓴다 (검증은 병합 전략 생성자가 담당).
-    public List<Chunk> preview(String memberId, String fileId, Integer minChars, Integer maxChars) {
+    // minChars/maxChars/forceMergeChars는 병합 기준 실험용 오버라이드 — null이면 기본값을 쓴다
+    // (검증은 병합 전략 생성자가 담당).
+    public List<Chunk> preview(String memberId, String fileId,
+                               Integer minChars, Integer maxChars, Integer forceMergeChars) {
         if (fileId == null || fileId.isBlank()) {
             throw new IllegalArgumentException("fileId는 필수입니다");
         }
@@ -33,6 +35,7 @@ public class SplitPreviewService {
         if (content.getFileType() != FileType.MD) {
             throw new IllegalArgumentException("분할 미리보기는 마크다운 파일만 지원합니다: " + content.getFileType());
         }
-        return fileSplitterFactory.create(content.getFileType(), minChars, maxChars).splitFile(content);
+        return fileSplitterFactory.create(content.getFileType(), minChars, maxChars, forceMergeChars)
+                .splitFile(content);
     }
 }

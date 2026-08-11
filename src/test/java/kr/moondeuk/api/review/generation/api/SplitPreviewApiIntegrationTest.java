@@ -81,7 +81,8 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
 
         @Test
         void minChars_maxChars_오버라이드로_병합_기준을_바꿀_수_있다() throws Exception {
-            // given — 기본값(min=300)이면 병합될 자잘한 섹션들이, minChars=1이면 전부 min 이상이라 그대로 남는다
+            // given — 기본값(min=300)이면 병합될 자잘한 섹션들이, minChars=1이면 전부 min 이상이라 그대로 남는다.
+            // forceMergeChars 기본값(100)은 min(1)을 넘어 400이 되므로 0(비활성)을 함께 지정한다.
             String token = login("sub-split-override");
             String fileId = seedMarkdown(subjectOf(token), "intro\n# A\nbodyA\n## B\nbodyB");
 
@@ -90,13 +91,35 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
-                                    {"fileId": "%s", "minChars": 1, "maxChars": 3000}
+                                    {"fileId": "%s", "minChars": 1, "maxChars": 3000, "forceMergeChars": 0}
                                     """.formatted(fileId)))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.chunks.length()").value(3))
                     .andExpect(jsonPath("$.chunks[0].text").value("intro"))
                     .andExpect(jsonPath("$.chunks[1].text").value("# A\nbodyA"))
                     .andExpect(jsonPath("$.chunks[2].text").value("## B\nbodyB"));
+        }
+
+        @Test
+        void forceMergeChars_오버라이드로_잔여_파편을_흡수한다() throws Exception {
+            // given — min=20/max=60이면 [57, "## A2"(7자), "# B"(12자)] 세 chunk로 남을 문서.
+            // forceMergeChars=10이면 7자 파편이 앞 조각에 흡수되어 두 chunk가 된다.
+            String token = login("sub-split-force");
+            String fileId = seedMarkdown(subjectOf(token),
+                    "# A\na\n## A1\n" + "라".repeat(44) + "\n## A2\nx\n# B\n가나다라마바사아");
+
+            // when & then
+            mockMvc.perform(post("/api/reviews/split-preview")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fileId": "%s", "minChars": 20, "maxChars": 60, "forceMergeChars": 10}
+                                    """.formatted(fileId)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.chunks.length()").value(2))
+                    .andExpect(jsonPath("$.chunks[0].text").value(
+                            "# A\na\n\n## A1\n" + "라".repeat(44) + "\n\n## A2\nx"))
+                    .andExpect(jsonPath("$.chunks[1].text").value("# B\n가나다라마바사아"));
         }
 
         @Test
@@ -179,6 +202,22 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"fileId\": \"   \"}"))
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        void forceMergeChars가_minChars보다_크면_400을_반환한다() throws Exception {
+            // given
+            String token = login("sub-split-badforce");
+            String fileId = seedMarkdown(subjectOf(token), "# A\nbody");
+
+            // when & then
+            mockMvc.perform(post("/api/reviews/split-preview")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fileId": "%s", "minChars": 20, "maxChars": 60, "forceMergeChars": 21}
+                                    """.formatted(fileId)))
                     .andExpect(status().isBadRequest());
         }
 

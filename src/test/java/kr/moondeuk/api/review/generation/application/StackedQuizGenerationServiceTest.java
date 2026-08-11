@@ -53,7 +53,7 @@ class StackedQuizGenerationServiceTest {
 
     private void givenChunks(String... texts) {
         List<Chunk> chunks = Arrays.stream(texts).map(Chunk::of).toList();
-        when(splitPreviewService.preview(MEMBER, FILE, null, null)).thenReturn(chunks);
+        when(splitPreviewService.preview(MEMBER, FILE, null, null, null)).thenReturn(chunks);
     }
 
     private static QuizCommand quiz() {

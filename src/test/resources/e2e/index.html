@@ -176,12 +176,15 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
     <input id="splitFileIdInput" type="text" placeholder="또는 fileId 직접 입력" style="width:20rem">
     <input id="splitMinInput" type="number" min="1" placeholder="min 문자 수 (기본 300)" style="width:10rem">
     <input id="splitMaxInput" type="number" min="1" placeholder="max 문자 수 (기본 3000)" style="width:10.5rem">
+    <input id="splitForceInput" type="number" min="0" placeholder="강제 병합 (기본 100)" style="width:10rem">
     <button id="btnSplitPreview" class="primary" disabled>미리보기 (POST /api/reviews/split-preview)</button>
   </div>
   <p class="muted">마크다운 콘텐츠를 <strong>헤더 기준</strong>으로 절단한 뒤 자잘한 섹션(min 미만)을
-  헤더 계층대로 병합한 결과를 저장 없이 보여줍니다 (마크다운만 지원, PDF는 400). min/max는 문자 수
-  기준 <code>minChars</code>/<code>maxChars</code>로 전송되며 비우면 서버 기본값(300/3000)을 씁니다.
-  max를 넘는 단일 섹션은 쪼개지 않고 그대로 통과하며, max &lt; min이면 400입니다.</p>
+  헤더 계층대로 병합한 결과를 저장 없이 보여줍니다 (마크다운만 지원, PDF는 400). 세 값은 문자 수 기준
+  <code>minChars</code>/<code>maxChars</code>/<code>forceMergeChars</code>로 전송되며 비우면 서버
+  기본값(300/3000/100)을 씁니다. max를 넘는 단일 섹션은 쪼개지 않고 그대로 통과하고, 강제 병합 임계값
+  미만 파편은 max를 넘어도 이웃에 흡수됩니다(0이면 끔). 제약: max ≥ min, 0 ≤ 강제 병합 ≤ min —
+  위반 시 400 (min을 100 아래로 낮출 땐 강제 병합 값도 함께 낮추세요).</p>
   <div id="splitResult"></div>
 </div>
 
@@ -747,8 +750,10 @@ $("btnSplitPreview").onclick = async () => {
   const body = { fileId };
   const minChars = $("splitMinInput").value.trim();
   const maxChars = $("splitMaxInput").value.trim();
+  const forceMergeChars = $("splitForceInput").value.trim();
   if (minChars) body.minChars = Number(minChars);
   if (maxChars) body.maxChars = Number(maxChars);
+  if (forceMergeChars) body.forceMergeChars = Number(forceMergeChars);
   const r = await call("POST", "/api/reviews/split-preview", body);
   if (r.status !== 200 || !Array.isArray(r.json?.chunks)) {
     setBadge("sSplit", "실패 " + r.status, "err");
