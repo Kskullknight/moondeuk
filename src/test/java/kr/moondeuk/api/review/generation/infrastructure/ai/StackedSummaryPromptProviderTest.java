@@ -2,11 +2,13 @@ package kr.moondeuk.api.review.generation.infrastructure.ai;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import kr.moondeuk.api.support.StackedSummaryPrompts;
+
 import org.junit.jupiter.api.Test;
 
 class StackedSummaryPromptProviderTest {
 
-    private final StackedSummaryPromptProvider provider = new StackedSummaryPromptProvider();
+    private final StackedSummaryPromptProvider provider = StackedSummaryPrompts.realProvider();
 
     @Test
     void 시스템_프롬프트는_개념_보존을_지시한다() {

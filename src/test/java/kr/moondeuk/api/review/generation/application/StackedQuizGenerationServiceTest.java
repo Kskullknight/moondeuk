@@ -13,7 +13,7 @@ import static org.mockito.Mockito.when;
 
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
-import kr.moondeuk.api.review.generation.infrastructure.ai.StackedSummaryPromptProvider;
+import kr.moondeuk.api.support.StackedSummaryPrompts;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 
@@ -38,7 +38,7 @@ class StackedQuizGenerationServiceTest {
         splitPreviewService = mock(SplitPreviewService.class);
         llmClient = mock(LlmClient.class);
         service = new StackedQuizGenerationService(
-                splitPreviewService, llmClient, new StackedSummaryPromptProvider(), 100_000);
+                splitPreviewService, llmClient, StackedSummaryPrompts.realProvider(), 100_000);
     }
 
     private void givenChunks(String... texts) {
@@ -97,7 +97,7 @@ class StackedQuizGenerationServiceTest {
     void 토큰_마진_초과_시_재압축을_한_번_시도하고_그래도_초과면_중단한다() {
         // 마진을 아주 작게 잡아 초과를 강제한다 — 재압축 결과도 마진(10토큰)을 넘는 길이로 응답
         service = new StackedQuizGenerationService(
-                splitPreviewService, llmClient, new StackedSummaryPromptProvider(), 10);
+                splitPreviewService, llmClient, StackedSummaryPrompts.realProvider(), 10);
         givenChunks("청크1", "청크2", "청크3");
         when(llmClient.summarize(eq(MODEL), anyString(), anyString()))
                 .thenReturn("아주 긴 요약이 나왔다고 가정하는 응답",
