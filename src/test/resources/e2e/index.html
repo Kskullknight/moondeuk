@@ -168,6 +168,19 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
   <div id="contentList"><p class="muted">아직 확보된 콘텐츠 없음</p></div>
 </div>
 
+<!-- SPLIT PREVIEW -->
+<div class="card">
+  <h2>4.5단계 · 분할(청킹) 미리보기 <span id="sSplit" class="badge">대기</span></h2>
+  <div class="row">
+    <select id="splitFileSelect"><option value="">파일 선택 (4단계에서 자동 채움)</option></select>
+    <input id="splitFileIdInput" type="text" placeholder="또는 fileId 직접 입력" style="width:20rem">
+    <button id="btnSplitPreview" class="primary" disabled>미리보기 (POST /api/reviews/split-preview)</button>
+  </div>
+  <p class="muted">마크다운 콘텐츠를 <strong>헤더 기준</strong>으로 절단한 결과를 저장 없이 보여줍니다
+  (마크다운만 지원, PDF는 400). 크기 조정은 하지 않으므로 헤더 없는 문서는 전체가 한 chunk입니다.</p>
+  <div id="splitResult"></div>
+</div>
+
 <!-- STEP 5 -->
 <div class="card">
   <h2>5단계 · 리뷰(퀴즈) 생성 <span id="s5" class="badge">대기</span></h2>
@@ -606,6 +619,7 @@ $("fileInput").onchange = updateContentButtons;
 function addContent(c) {
   contents.push(c);
   renderContents();
+  refreshSplitFileSelect();
   // 5단계 입력에 fileId 자동 축적
   $("fileIdsInput").value = contents.map(x => x.fileId).join(", ");
   updateReviewButton();
@@ -673,6 +687,45 @@ $("btnUpload").onclick = async () => {
   } else {
     setBadge("uploadBadge", "complete 실패 " + c.status, "err");
   }
+};
+
+/* ---------- 4.5단계: 분할(청킹) 미리보기 ---------- */
+function refreshSplitFileSelect() {
+  const sel = $("splitFileSelect");
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">파일 선택 (4단계에서 자동 채움)</option>' + contents.map(c =>
+    `<option value="${esc(c.fileId)}">${esc(c.name)} (${esc(c.fileType)})</option>`).join("");
+  // 새 콘텐츠가 추가되면 마지막 것을 자동 선택해 바로 미리보기할 수 있게 한다
+  sel.value = contents.some(c => c.fileId === prev) ? prev : (contents.at(-1)?.fileId ?? "");
+  if (sel.value) $("splitFileIdInput").value = sel.value;
+  updateSplitButton();
+}
+function updateSplitButton() {
+  $("btnSplitPreview").disabled = !$("splitFileIdInput").value.trim();
+}
+$("splitFileSelect").onchange = () => {
+  if ($("splitFileSelect").value) $("splitFileIdInput").value = $("splitFileSelect").value;
+  updateSplitButton();
+};
+$("splitFileIdInput").oninput = updateSplitButton;
+$("btnSplitPreview").onclick = async () => {
+  const fileId = $("splitFileIdInput").value.trim();
+  if (!fileId) { setBadge("sSplit", "fileId를 입력하세요", "err"); return; }
+  setBadge("sSplit", "분할 중…", "wait");
+  const r = await call("POST", "/api/reviews/split-preview", { fileId });
+  if (r.status !== 200 || !Array.isArray(r.json?.chunks)) {
+    setBadge("sSplit", "실패 " + r.status, "err");
+    $("splitResult").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+    return;
+  }
+  const chunks = r.json.chunks;
+  setBadge("sSplit", `${chunks.length}개 chunk`, "ok");
+  $("splitResult").innerHTML = chunks.map((c, i) => `
+    <div class="q">
+      <span class="qtype">#${i + 1}</span>
+      <span class="muted">${c.text.length}자</span>
+      <pre style="white-space:pre-wrap;margin:.35rem 0 0">${esc(c.text)}</pre>
+    </div>`).join("") || '<p class="muted">chunk 없음</p>';
 };
 
 /* ---------- 5단계: 리뷰(퀴즈) 생성 (비동기 잡 + 폴링) ---------- */

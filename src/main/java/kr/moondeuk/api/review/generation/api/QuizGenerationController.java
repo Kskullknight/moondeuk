@@ -7,8 +7,11 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import kr.moondeuk.api.review.generation.api.dto.GenerateReviewRequest;
 import kr.moondeuk.api.review.generation.api.dto.JobResponse;
+import kr.moondeuk.api.review.generation.api.dto.SplitPreviewRequest;
+import kr.moondeuk.api.review.generation.api.dto.SplitPreviewResponse;
 import kr.moondeuk.api.review.generation.api.dto.StartedJobsResponse;
 import kr.moondeuk.api.review.generation.application.ReviewService;
+import kr.moondeuk.api.review.generation.application.SplitPreviewService;
 import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -31,6 +34,7 @@ import java.util.List;
 public class QuizGenerationController {
 
     private final ReviewService reviewService;
+    private final SplitPreviewService splitPreviewService;
 
     @Operation(summary = "복습 생성 시작",
             description = "폴더 단위로 퀴즈 생성 작업을 비동기로 시작하고, 폴더당 작업 ID를 즉시 반환한다.")
@@ -59,5 +63,19 @@ public class QuizGenerationController {
     public JobResponse job(@AuthenticationPrincipal Jwt jwt,
                            @Parameter(description = "복습 생성 작업 ID", required = true) @PathVariable String jobId) {
         return JobResponse.from(reviewService.getJob(jwt.getSubject(), jobId));
+    }
+
+    @Operation(summary = "분할(청킹) 미리보기",
+            description = "마크다운 파일을 헤더 기준으로 절단한 결과를 저장 없이 미리 보여준다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "청크 목록 반환", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "fileId 누락·공백 또는 마크다운이 아닌 파일"),
+            @ApiResponse(responseCode = "403", description = "콘텐츠 소유자가 아님"),
+            @ApiResponse(responseCode = "404", description = "콘텐츠를 찾을 수 없음")
+    })
+    @PostMapping("/split-preview")
+    public SplitPreviewResponse splitPreview(@AuthenticationPrincipal Jwt jwt,
+                                             @RequestBody SplitPreviewRequest request) {
+        return SplitPreviewResponse.from(splitPreviewService.preview(jwt.getSubject(), request.fileId()));
     }
 }
