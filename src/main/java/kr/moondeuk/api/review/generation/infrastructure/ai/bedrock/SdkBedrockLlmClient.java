@@ -93,6 +93,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final String modelId;
     private final int maxTokens;
+    private final int summaryMaxTokens;
     private final boolean captureContent;
     private final ImageDeliveryLimits imageDeliveryLimits;
 
@@ -102,6 +103,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                Tracer tracer,
                                @Value("${app.ai.bedrock.sdk.model-id}") String modelId,
                                @Value("${app.ai.bedrock.sdk.max-tokens}") int maxTokens,
+                               @Value("${app.ai.bedrock.stacked.summary-max-tokens:8192}") int summaryMaxTokens,
                                @Value("${app.observability.genai.capture-content}") boolean captureContent,
                                ImageDeliveryLimits imageDeliveryLimits) {
         this.bedrockClient = bedrockClient;
@@ -110,6 +112,7 @@ public class SdkBedrockLlmClient implements LlmClient {
         this.tracer = tracer;
         this.modelId = modelId;
         this.maxTokens = maxTokens;
+        this.summaryMaxTokens = summaryMaxTokens;
         this.captureContent = captureContent;
         this.imageDeliveryLimits = imageDeliveryLimits;
     }
@@ -148,6 +151,116 @@ public class SdkBedrockLlmClient implements LlmClient {
     private static String awsErrorCode(AwsServiceException e) {
         return e.awsErrorDetails() != null && e.awsErrorDetails().errorCode() != null
                 ? e.awsErrorDetails().errorCode() : "UNKNOWN";
+    }
+
+    // DEV-415 적층 실험 — 지정 모델로 평문 요약 1회. 구조화 출력 없이 텍스트만 받는다 (OSS 모델 호환).
+    @Override
+    public String summarize(String summaryModelId, String systemPrompt, String userPrompt) {
+        Span span = tracer.spanBuilder("chat " + summaryModelId).startSpan();
+        try (Scope ignored = span.makeCurrent()) {
+            span.setAttribute("gen_ai.system", "aws.bedrock");
+            span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
+            span.setAttribute("gen_ai.operation.name", "chat");
+            span.setAttribute("gen_ai.request.model", summaryModelId);
+            span.setAttribute("gen_ai.request.max_tokens", summaryMaxTokens);
+            if (captureContent) {
+                span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
+            }
+            ConverseResponse response;
+            try {
+                response = bedrockClient.converse(request -> request
+                        .modelId(summaryModelId)
+                        .system(SystemContentBlock.fromText(systemPrompt))
+                        .messages(Message.builder()
+                                .role(ConversationRole.USER)
+                                .content(ContentBlock.fromText(userPrompt))
+                                .build())
+                        .inferenceConfig(config -> config.maxTokens(summaryMaxTokens)));
+            } catch (AwsServiceException e) {
+                log.error("Bedrock 요약 호출 실패 [{} / HTTP {} / model={}]",
+                        awsErrorCode(e), e.statusCode(), summaryModelId, e);
+                throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
+            } catch (SdkClientException e) {
+                log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
+                throw new BedrockApiException(e);
+            }
+            tagUsage(span, response);
+            String summary = response.output().message().content().stream()
+                    .map(ContentBlock::text)
+                    .filter(text -> text != null && !text.isBlank())
+                    .findFirst()
+                    .orElseThrow(() -> new BedrockApiException("EMPTY_SUMMARY", 200, null));
+            if (captureContent) {
+                span.setAttribute("gen_ai.completion", summary);
+            }
+            return summary;
+        } catch (RuntimeException e) {
+            span.recordException(e);
+            span.setStatus(StatusCode.ERROR);
+            span.setAttribute("error.type", e.getClass().getSimpleName());
+            throw e;
+        } finally {
+            span.end();
+        }
+    }
+
+    // DEV-415 적층 실험 — 최종 요약(메모리 상 마크다운)에서 v4와 동일 프롬프트·스키마로 생성.
+    // 생성 모델은 프로덕션 modelId 고정 — 실험 변수는 요약 모델뿐이다 (설계 문서 §4).
+    @Override
+    public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown) {
+        Span span = tracer.spanBuilder("chat " + modelId).startSpan();
+        try (Scope ignored = span.makeCurrent()) {
+            span.setAttribute("gen_ai.system", "aws.bedrock");
+            span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
+            span.setAttribute("gen_ai.operation.name", "chat");
+            span.setAttribute("gen_ai.request.model", modelId);
+            span.setAttribute("gen_ai.request.max_tokens", maxTokens);
+            byte[] documentBytes = markdown.getBytes(StandardCharsets.UTF_8);
+            requireNonEmptyDocument(documentBytes, DocumentFormat.MD);
+            span.setAttribute("langsmith.metadata.document_size_bytes", documentBytes.length);
+            // v4 doGenerate와 동일한 문서-먼저 블록 순서 — 이미지 없음
+            List<ContentBlock> blocks = new ArrayList<>();
+            blocks.add(ContentBlock.fromDocument(DocumentBlock.builder()
+                    .format(DocumentFormat.MD)
+                    .name("study-material")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(documentBytes)))
+                    .build()));
+            blocks.add(ContentBlock.fromText(promptProvider.userPrompt("")));
+            ConverseResponse response;
+            long converseStart = System.nanoTime();
+            try {
+                response = bedrockClient.converse(request -> request
+                        .modelId(modelId)
+                        .system(SystemContentBlock.fromText(promptProvider.systemPrompt()))
+                        .messages(Message.builder().role(ConversationRole.USER).content(blocks).build())
+                        .outputConfig(output -> output.textFormat(format -> format
+                                .type(OutputFormatType.JSON_SCHEMA)
+                                .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
+                                        .name("quizzes")
+                                        .description("생성된 퀴즈 목록")
+                                        .schema(QUIZZES_SCHEMA)))))
+                        .inferenceConfig(config -> config.maxTokens(maxTokens)));
+            } catch (AwsServiceException e) {
+                String errorCode = awsErrorCode(e);
+                String awsMessage = e.awsErrorDetails() != null
+                        ? e.awsErrorDetails().errorMessage() : e.getMessage();
+                log.error("Bedrock 호출 실패 [{} / HTTP {}]: {}", errorCode, e.statusCode(), awsMessage, e);
+                throw new BedrockApiException(errorCode, e.statusCode(), e);
+            } catch (SdkClientException e) {
+                log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
+                throw new BedrockApiException(e);
+            }
+            span.setAttribute("langsmith.metadata.bedrock_ms", elapsedMs(converseStart));
+            tagUsage(span, response);
+            return extractQuizCommands(response, span);
+        } catch (RuntimeException e) {
+            span.recordException(e);
+            span.setStatus(StatusCode.ERROR);
+            span.setAttribute("error.type", e.getClass().getSimpleName());
+            throw e;
+        } finally {
+            span.end();
+        }
     }
 
     private List<QuizCommand> doGenerate(QuizSourceDocument source, String query, Span span) {

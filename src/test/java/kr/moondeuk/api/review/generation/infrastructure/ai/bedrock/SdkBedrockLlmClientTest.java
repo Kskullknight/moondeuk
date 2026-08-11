@@ -125,7 +125,7 @@ class SdkBedrockLlmClientTest {
                 .build()
                 .get("test");
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
-                bedrockClient, promptProvider, s3ContentReader, tracer, "test-model-id", 1024, false, LIMITS);
+                bedrockClient, promptProvider, s3ContentReader, tracer, "test-model-id", 1024, 8192, false, LIMITS);
 
         @BeforeEach
         void setUp() {
@@ -387,7 +387,7 @@ class SdkBedrockLlmClientTest {
         void captureContent_활성_시_프롬프트와_응답_원문을_스팬에_기록한다() {
             // given
             SdkBedrockLlmClient capturingClient = new SdkBedrockLlmClient(
-                    bedrockClient, promptProvider, s3ContentReader, tracer, "test-model-id", 1024, true, LIMITS);
+                    bedrockClient, promptProvider, s3ContentReader, tracer, "test-model-id", 1024, 8192, true, LIMITS);
             String json = 퀴즈_JSON(1);
             converse가_응답하도록(정상_응답(json, 기본_사용량()));
 
@@ -444,7 +444,7 @@ class SdkBedrockLlmClientTest {
         private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader,
-                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, false, LIMITS);
+                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, 8192, false, LIMITS);
 
         @BeforeEach
         void setUp() {
@@ -516,7 +516,7 @@ class SdkBedrockLlmClientTest {
         private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader,
-                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, false, LIMITS);
+                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, 8192, false, LIMITS);
 
         @BeforeEach
         void setUp() {
@@ -557,7 +557,7 @@ class SdkBedrockLlmClientTest {
         private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader,
-                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, false, LIMITS);
+                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, 8192, false, LIMITS);
 
         private static final String DOC_URL = "https://bucket/doc.md";
 

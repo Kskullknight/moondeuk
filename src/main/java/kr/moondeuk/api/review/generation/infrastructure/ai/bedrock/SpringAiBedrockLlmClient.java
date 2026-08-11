@@ -22,6 +22,16 @@ import java.util.List;
 @Component("springAiBedrockLlmClient")
 public class SpringAiBedrockLlmClient implements LlmClient {
 
+    @Override
+    public String summarize(String modelId, String systemPrompt, String userPrompt) {
+        throw new UnsupportedOperationException("적층 실험(DEV-415)은 sdkBedrockLlmClient 전용입니다");
+    }
+
+    @Override
+    public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown) {
+        throw new UnsupportedOperationException("적층 실험(DEV-415)은 sdkBedrockLlmClient 전용입니다");
+    }
+
     private static final Duration PRESIGN_DURATION = Duration.ofMinutes(10);
 
     private final ChatClient chatClient;
