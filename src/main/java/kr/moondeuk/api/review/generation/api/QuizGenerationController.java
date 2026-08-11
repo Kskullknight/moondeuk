@@ -9,9 +9,12 @@ import kr.moondeuk.api.review.generation.api.dto.GenerateReviewRequest;
 import kr.moondeuk.api.review.generation.api.dto.JobResponse;
 import kr.moondeuk.api.review.generation.api.dto.SplitPreviewRequest;
 import kr.moondeuk.api.review.generation.api.dto.SplitPreviewResponse;
+import kr.moondeuk.api.review.generation.api.dto.StackedGeneratePreviewRequest;
+import kr.moondeuk.api.review.generation.api.dto.StackedGeneratePreviewResponse;
 import kr.moondeuk.api.review.generation.api.dto.StartedJobsResponse;
 import kr.moondeuk.api.review.generation.application.ReviewService;
 import kr.moondeuk.api.review.generation.application.SplitPreviewService;
+import kr.moondeuk.api.review.generation.application.StackedQuizGenerationService;
 import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -35,6 +38,7 @@ public class QuizGenerationController {
 
     private final ReviewService reviewService;
     private final SplitPreviewService splitPreviewService;
+    private final StackedQuizGenerationService stackedQuizGenerationService;
 
     @Operation(summary = "복습 생성 시작",
             description = "폴더 단위로 퀴즈 생성 작업을 비동기로 시작하고, 폴더당 작업 ID를 즉시 반환한다.")
@@ -78,5 +82,24 @@ public class QuizGenerationController {
                                              @RequestBody SplitPreviewRequest request) {
         return SplitPreviewResponse.from(splitPreviewService.preview(
                 jwt.getSubject(), request.fileId(), request.minChars(), request.maxChars()));
+    }
+
+    @Operation(summary = "적층(롤링 요약) 생성 미리보기 — 실험(DEV-415)",
+            description = "마크다운을 헤더 기준으로 청킹해 지정 모델로 롤링 요약을 적층한 뒤 최종 요약에서 퀴즈를 "
+                    + "생성한다. 결과를 저장하지 않는 실험 전용 엔드포인트.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "생성 문항 + 단계별 요약 메타 반환", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "fileId·summaryModelId 누락 또는 마크다운이 아닌 파일"),
+            @ApiResponse(responseCode = "403", description = "콘텐츠 소유자가 아님"),
+            @ApiResponse(responseCode = "404", description = "콘텐츠를 찾을 수 없음")
+    })
+    @PostMapping("/stacked-generate-preview")
+    public StackedGeneratePreviewResponse stackedGeneratePreview(@AuthenticationPrincipal Jwt jwt,
+                                                                 @RequestBody StackedGeneratePreviewRequest request) {
+        if (request.summaryModelId() == null || request.summaryModelId().isBlank()) {
+            throw new IllegalArgumentException("summaryModelId는 필수입니다");
+        }
+        return StackedGeneratePreviewResponse.from(stackedQuizGenerationService.generate(
+                jwt.getSubject(), request.fileId(), request.summaryModelId()));
     }
 }
