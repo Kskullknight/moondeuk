@@ -185,6 +185,32 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
   <div id="splitResult"></div>
 </div>
 
+<!-- STACKED GENERATE PREVIEW (DEV-415) -->
+<div class="card">
+  <h2>4.6단계 · 적층(롤링 요약) 생성 실험 <span class="badge">DEV-415</span> <span id="sStacked" class="badge">대기</span></h2>
+  <div class="row">
+    <select id="stackedFileSelect"><option value="">파일 선택 (4단계에서 자동 채움)</option></select>
+    <input id="stackedFileIdInput" type="text" placeholder="또는 fileId 직접 입력" style="width:18rem">
+  </div>
+  <div class="row">
+    <select id="stackedModelSelect">
+      <option value="us.amazon.nova-lite-v1:0">Nova Lite — us.amazon.nova-lite-v1:0</option>
+      <option value="openai.gpt-oss-120b-1:0">gpt-oss-120b — openai.gpt-oss-120b-1:0</option>
+      <option value="qwen.qwen3-next-80b-a3b">Qwen3 Next 80B — qwen.qwen3-next-80b-a3b</option>
+      <option value="google.gemma-3-27b-it">Gemma 3 27B — google.gemma-3-27b-it</option>
+      <option value="deepseek.v3.2">DeepSeek V3.2 — deepseek.v3.2</option>
+      <option value="">직접 입력…</option>
+    </select>
+    <input id="stackedModelInput" type="text" placeholder="요약 모델 ID 직접 입력" style="width:18rem;display:none">
+    <button id="btnStacked" class="primary" disabled>실행 (POST /api/reviews/stacked-generate-preview)</button>
+    <span id="stackedTimer" class="muted"></span>
+  </div>
+  <p class="muted">청크를 <strong>롤링 요약으로 적층</strong>한 뒤 최종 요약에서 퀴즈를 1회 생성합니다
+  (요약 모델만 선택 모델, 생성은 프로덕션 모델 고정). <strong>실제 Bedrock 과금</strong>이 발생하고,
+  요약이 순차라 <strong>큰 문서는 수 분</strong> 걸립니다. 청크 1개짜리 문서는 요약 없이 바로 생성됩니다(steps 비어 있음).</p>
+  <div id="stackedResult"></div>
+</div>
+
 <!-- STEP 5 -->
 <div class="card">
   <h2>5단계 · 리뷰(퀴즈) 생성 <span id="s5" class="badge">대기</span></h2>
@@ -328,6 +354,7 @@ function renderTokens() {
    "connId", "searchQuery", "btnSearch", "btnToday", "btnExamList"].forEach(id => $(id).disabled = !loggedIn);
   updateContentButtons();
   updateReviewButton();
+  updateStackedButton();
   updateExamButtons();
   if (!loggedIn) { $("tokenInfo").textContent = "로그인 전"; setBadge("s1", "미완료"); return; }
   const p = decodeJwt(tokens.accessToken) || {};
@@ -624,6 +651,7 @@ function addContent(c) {
   contents.push(c);
   renderContents();
   refreshSplitFileSelect();
+  refreshStackedFileSelect();
   // 5단계 입력에 fileId 자동 축적
   $("fileIdsInput").value = contents.map(x => x.fileId).join(", ");
   updateReviewButton();
@@ -735,6 +763,69 @@ $("btnSplitPreview").onclick = async () => {
       <span class="muted">${c.text.length}자</span>
       <pre style="white-space:pre-wrap;margin:.35rem 0 0">${esc(c.text)}</pre>
     </div>`).join("") || '<p class="muted">chunk 없음</p>';
+};
+
+/* ---------- 4.6단계: 적층(롤링 요약) 생성 실험 (DEV-415) ---------- */
+function refreshStackedFileSelect() {
+  const sel = $("stackedFileSelect");
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">파일 선택 (4단계에서 자동 채움)</option>' + contents.map(c =>
+    `<option value="${esc(c.fileId)}">${esc(c.name)} (${esc(c.fileType)})</option>`).join("");
+  sel.value = contents.some(c => c.fileId === prev) ? prev : (contents.at(-1)?.fileId ?? "");
+  if (sel.value) $("stackedFileIdInput").value = sel.value;
+  updateStackedButton();
+}
+function stackedModelId() {
+  return $("stackedModelSelect").value || $("stackedModelInput").value.trim();
+}
+function updateStackedButton() {
+  $("btnStacked").disabled = !(tokens?.accessToken && $("stackedFileIdInput").value.trim() && stackedModelId());
+}
+$("stackedFileSelect").onchange = () => {
+  if ($("stackedFileSelect").value) $("stackedFileIdInput").value = $("stackedFileSelect").value;
+  updateStackedButton();
+};
+$("stackedFileIdInput").oninput = updateStackedButton;
+$("stackedModelSelect").onchange = () => {
+  $("stackedModelInput").style.display = $("stackedModelSelect").value ? "none" : "";
+  updateStackedButton();
+};
+$("stackedModelInput").oninput = updateStackedButton;
+$("btnStacked").onclick = async () => {
+  const fileId = $("stackedFileIdInput").value.trim();
+  const summaryModelId = stackedModelId();
+  if (!fileId || !summaryModelId) { setBadge("sStacked", "fileId·모델을 입력하세요", "err"); return; }
+  setBadge("sStacked", "적층 생성 중… (수 분 걸릴 수 있음)", "wait");
+  $("stackedResult").innerHTML = "";
+  const startedAt = Date.now();
+  const timer = setInterval(() => {
+    $("stackedTimer").textContent = `${Math.round((Date.now() - startedAt) / 1000)}초 경과`;
+  }, 1000);
+  const r = await call("POST", "/api/reviews/stacked-generate-preview", { fileId, summaryModelId });
+  clearInterval(timer);
+  const elapsed = Math.round((Date.now() - startedAt) / 1000);
+  $("stackedTimer").textContent = `${elapsed}초 소요`;
+  if (r.status !== 200 || !Array.isArray(r.json?.quizzes)) {
+    setBadge("sStacked", "실패 " + r.status, "err");
+    $("stackedResult").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+    return;
+  }
+  const { chunkCount, quizzes, steps } = r.json;
+  setBadge("sStacked", `청크 ${chunkCount} · 요약 ${steps.length}단계 · 문항 ${quizzes.length}`, "ok");
+  const stepsHtml = steps.map(s => `
+    <details>
+      <summary>요약 ${s.step}단계 — ${esc(s.modelId)} · in≈${s.inputTokens}tok · out≈${s.outputTokens}tok · ${s.durationMs}ms</summary>
+      <pre style="white-space:pre-wrap">${esc(s.summary)}</pre>
+    </details>`).join("");
+  const quizHtml = quizzes.map((q, i) => `
+    <div class="q">
+      <span class="qtype">Q${i + 1}</span> ${esc(q.question)}
+      <ul>${q.choices.map(c => `<li${c === q.answer ? ' class="answer"' : ""}>${esc(c)}</li>`).join("")}</ul>
+    </div>`).join("");
+  $("stackedResult").innerHTML =
+    (steps.length ? `<h3 style="font-size:.95rem;margin:.6rem 0 .2rem">단계별 요약</h3>${stepsHtml}` :
+      '<p class="muted">청크 1개 — 요약 생략, 원문으로 바로 생성됨</p>')
+    + `<h3 style="font-size:.95rem;margin:.8rem 0 .2rem">생성 문항</h3>${quizHtml || '<p class="muted">문항 없음</p>'}`;
 };
 
 /* ---------- 5단계: 리뷰(퀴즈) 생성 (비동기 잡 + 폴링) ---------- */
