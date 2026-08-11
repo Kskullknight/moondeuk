@@ -80,6 +80,15 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
   <pre id="tokenInfo">로그인 전</pre>
 </div>
 
+<!-- STEP 1.5 -->
+<div class="card">
+  <h2>1.5단계 · 약관 동의(자동 스킵) <span id="s15" class="badge">대기</span></h2>
+  <p class="muted">약관 미동의 회원은 일반 API가 전부 403(<code>TERMS_NOT_AGREED</code>)으로 차단됩니다
+  (DEV-383 <code>MemberAccessFilter</code>). 하네스에는 회원가입(약관) UI가 없으므로
+  로그인 직후 <code>GET /api/members/me/terms</code> → 미동의면 현재 버전으로
+  <code>POST /api/members/me/terms/agree</code>를 자동 호출해 이 단계를 건너뜁니다. 버튼 없음.</p>
+</div>
+
 <!-- STEP 2 -->
 <div class="card">
   <h2>2단계 · 노션 워크스페이스 연결 <span id="s2" class="badge">미확인</span></h2>
@@ -359,7 +368,7 @@ function renderTokens() {
   updateReviewButton();
   updateStackedButton();
   updateExamButtons();
-  if (!loggedIn) { $("tokenInfo").textContent = "로그인 전"; setBadge("s1", "미완료"); return; }
+  if (!loggedIn) { $("tokenInfo").textContent = "로그인 전"; setBadge("s1", "미완료"); setBadge("s15", "대기"); return; }
   const p = decodeJwt(tokens.accessToken) || {};
   const expLeft = p.exp ? Math.round(p.exp - Date.now() / 1000) : "?";
   $("tokenInfo").textContent =
@@ -370,9 +379,19 @@ function renderTokens() {
 }
 function saveTokens(t) { tokens = t; localStorage.setItem("moondeuk_tokens", JSON.stringify(t)); renderTokens(); }
 
+async function ensureTermsAgreed() {
+  if (!tokens?.accessToken) { setBadge("s15", "대기"); return; }
+  const st = await call("GET", "/api/members/me/terms");
+  if (st.status !== 200) { setBadge("s15", "조회 실패 " + st.status, "err"); return; }
+  if (st.json?.termsAgreed) { setBadge("s15", `동의됨 · v${st.json?.currentVersion}`, "ok"); return; }
+  const ag = await call("POST", "/api/members/me/terms/agree", { termsVersion: st.json?.currentVersion });
+  if (ag.status === 200) setBadge("s15", `자동 동의 완료 · v${ag.json?.currentVersion}`, "ok");
+  else setBadge("s15", "동의 실패 " + ag.status, "err");
+}
+
 async function onCredential(resp) {
   const r = await call("POST", "/api/auth/google", { idToken: resp.credential }, { auth: false });
-  if (r.status === 200 && r.json?.accessToken) { saveTokens(r.json); refreshConnections(); }
+  if (r.status === 200 && r.json?.accessToken) { saveTokens(r.json); await ensureTermsAgreed(); refreshConnections(); }
   else setBadge("s1", "로그인 실패 " + r.status, "err");
 }
 $("btnRefresh").onclick = async () => {
@@ -1069,7 +1088,7 @@ $("btnRaw").onclick = async () => {
   else if (r.json?.proxyError) setBadge("health", "API 서버 응답 없음", "err");
   else setBadge("health", "응답 " + r.status, r.status < 500 ? "ok" : "err");
   renderTokens();
-  if (tokens?.accessToken) refreshConnections(true).then(() => {});
+  if (tokens?.accessToken) ensureTermsAgreed().then(() => refreshConnections(true)).catch(e => setBadge("s15", "오류 " + e, "err"));
 })();
 </script>
 </body>
