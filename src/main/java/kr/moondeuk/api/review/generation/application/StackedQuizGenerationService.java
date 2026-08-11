@@ -54,7 +54,8 @@ public class StackedQuizGenerationService {
     }
 
     public StackedGenerationResult generate(String memberId, String fileId, String summaryModelId) {
-        List<Chunk> chunks = splitPreviewService.preview(memberId, fileId);
+        // 병합 크기는 스플리터 기본값(min 300자·max 3,000자, PR #110) 사용 — 오버라이드는 split-preview로 튜닝
+        List<Chunk> chunks = splitPreviewService.preview(memberId, fileId, null, null);
         if (chunks.size() <= 1) {
             // 청크 1개면 요약이 무의미 — v4와 동일하게 원문으로 바로 생성 (설계 문서 §2)
             String text = chunks.isEmpty() ? "" : chunks.get(0).getText();

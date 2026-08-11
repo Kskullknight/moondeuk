@@ -49,9 +49,11 @@ class StackedGeneratePreviewApiIntegrationTest extends AbstractApiIntegrationTes
 
         @Test
         void 여러_청크_문서는_요약_단계를_거쳐_문항과_단계_메타를_반환한다() throws Exception {
-            // given — 헤더 3개 → 청크 3개 → 요약 2단계
+            // given — 섹션 3개, 각각 병합 최소치(300자, PR #110)를 넘겨 청크 3개 유지 → 요약 2단계
             String token = login("sub-stacked-ok");
-            String fileId = seedMarkdown(subjectOf(token), "# A\nbodyA\n## B\nbodyB\n## C\nbodyC");
+            String section = "본문 내용 채우기 ".repeat(40);  // 섹션당 ~400자
+            String fileId = seedMarkdown(subjectOf(token),
+                    "# A\n" + section + "\n## B\n" + section + "\n## C\n" + section);
 
             // when & then
             mockMvc.perform(post("/api/reviews/stacked-generate-preview")
