@@ -76,6 +76,7 @@ public class QuizGenerationController {
     @PostMapping("/split-preview")
     public SplitPreviewResponse splitPreview(@AuthenticationPrincipal Jwt jwt,
                                              @RequestBody SplitPreviewRequest request) {
-        return SplitPreviewResponse.from(splitPreviewService.preview(jwt.getSubject(), request.fileId()));
+        return SplitPreviewResponse.from(splitPreviewService.preview(
+                jwt.getSubject(), request.fileId(), request.minChars(), request.maxChars()));
     }
 }

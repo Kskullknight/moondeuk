@@ -18,14 +18,14 @@ class FileSplitterFactoryTest {
     private final S3ContentReader reader =
             url -> "# 제목\n본문\n## 소제목\n둘째 본문".getBytes(StandardCharsets.UTF_8);
 
-    private final FileSplitterFactory factory = new FileSplitterFactory(reader);
+    private final FileSplitterFactory factory = new FileSplitterFactory(reader, 300, 3000);
 
     @Nested
     class 스플리터_생성 {
 
         @Test
-        void MD는_헤더_기준으로_자르는_스플리터를_조립한다() {
-            // given
+        void MD는_헤더_절단_후_계층_병합까지_조립한다() {
+            // given — 두 섹션 모두 min(300자) 미만이라 병합 전략이 조립되었다면 하나로 합쳐진다
             Content content = Content.create("content-1", "member-1", "문서.md", FileType.MD, 10L, "s3://bucket/doc.md");
 
             // when
@@ -33,7 +33,33 @@ class FileSplitterFactoryTest {
 
             // then
             assertThat(chunks).extracting(Chunk::getText)
+                    .containsExactly("# 제목\n본문\n\n## 소제목\n둘째 본문");
+        }
+
+        @Test
+        void MD는_min_max_오버라이드로_병합_기준을_바꿔_조립한다() {
+            // given — minChars=1이면 모든 섹션이 min 이상이라 병합되지 않는다
+            Content content = Content.create("content-1", "member-1", "문서.md", FileType.MD, 10L, "s3://bucket/doc.md");
+
+            // when
+            List<Chunk> chunks = factory.create(FileType.MD, 1, 3000).splitFile(content);
+
+            // then
+            assertThat(chunks).extracting(Chunk::getText)
                     .containsExactly("# 제목\n본문", "## 소제목\n둘째 본문");
+        }
+
+        @Test
+        void 오버라이드가_null이면_기본값으로_조립한다() {
+            // given
+            Content content = Content.create("content-1", "member-1", "문서.md", FileType.MD, 10L, "s3://bucket/doc.md");
+
+            // when
+            List<Chunk> chunks = factory.create(FileType.MD, null, null).splitFile(content);
+
+            // then — 설정값(min=300, max=3000) 기준으로 병합된다
+            assertThat(chunks).extracting(Chunk::getText)
+                    .containsExactly("# 제목\n본문\n\n## 소제목\n둘째 본문");
         }
 
         @Test
