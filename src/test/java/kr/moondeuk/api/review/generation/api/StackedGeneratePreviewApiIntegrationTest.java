@@ -62,11 +62,16 @@ class StackedGeneratePreviewApiIntegrationTest extends AbstractApiIntegrationTes
                                     """.formatted(fileId)))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.chunkCount").value(3))
+                    // 페이크 임베딩은 항상 같은 벡터 → 유사도 1 → 단일 세그먼트
+                    .andExpect(jsonPath("$.segmentCount").value(1))
                     .andExpect(jsonPath("$.quizzes.length()").value(1))
                     .andExpect(jsonPath("$.quizzes[0].choices.length()").value(4))
                     .andExpect(jsonPath("$.steps.length()").value(2))
                     .andExpect(jsonPath("$.steps[0].modelId").value("test.summary-model"))
-                    .andExpect(jsonPath("$.steps[0].summary").isNotEmpty());
+                    .andExpect(jsonPath("$.steps[0].segment").value(1))
+                    .andExpect(jsonPath("$.steps[0].summary").isNotEmpty())
+                    .andExpect(jsonPath("$.boundaries.length()").value(1))
+                    .andExpect(jsonPath("$.boundaries[0].boundary").value(false));
 
             FakeLlmClient fake = (FakeLlmClient) llmClient;
             assertThat(fake.lastSummaryModelId).isEqualTo("test.summary-model");

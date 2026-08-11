@@ -40,6 +40,14 @@ public class ApiTestConfig {
         return new FakeLlmClient();
     }
 
+    // 적층 실험(DEV-415)의 경계 판정용 임베딩 — 실 Titan 호출 금지, 항상 같은 벡터를 반환해
+    // 유사도 1(경계 없음)로 고정한다. 경계 시나리오는 서비스 단위 테스트에서 목으로 다룬다.
+    @Bean
+    @Primary
+    public kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient fakeEmbeddingClient() {
+        return text -> new float[]{1f, 0f};
+    }
+
     // 운영 빈(PrivateS3ContentReader)의 실 S3 호출을 막는다 — URL별 등록 바이트 반환.
     // 같은 이름 @Bean은 main @Configuration이 이겨 덮어쓸 수 없으므로 @Primary로 우선시킨다
     // (운영에선 primary가 없어 주입 지점의 파라미터 이름 s3ContentReader로 BedrockConfig 빈이 선택된다).

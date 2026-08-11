@@ -5,20 +5,35 @@ import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import java.util.List;
 
 // DEV-415 적층 실험 결과 — 비영속, 실험 엔드포인트 응답 전용.
+// quizzes는 세그먼트별 생성 결과의 합집합, boundaries는 경계 판정 전 기록(α 튜닝 실측 근거).
 public record StackedGenerationResult(
         int chunkCount,
+        int segmentCount,
         List<QuizCommand> quizzes,
-        List<SummaryStep> steps
+        List<SummaryStep> steps,
+        List<BoundaryDecision> boundaries
 ) {
 
     // 토큰 수는 휴리스틱 추정치 — 리포트의 비용·지연 분석 재료
     public record SummaryStep(
             int step,
+            int segment,
             String modelId,
             int inputTokens,
             int outputTokens,
             long durationMs,
             String summary
+    ) {
+    }
+
+    // 청크 chunkIndex(0-base) 편입 전의 유사도 판정 기록. baselineMean·threshold는
+    // 세그먼트 첫 유사도(기준선 미형성)면 null — 판정 없이 기준선에만 편입된 케이스.
+    public record BoundaryDecision(
+            int chunkIndex,
+            double similarity,
+            Double baselineMean,
+            Double threshold,
+            boolean boundary
     ) {
     }
 }
