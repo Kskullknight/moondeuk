@@ -24,9 +24,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>컨텍스트 부팅 시 Flyway 가 V22 를 이미 실행했으므로(문법 검증은 그걸로 충분),
  * 여기서는 소급 대상 모양(정답-첫번째)의 데이터를 직접 넣고 스크립트 문장을 다시 실행해
  * 데이터 정합성을 검증한다. 스크립트는 전체 행 대상이지만 단언은 이 테스트가 넣은 행으로만
- * 한다 — 공유 컨테이너의 다른 잔여 데이터는 재셔플돼도 무해하다.
+ * 한다 — 공유 컨테이너의 다른 잔여 데이터는 재회전돼도 무해하다.
  *
- * <p>임시 테이블이 커넥션 단위라 스크립트 전 문장을 단일 커넥션에서 실행한다.
+ * <p>V22 는 앱 DB 유저 권한(bootstrap-app-user.sql — CREATE TEMPORARY TABLES 없음) 안에서
+ * 순수 UPDATE 만 쓴다. 회전(CRC32 오프셋)이라 재실행마다 결과가 달라지지 않는 점도 검증에 유리.
  */
 class QuizChoiceShuffleMigrationTest extends AbstractApiIntegrationTest {
 
