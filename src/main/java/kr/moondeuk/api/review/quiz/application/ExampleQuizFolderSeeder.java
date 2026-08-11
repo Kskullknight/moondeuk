@@ -33,13 +33,15 @@ public class ExampleQuizFolderSeeder {
     static final String FOLDER_NAME = "문득 사용법";
 
     // DEV-379 확정 콘텐츠(2026-08-05) — 서비스 소개 겸용 5문항. 문구 변경은 기획 확정을 거친다.
+    // 3번 문항은 2등급 UI 전환(DEV-412)에 맞춰 "기억났어요" 기준으로 정정(DEV-420).
+    // 정답을 첫 원소로 적지만 저장 순서는 draftToQuiz 가 셔플하므로 계정마다 정답 위치가 분산된다(DEV-420).
     static final List<QuizCommand> EXAMPLE_QUIZZES = List.of(
             new QuizCommand("문득이 퀴즈를 만드는 원본 소스는?", "노션 페이지와 파일(md/pdf)",
                     List.of("노션 페이지와 파일(md/pdf)", "직접 타이핑한 메모", "웹 북마크", "사진 촬영")),
             new QuizCommand("문득이 복습 시점을 정하는 방식은?", "잊어버릴 때쯤 다시 보여주는 간격 반복",
                     List.of("잊어버릴 때쯤 다시 보여주는 간격 반복", "매일 같은 시간에 전부 출제",
                             "무작위 출제", "최신 퀴즈부터 순서대로")),
-            new QuizCommand("복습 채점에서 \"쉬웠어요\"를 고르면?", "다음 복습이 더 멀어져요",
+            new QuizCommand("복습에서 \"기억났어요\"를 고르면?", "다음 복습이 더 멀어져요",
                     List.of("다음 복습이 더 멀어져요", "다음 복습이 더 가까워져요",
                             "퀴즈가 삭제돼요", "복습 주기가 초기화돼요")),
             new QuizCommand("모의고사는 어떤 기능일까요?", "폴더의 퀴즈를 한번에 모아 푸는 객관식 시험",

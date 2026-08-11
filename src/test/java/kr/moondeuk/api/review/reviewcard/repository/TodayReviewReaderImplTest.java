@@ -143,11 +143,14 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
         // when
         List<TodayReviewRow> rows = reader.findDueBefore("member-1", END);
 
-        // then — 보기는 저장 순서 그대로(DEV-412), 채점 수는 group-by 집계
+        // then — 보기는 저장 순서 그대로(DEV-412 — 저장 순서는 생성 시 셔플됨, DEV-420),
+        // 채점 수는 group-by 집계
         assertThat(rows).extracting(TodayReviewRow::quizId).containsExactly(graded, fresh);
-        assertThat(rows.get(0).choices()).containsExactly("a0", "b0", "c0", "d0");
+        assertThat(rows.get(0).choices())
+                .containsExactlyElementsOf(folder.getQuizzes().get(0).getChoices());
         assertThat(rows.get(0).gradedCount()).isEqualTo(2L);
-        assertThat(rows.get(1).choices()).containsExactly("a1", "b1", "c1", "d1");
+        assertThat(rows.get(1).choices())
+                .containsExactlyElementsOf(folder.getQuizzes().get(1).getChoices());
         assertThat(rows.get(1).gradedCount()).isZero();
     }
 
