@@ -184,7 +184,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                 log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
                 throw new BedrockApiException(e);
             }
-            tagUsage(span, response);
+            tagUsage(span, response, summaryModelId);
             String summary = response.output().message().content().stream()
                     .map(ContentBlock::text)
                     .filter(text -> text != null && !text.isBlank())
@@ -370,12 +370,18 @@ public class SdkBedrockLlmClient implements LlmClient {
     }
 
     private void tagUsage(Span span, ConverseResponse response) {
+        tagUsage(span, response, modelId);
+    }
+
+    // 적층 실험(DEV-415)은 요약 모델이 호출마다 달라서 실제 사용한 모델을 명시해 남긴다 —
+    // 비용 집계 로그가 프로덕션 모델로 오염되지 않게.
+    private void tagUsage(Span span, ConverseResponse response, String usedModelId) {
         if (response.usage() != null) {
             span.setAttribute("gen_ai.usage.input_tokens", response.usage().inputTokens());
             span.setAttribute("gen_ai.usage.output_tokens", response.usage().outputTokens());
             span.setAttribute("gen_ai.usage.total_tokens", response.usage().totalTokens());
             // 트레이싱 비활성 환경에서도 토큰 사용량은 로그로 집계할 수 있게 남긴다 (DEV-260).
-            log.info("Bedrock 토큰 사용량 [model={}]: input={}, output={}, total={}", modelId,
+            log.info("Bedrock 토큰 사용량 [model={}]: input={}, output={}, total={}", usedModelId,
                     response.usage().inputTokens(), response.usage().outputTokens(), response.usage().totalTokens());
         }
         span.setAttribute("gen_ai.response.finish_reasons", response.stopReasonAsString());
