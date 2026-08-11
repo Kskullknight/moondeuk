@@ -1,0 +1,174 @@
+package kr.moondeuk.api.review.generation.api;
+
+import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.support.AbstractApiIntegrationTest;
+import kr.moondeuk.api.support.FakeLlmClient;
+import kr.moondeuk.api.support.FakeS3ContentReader;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.MediaType;
+
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+// 실 Bedrock·S3 호출 금지 — LlmClient는 ApiTestConfig의 FakeLlmClient(sdkBedrockLlmClient 이름 덮어쓰기),
+// S3ContentReader는 FakeS3ContentReader를 쓴다 (SplitPreviewApiIntegrationTest와 동일 구성).
+class StackedGeneratePreviewApiIntegrationTest extends AbstractApiIntegrationTest {
+
+    @Autowired
+    ContentRepository contentRepository;
+
+    @Autowired
+    FakeS3ContentReader s3ContentReader;
+
+    @Autowired
+    @Qualifier("sdkBedrockLlmClient")
+    LlmClient llmClient;
+
+    private String seedMarkdown(String memberId, String markdown) {
+        String url = "https://test-bucket.s3.us-east-1.amazonaws.com/member/" + memberId + "/"
+                + UUID.randomUUID() + ".md";
+        s3ContentReader.register(url, markdown.getBytes(StandardCharsets.UTF_8));
+        Content content = contentRepository.save(Content.create(
+                UUID.randomUUID().toString(), memberId, "노트.md", FileType.MD, 42L, url));
+        return content.getId();
+    }
+
+    @Nested
+    class 적층_생성_미리보기 {
+
+        @Test
+        void 여러_청크_문서는_요약_단계를_거쳐_문항과_단계_메타를_반환한다() throws Exception {
+            // given — 섹션 3개, 각각 병합 최소치(300자, PR #110)를 넘겨 청크 3개 유지 → 요약 2단계
+            String token = login("sub-stacked-ok");
+            String section = "본문 내용 채우기 ".repeat(40);  // 섹션당 ~400자
+            String fileId = seedMarkdown(subjectOf(token),
+                    "# A\n" + section + "\n## B\n" + section + "\n## C\n" + section);
+
+            // when & then
+            mockMvc.perform(post("/api/reviews/stacked-generate-preview")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fileId": "%s", "summaryModelId": "test.summary-model"}
+                                    """.formatted(fileId)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.chunkCount").value(3))
+                    // 페이크 임베딩은 항상 같은 벡터 → 유사도 1 → 단일 세그먼트
+                    .andExpect(jsonPath("$.segmentCount").value(1))
+                    .andExpect(jsonPath("$.quizzes.length()").value(1))
+                    .andExpect(jsonPath("$.quizzes[0].choices.length()").value(4))
+                    .andExpect(jsonPath("$.steps.length()").value(2))
+                    .andExpect(jsonPath("$.steps[0].modelId").value("test.summary-model"))
+                    .andExpect(jsonPath("$.steps[0].segment").value(1))
+                    .andExpect(jsonPath("$.steps[0].summary").isNotEmpty())
+                    .andExpect(jsonPath("$.boundaries.length()").value(1))
+                    .andExpect(jsonPath("$.boundaries[0].boundary").value(false));
+
+            FakeLlmClient fake = (FakeLlmClient) llmClient;
+            assertThat(fake.lastSummaryModelId).isEqualTo("test.summary-model");
+            assertThat(fake.lastGeneratedMarkdown).contains("가짜 요약");
+        }
+
+        @Test
+        void 청크가_하나인_문서는_요약_없이_원문으로_생성한다() throws Exception {
+            // given — 헤더 없는 문서 → 청크 1개 → 요약 스킵
+            String token = login("sub-stacked-single");
+            String fileId = seedMarkdown(subjectOf(token), "헤더 없는 본문 전체");
+
+            // when & then
+            mockMvc.perform(post("/api/reviews/stacked-generate-preview")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fileId": "%s", "summaryModelId": "test.summary-model"}
+                                    """.formatted(fileId)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.chunkCount").value(1))
+                    .andExpect(jsonPath("$.steps.length()").value(0))
+                    .andExpect(jsonPath("$.quizzes.length()").value(1));
+
+            FakeLlmClient fake = (FakeLlmClient) llmClient;
+            assertThat(fake.lastGeneratedMarkdown).isEqualTo("헤더 없는 본문 전체");
+        }
+    }
+
+    @Nested
+    class 실패 {
+
+        @Test
+        void summaryModelId가_없으면_400을_반환한다() throws Exception {
+            // given
+            String token = login("sub-stacked-nomodel");
+            String fileId = seedMarkdown(subjectOf(token), "# A\nbody");
+
+            // when & then
+            mockMvc.perform(post("/api/reviews/stacked-generate-preview")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fileId": "%s"}
+                                    """.formatted(fileId)))
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        void 없는_파일이면_404를_반환한다() throws Exception {
+            // given
+            String token = login("sub-stacked-404");
+
+            // when & then
+            mockMvc.perform(post("/api/reviews/stacked-generate-preview")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"fileId\": \"ghost-file\", \"summaryModelId\": \"m\"}"))
+                    .andExpect(status().isNotFound());
+        }
+
+        @Test
+        void 소유자가_아니면_403을_반환한다() throws Exception {
+            // given
+            String ownerToken = login("sub-stacked-owner");
+            String strangerToken = login("sub-stacked-stranger");
+            String fileId = seedMarkdown(subjectOf(ownerToken), "# A\nbody");
+
+            // when & then
+            mockMvc.perform(post("/api/reviews/stacked-generate-preview")
+                            .header("Authorization", "Bearer " + strangerToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fileId": "%s", "summaryModelId": "m"}
+                                    """.formatted(fileId)))
+                    .andExpect(status().isForbidden());
+        }
+
+        @Test
+        void 마크다운이_아닌_파일이면_400을_반환한다() throws Exception {
+            // given
+            String token = login("sub-stacked-pdf");
+            String memberId = subjectOf(token);
+            Content pdf = contentRepository.save(Content.create(
+                    UUID.randomUUID().toString(), memberId, "노트.pdf", FileType.PDF, 42L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/member/" + memberId + "/x.pdf"));
+
+            // when & then
+            mockMvc.perform(post("/api/reviews/stacked-generate-preview")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fileId": "%s", "summaryModelId": "m"}
+                                    """.formatted(pdf.getId())))
+                    .andExpect(status().isBadRequest());
+        }
+    }
+}

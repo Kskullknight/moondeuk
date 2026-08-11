@@ -1,0 +1,190 @@
+package kr.moondeuk.api.review.generation.application;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult;
+import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
+import kr.moondeuk.api.review.quiz.domain.QuizCommand;
+import kr.moondeuk.api.support.StackedSummaryPrompts;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.Arrays;
+import java.util.List;
+
+class StackedQuizGenerationServiceTest {
+
+    private static final String MEMBER = "member-1";
+    private static final String FILE = "file-1";
+    private static final String MODEL = "test.summary-model";
+
+    private SplitPreviewService splitPreviewService;
+    private LlmClient llmClient;
+    private EmbeddingClient embeddingClient;
+    private StackedQuizGenerationService service;
+
+    @BeforeEach
+    void setUp() {
+        splitPreviewService = mock(SplitPreviewService.class);
+        llmClient = mock(LlmClient.class);
+        embeddingClient = mock(EmbeddingClient.class);
+        // 기본: 모든 텍스트가 같은 방향 벡터 → 유사도 1 → 경계 없음 (단일 세그먼트)
+        when(embeddingClient.embed(anyString())).thenReturn(new float[]{1f, 0f});
+        service = newService(100_000);
+    }
+
+    private StackedQuizGenerationService newService(int maxInputTokens) {
+        return new StackedQuizGenerationService(splitPreviewService, llmClient, embeddingClient,
+                StackedSummaryPrompts.realProvider(), maxInputTokens, 0.75, 2);
+    }
+
+    private void givenChunks(String... texts) {
+        List<Chunk> chunks = Arrays.stream(texts).map(Chunk::of).toList();
+        when(splitPreviewService.preview(MEMBER, FILE, null, null)).thenReturn(chunks);
+    }
+
+    private static QuizCommand quiz() {
+        return new QuizCommand("질문?", "정답", List.of("정답", "오답1", "오답2", "오답3"));
+    }
+
+    @Test
+    void 청크가_하나면_요약_없이_바로_생성한다() {
+        givenChunks("전체 내용");
+        when(llmClient.generateQuizCommandsFromMarkdown("전체 내용")).thenReturn(List.of(quiz()));
+
+        StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
+
+        assertThat(result.chunkCount()).isEqualTo(1);
+        assertThat(result.segmentCount()).isEqualTo(1);
+        assertThat(result.steps()).isEmpty();
+        assertThat(result.quizzes()).hasSize(1);
+        verify(llmClient, never()).summarize(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void 경계가_없으면_요약을_끝까지_적층해_한_번만_생성한다() {
+        givenChunks("청크1", "청크2", "청크3");
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString()))
+                .thenReturn("요약12", "요약123");
+        when(llmClient.generateQuizCommandsFromMarkdown("요약123")).thenReturn(List.of(quiz()));
+
+        StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
+
+        assertThat(result.chunkCount()).isEqualTo(3);
+        assertThat(result.segmentCount()).isEqualTo(1);
+        assertThat(result.steps()).hasSize(2);
+        assertThat(result.steps().get(1).summary()).isEqualTo("요약123");
+        assertThat(result.quizzes()).hasSize(1);
+        // 청크3 편입 전 판정 1회 기록 — 세그먼트 첫 유사도라 기준선 없이 편입만
+        assertThat(result.boundaries()).hasSize(1);
+        assertThat(result.boundaries().get(0).boundary()).isFalse();
+        assertThat(result.boundaries().get(0).baselineMean()).isNull();
+    }
+
+    @Test
+    void 유사도가_기준선_대비_급락하면_세그먼트를_끊고_각각_생성한다() {
+        // 주제A 청크 3개 + 주제B 청크 1개. 요약/청크 텍스트에 담긴 주제로 임베딩 방향을 흉내낸다.
+        givenChunks("주제A-1", "주제A-2", "주제A-3", "주제B-1");
+        when(embeddingClient.embed(anyString())).thenAnswer(inv -> {
+            String text = inv.getArgument(0);
+            return text.contains("주제B") ? new float[]{0f, 1f} : new float[]{1f, 0f};
+        });
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString()))
+                .thenReturn("주제A 요약(1-2)", "주제A 요약(1-3)");
+        when(llmClient.generateQuizCommandsFromMarkdown(anyString())).thenReturn(List.of(quiz()));
+
+        StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
+
+        // 청크3(주제A): sim=1, 기준선 편입. 청크4(주제B): sim=0 < 0.75×1 → 경계
+        assertThat(result.segmentCount()).isEqualTo(2);
+        assertThat(result.boundaries()).hasSize(2);
+        assertThat(result.boundaries().get(1).boundary()).isTrue();
+        assertThat(result.boundaries().get(1).similarity()).isCloseTo(0.0, within(1e-6));
+        // 세그먼트1: 요약(1-3)으로 생성 / 세그먼트2: 홀로 남은 마지막 청크는 원문으로 생성
+        verify(llmClient).generateQuizCommandsFromMarkdown("주제A 요약(1-3)");
+        verify(llmClient).generateQuizCommandsFromMarkdown("주제B-1");
+        assertThat(result.quizzes()).hasSize(2);
+    }
+
+    @Test
+    void 경계_청크_뒤에_청크가_남아있으면_새_세그먼트로_롤링을_재개한다() {
+        givenChunks("주제A-1", "주제A-2", "주제A-3", "주제B-1", "주제B-2");
+        when(embeddingClient.embed(anyString())).thenAnswer(inv -> {
+            String text = inv.getArgument(0);
+            return text.contains("주제B") ? new float[]{0f, 1f} : new float[]{1f, 0f};
+        });
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString()))
+                .thenReturn("주제A 요약(1-2)", "주제A 요약(1-3)", "주제B 요약(1-2)");
+        when(llmClient.generateQuizCommandsFromMarkdown(anyString())).thenReturn(List.of(quiz()));
+
+        StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
+
+        assertThat(result.segmentCount()).isEqualTo(2);
+        // 세그먼트2는 주제B 두 청크로 첫 요약을 새로 시작한다
+        assertThat(result.steps()).hasSize(3);
+        assertThat(result.steps().get(2).segment()).isEqualTo(2);
+        verify(llmClient).generateQuizCommandsFromMarkdown("주제A 요약(1-3)");
+        verify(llmClient).generateQuizCommandsFromMarkdown("주제B 요약(1-2)");
+        assertThat(result.quizzes()).hasSize(2);
+    }
+
+    @Test
+    void 단계별_메타데이터에_세그먼트와_모델이_기록된다() {
+        givenChunks("청크1", "청크2");
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString())).thenReturn("요약12");
+        when(llmClient.generateQuizCommandsFromMarkdown(any())).thenReturn(List.of(quiz()));
+
+        StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
+
+        assertThat(result.steps()).hasSize(1);
+        assertThat(result.steps().get(0).step()).isEqualTo(1);
+        assertThat(result.steps().get(0).segment()).isEqualTo(1);
+        assertThat(result.steps().get(0).modelId()).isEqualTo(MODEL);
+        assertThat(result.steps().get(0).inputTokens()).isPositive();
+        assertThat(result.steps().get(0).outputTokens()).isPositive();
+    }
+
+    @Test
+    void 토큰_마진_초과_시_재압축을_한_번_시도하고_그래도_초과면_중단한다() {
+        // 마진을 아주 작게 잡아 초과를 강제한다 — 재압축 결과도 마진(10토큰)을 넘는 길이로 응답
+        service = newService(10);
+        givenChunks("청크1", "청크2", "청크3");
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString()))
+                .thenReturn("아주 긴 요약이 나왔다고 가정하는 응답",
+                        "재압축을 했는데도 여전히 마진을 크게 넘는 매우 긴 압축 결과가 반환되었다고 가정하는 응답 문자열");
+
+        assertThatThrownBy(() -> service.generate(MEMBER, FILE, MODEL))
+                .isInstanceOf(IllegalStateException.class);
+        // 첫 요약 + 재압축 — 최소 2회 호출됐어야 한다
+        verify(llmClient, atLeast(2)).summarize(eq(MODEL), anyString(), anyString());
+        verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString());
+    }
+
+    @Test
+    void 코사인_유사도는_직교_벡터에서_0_동일_벡터에서_1이다() {
+        assertThat(StackedQuizGenerationService.cosine(new float[]{1, 0}, new float[]{0, 1}))
+                .isCloseTo(0.0, within(1e-9));
+        assertThat(StackedQuizGenerationService.cosine(new float[]{1, 2}, new float[]{1, 2}))
+                .isCloseTo(1.0, within(1e-9));
+    }
+
+    @Test
+    void 휴리스틱_토큰_추정은_한글을_2자당_1토큰으로_센다() {
+        // "가나다라" 4자 → 2토큰, "abcd" 4자 → 1토큰
+        assertThat(StackedQuizGenerationService.estimateTokens("가나다라")).isEqualTo(2);
+        assertThat(StackedQuizGenerationService.estimateTokens("abcd")).isEqualTo(1);
+    }
+}
