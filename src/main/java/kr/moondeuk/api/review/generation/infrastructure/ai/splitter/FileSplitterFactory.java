@@ -42,8 +42,7 @@ public class FileSplitterFactory {
         };
     }
 
-    // 실험용 — 콘텐츠 다운로드 없이 마크다운 분할 전략만 노출 (원문 직접 입력 경로)
-    public SplitStrategy markdownStrategy(Integer minChars, Integer maxChars, Integer forceMergeChars) {
+    private SplitStrategy markdownStrategy(Integer minChars, Integer maxChars, Integer forceMergeChars) {
         return new MarkdownHeaderHierarchyMergeStrategy(new MarkdownHeaderSplitStrategy(),
                 minChars != null ? minChars : mdMergeMinChars,
                 maxChars != null ? maxChars : mdMergeMaxChars,
