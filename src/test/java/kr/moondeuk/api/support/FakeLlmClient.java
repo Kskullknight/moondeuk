@@ -34,7 +34,7 @@ public class FakeLlmClient implements LlmClient {
     public String lastGeneratedMarkdown;
 
     @Override
-    public String summarize(String modelId, String systemPrompt, String userPrompt) {
+    public String summarize(String modelId, String systemPrompt, String userPrompt, int maxOutputTokens) {
         lastSummaryModelId = modelId;
         if (error != null) {
             throw error;
@@ -49,5 +49,32 @@ public class FakeLlmClient implements LlmClient {
             throw error;
         }
         return commands;
+    }
+
+    public String lastKeywordInstruction;
+    public String lastAllocateUserPrompt;
+
+    @Override
+    public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown, String keywordInstruction) {
+        lastGeneratedMarkdown = markdown;
+        lastKeywordInstruction = keywordInstruction;
+        if (error != null) {
+            throw error;
+        }
+        return commands;
+    }
+
+    // 세그먼트당 키워드 1개씩 배분한다 — "키워드1", "키워드2", ...
+    @Override
+    public List<List<String>> allocateQuizKeywords(String systemPrompt, String userPrompt, int segmentCount) {
+        lastAllocateUserPrompt = userPrompt;
+        if (error != null) {
+            throw error;
+        }
+        List<List<String>> allocation = new java.util.ArrayList<>();
+        for (int i = 0; i < segmentCount; i++) {
+            allocation.add(List.of("키워드" + (i + 1)));
+        }
+        return allocation;
     }
 }

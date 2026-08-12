@@ -64,15 +64,58 @@ class StackedGeneratePreviewApiIntegrationTest extends AbstractApiIntegrationTes
                                     """.formatted(fileId)))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.chunkCount").value(3))
+                    // 페이크 임베딩은 항상 같은 벡터 → 유사도 1 → 단일 세그먼트
+                    .andExpect(jsonPath("$.segmentCount").value(1))
                     .andExpect(jsonPath("$.quizzes.length()").value(1))
                     .andExpect(jsonPath("$.quizzes[0].choices.length()").value(4))
-                    .andExpect(jsonPath("$.steps.length()").value(2))
+                    // 단독 요약 1회 + 롤링 2회 (청크 3개 — 세그먼트 시작은 단독 요약)
+                    .andExpect(jsonPath("$.steps.length()").value(3))
                     .andExpect(jsonPath("$.steps[0].modelId").value("test.summary-model"))
-                    .andExpect(jsonPath("$.steps[0].summary").isNotEmpty());
+                    .andExpect(jsonPath("$.steps[0].segment").value(1))
+                    .andExpect(jsonPath("$.steps[0].summary").isNotEmpty())
+                    // 첫 쌍(청크1·2) 측정 1건 + 청크3 판정 1건
+                    .andExpect(jsonPath("$.boundaries.length()").value(2))
+                    .andExpect(jsonPath("$.boundaries[0].boundary").value(false))
+                    .andExpect(jsonPath("$.boundaries[1].boundary").value(false));
 
             FakeLlmClient fake = (FakeLlmClient) llmClient;
             assertThat(fake.lastSummaryModelId).isEqualTo("test.summary-model");
-            assertThat(fake.lastGeneratedMarkdown).contains("가짜 요약");
+            // 생성 입력은 요약(손실 압축)이 아니라 세그먼트 원본 청크다 (2026-08-12 변경)
+            assertThat(fake.lastGeneratedMarkdown).contains("# A").contains("## C");
+            assertThat(fake.lastGeneratedMarkdown).doesNotContain("가짜 요약");
+        }
+
+        @Test
+        void 원문_직접_입력으로_업로드_없이_실행한다() throws Exception {
+            // given — raw 경로: 파일 시딩 없이 요청 본문의 마크다운으로 바로 실행
+            String token = login("sub-stacked-raw");
+            String section = "본문 내용 채우기 ".repeat(40);
+            String markdown = "# A\\n" + section + "\\n## B\\n" + section + "\\n## C\\n" + section;
+
+            // when & then
+            mockMvc.perform(post("/api/reviews/stacked-generate-preview/raw")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"markdown": "%s", "summaryModelId": "test.summary-model"}
+                                    """.formatted(markdown)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.chunkCount").value(3))
+                    .andExpect(jsonPath("$.steps.length()").value(3))
+                    .andExpect(jsonPath("$.quizzes.length()").value(1));
+        }
+
+        @Test
+        void 원문이_비어_있으면_400() throws Exception {
+            String token = login("sub-stacked-raw-empty");
+
+            mockMvc.perform(post("/api/reviews/stacked-generate-preview/raw")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"markdown": " ", "summaryModelId": "test.summary-model"}
+                                    """))
+                    .andExpect(status().isBadRequest());
         }
 
         @Test

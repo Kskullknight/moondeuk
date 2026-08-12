@@ -38,4 +38,12 @@ public class SplitPreviewService {
         return fileSplitterFactory.create(content.getFileType(), minChars, maxChars, forceMergeChars)
                 .splitFile(content);
     }
+
+    // 실험용 raw 경로 — 업로드 없이 원문 마크다운을 직접 분할한다 (S3·소유권 검증 없음)
+    public List<Chunk> previewRaw(String markdown, Integer minChars, Integer maxChars, Integer forceMergeChars) {
+        if (markdown == null || markdown.isBlank()) {
+            throw new IllegalArgumentException("markdown은 필수입니다");
+        }
+        return fileSplitterFactory.markdownStrategy(minChars, maxChars, forceMergeChars).split(markdown);
+    }
 }

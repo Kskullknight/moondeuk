@@ -624,12 +624,22 @@ class QuizGenerationServiceTest {
         String lastQuery;
 
         @Override
-        public String summarize(String modelId, String systemPrompt, String userPrompt) {
+        public String summarize(String modelId, String systemPrompt, String userPrompt, int maxOutputTokens) {
             throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
         }
 
         @Override
         public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown) {
+            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
+
+        @Override
+        public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown, String keywordInstruction) {
+            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
+
+        @Override
+        public List<List<String>> allocateQuizKeywords(String systemPrompt, String userPrompt, int segmentCount) {
             throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
         }
 

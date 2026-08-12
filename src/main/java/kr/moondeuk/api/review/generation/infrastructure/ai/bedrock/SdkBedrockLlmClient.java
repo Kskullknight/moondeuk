@@ -40,6 +40,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.ImageSource;
 import software.amazon.awssdk.services.bedrockruntime.model.Message;
 import software.amazon.awssdk.services.bedrockruntime.model.OutputFormatStructure;
 import software.amazon.awssdk.services.bedrockruntime.model.OutputFormatType;
+import software.amazon.awssdk.services.bedrockruntime.model.StopReason;
 import software.amazon.awssdk.services.bedrockruntime.model.SystemContentBlock;
 
 import java.net.URLDecoder;
@@ -79,6 +80,29 @@ public class SdkBedrockLlmClient implements LlmClient {
                 }
               },
               "required": ["quizzes"],
+              "additionalProperties": false
+            }
+            """;
+
+    // DEV-415 적층 실험 — 세그먼트별 출제 키워드 배분 응답 스키마 (segment는 1부터 시작하는 번호)
+    static final String ALLOCATION_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "segments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "segment": {"type": "integer", "description": "1부터 시작하는 세그먼트 번호"},
+                      "keywords": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["segment", "keywords"],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": ["segments"],
               "additionalProperties": false
             }
             """;
@@ -154,15 +178,33 @@ public class SdkBedrockLlmClient implements LlmClient {
     }
 
     // DEV-415 적층 실험 — 지정 모델로 평문 요약 1회. 구조화 출력 없이 텍스트만 받는다 (OSS 모델 호환).
+    // 호출별 상한(호출자가 목표 길이에서 유도)을 적용하되 전역 상한(summary-max-tokens)을 넘지 않는다.
+    // 추론 모델이 생각 토큰으로 상한을 전부 소모하면 텍스트가 빈다 — 전역 상한으로 1회 재시도 후 실패.
     @Override
-    public String summarize(String summaryModelId, String systemPrompt, String userPrompt) {
+    public String summarize(String summaryModelId, String systemPrompt, String userPrompt, int maxOutputTokens) {
+        int effectiveMaxTokens = Math.min(maxOutputTokens, summaryMaxTokens);
+        String summary = trySummarize(summaryModelId, systemPrompt, userPrompt, effectiveMaxTokens);
+        if (summary == null && effectiveMaxTokens < summaryMaxTokens) {
+            log.warn("요약 텍스트 없음 [model={}, maxTokens={}] — 전역 상한({})으로 재시도",
+                    summaryModelId, effectiveMaxTokens, summaryMaxTokens);
+            summary = trySummarize(summaryModelId, systemPrompt, userPrompt, summaryMaxTokens);
+        }
+        if (summary == null) {
+            throw new BedrockApiException("EMPTY_SUMMARY", 200, null);
+        }
+        return summary;
+    }
+
+    // 요약 1회 시도 — 텍스트 블록이 없으면 null (호출자가 재시도·실패 판단)
+    private String trySummarize(String summaryModelId, String systemPrompt, String userPrompt,
+                                int effectiveMaxTokens) {
         Span span = tracer.spanBuilder("chat " + summaryModelId).startSpan();
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
             span.setAttribute("gen_ai.operation.name", "chat");
             span.setAttribute("gen_ai.request.model", summaryModelId);
-            span.setAttribute("gen_ai.request.max_tokens", summaryMaxTokens);
+            span.setAttribute("gen_ai.request.max_tokens", effectiveMaxTokens);
             if (captureContent) {
                 span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
             }
@@ -175,7 +217,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                 .role(ConversationRole.USER)
                                 .content(ContentBlock.fromText(userPrompt))
                                 .build())
-                        .inferenceConfig(config -> config.maxTokens(summaryMaxTokens)));
+                        .inferenceConfig(config -> config.maxTokens(effectiveMaxTokens)));
             } catch (AwsServiceException e) {
                 log.error("Bedrock 요약 호출 실패 [{} / HTTP {} / model={}]",
                         awsErrorCode(e), e.statusCode(), summaryModelId, e);
@@ -189,8 +231,16 @@ public class SdkBedrockLlmClient implements LlmClient {
                     .map(ContentBlock::text)
                     .filter(text -> text != null && !text.isBlank())
                     .findFirst()
-                    .orElseThrow(() -> new BedrockApiException("EMPTY_SUMMARY", 200, null));
-            if (captureContent) {
+                    .orElse(null);
+            // 상한에 잘린 요약은 마지막 완결 줄까지만 남긴다 — 문장 중간에 끊긴 꼬리가
+            // 임베딩·배분에 들어가지 않도록 (개조식 출력 전제라 줄 단위로 자른다)
+            if (summary != null && response.stopReason() == StopReason.MAX_TOKENS) {
+                int lastLineBreak = summary.lastIndexOf('\n');
+                if (lastLineBreak > 0) {
+                    summary = summary.substring(0, lastLineBreak).strip();
+                }
+            }
+            if (captureContent && summary != null) {
                 span.setAttribute("gen_ai.completion", summary);
             }
             return summary;
@@ -204,10 +254,20 @@ public class SdkBedrockLlmClient implements LlmClient {
         }
     }
 
-    // DEV-415 적층 실험 — 최종 요약(메모리 상 마크다운)에서 v4와 동일 프롬프트·스키마로 생성.
+    // DEV-415 적층 실험 — 세그먼트 원문(메모리 상 마크다운)에서 v4와 동일 프롬프트·스키마로 생성.
     // 생성 모델은 프로덕션 modelId 고정 — 실험 변수는 요약 모델뿐이다 (설계 문서 §4).
     @Override
     public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown) {
+        return generateFromMarkdown(markdown, promptProvider.userPrompt(""));
+    }
+
+    // 키워드 지시를 v4 사용자 프롬프트 뒤에 덧붙인다 — 문항 수는 키워드 지시가 우선한다고 지시문에 명시.
+    @Override
+    public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown, String keywordInstruction) {
+        return generateFromMarkdown(markdown, promptProvider.userPrompt("") + "\n\n" + keywordInstruction);
+    }
+
+    private List<QuizCommand> generateFromMarkdown(String markdown, String userPromptText) {
         Span span = tracer.spanBuilder("chat " + modelId).startSpan();
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
@@ -225,7 +285,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                     .name("study-material")
                     .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(documentBytes)))
                     .build()));
-            blocks.add(ContentBlock.fromText(promptProvider.userPrompt("")));
+            blocks.add(ContentBlock.fromText(userPromptText));
             ConverseResponse response;
             long converseStart = System.nanoTime();
             try {
@@ -261,6 +321,86 @@ public class SdkBedrockLlmClient implements LlmClient {
         } finally {
             span.end();
         }
+    }
+
+    // DEV-415 적층 실험 — 세그먼트 요약들로 출제 키워드를 전역 배분한다. 생성 모델(프로덕션 고정)의
+    // 구조화 출력으로 세그먼트 번호별 키워드를 받고, 번호 순 목록으로 정렬해 반환한다.
+    @Override
+    public List<List<String>> allocateQuizKeywords(String systemPrompt, String userPrompt, int segmentCount) {
+        Span span = tracer.spanBuilder("chat " + modelId).startSpan();
+        try (Scope ignored = span.makeCurrent()) {
+            span.setAttribute("gen_ai.system", "aws.bedrock");
+            span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
+            span.setAttribute("gen_ai.operation.name", "chat");
+            span.setAttribute("gen_ai.request.model", modelId);
+            span.setAttribute("gen_ai.request.max_tokens", maxTokens);
+            if (captureContent) {
+                span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
+            }
+            ConverseResponse response;
+            try {
+                response = bedrockClient.converse(request -> request
+                        .modelId(modelId)
+                        .system(SystemContentBlock.fromText(systemPrompt))
+                        .messages(Message.builder()
+                                .role(ConversationRole.USER)
+                                .content(ContentBlock.fromText(userPrompt))
+                                .build())
+                        .outputConfig(output -> output.textFormat(format -> format
+                                .type(OutputFormatType.JSON_SCHEMA)
+                                .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
+                                        .name("allocation")
+                                        .description("세그먼트별 출제 키워드 배분")
+                                        .schema(ALLOCATION_SCHEMA)))))
+                        .inferenceConfig(config -> config.maxTokens(maxTokens)));
+            } catch (AwsServiceException e) {
+                log.error("Bedrock 배분 호출 실패 [{} / HTTP {}]", awsErrorCode(e), e.statusCode(), e);
+                throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
+            } catch (SdkClientException e) {
+                log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
+                throw new BedrockApiException(e);
+            }
+            tagUsage(span, response);
+            return extractAllocation(response, segmentCount, span);
+        } catch (RuntimeException e) {
+            span.recordException(e);
+            span.setStatus(StatusCode.ERROR);
+            span.setAttribute("error.type", e.getClass().getSimpleName());
+            throw e;
+        } finally {
+            span.end();
+        }
+    }
+
+    // 배분 JSON을 세그먼트 번호(1-base) 순 목록으로 변환 — 응답에 없는 번호는 빈 목록, 범위 밖 번호는 무시
+    private List<List<String>> extractAllocation(ConverseResponse response, int segmentCount, Span span) {
+        String json = response.output().message().content().stream()
+                .map(ContentBlock::text)
+                .filter(text -> text != null && !text.isBlank())
+                .findFirst()
+                .orElseThrow(() -> new QuizJsonParseException(response.stopReasonAsString(), null));
+        if (captureContent) {
+            span.setAttribute("gen_ai.completion", json);
+        }
+        List<List<String>> result = new ArrayList<>();
+        for (int i = 0; i < segmentCount; i++) {
+            result.add(List.of());
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(json, new TypeReference<>() {});
+            List<Map<String, Object>> segments = objectMapper.convertValue(
+                    parsed.get("segments"), new TypeReference<>() {});
+            for (Map<String, Object> entry : segments) {
+                int index = ((Number) entry.get("segment")).intValue() - 1;
+                if (index >= 0 && index < segmentCount) {
+                    result.set(index, objectMapper.convertValue(entry.get("keywords"), new TypeReference<>() {}));
+                }
+            }
+        } catch (Exception e) {
+            log.error("배분 응답 파싱 실패 [응답 길이: {}]", json.length(), e);
+            throw new QuizJsonParseException(response.stopReasonAsString(), e);
+        }
+        return result;
     }
 
     private List<QuizCommand> doGenerate(QuizSourceDocument source, String query, Span span) {
