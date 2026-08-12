@@ -137,13 +137,14 @@ public class StackedQuizGenerationService {
         drafts.add(new SegmentDraft(segmentStart, chunks.size(), summary));
 
         // 배분: 전체 세그먼트 요약을 한 번에 보고 총 예산 내에서 키워드를 전역 배분 (세그먼트 간 중복 방지)
+        List<String> allocationInputs = drafts.stream().map(SegmentDraft::allocationInput).toList();
         List<List<String>> keywordsBySegment = enforceBudget(llmClient.allocateQuizKeywords(
                 promptProvider.allocateSystemPrompt(),
-                promptProvider.allocateUserPrompt(
-                        drafts.stream().map(SegmentDraft::allocationInput).toList(), totalQuizBudget),
+                promptProvider.allocateUserPrompt(allocationInputs, totalQuizBudget),
                 drafts.size()));
 
-        // 생성: 세그먼트 원문 + 키워드 지시(키워드당 1문제) — 키워드 0개 세그먼트는 출제 가치 없음, 스킵
+        // 생성: 세그먼트 원문 + 키워드 지시(키워드당 1문제) + 문서 전체 개요(전역 맥락 복원) —
+        // 키워드 0개 세그먼트는 출제 가치 없음, 스킵
         List<QuizCommand> allQuizzes = new ArrayList<>();
         List<SegmentPlan> plans = new ArrayList<>();
         for (int s = 0; s < drafts.size(); s++) {
@@ -155,7 +156,8 @@ public class StackedQuizGenerationService {
             }
             List<QuizCommand> generated = llmClient.generateQuizCommandsFromMarkdown(
                     joinChunks(chunks, draft.start(), draft.end()),
-                    promptProvider.keywordInstruction(keywords));
+                    promptProvider.keywordInstruction(keywords) + "\n\n"
+                            + promptProvider.generationContext(allocationInputs, s + 1));
             // 키워드당 1문제 계약을 코드가 강제 — 초과분은 절단하되 조용히 넘어가지 않는다
             if (generated.size() > keywords.size()) {
                 log.warn("키워드 수 초과 생성 절단 [seg={}, 키워드={}, 생성={}]",

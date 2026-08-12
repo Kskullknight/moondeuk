@@ -26,6 +26,7 @@ public class StackedSummaryPromptProvider {
     private final String allocateSystemPrompt;
     private final String allocateUserTemplate;
     private final String keywordsTemplate;
+    private final String generationContextTemplate;
 
     public StackedSummaryPromptProvider(
             @Value("classpath:prompts/stacked-summary-system.st") Resource systemResource,
@@ -34,7 +35,8 @@ public class StackedSummaryPromptProvider {
             @Value("classpath:prompts/stacked-summary-compress.st") Resource compressResource,
             @Value("classpath:prompts/stacked-allocate-system.st") Resource allocateSystemResource,
             @Value("classpath:prompts/stacked-allocate-user.st") Resource allocateUserResource,
-            @Value("classpath:prompts/stacked-keywords-user.st") Resource keywordsResource) {
+            @Value("classpath:prompts/stacked-keywords-user.st") Resource keywordsResource,
+            @Value("classpath:prompts/stacked-generation-context.st") Resource generationContextResource) {
         this.systemPrompt = read(systemResource);
         this.firstTemplate = read(firstResource);
         this.rollingTemplate = read(rollingResource);
@@ -42,6 +44,7 @@ public class StackedSummaryPromptProvider {
         this.allocateSystemPrompt = read(allocateSystemResource);
         this.allocateUserTemplate = read(allocateUserResource);
         this.keywordsTemplate = read(keywordsResource);
+        this.generationContextTemplate = read(generationContextResource);
     }
 
     public String systemPrompt() {
@@ -67,15 +70,26 @@ public class StackedSummaryPromptProvider {
         return allocateSystemPrompt;
     }
 
-    // 세그먼트별 요약(외로운 마지막 청크는 원문)을 번호와 함께 나열 — 배분 응답의 segment 번호와 대응
+    // 세그먼트별 요약을 번호와 함께 나열 — 배분 응답의 segment 번호와 대응
     public String allocateUserPrompt(List<String> segmentSummaries, int totalBudget) {
+        return new PromptTemplate(allocateUserTemplate).render(Map.of(
+                "budget", totalBudget, "segments", numberedSegments(segmentSummaries)));
+    }
+
+    // 생성 호출에 덧붙이는 문서 전체 개요 — 세그먼트 원문만 보는 생성 모델에 전역 맥락을 복원한다
+    // (출제 대상은 여전히 첨부 원문뿐임을 명시. 다른 세그먼트 개념의 중복 출제 방지 겸용)
+    public String generationContext(List<String> segmentSummaries, int currentSegment) {
+        return new PromptTemplate(generationContextTemplate).render(Map.of(
+                "current", currentSegment, "segments", numberedSegments(segmentSummaries)));
+    }
+
+    private static String numberedSegments(List<String> segmentSummaries) {
         StringBuilder segments = new StringBuilder();
         for (int i = 0; i < segmentSummaries.size(); i++) {
             segments.append("[세그먼트 ").append(i + 1).append("]\n")
                     .append(segmentSummaries.get(i)).append("\n\n");
         }
-        return new PromptTemplate(allocateUserTemplate).render(Map.of(
-                "budget", totalBudget, "segments", segments.toString().strip()));
+        return segments.toString().strip();
     }
 
     // 세그먼트 생성 호출에 덧붙이는 키워드 지시 — 키워드당 1문제, 문항 수는 이 지시가 우선

@@ -46,6 +46,16 @@ class StackedSummaryPromptProviderTest {
     }
 
     @Test
+    void 생성_맥락은_전체_세그먼트_개요와_현재_세그먼트_번호를_포함한다() {
+        String context = provider.generationContext(java.util.List.of("요약 하나", "요약 둘"), 2);
+
+        assertThat(context).contains("[세그먼트 1]").contains("요약 하나")
+                .contains("[세그먼트 2]").contains("요약 둘");
+        assertThat(context).contains("세그먼트 2"); // 현재 세그먼트 표시
+        assertThat(context).contains("참고");       // 출제 대상이 아니라 맥락용임을 명시
+    }
+
+    @Test
     void 키워드_지시문은_키워드_목록과_문항_수를_포함한다() {
         String instruction = provider.keywordInstruction(java.util.List.of("가상 메모리", "페이지 폴트"));
 

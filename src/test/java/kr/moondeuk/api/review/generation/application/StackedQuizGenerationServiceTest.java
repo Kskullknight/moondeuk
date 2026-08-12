@@ -203,7 +203,7 @@ class StackedQuizGenerationServiceTest {
             return text.contains("주제B") ? new float[]{0f, 1f} : new float[]{1f, 0f};
         });
         when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt()))
-                .thenReturn("주제A 요약(1-2)", "주제A 요약(1-3)");
+                .thenReturn("주제A 요약(1)", "주제A 요약(1-2)", "주제A 요약(1-3)", "주제B 요약(1)");
         // 세그먼트1에만 키워드 2개 배분, 세그먼트2는 출제 가치 없음(0개)
         when(llmClient.allocateQuizKeywords(anyString(), anyString(), anyInt()))
                 .thenReturn(List.of(List.of("개념A", "개념B"), List.of()));
@@ -215,6 +215,8 @@ class StackedQuizGenerationServiceTest {
         verify(llmClient, times(1)).generateQuizCommandsFromMarkdown(
                 eq("주제A-1\n\n주제A-2\n\n주제A-3"), instruction.capture());
         assertThat(instruction.getValue()).contains("개념A").contains("개념B");
+        // 전역 맥락 복원 — 생성 지시문에 문서 전체 개요(다른 세그먼트 요약 포함)가 담긴다
+        assertThat(instruction.getValue()).contains("주제A 요약(1-3)").contains("주제B 요약(1)");
         // 세그먼트별 배분 결과가 응답 메타에 담긴다
         assertThat(result.segments()).hasSize(2);
         assertThat(result.segments().get(0).keywords()).containsExactly("개념A", "개념B");
