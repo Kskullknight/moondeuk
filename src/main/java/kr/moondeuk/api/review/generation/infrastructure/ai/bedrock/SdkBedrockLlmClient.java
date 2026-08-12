@@ -154,15 +154,17 @@ public class SdkBedrockLlmClient implements LlmClient {
     }
 
     // DEV-415 적층 실험 — 지정 모델로 평문 요약 1회. 구조화 출력 없이 텍스트만 받는다 (OSS 모델 호환).
+    // 호출별 상한(호출자가 목표 길이에서 유도)을 적용하되 전역 상한(summary-max-tokens)을 넘지 않는다.
     @Override
-    public String summarize(String summaryModelId, String systemPrompt, String userPrompt) {
+    public String summarize(String summaryModelId, String systemPrompt, String userPrompt, int maxOutputTokens) {
+        int effectiveMaxTokens = Math.min(maxOutputTokens, summaryMaxTokens);
         Span span = tracer.spanBuilder("chat " + summaryModelId).startSpan();
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
             span.setAttribute("gen_ai.operation.name", "chat");
             span.setAttribute("gen_ai.request.model", summaryModelId);
-            span.setAttribute("gen_ai.request.max_tokens", summaryMaxTokens);
+            span.setAttribute("gen_ai.request.max_tokens", effectiveMaxTokens);
             if (captureContent) {
                 span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
             }
@@ -175,7 +177,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                 .role(ConversationRole.USER)
                                 .content(ContentBlock.fromText(userPrompt))
                                 .build())
-                        .inferenceConfig(config -> config.maxTokens(summaryMaxTokens)));
+                        .inferenceConfig(config -> config.maxTokens(effectiveMaxTokens)));
             } catch (AwsServiceException e) {
                 log.error("Bedrock 요약 호출 실패 [{} / HTTP {} / model={}]",
                         awsErrorCode(e), e.statusCode(), summaryModelId, e);

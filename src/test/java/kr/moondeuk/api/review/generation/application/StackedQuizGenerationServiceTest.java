@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
@@ -73,13 +74,13 @@ class StackedQuizGenerationServiceTest {
         assertThat(result.segmentCount()).isEqualTo(1);
         assertThat(result.steps()).isEmpty();
         assertThat(result.quizzes()).hasSize(1);
-        verify(llmClient, never()).summarize(anyString(), anyString(), anyString());
+        verify(llmClient, never()).summarize(anyString(), anyString(), anyString(), anyInt());
     }
 
     @Test
     void 경계가_없으면_끝에서_세그먼트_원문_전체로_한_번만_생성한다() {
         givenChunks("청크1", "청크2", "청크3");
-        when(llmClient.summarize(eq(MODEL), anyString(), anyString()))
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt()))
                 .thenReturn("요약12", "요약123");
         // 요약은 경계 신호용 손실 압축 — 생성은 세그먼트 원본 청크를 이어붙여 수행한다
         when(llmClient.generateQuizCommandsFromMarkdown("청크1\n\n청크2\n\n청크3")).thenReturn(List.of(quiz()));
@@ -108,7 +109,7 @@ class StackedQuizGenerationServiceTest {
             String text = inv.getArgument(0);
             return text.contains("주제B") ? new float[]{0f, 1f} : new float[]{1f, 0f};
         });
-        when(llmClient.summarize(eq(MODEL), anyString(), anyString()))
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt()))
                 .thenReturn("주제A 요약(1-2)", "주제A 요약(1-3)");
         when(llmClient.generateQuizCommandsFromMarkdown(anyString())).thenReturn(List.of(quiz()));
 
@@ -132,7 +133,7 @@ class StackedQuizGenerationServiceTest {
             String text = inv.getArgument(0);
             return text.contains("주제B") ? new float[]{0f, 1f} : new float[]{1f, 0f};
         });
-        when(llmClient.summarize(eq(MODEL), anyString(), anyString()))
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt()))
                 .thenReturn("주제A 요약(1-2)", "주제A 요약(1-3)", "주제B 요약(1-2)");
         when(llmClient.generateQuizCommandsFromMarkdown(anyString())).thenReturn(List.of(quiz()));
 
@@ -158,7 +159,7 @@ class StackedQuizGenerationServiceTest {
             String text = inv.getArgument(0);
             return text.contains("주제B") ? new float[]{0f, 1f} : new float[]{1f, 0f};
         });
-        when(llmClient.summarize(eq(MODEL), anyString(), anyString())).thenReturn("주제A 요약(1-2)");
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt())).thenReturn("주제A 요약(1-2)");
         when(llmClient.generateQuizCommandsFromMarkdown(anyString())).thenReturn(List.of(quiz()));
 
         StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
@@ -170,25 +171,49 @@ class StackedQuizGenerationServiceTest {
     }
 
     @Test
-    void 요약_프롬프트에_두_입력의_평균_길이가_목표로_담긴다() {
-        // 첫 스텝: (10+20)/2=15자 목표, 롤링 스텝: (요약8자+청크12자)/2=10자 목표
+    void 요약_목표_길이는_요약이_아니라_세그먼트_청크_평균에_고정된다() {
+        // 첫 스텝: (10+20)/2=15자. 롤링 스텝: 청크 평균 (10+20+12)/3=14자 —
+        // 모델이 목표를 어겨 긴 요약(100자)을 내놔도 다음 목표가 따라 커지지 않는다(되먹임 차단)
         givenChunks("가".repeat(10), "나".repeat(20), "다".repeat(12));
-        when(llmClient.summarize(eq(MODEL), anyString(), anyString()))
-                .thenReturn("요".repeat(8), "요".repeat(6));
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt()))
+                .thenReturn("요".repeat(100), "요".repeat(100));
         when(llmClient.generateQuizCommandsFromMarkdown(anyString())).thenReturn(List.of(quiz()));
 
         service.generate(MEMBER, FILE, MODEL);
 
         ArgumentCaptor<String> prompts = ArgumentCaptor.forClass(String.class);
-        verify(llmClient, times(2)).summarize(eq(MODEL), anyString(), prompts.capture());
+        verify(llmClient, times(2)).summarize(eq(MODEL), anyString(), prompts.capture(), anyInt());
         assertThat(prompts.getAllValues().get(0)).contains("15자");
-        assertThat(prompts.getAllValues().get(1)).contains("10자");
+        assertThat(prompts.getAllValues().get(1)).contains("14자");
+    }
+
+    @Test
+    void 요약_출력_상한은_목표_길이에서_유도되고_최소_1024토큰이다() {
+        // 목표(청크 평균 문자 수)가 작아도 상한은 1024 미만으로 내려가지 않는다
+        givenChunks("가".repeat(10), "나".repeat(20));
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt())).thenReturn("요약12");
+        when(llmClient.generateQuizCommandsFromMarkdown(anyString())).thenReturn(List.of(quiz()));
+
+        service.generate(MEMBER, FILE, MODEL);
+
+        verify(llmClient).summarize(eq(MODEL), anyString(), anyString(), eq(1024));
+    }
+
+    @Test
+    void 요약_출력_상한은_큰_목표에서는_목표_문자_수를_따른다() {
+        givenChunks("가".repeat(3000), "나".repeat(3000));
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt())).thenReturn("요약12");
+        when(llmClient.generateQuizCommandsFromMarkdown(anyString())).thenReturn(List.of(quiz()));
+
+        service.generate(MEMBER, FILE, MODEL);
+
+        verify(llmClient).summarize(eq(MODEL), anyString(), anyString(), eq(3000));
     }
 
     @Test
     void 단계별_메타데이터에_세그먼트와_모델이_기록된다() {
         givenChunks("청크1", "청크2");
-        when(llmClient.summarize(eq(MODEL), anyString(), anyString())).thenReturn("요약12");
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt())).thenReturn("요약12");
         when(llmClient.generateQuizCommandsFromMarkdown(any())).thenReturn(List.of(quiz()));
 
         StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
@@ -206,14 +231,14 @@ class StackedQuizGenerationServiceTest {
         // 마진을 아주 작게 잡아 초과를 강제한다 — 재압축 결과도 마진(10토큰)을 넘는 길이로 응답
         service = newService(10);
         givenChunks("청크1", "청크2", "청크3");
-        when(llmClient.summarize(eq(MODEL), anyString(), anyString()))
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt()))
                 .thenReturn("아주 긴 요약이 나왔다고 가정하는 응답",
                         "재압축을 했는데도 여전히 마진을 크게 넘는 매우 긴 압축 결과가 반환되었다고 가정하는 응답 문자열");
 
         assertThatThrownBy(() -> service.generate(MEMBER, FILE, MODEL))
                 .isInstanceOf(IllegalStateException.class);
         // 첫 요약 + 재압축 — 최소 2회 호출됐어야 한다
-        verify(llmClient, atLeast(2)).summarize(eq(MODEL), anyString(), anyString());
+        verify(llmClient, atLeast(2)).summarize(eq(MODEL), anyString(), anyString(), anyInt());
         verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString());
     }
 
@@ -222,12 +247,12 @@ class StackedQuizGenerationServiceTest {
         // 첫 스텝은 요약이 없어 재압축 구제가 불가능하다 — 호출 전 검증만으로 중단해야 한다
         service = newService(10);
         givenChunks("가".repeat(30), "나".repeat(30));
-        when(llmClient.summarize(eq(MODEL), anyString(), anyString())).thenReturn("요약12");
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt())).thenReturn("요약12");
         when(llmClient.generateQuizCommandsFromMarkdown(any())).thenReturn(List.of(quiz()));
 
         assertThatThrownBy(() -> service.generate(MEMBER, FILE, MODEL))
                 .isInstanceOf(IllegalStateException.class);
-        verify(llmClient, never()).summarize(anyString(), anyString(), anyString());
+        verify(llmClient, never()).summarize(anyString(), anyString(), anyString(), anyInt());
         verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString());
     }
 

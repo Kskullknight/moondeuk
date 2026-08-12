@@ -24,9 +24,11 @@ import java.util.stream.Collectors;
 // 기준선 대비 급락(α×이동평균 미만)하면 주제 경계로 보고 — 세그먼트를 마감한 뒤
 // 다음 청크부터 롤링을 재개한다. 최종 문항은 세그먼트별 생성 결과의 합집합.
 //
-// 요약의 역할(2026-08-12 변경): 경계 신호·맥락 운반용 손실 압축 — 목표 길이(두 입력의 평균)로
-// 청크 크기 수준을 유지해 임베딩 비교가 유효하도록 한다. 퀴즈 생성은 요약이 아니라
-// 세그먼트의 원본 청크를 이어붙여 수행한다 (요약 손실이 문항 품질에 전이되지 않도록).
+// 요약의 역할(2026-08-12 변경): 경계 신호·맥락 운반용 손실 압축 — 목표 길이를 "세그먼트 청크들의
+// 평균 문자 수"에 고정해 청크 크기 수준을 유지한다. 요약 길이를 목표 계산에 넣으면 지시를
+// 무시하는 모델의 초과분이 다음 목표를 키우는 되먹임이 생긴다 (Nova Lite 실측: 출력이
+// 1.6k→5.3k→7.6k→8192캡 폭주). 같은 이유로 호출별 출력 하드캡도 목표에서 유도한다.
+// 퀴즈 생성은 요약이 아니라 세그먼트의 원본 청크를 이어붙여 수행한다 (요약 손실 비전이).
 @Slf4j
 @Service
 public class StackedQuizGenerationService {
@@ -80,9 +82,11 @@ public class StackedQuizGenerationService {
         int segmentStart = 0;
         int segmentChunkCount = 2;
         seedPairSimilarity(boundaries, segmentSims, chunks, 0, segment);
+        int segmentChunkChars = chunks.get(0).getText().length() + chunks.get(1).getText().length();
+        int target = segmentChunkChars / 2;
         String summary = summarizeStep(summaryModelId, segment, steps,
-                promptProvider.firstUserPrompt(chunks.get(0).getText(), chunks.get(1).getText(),
-                        averageLength(chunks.get(0).getText(), chunks.get(1).getText())));
+                promptProvider.firstUserPrompt(chunks.get(0).getText(), chunks.get(1).getText(), target),
+                outputCap(target));
 
         int i = 2;
         while (i < chunks.size()) {
@@ -106,9 +110,11 @@ public class StackedQuizGenerationService {
                 segmentStart = i;
                 if (i + 1 < chunks.size()) {
                     seedPairSimilarity(boundaries, segmentSims, chunks, i, segment);
+                    segmentChunkChars = nextChunk.length() + chunks.get(i + 1).getText().length();
+                    target = segmentChunkChars / 2;
                     summary = summarizeStep(summaryModelId, segment, steps,
-                            promptProvider.firstUserPrompt(nextChunk, chunks.get(i + 1).getText(),
-                                    averageLength(nextChunk, chunks.get(i + 1).getText())));
+                            promptProvider.firstUserPrompt(nextChunk, chunks.get(i + 1).getText(), target),
+                            outputCap(target));
                     segmentChunkCount = 2;
                     i += 2;
                 } else {
@@ -119,9 +125,12 @@ public class StackedQuizGenerationService {
                 }
             } else {
                 segmentSims.add(sim);
-                summary = ensureWithinBudget(summaryModelId, segment, steps, summary, nextChunk);
+                // 목표는 세그먼트 청크들의 평균 — 요약 길이는 계산에서 제외한다(불복종 되먹임 차단)
+                target = (segmentChunkChars + nextChunk.length()) / (segmentChunkCount + 1);
+                summary = ensureWithinBudget(summaryModelId, segment, steps, summary, nextChunk, outputCap(target));
                 summary = summarizeStep(summaryModelId, segment, steps,
-                        promptProvider.rollingUserPrompt(summary, nextChunk, averageLength(summary, nextChunk)));
+                        promptProvider.rollingUserPrompt(summary, nextChunk, target), outputCap(target));
+                segmentChunkChars += nextChunk.length();
                 segmentChunkCount++;
                 i++;
             }
@@ -133,9 +142,10 @@ public class StackedQuizGenerationService {
         return new StackedGenerationResult(chunks.size(), segment, allQuizzes, steps, boundaries);
     }
 
-    private String summarizeStep(String modelId, int segment, List<SummaryStep> steps, String userPrompt) {
+    private String summarizeStep(String modelId, int segment, List<SummaryStep> steps, String userPrompt,
+                                 int maxOutputTokens) {
         long start = System.nanoTime();
-        String summary = llmClient.summarize(modelId, promptProvider.systemPrompt(), userPrompt);
+        String summary = llmClient.summarize(modelId, promptProvider.systemPrompt(), userPrompt, maxOutputTokens);
         long durationMs = (System.nanoTime() - start) / 1_000_000;
         steps.add(new SummaryStep(steps.size() + 1, segment, modelId,
                 estimateTokens(userPrompt), estimateTokens(summary), durationMs, summary));
@@ -146,11 +156,12 @@ public class StackedQuizGenerationService {
 
     // 다음 호출 입력(요약+청크) 추정치가 마진을 넘으면 요약만 재압축 1회 — 그래도 넘으면 실험 중단
     private String ensureWithinBudget(String modelId, int segment, List<SummaryStep> steps,
-                                      String summary, String nextChunk) {
+                                      String summary, String nextChunk, int maxOutputTokens) {
         if (estimateTokens(summary) + estimateTokens(nextChunk) <= maxInputTokens) {
             return summary;
         }
-        String compressed = summarizeStep(modelId, segment, steps, promptProvider.compressUserPrompt(summary));
+        String compressed = summarizeStep(modelId, segment, steps,
+                promptProvider.compressUserPrompt(summary), maxOutputTokens);
         if (estimateTokens(compressed) + estimateTokens(nextChunk) > maxInputTokens) {
             throw new IllegalStateException("재압축 후에도 입력 토큰 마진 초과: " + maxInputTokens);
         }
@@ -171,9 +182,10 @@ public class StackedQuizGenerationService {
                 segment, start, start + 1, round4(sim));
     }
 
-    // 요약 목표 길이 = 두 입력의 평균 문자 수 — 요약이 청크 크기 수준을 유지하게 하는 손실 압축 지시값
-    private static int averageLength(String a, String b) {
-        return (a.length() + b.length()) / 2;
+    // 요약 출력 하드캡 — 목표(문자 수)를 토큰 상한으로 사용해 길이 지시를 무시하는 모델의 폭주를
+    // 물리적으로 차단한다. 한국어 목표 N자 ≈ N/2 실토큰이라 N토큰 상한은 약 2배 여유. 하한 1024.
+    private static int outputCap(int targetChars) {
+        return Math.max(1024, targetChars);
     }
 
     // 세그먼트 원본 복원 [from, to) — 구분자는 스플리터 병합(JOIN)과 동일한 빈 줄

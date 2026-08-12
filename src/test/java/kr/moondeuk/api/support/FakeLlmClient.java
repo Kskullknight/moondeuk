@@ -34,7 +34,7 @@ public class FakeLlmClient implements LlmClient {
     public String lastGeneratedMarkdown;
 
     @Override
-    public String summarize(String modelId, String systemPrompt, String userPrompt) {
+    public String summarize(String modelId, String systemPrompt, String userPrompt, int maxOutputTokens) {
         lastSummaryModelId = modelId;
         if (error != null) {
             throw error;

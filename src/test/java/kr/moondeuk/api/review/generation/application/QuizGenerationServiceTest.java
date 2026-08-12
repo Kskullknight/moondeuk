@@ -624,7 +624,7 @@ class QuizGenerationServiceTest {
         String lastQuery;
 
         @Override
-        public String summarize(String modelId, String systemPrompt, String userPrompt) {
+        public String summarize(String modelId, String systemPrompt, String userPrompt, int maxOutputTokens) {
             throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
         }
 

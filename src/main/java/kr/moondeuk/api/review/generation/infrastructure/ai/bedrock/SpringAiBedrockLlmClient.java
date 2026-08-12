@@ -23,7 +23,7 @@ import java.util.List;
 public class SpringAiBedrockLlmClient implements LlmClient {
 
     @Override
-    public String summarize(String modelId, String systemPrompt, String userPrompt) {
+    public String summarize(String modelId, String systemPrompt, String userPrompt, int maxOutputTokens) {
         throw new UnsupportedOperationException("적층 실험(DEV-415)은 sdkBedrockLlmClient 전용입니다");
     }
 
