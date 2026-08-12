@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 // 롤링 요약(적층) 프롬프트 — DEV-415 실험 전용. 템플릿은 resources/prompts/ 소속 (QuizPromptProvider 컨벤션).
@@ -22,16 +23,25 @@ public class StackedSummaryPromptProvider {
     private final String firstTemplate;
     private final String rollingTemplate;
     private final String compressTemplate;
+    private final String allocateSystemPrompt;
+    private final String allocateUserTemplate;
+    private final String keywordsTemplate;
 
     public StackedSummaryPromptProvider(
             @Value("classpath:prompts/stacked-summary-system.st") Resource systemResource,
             @Value("classpath:prompts/stacked-summary-first.st") Resource firstResource,
             @Value("classpath:prompts/stacked-summary-rolling.st") Resource rollingResource,
-            @Value("classpath:prompts/stacked-summary-compress.st") Resource compressResource) {
+            @Value("classpath:prompts/stacked-summary-compress.st") Resource compressResource,
+            @Value("classpath:prompts/stacked-allocate-system.st") Resource allocateSystemResource,
+            @Value("classpath:prompts/stacked-allocate-user.st") Resource allocateUserResource,
+            @Value("classpath:prompts/stacked-keywords-user.st") Resource keywordsResource) {
         this.systemPrompt = read(systemResource);
         this.firstTemplate = read(firstResource);
         this.rollingTemplate = read(rollingResource);
         this.compressTemplate = read(compressResource);
+        this.allocateSystemPrompt = read(allocateSystemResource);
+        this.allocateUserTemplate = read(allocateUserResource);
+        this.keywordsTemplate = read(keywordsResource);
     }
 
     public String systemPrompt() {
@@ -50,6 +60,27 @@ public class StackedSummaryPromptProvider {
 
     public String compressUserPrompt(String summary) {
         return new PromptTemplate(compressTemplate).render(Map.of("summary", summary));
+    }
+
+    public String allocateSystemPrompt() {
+        return allocateSystemPrompt;
+    }
+
+    // 세그먼트별 요약(외로운 마지막 청크는 원문)을 번호와 함께 나열 — 배분 응답의 segment 번호와 대응
+    public String allocateUserPrompt(List<String> segmentSummaries, int totalBudget) {
+        StringBuilder segments = new StringBuilder();
+        for (int i = 0; i < segmentSummaries.size(); i++) {
+            segments.append("[세그먼트 ").append(i + 1).append("]\n")
+                    .append(segmentSummaries.get(i)).append("\n\n");
+        }
+        return new PromptTemplate(allocateUserTemplate).render(Map.of(
+                "budget", totalBudget, "segments", segments.toString().strip()));
+    }
+
+    // 세그먼트 생성 호출에 덧붙이는 키워드 지시 — 키워드당 1문제, 문항 수는 이 지시가 우선
+    public String keywordInstruction(List<String> keywords) {
+        return new PromptTemplate(keywordsTemplate).render(Map.of(
+                "count", keywords.size(), "keywords", String.join(", ", keywords)));
     }
 
     private static String read(Resource resource) {

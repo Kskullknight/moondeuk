@@ -14,6 +14,9 @@ public final class StackedSummaryPrompts {
                 new ClassPathResource("prompts/stacked-summary-system.st"),
                 new ClassPathResource("prompts/stacked-summary-first.st"),
                 new ClassPathResource("prompts/stacked-summary-rolling.st"),
-                new ClassPathResource("prompts/stacked-summary-compress.st"));
+                new ClassPathResource("prompts/stacked-summary-compress.st"),
+                new ClassPathResource("prompts/stacked-allocate-system.st"),
+                new ClassPathResource("prompts/stacked-allocate-user.st"),
+                new ClassPathResource("prompts/stacked-keywords-user.st"));
     }
 }

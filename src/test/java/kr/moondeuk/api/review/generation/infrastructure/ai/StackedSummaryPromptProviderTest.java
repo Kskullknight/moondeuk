@@ -37,6 +37,21 @@ class StackedSummaryPromptProviderTest {
     }
 
     @Test
+    void 배분_프롬프트는_예산과_세그먼트_요약을_번호와_함께_포함한다() {
+        String prompt = provider.allocateUserPrompt(java.util.List.of("요약 하나", "요약 둘"), 30);
+
+        assertThat(prompt).contains("30").contains("[세그먼트 1]").contains("요약 하나")
+                .contains("[세그먼트 2]").contains("요약 둘");
+    }
+
+    @Test
+    void 키워드_지시문은_키워드_목록과_문항_수를_포함한다() {
+        String instruction = provider.keywordInstruction(java.util.List.of("가상 메모리", "페이지 폴트"));
+
+        assertThat(instruction).contains("가상 메모리").contains("페이지 폴트").contains("2문제");
+    }
+
+    @Test
     void 재압축_프롬프트는_요약_본문을_포함하고_압축_강화를_지시한다() {
         String prompt = provider.compressUserPrompt("긴 요약");
 

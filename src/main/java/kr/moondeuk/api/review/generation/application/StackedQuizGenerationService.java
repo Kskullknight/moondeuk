@@ -2,6 +2,7 @@ package kr.moondeuk.api.review.generation.application;
 
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.BoundaryDecision;
+import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.SegmentPlan;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.SummaryStep;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
@@ -43,6 +44,7 @@ public class StackedQuizGenerationService {
     private final int maxInputTokens;
     private final double boundaryAlpha;
     private final int minSegmentChunks;
+    private final int totalQuizBudget;
 
     public StackedQuizGenerationService(SplitPreviewService splitPreviewService,
                                         @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
@@ -50,7 +52,8 @@ public class StackedQuizGenerationService {
                                         StackedSummaryPromptProvider promptProvider,
                                         @Value("${stacked.max-input-tokens:100000}") int maxInputTokens,
                                         @Value("${stacked.boundary.alpha:0.75}") double boundaryAlpha,
-                                        @Value("${stacked.boundary.min-segment-chunks:2}") int minSegmentChunks) {
+                                        @Value("${stacked.boundary.min-segment-chunks:2}") int minSegmentChunks,
+                                        @Value("${stacked.quiz.total-budget:30}") int totalQuizBudget) {
         this.splitPreviewService = splitPreviewService;
         this.llmClient = llmClient;
         this.embeddingClient = embeddingClient;
@@ -58,6 +61,7 @@ public class StackedQuizGenerationService {
         this.maxInputTokens = maxInputTokens;
         this.boundaryAlpha = boundaryAlpha;
         this.minSegmentChunks = minSegmentChunks;
+        this.totalQuizBudget = totalQuizBudget;
     }
 
     public StackedGenerationResult generate(String memberId, String fileId, String summaryModelId) {
@@ -67,14 +71,14 @@ public class StackedQuizGenerationService {
             // 청크 1개면 요약이 무의미 — v4와 동일하게 원문으로 바로 생성 (설계 문서 §2)
             String text = chunks.isEmpty() ? "" : chunks.get(0).getText();
             return new StackedGenerationResult(chunks.size(), chunks.size(),
-                    llmClient.generateQuizCommandsFromMarkdown(text), List.of(), List.of());
+                    llmClient.generateQuizCommandsFromMarkdown(text), List.of(), List.of(), List.of());
         }
 
         // 첫 스텝은 요약이 없어 재압축 구제가 불가능하다 — 호출 전 검증만으로 중단한다
         if (estimateTokens(chunks.get(0).getText()) + estimateTokens(chunks.get(1).getText()) > maxInputTokens) {
             throw new IllegalStateException("첫 두 청크가 입력 토큰 마진 초과: " + maxInputTokens);
         }
-        List<QuizCommand> allQuizzes = new ArrayList<>();
+        List<SegmentDraft> drafts = new ArrayList<>();
         List<SummaryStep> steps = new ArrayList<>();
         List<BoundaryDecision> boundaries = new ArrayList<>();
         List<Double> segmentSims = new ArrayList<>();
@@ -103,8 +107,8 @@ public class StackedQuizGenerationService {
                     segment, i, round4(sim), baseline == null ? "-" : round4(baseline), boundary);
 
             if (boundary) {
-                // 세그먼트 마감: 요약(손실 압축)이 아니라 세그먼트 원본 청크로 생성하고, 이 청크부터 롤링 재개
-                allQuizzes.addAll(llmClient.generateQuizCommandsFromMarkdown(joinChunks(chunks, segmentStart, i)));
+                // 세그먼트 마감 — 생성은 전 세그먼트 확정 후 배분과 함께 한다. 여기선 초안만 수집
+                drafts.add(new SegmentDraft(segmentStart, i, summary));
                 segment++;
                 segmentSims.clear();
                 segmentStart = i;
@@ -118,8 +122,8 @@ public class StackedQuizGenerationService {
                     segmentChunkCount = 2;
                     i += 2;
                 } else {
-                    // 경계 청크가 마지막 — 홀로 남은 청크는 원문으로 바로 생성
-                    allQuizzes.addAll(llmClient.generateQuizCommandsFromMarkdown(nextChunk));
+                    // 경계 청크가 마지막 — 요약이 없는 1청크 세그먼트. 배분 입력은 원문으로 대신한다
+                    drafts.add(new SegmentDraft(i, i + 1, nextChunk));
                     summary = null;
                     i++;
                 }
@@ -136,10 +140,35 @@ public class StackedQuizGenerationService {
             }
         }
         if (summary != null) {
-            allQuizzes.addAll(llmClient.generateQuizCommandsFromMarkdown(
-                    joinChunks(chunks, segmentStart, chunks.size())));
+            drafts.add(new SegmentDraft(segmentStart, chunks.size(), summary));
         }
-        return new StackedGenerationResult(chunks.size(), segment, allQuizzes, steps, boundaries);
+
+        // 배분: 전체 세그먼트 요약을 한 번에 보고 총 예산 내에서 키워드를 전역 배분 (세그먼트 간 중복 방지)
+        List<List<String>> keywordsBySegment = llmClient.allocateQuizKeywords(
+                promptProvider.allocateSystemPrompt(),
+                promptProvider.allocateUserPrompt(
+                        drafts.stream().map(SegmentDraft::allocationInput).toList(), totalQuizBudget),
+                drafts.size());
+
+        // 생성: 세그먼트 원문 + 키워드 지시(키워드당 1문제) — 키워드 0개 세그먼트는 출제 가치 없음, 스킵
+        List<QuizCommand> allQuizzes = new ArrayList<>();
+        List<SegmentPlan> plans = new ArrayList<>();
+        for (int s = 0; s < drafts.size(); s++) {
+            SegmentDraft draft = drafts.get(s);
+            List<String> keywords = keywordsBySegment.get(s);
+            plans.add(new SegmentPlan(s + 1, draft.start(), draft.end(), keywords));
+            if (keywords.isEmpty()) {
+                continue;
+            }
+            allQuizzes.addAll(llmClient.generateQuizCommandsFromMarkdown(
+                    joinChunks(chunks, draft.start(), draft.end()),
+                    promptProvider.keywordInstruction(keywords)));
+        }
+        return new StackedGenerationResult(chunks.size(), segment, allQuizzes, steps, boundaries, plans);
+    }
+
+    // 세그먼트 초안 — [start, end)는 0-base 청크 범위, allocationInput은 요약(1청크 세그먼트는 원문)
+    private record SegmentDraft(int start, int end, String allocationInput) {
     }
 
     private String summarizeStep(String modelId, int segment, List<SummaryStep> steps, String userPrompt,

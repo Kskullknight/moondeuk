@@ -13,4 +13,11 @@ public interface LlmClient {
 
     // DEV-415 적층 실험용 — 메모리 상 마크다운에서 v4와 동일 프롬프트·스키마로 생성 (생성 모델은 프로덕션 고정).
     List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown);
+
+    // DEV-415 적층 실험용 — 키워드 지시(keywordInstruction)를 덧붙여 세그먼트 원문에서 키워드당 1문제 생성.
+    List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown, String keywordInstruction);
+
+    // DEV-415 적층 실험용 — 세그먼트 요약들로 출제 키워드를 전역 배분 (생성 모델 고정, 구조화 출력).
+    // 반환은 세그먼트 순서(1..segmentCount)의 키워드 목록 — 배분받지 못한 세그먼트는 빈 목록.
+    List<List<String>> allocateQuizKeywords(String systemPrompt, String userPrompt, int segmentCount);
 }

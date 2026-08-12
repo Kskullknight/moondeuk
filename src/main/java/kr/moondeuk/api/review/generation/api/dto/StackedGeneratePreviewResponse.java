@@ -4,13 +4,14 @@ import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult
 
 import java.util.List;
 
-// DEV-415 적층 실험 응답 — 생성 문항(세그먼트 합집합) + 단계별 관측 메타 + 경계 판정 기록
+// DEV-415 적층 실험 응답 — 생성 문항(세그먼트 합집합) + 단계별 관측 메타 + 경계 판정 기록 + 배분 결과
 public record StackedGeneratePreviewResponse(
         int chunkCount,
         int segmentCount,
         List<QuizItem> quizzes,
         List<StepItem> steps,
-        List<BoundaryItem> boundaries
+        List<BoundaryItem> boundaries,
+        List<SegmentItem> segments
 ) {
 
     public static StackedGeneratePreviewResponse from(StackedGenerationResult result) {
@@ -27,6 +28,10 @@ public record StackedGeneratePreviewResponse(
                 result.boundaries().stream()
                         .map(decision -> new BoundaryItem(decision.chunkIndex(), decision.similarity(),
                                 decision.baselineMean(), decision.threshold(), decision.boundary()))
+                        .toList(),
+                result.segments().stream()
+                        .map(plan -> new SegmentItem(plan.segment(), plan.chunkStart(), plan.chunkEnd(),
+                                plan.keywords()))
                         .toList());
     }
 
@@ -39,5 +44,8 @@ public record StackedGeneratePreviewResponse(
 
     public record BoundaryItem(int chunkIndex, double similarity, Double baselineMean,
                                Double threshold, boolean boundary) {
+    }
+
+    public record SegmentItem(int segment, int chunkStart, int chunkEnd, List<String> keywords) {
     }
 }
