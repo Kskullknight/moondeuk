@@ -19,10 +19,11 @@ class StackedSummaryPromptProviderTest {
     }
 
     @Test
-    void 첫_단계_프롬프트는_두_청크와_목표_길이를_포함한다() {
-        String prompt = provider.firstUserPrompt("청크A 내용", "청크B 내용", 1500);
+    void 첫_단계_프롬프트는_청크_하나와_목표_길이를_포함한다() {
+        // 세그먼트 시작은 단독 요약 — 두 청크를 붙여 요약하지 않는다
+        String prompt = provider.firstUserPrompt("청크A 내용", 1500);
 
-        assertThat(prompt).contains("청크A 내용").contains("청크B 내용");
+        assertThat(prompt).contains("청크A 내용");
         assertThat(prompt).contains("1500자");
     }
 

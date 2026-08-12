@@ -48,9 +48,10 @@ public class StackedSummaryPromptProvider {
         return systemPrompt;
     }
 
-    public String firstUserPrompt(String chunk1, String chunk2, int targetChars) {
+    // 세그먼트 시작 청크의 단독 요약 — 두 청크를 붙여 요약하지 않는다 (2026-08-12 구조 변경)
+    public String firstUserPrompt(String chunk, int targetChars) {
         return new PromptTemplate(firstTemplate).render(Map.of(
-                "chunk1", chunk1, "chunk2", chunk2, "targetChars", targetChars));
+                "chunk", chunk, "targetChars", targetChars));
     }
 
     public String rollingUserPrompt(String previousSummary, String nextChunk, int targetChars) {

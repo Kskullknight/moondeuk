@@ -206,6 +206,7 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
   </div>
   <div class="row">
     <select id="stackedModelSelect">
+      <option value="us.amazon.nova-micro-v1:0" selected>Nova Micro — us.amazon.nova-micro-v1:0</option>
       <option value="us.amazon.nova-lite-v1:0">Nova Lite — us.amazon.nova-lite-v1:0</option>
       <option value="openai.gpt-oss-120b-1:0">gpt-oss-120b — openai.gpt-oss-120b-1:0</option>
       <option value="qwen.qwen3-next-80b-a3b">Qwen3 Next 80B — qwen.qwen3-next-80b-a3b</option>
@@ -372,9 +373,9 @@ function renderTokens() {
   const p = decodeJwt(tokens.accessToken) || {};
   const expLeft = p.exp ? Math.round(p.exp - Date.now() / 1000) : "?";
   $("tokenInfo").textContent =
-    `accessToken(앞 40자): ${tokens.accessToken.slice(0, 40)}…\n` +
+    `accessToken: ${tokens.accessToken}\n` +
     `  · 회원 ID(sub): ${p.sub}\n  · 만료까지: ${expLeft}초\n` +
-    `refreshToken: ${tokens.refreshToken?.slice(0, 12)}… (회전형 1회용)`;
+    `refreshToken: ${tokens.refreshToken} (회전형 1회용)`;
   setBadge("s1", "로그인됨", "ok");
 }
 function saveTokens(t) { tokens = t; localStorage.setItem("moondeuk_tokens", JSON.stringify(t)); renderTokens(); }

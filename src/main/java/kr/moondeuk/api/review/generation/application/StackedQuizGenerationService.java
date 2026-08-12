@@ -80,29 +80,23 @@ public class StackedQuizGenerationService {
                     llmClient.generateQuizCommandsFromMarkdown(text), List.of(), List.of(), List.of());
         }
 
-        // 첫 스텝은 요약이 없어 재압축 구제가 불가능하다 — 호출 전 검증만으로 중단한다
-        if (estimateTokens(chunks.get(0).getText()) + estimateTokens(chunks.get(1).getText()) > maxInputTokens) {
-            throw new IllegalStateException("첫 두 청크가 입력 토큰 마진 초과: " + maxInputTokens);
-        }
         List<SegmentDraft> drafts = new ArrayList<>();
         List<SummaryStep> steps = new ArrayList<>();
         List<BoundaryDecision> boundaries = new ArrayList<>();
         List<Double> segmentSims = new ArrayList<>();
         int segment = 1;
         int segmentStart = 0;
-        int segmentChunkCount = 2;
-        seedPairSimilarity(boundaries, segmentSims, chunks, 0, segment);
-        int segmentChunkChars = chunks.get(0).getText().length() + chunks.get(1).getText().length();
-        int target = segmentChunkChars / 2;
-        String summary = summarizeStep(summaryModelId, segment, steps,
-                promptProvider.firstUserPrompt(chunks.get(0).getText(), chunks.get(1).getText(), target),
-                outputCap(target));
+        int segmentChunkCount = 1;
+        int segmentChunkChars = chunks.get(0).getText().length();
+        // 세그먼트 시작은 청크 단독 요약 (2026-08-12 구조 변경 — 두 청크를 붙여 요약하지 않는다).
+        // 이후 청크는 전부 동일한 루프(유사도 측정 → 판정 → 롤링)를 탄다
+        String summary = soloSummarize(summaryModelId, segment, steps, chunks.get(0).getText());
 
-        int i = 2;
+        int i = 1;
         while (i < chunks.size()) {
             String nextChunk = chunks.get(i).getText();
             double sim = cosine(embeddingClient.embed(summary), embeddingClient.embed(nextChunk));
-            // 기준선은 세그먼트 시작 쌍 유사도(seedPairSimilarity)가 만든다 — 세 번째 청크부터 판정.
+            // 세그먼트 첫 측정(두 번째 청크)은 기준선에만 편입 — 세 번째 청크부터 판정.
             // minSegmentChunks 조건은 상향 설정(3+) 시 초반 판정을 미루는 안전판으로만 남긴다
             boolean judged = segmentChunkCount >= minSegmentChunks && !segmentSims.isEmpty();
             Double baseline = segmentSims.isEmpty() ? null : mean(segmentSims);
@@ -113,30 +107,20 @@ public class StackedQuizGenerationService {
                     segment, i, round4(sim), baseline == null ? "-" : round4(baseline), boundary);
 
             if (boundary) {
-                // 세그먼트 마감 — 생성은 전 세그먼트 확정 후 배분과 함께 한다. 여기선 초안만 수집
+                // 세그먼트 마감 — 생성은 전 세그먼트 확정 후 배분과 함께 한다. 여기선 초안만 수집.
+                // 경계 청크는 단독 요약으로 새 세그먼트를 시작한다 (마지막 청크여도 동일 — 특수 케이스 없음)
                 drafts.add(new SegmentDraft(segmentStart, i, summary));
                 segment++;
                 segmentSims.clear();
                 segmentStart = i;
-                if (i + 1 < chunks.size()) {
-                    seedPairSimilarity(boundaries, segmentSims, chunks, i, segment);
-                    segmentChunkChars = nextChunk.length() + chunks.get(i + 1).getText().length();
-                    target = segmentChunkChars / 2;
-                    summary = summarizeStep(summaryModelId, segment, steps,
-                            promptProvider.firstUserPrompt(nextChunk, chunks.get(i + 1).getText(), target),
-                            outputCap(target));
-                    segmentChunkCount = 2;
-                    i += 2;
-                } else {
-                    // 경계 청크가 마지막 — 요약이 없는 1청크 세그먼트. 배분 입력은 원문으로 대신한다
-                    drafts.add(new SegmentDraft(i, i + 1, nextChunk));
-                    summary = null;
-                    i++;
-                }
+                segmentChunkCount = 1;
+                segmentChunkChars = nextChunk.length();
+                summary = soloSummarize(summaryModelId, segment, steps, nextChunk);
+                i++;
             } else {
                 segmentSims.add(sim);
                 // 목표는 세그먼트 청크들의 평균 — 요약 길이는 계산에서 제외한다(불복종 되먹임 차단)
-                target = (segmentChunkChars + nextChunk.length()) / (segmentChunkCount + 1);
+                int target = (segmentChunkChars + nextChunk.length()) / (segmentChunkCount + 1);
                 summary = ensureWithinBudget(summaryModelId, segment, steps, summary, nextChunk, outputCap(target));
                 summary = summarizeStep(summaryModelId, segment, steps,
                         promptProvider.rollingUserPrompt(summary, nextChunk, target), outputCap(target));
@@ -145,9 +129,8 @@ public class StackedQuizGenerationService {
                 i++;
             }
         }
-        if (summary != null) {
-            drafts.add(new SegmentDraft(segmentStart, chunks.size(), summary));
-        }
+        // 모든 세그먼트가 단독 요약으로 시작하므로 마지막 세그먼트도 항상 요약을 갖는다
+        drafts.add(new SegmentDraft(segmentStart, chunks.size(), summary));
 
         // 배분: 전체 세그먼트 요약을 한 번에 보고 총 예산 내에서 키워드를 전역 배분 (세그먼트 간 중복 방지)
         List<List<String>> keywordsBySegment = enforceBudget(llmClient.allocateQuizKeywords(
@@ -198,7 +181,7 @@ public class StackedQuizGenerationService {
         return trimmed;
     }
 
-    // 세그먼트 초안 — [start, end)는 0-base 청크 범위, allocationInput은 요약(1청크 세그먼트는 원문)
+    // 세그먼트 초안 — [start, end)는 0-base 청크 범위, allocationInput은 세그먼트 최종 요약
     private record SegmentDraft(int start, int end, String allocationInput) {
     }
 
@@ -228,18 +211,15 @@ public class StackedQuizGenerationService {
         return compressed;
     }
 
-    // 세그먼트 첫 두 청크(원문끼리)의 유사도 측정 — 첫 쌍은 비교할 기준선이 없고 최소 세그먼트(2청크)
-    // 규칙상 이 사이는 끊지 않으므로, 판정 없이 기준선에만 편입한다. 이 값이 기준선을 만들어
-    // 세 번째 청크부터 판정이 가능해진다. 이후 판정은 요약 vs 청크 비교라 측정 대상이 다른데,
-    // 요약이 목표 길이(청크 크기 수준)로 유지되므로 혼합해도 스케일 차이는 작다고 보고 실측으로 확인한다.
-    private void seedPairSimilarity(List<BoundaryDecision> boundaries, List<Double> segmentSims,
-                                    List<Chunk> chunks, int start, int segment) {
-        double sim = cosine(embeddingClient.embed(chunks.get(start).getText()),
-                embeddingClient.embed(chunks.get(start + 1).getText()));
-        boundaries.add(new BoundaryDecision(start + 1, sim, null, null, false));
-        segmentSims.add(sim);
-        log.info("적층 세그먼트 시작 쌍 유사도 [seg={}, chunks={}·{}, sim={}]",
-                segment, start, start + 1, round4(sim));
+    // 세그먼트 시작 청크의 단독 요약 — 요약이 아직 없어 재압축 구제가 불가능하므로,
+    // 호출 전 마진 검증만으로 중단한다. 목표 길이 = 청크 자신의 문자 수 (청크 크기 수준 유지)
+    private String soloSummarize(String modelId, int segment, List<SummaryStep> steps, String chunkText) {
+        if (estimateTokens(chunkText) > maxInputTokens) {
+            throw new IllegalStateException("단독 요약 청크가 입력 토큰 마진 초과: " + maxInputTokens);
+        }
+        int target = chunkText.length();
+        return summarizeStep(modelId, segment, steps,
+                promptProvider.firstUserPrompt(chunkText, target), outputCap(target));
     }
 
     // 추론 모델(gpt-oss·DeepSeek 등)은 텍스트 전에 생각 토큰이 출력 상한을 소모한다 — 텍스트 몫과
