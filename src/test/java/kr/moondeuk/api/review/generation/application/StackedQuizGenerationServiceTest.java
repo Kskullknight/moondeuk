@@ -62,7 +62,7 @@ class StackedQuizGenerationServiceTest {
 
     private StackedQuizGenerationService newService(int maxInputTokens, int totalQuizBudget) {
         return new StackedQuizGenerationService(splitPreviewService, llmClient, embeddingClient,
-                StackedSummaryPrompts.realProvider(), maxInputTokens, 0.75, 2, totalQuizBudget);
+                StackedSummaryPrompts.realProvider(), maxInputTokens, 0.75, 2, totalQuizBudget, 0.4);
     }
 
     private void givenChunks(String... texts) {
@@ -296,8 +296,8 @@ class StackedQuizGenerationServiceTest {
     }
 
     @Test
-    void 요약_목표_길이는_요약이_아니라_세그먼트_청크_평균에_고정된다() {
-        // 단독: 10자. 롤링1: (10+20)/2=15자. 롤링2: (10+20+12)/3=14자 —
+    void 요약_목표_길이는_청크_평균에_목표_배율을_곱해_정한다() {
+        // 배율 0.4 — 단독: 10×0.4=4자. 롤링1: 평균15×0.4=6자. 롤링2: 평균14×0.4=5자.
         // 모델이 목표를 어겨 긴 요약(100자)을 내놔도 다음 목표가 따라 커지지 않는다(되먹임 차단)
         givenChunks("가".repeat(10), "나".repeat(20), "다".repeat(12));
         when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt()))
@@ -308,35 +308,33 @@ class StackedQuizGenerationServiceTest {
 
         ArgumentCaptor<String> prompts = ArgumentCaptor.forClass(String.class);
         verify(llmClient, times(3)).summarize(eq(MODEL), anyString(), prompts.capture(), anyInt());
-        assertThat(prompts.getAllValues().get(0)).contains("10자");
-        assertThat(prompts.getAllValues().get(1)).contains("15자");
-        assertThat(prompts.getAllValues().get(2)).contains("14자");
+        assertThat(prompts.getAllValues().get(0)).contains("4자");
+        assertThat(prompts.getAllValues().get(1)).contains("6자");
+        assertThat(prompts.getAllValues().get(2)).contains("5자");
     }
 
     @Test
-    void 요약_출력_상한은_목표_길이에서_유도되고_추론_여유분을_더한다() {
-        // 목표(청크 평균 문자 수)가 작아도 하한 1024 + 추론 여유 2048 = 3072 미만으로 안 내려간다
-        // (추론 모델은 생각 토큰이 출력 상한을 소모하므로 텍스트 몫 외 여유가 필요 — gpt-oss 실측)
+    void 요약_출력_상한은_목표의_1_5배_토큰이고_하한은_512다() {
+        // 작은 목표(4·6자)는 하한 512토큰 — 어떤 토크나이저 기준으로도 목표 길이 요약은 잘리지 않는다
         givenChunks("가".repeat(10), "나".repeat(20));
         when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt())).thenReturn("요약12");
         when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenReturn(List.of(quiz()));
 
         service.generate(MEMBER, FILE, MODEL);
 
-        // 단독(목표 10자)·롤링(목표 15자) 모두 하한 1024 + 여유 2048 = 3072
-        verify(llmClient, times(2)).summarize(eq(MODEL), anyString(), anyString(), eq(3072));
+        verify(llmClient, times(2)).summarize(eq(MODEL), anyString(), anyString(), eq(512));
     }
 
     @Test
-    void 요약_출력_상한은_큰_목표에서는_목표_문자_수에_여유분을_더한다() {
+    void 요약_출력_상한은_큰_목표에서는_목표_문자의_1_5배다() {
+        // 목표 3000×0.4=1200자 → 상한 1800토큰 (한국어 최악 토크나이저 1자≈1.5토큰에서도 목표만큼 쓸 수 있음)
         givenChunks("가".repeat(3000), "나".repeat(3000));
         when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt())).thenReturn("요약12");
         when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenReturn(List.of(quiz()));
 
         service.generate(MEMBER, FILE, MODEL);
 
-        // 단독(목표 3000자)·롤링(평균 3000자) 모두 3000 + 여유 2048 = 5048
-        verify(llmClient, times(2)).summarize(eq(MODEL), anyString(), anyString(), eq(5048));
+        verify(llmClient, times(2)).summarize(eq(MODEL), anyString(), anyString(), eq(1800));
     }
 
     @Test

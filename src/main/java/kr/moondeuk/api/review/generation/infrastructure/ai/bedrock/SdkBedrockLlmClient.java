@@ -40,6 +40,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.ImageSource;
 import software.amazon.awssdk.services.bedrockruntime.model.Message;
 import software.amazon.awssdk.services.bedrockruntime.model.OutputFormatStructure;
 import software.amazon.awssdk.services.bedrockruntime.model.OutputFormatType;
+import software.amazon.awssdk.services.bedrockruntime.model.StopReason;
 import software.amazon.awssdk.services.bedrockruntime.model.SystemContentBlock;
 
 import java.net.URLDecoder;
@@ -231,6 +232,14 @@ public class SdkBedrockLlmClient implements LlmClient {
                     .filter(text -> text != null && !text.isBlank())
                     .findFirst()
                     .orElse(null);
+            // 상한에 잘린 요약은 마지막 완결 줄까지만 남긴다 — 문장 중간에 끊긴 꼬리가
+            // 임베딩·배분에 들어가지 않도록 (개조식 출력 전제라 줄 단위로 자른다)
+            if (summary != null && response.stopReason() == StopReason.MAX_TOKENS) {
+                int lastLineBreak = summary.lastIndexOf('\n');
+                if (lastLineBreak > 0) {
+                    summary = summary.substring(0, lastLineBreak).strip();
+                }
+            }
             if (captureContent && summary != null) {
                 span.setAttribute("gen_ai.completion", summary);
             }

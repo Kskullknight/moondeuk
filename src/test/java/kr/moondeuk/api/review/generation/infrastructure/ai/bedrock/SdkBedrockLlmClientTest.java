@@ -488,6 +488,33 @@ class SdkBedrockLlmClientTest {
         }
 
         @Test
+        void 상한에_잘린_요약은_마지막_완결_줄까지만_남긴다() {
+            // 잘린 꼬리(문장 중간)가 임베딩·배분에 들어가지 않게 후처리 — 개조식이라 줄 단위로 자른다
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenReturn(ConverseResponse.builder()
+                            .output(ConverseOutput.fromMessage(Message.builder()
+                                    .role(ConversationRole.ASSISTANT)
+                                    .content(ContentBlock.fromText("- 개념 A — 설명\n- 개념 B — 잘린 설"))
+                                    .build()))
+                            .stopReason(StopReason.MAX_TOKENS)
+                            .build());
+
+            String summary = llmClient.summarize("test-model", "sys", "user", 8192);
+
+            assertThat(summary).isEqualTo("- 개념 A — 설명");
+        }
+
+        @Test
+        void 정상_종료_요약은_잘라내지_않는다() {
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenReturn(텍스트_응답("- 개념 A — 설명\n- 개념 B — 완결 설명"));
+
+            String summary = llmClient.summarize("test-model", "sys", "user", 8192);
+
+            assertThat(summary).isEqualTo("- 개념 A — 설명\n- 개념 B — 완결 설명");
+        }
+
+        @Test
         void 이미_전역_상한으로_호출했으면_재시도하지_않는다() {
             when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
                     .thenReturn(텍스트_없는_응답());

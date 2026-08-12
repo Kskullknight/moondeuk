@@ -45,6 +45,7 @@ public class StackedQuizGenerationService {
     private final double boundaryAlpha;
     private final int minSegmentChunks;
     private final int totalQuizBudget;
+    private final double summaryTargetRatio;
 
     public StackedQuizGenerationService(SplitPreviewService splitPreviewService,
                                         @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
@@ -53,7 +54,8 @@ public class StackedQuizGenerationService {
                                         @Value("${stacked.max-input-tokens:100000}") int maxInputTokens,
                                         @Value("${stacked.boundary.alpha:0.75}") double boundaryAlpha,
                                         @Value("${stacked.boundary.min-segment-chunks:2}") int minSegmentChunks,
-                                        @Value("${stacked.quiz.total-budget:30}") int totalQuizBudget) {
+                                        @Value("${stacked.quiz.total-budget:30}") int totalQuizBudget,
+                                        @Value("${stacked.summary.target-ratio:0.4}") double summaryTargetRatio) {
         this.splitPreviewService = splitPreviewService;
         this.llmClient = llmClient;
         this.embeddingClient = embeddingClient;
@@ -62,6 +64,7 @@ public class StackedQuizGenerationService {
         this.boundaryAlpha = boundaryAlpha;
         this.minSegmentChunks = minSegmentChunks;
         this.totalQuizBudget = totalQuizBudget;
+        this.summaryTargetRatio = summaryTargetRatio;
     }
 
     public StackedGenerationResult generate(String memberId, String fileId, String summaryModelId) {
@@ -119,8 +122,9 @@ public class StackedQuizGenerationService {
                 i++;
             } else {
                 segmentSims.add(sim);
-                // 목표는 세그먼트 청크들의 평균 — 요약 길이는 계산에서 제외한다(불복종 되먹임 차단)
-                int target = (segmentChunkChars + nextChunk.length()) / (segmentChunkCount + 1);
+                // 목표 = 세그먼트 청크 평균 × 배율 — 요약 길이는 계산에서 제외한다(불복종 되먹임 차단)
+                int target = (int) ((segmentChunkChars + nextChunk.length()) / (segmentChunkCount + 1)
+                        * summaryTargetRatio);
                 summary = ensureWithinBudget(summaryModelId, segment, steps, summary, nextChunk, outputCap(target));
                 summary = summarizeStep(summaryModelId, segment, steps,
                         promptProvider.rollingUserPrompt(summary, nextChunk, target), outputCap(target));
@@ -212,25 +216,21 @@ public class StackedQuizGenerationService {
     }
 
     // 세그먼트 시작 청크의 단독 요약 — 요약이 아직 없어 재압축 구제가 불가능하므로,
-    // 호출 전 마진 검증만으로 중단한다. 목표 길이 = 청크 자신의 문자 수 (청크 크기 수준 유지)
+    // 호출 전 마진 검증만으로 중단한다. 목표 길이 = 청크 문자 수 × 배율 (손실 압축)
     private String soloSummarize(String modelId, int segment, List<SummaryStep> steps, String chunkText) {
         if (estimateTokens(chunkText) > maxInputTokens) {
             throw new IllegalStateException("단독 요약 청크가 입력 토큰 마진 초과: " + maxInputTokens);
         }
-        int target = chunkText.length();
+        int target = (int) (chunkText.length() * summaryTargetRatio);
         return summarizeStep(modelId, segment, steps,
                 promptProvider.firstUserPrompt(chunkText, target), outputCap(target));
     }
 
-    // 추론 모델(gpt-oss·DeepSeek 등)은 텍스트 전에 생각 토큰이 출력 상한을 소모한다 — 텍스트 몫과
-    // 별도의 여유분. 상한은 천장일 뿐이라 추론 없는 모델의 비용에는 영향 없다 (gpt-oss 실측:
-    // 여유 없는 1024 상한에서 생각 토큰이 전부 소모돼 요약 텍스트 0자 → EMPTY_SUMMARY).
-    private static final int REASONING_HEADROOM_TOKENS = 2048;
-
-    // 요약 출력 하드캡 — 목표(문자 수)를 토큰 상한으로 사용해 길이 지시를 무시하는 모델의 폭주를
-    // 물리적으로 차단한다. 한국어 목표 N자 ≈ N/2 실토큰이라 N토큰 상한은 약 2배 여유. 하한 1024.
+    // 요약 출력 하드캡 = 목표 문자 수 × 1.5토큰 (하한 512) — 한국어 최악 토크나이저(Nova 실측
+    // 1자 ≈ 1.3토큰) 기준으로도 목표 길이 요약은 잘리지 않고, 목표를 크게 초과하는 폭주만 차단.
+    // 추론 모델이 생각 토큰으로 상한을 소모해 텍스트가 비면 summarize가 전역 상한으로 1회 재시도한다.
     private static int outputCap(int targetChars) {
-        return Math.max(1024, targetChars) + REASONING_HEADROOM_TOKENS;
+        return Math.max(512, targetChars * 3 / 2);
     }
 
     // 세그먼트 원본 복원 [from, to) — 구분자는 스플리터 병합(JOIN)과 동일한 빈 줄
