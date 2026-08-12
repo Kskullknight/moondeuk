@@ -834,11 +834,21 @@ $("btnStacked").onclick = async () => {
     $("stackedResult").innerHTML = `<pre>${pretty(r.text)}</pre>`;
     return;
   }
-  const { chunkCount, quizzes, steps } = r.json;
-  setBadge("sStacked", `청크 ${chunkCount} · 요약 ${steps.length}단계 · 문항 ${quizzes.length}`, "ok");
+  const { chunkCount, segmentCount, quizzes, steps, boundaries } = r.json;
+  setBadge("sStacked",
+    `청크 ${chunkCount} · 세그먼트 ${segmentCount} · 요약 ${steps.length}단계 · 문항 ${quizzes.length}`, "ok");
+  const boundariesHtml = (boundaries ?? []).length ? `
+    <details>
+      <summary>경계 판정 기록 (${boundaries.filter(b => b.boundary).length}개 경계 / ${boundaries.length}회 판정)</summary>
+      <pre>${boundaries.map(b =>
+        `청크#${b.chunkIndex + 1}  sim=${b.similarity.toFixed(4)}` +
+        (b.baselineMean != null
+          ? `  기준선=${b.baselineMean.toFixed(4)}  임계=${b.threshold.toFixed(4)}  → ${b.boundary ? "✂ 경계" : "계속"}`
+          : `  (기준선 미형성 — 편입만)`)).join("\n")}</pre>
+    </details>` : "";
   const stepsHtml = steps.map(s => `
     <details>
-      <summary>요약 ${s.step}단계 — ${esc(s.modelId)} · in≈${s.inputTokens}tok · out≈${s.outputTokens}tok · ${s.durationMs}ms</summary>
+      <summary>[seg ${s.segment}] 요약 ${s.step}단계 — ${esc(s.modelId)} · in≈${s.inputTokens}tok · out≈${s.outputTokens}tok · ${s.durationMs}ms</summary>
       <pre style="white-space:pre-wrap">${esc(s.summary)}</pre>
     </details>`).join("");
   const quizHtml = quizzes.map((q, i) => `
@@ -847,9 +857,10 @@ $("btnStacked").onclick = async () => {
       <ul>${q.choices.map(c => `<li${c === q.answer ? ' class="answer"' : ""}>${esc(c)}</li>`).join("")}</ul>
     </div>`).join("");
   $("stackedResult").innerHTML =
-    (steps.length ? `<h3 style="font-size:.95rem;margin:.6rem 0 .2rem">단계별 요약</h3>${stepsHtml}` :
+    boundariesHtml
+    + (steps.length ? `<h3 style="font-size:.95rem;margin:.6rem 0 .2rem">단계별 요약</h3>${stepsHtml}` :
       '<p class="muted">청크 1개 — 요약 생략, 원문으로 바로 생성됨</p>')
-    + `<h3 style="font-size:.95rem;margin:.8rem 0 .2rem">생성 문항</h3>${quizHtml || '<p class="muted">문항 없음</p>'}`;
+    + `<h3 style="font-size:.95rem;margin:.8rem 0 .2rem">생성 문항 (세그먼트 합집합)</h3>${quizHtml || '<p class="muted">문항 없음</p>'}`;
 };
 
 /* ---------- 5단계: 리뷰(퀴즈) 생성 (비동기 잡 + 폴링) ---------- */
