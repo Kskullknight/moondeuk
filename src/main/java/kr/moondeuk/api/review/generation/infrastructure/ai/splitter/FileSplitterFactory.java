@@ -40,7 +40,8 @@ public class FileSplitterFactory {
                             minChars != null ? minChars : mdMergeMinChars,
                             maxChars != null ? maxChars : mdMergeMaxChars,
                             forceMergeChars != null ? forceMergeChars : mdMergeForceChars));
-            case PDF -> new PdfSplitter();
+            // PDF 분할은 전용 프리뷰 경로(PdfSplitPreviewService, DEV-423)가 담당한다 — Chunk가 아닌 PdfSlice 산출
+            case PDF -> throw new UnsupportedOperationException("PDF 분할은 pdf-split-preview 경로를 사용한다");
         };
     }
 }

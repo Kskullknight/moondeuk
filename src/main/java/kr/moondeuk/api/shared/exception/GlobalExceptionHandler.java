@@ -11,6 +11,8 @@ import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
 import kr.moondeuk.api.member.exception.*;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
+import kr.moondeuk.api.review.generation.exception.PdfParseException;
+import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
@@ -118,6 +120,22 @@ public class GlobalExceptionHandler {
         problem.setProperty("code", "NOTION_IMAGE_RELOCATION_FAILED");
         problem.setProperty("reason", e.getReason());
         problem.setProperty("imageOrder", e.getImageOrder());
+        return problem;
+    }
+
+    // PDF 예외는 원인 단계별 코드로 구분한다 — 파일 자체가 문제(교체 필요)인지, 처리 과정 문제인지
+    // 클라이언트가 안내를 나눌 수 있게 한다.
+    @ExceptionHandler(PdfParseException.class)
+    public ProblemDetail handlePdfParseFailed(PdfParseException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
+        problem.setProperty("code", "PDF_PARSE_FAILED");
+        return problem;
+    }
+
+    @ExceptionHandler(PdfProcessingException.class)
+    public ProblemDetail handlePdfProcessingFailed(PdfProcessingException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
+        problem.setProperty("code", "PDF_PROCESSING_FAILED");
         return problem;
     }
 

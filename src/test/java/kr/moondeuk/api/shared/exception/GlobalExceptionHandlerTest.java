@@ -2,6 +2,8 @@ package kr.moondeuk.api.shared.exception;
 
 import kr.moondeuk.api.content.exception.FileSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.NotionPageSizeLimitExceededException;
+import kr.moondeuk.api.review.generation.exception.PdfParseException;
+import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -65,6 +67,40 @@ class GlobalExceptionHandlerTest {
             // then
             assertThat(fileDetail).startsWith("파일 크기가");
             assertThat(notionPageDetail).startsWith("노션 페이지 크기가");
+        }
+    }
+
+    // PDF 예외는 원인 단계별로 코드를 나눈다 — 클라이언트가 "파일이 문제"인지 "처리가 문제"인지 구분할 수 있게.
+    @Nested
+    class PDF_예외_응답 {
+
+        @Test
+        void PDF_로드_실패는_전용_코드로_400_응답한다() {
+            // given — 손상·PDF 아닌 바이트·암호화 문서(빈 비밀번호 열림 포함)가 모두 이 예외로 온다
+            PdfParseException e = new PdfParseException("PDF를 열 수 없습니다");
+
+            // when
+            ProblemDetail problem = sut.handlePdfParseFailed(e);
+
+            // then
+            assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+            assertThat(problem.getProperties()).containsEntry("code", "PDF_PARSE_FAILED");
+            assertThat(problem.getDetail()).isEqualTo(e.getMessage());
+        }
+
+        @Test
+        void PDF_처리_실패는_로드_실패와_다른_코드로_400_응답한다() {
+            // given — 로드는 됐지만 추출·직렬화·저장에서 실패한 경우
+            PdfProcessingException e = new PdfProcessingException("부분 PDF 직렬화에 실패했습니다",
+                    new RuntimeException("io"));
+
+            // when
+            ProblemDetail problem = sut.handlePdfProcessingFailed(e);
+
+            // then
+            assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+            assertThat(problem.getProperties()).containsEntry("code", "PDF_PROCESSING_FAILED");
+            assertThat(problem.getDetail()).isEqualTo(e.getMessage());
         }
     }
 }

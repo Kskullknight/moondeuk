@@ -40,6 +40,8 @@ dependencies {
 	implementation 'net.logstash.logback:logstash-logback-encoder:8.1'
 	// JDK 기본 ImageIO는 WebP를 못 읽는다 — 노션 이미지 축소(ImageFitter)에 필요. 순수 자바 SPI 자동 등록.
 	implementation 'com.twelvemonkeys.imageio:imageio-webp:3.12.0'
+	// PDF 분할 실험(DEV-423) — 페이지 텍스트 추출·페이지 단위 부분 PDF 생성. 재현성 위해 버전 고정.
+	implementation 'org.apache.pdfbox:pdfbox:3.0.8'
 	implementation 'org.springframework.boot:spring-boot-micrometer-tracing-brave'
 	implementation 'io.micrometer:micrometer-tracing-bridge-brave'
 	implementation 'io.opentelemetry:opentelemetry-sdk'
