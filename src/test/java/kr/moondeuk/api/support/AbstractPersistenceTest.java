@@ -14,6 +14,7 @@ import kr.moondeuk.api.review.reviewcard.repository.QuizReviewAccessReaderImpl;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepositoryImpl;
 import kr.moondeuk.api.review.reviewcard.repository.TodayReviewReaderImpl;
 import kr.moondeuk.api.review.reviewlog.repository.ReviewLogRepositoryImpl;
+import kr.moondeuk.api.review.summary.repository.ReviewSummaryReaderImpl;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
@@ -43,6 +44,7 @@ import org.springframework.context.annotation.Import;
         TodayReviewReaderImpl.class,
         FolderProgressReaderImpl.class,
         ReviewLogRepositoryImpl.class,
+        ReviewSummaryReaderImpl.class,
         QuizGenerationJobRepositoryImpl.class,
         ExamRepositoryImpl.class
 })

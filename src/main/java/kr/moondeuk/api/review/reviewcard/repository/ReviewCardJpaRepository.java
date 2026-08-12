@@ -54,6 +54,17 @@ public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEnti
                                           @Param("folderIds") List<String> folderIds,
                                           @Param("now") Instant now);
 
+    // 홈 요약(DEV-421)의 오늘 전체 카운트용 — findDueBefore와 같은 활성·소유 필터로 id만 투영한다.
+    @Query("SELECT c.quizId "
+            + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q "
+            + "WHERE c.quizId = q.id "
+            + "AND f.memberId = :memberId "
+            + "AND q.active = true AND q.deleted = false "
+            + "AND f.active = true AND f.deleted = false "
+            + "AND c.dueAt < :end")
+    List<String> findDueQuizIds(@Param("memberId") String memberId,
+                                @Param("end") Instant end);
+
     // 큐 카드들의 객관식 보기 배치 조회(DEV-412) — 카드당 조회(N+1)를 피하고 한 번에 읽는다.
     // choice_order(@OrderColumn) 오름차순으로 정렬해 저장 순서를 보존한다.
     @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.QuizChoiceRow("

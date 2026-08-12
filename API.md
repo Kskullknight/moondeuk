@@ -15,7 +15,7 @@
   - **Members** (`/api/members/*`) — 회원 설정(잠금화면·알림) 조회·수정
   - **Connections** (`/api/connections/*`, `/api/content/sources/notion/*`) — 노션 워크스페이스 연동·페이지 조회
   - **Content** (`/api/content/*`) — 노션 페이지·파일을 S3에 저장해 복습 생성에 쓸 **콘텐츠(파일)** 를 만든다
-  - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점
+  - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점, 홈 복습 요약
   - **Quiz Folders** (`/api/quiz-folders/*`) — 생성된 퀴즈 폴더·퀴즈의 관리(조회·수동 추가·수정·삭제·활성/비활성)
   - **Exam** (`/api/exams/*`) — 폴더(복습 묶음)로 시험 세션을 만들어 풀이·채점
 
@@ -758,6 +758,33 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | `HARD` | 어렵게 회상 |
 | `GOOD` | 무난히 회상 |
 | `EASY` | 쉽게 회상 |
+
+---
+
+#### GET /api/reviews/summary
+홈 화면용 **복습 요약**(DEV-421): 오늘(KST) 복습 완료/전체 카운트, 이번 주(월~일) 일별 수행 여부, 연속 복습 일수를 한 번에 반환한다. 홈 진입마다 폴더 목록과 병렬 호출을 전제로 한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드 (`ReviewSummaryResponse`)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| today.completed | int | 오늘(KST) 채점 완료한 카드 수(distinct 퀴즈 기준) |
+| today.total | int | 오늘 풀어야 할 카드 수 — **오늘 자정(KST) 전 due 카드(연체 포함)와 오늘 채점한 카드의 합집합**. 채점하면 due가 미래로 밀려 due 집합에서 빠지므로, 합집합으로 채점 전 상태를 되살려 센다. 채점은 due가 지난 카드만 가능(409 — DEV-253)하므로 오늘 채점분은 항상 오늘 due였던 카드이고 `completed ≤ total`이 항상 성립한다 |
+| week | boolean[7] | 이번 주 **월~일**(KST) 일별 복습 수행 여부 — 그날 채점 1건 이상이면 `true`. 미래 요일은 `false` |
+| streakDays | int | 연속 복습 일수 — 오늘 포함 소급, 하루라도 비면 리셋. **오늘 미복습이어도 어제까지의 연속은 유지**한다(오늘이 아직 끝나지 않았으므로). due 0개였던 날의 스트릭 유지는 과거 due를 복원할 수 없어 미지원(일별 스냅샷 도입 시 후속) |
+
+> `GET /api/reviews/today` 는 오프라인 프리페치를 위해 **모레 0시(KST)** 상한으로 내일 카드까지 내려주지만(내일 카드는 표시용일 뿐 due 전엔 채점 불가 — 409), 이 요약의 "오늘"은 문구 그대로 **내일 0시(KST)** 상한이다. 따라서 `today.total`은 today 큐의 카드 수보다 작을 수 있다.
+
+응답 예시 (200)
+```json
+{
+  "today": { "completed": 14, "total": 20 },
+  "week": [true, true, false, true, true, false, false],
+  "streakDays": 12
+}
+```
 
 ---
 
