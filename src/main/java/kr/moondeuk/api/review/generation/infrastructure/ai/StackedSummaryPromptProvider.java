@@ -25,7 +25,7 @@ public class StackedSummaryPromptProvider {
     private final String compressTemplate;
     private final String allocateSystemPrompt;
     private final String allocateUserTemplate;
-    private final String keywordsTemplate;
+    private final String countTemplate;
     private final String generationContextTemplate;
 
     public StackedSummaryPromptProvider(
@@ -35,7 +35,7 @@ public class StackedSummaryPromptProvider {
             @Value("classpath:prompts/stacked-summary-compress.st") Resource compressResource,
             @Value("classpath:prompts/stacked-allocate-system.st") Resource allocateSystemResource,
             @Value("classpath:prompts/stacked-allocate-user.st") Resource allocateUserResource,
-            @Value("classpath:prompts/stacked-keywords-user.st") Resource keywordsResource,
+            @Value("classpath:prompts/stacked-generation-count.st") Resource countResource,
             @Value("classpath:prompts/stacked-generation-context.st") Resource generationContextResource) {
         this.systemPrompt = read(systemResource);
         this.firstTemplate = read(firstResource);
@@ -43,7 +43,7 @@ public class StackedSummaryPromptProvider {
         this.compressTemplate = read(compressResource);
         this.allocateSystemPrompt = read(allocateSystemResource);
         this.allocateUserTemplate = read(allocateUserResource);
-        this.keywordsTemplate = read(keywordsResource);
+        this.countTemplate = read(countResource);
         this.generationContextTemplate = read(generationContextResource);
     }
 
@@ -92,10 +92,10 @@ public class StackedSummaryPromptProvider {
         return segments.toString().strip();
     }
 
-    // 세그먼트 생성 호출에 덧붙이는 키워드 지시 — 키워드당 1문제, 문항 수는 이 지시가 우선
-    public String keywordInstruction(List<String> keywords) {
-        return new PromptTemplate(keywordsTemplate).render(Map.of(
-                "count", keywords.size(), "keywords", String.join(", ", keywords)));
+    // 세그먼트 생성 호출에 덧붙이는 문항 수 지시 — 출제 대상 선택은 생성 모델의 몫 (2026-08-12:
+    // 키워드 목록 전달 폐기 — 배분 키워드는 개수 결정·관측용으로만 쓴다)
+    public String countInstruction(int count) {
+        return new PromptTemplate(countTemplate).render(Map.of("count", count));
     }
 
     private static String read(Resource resource) {

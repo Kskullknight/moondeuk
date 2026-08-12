@@ -56,10 +56,11 @@ class StackedSummaryPromptProviderTest {
     }
 
     @Test
-    void 키워드_지시문은_키워드_목록과_문항_수를_포함한다() {
-        String instruction = provider.keywordInstruction(java.util.List.of("가상 메모리", "페이지 폴트"));
+    void 문항_수_지시문은_문항_수를_포함하고_키워드는_담지_않는다() {
+        // 출제 대상 선택은 생성 모델의 몫 — 배분 키워드는 개수 결정·관측용으로만 쓴다
+        String instruction = provider.countInstruction(2);
 
-        assertThat(instruction).contains("가상 메모리").contains("페이지 폴트").contains("2문제");
+        assertThat(instruction).contains("2문제");
     }
 
     @Test

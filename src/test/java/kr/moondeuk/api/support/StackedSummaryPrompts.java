@@ -17,7 +17,7 @@ public final class StackedSummaryPrompts {
                 new ClassPathResource("prompts/stacked-summary-compress.st"),
                 new ClassPathResource("prompts/stacked-allocate-system.st"),
                 new ClassPathResource("prompts/stacked-allocate-user.st"),
-                new ClassPathResource("prompts/stacked-keywords-user.st"),
+                new ClassPathResource("prompts/stacked-generation-count.st"),
                 new ClassPathResource("prompts/stacked-generation-context.st"));
     }
 }

@@ -156,7 +156,7 @@ public class StackedQuizGenerationService {
             }
             List<QuizCommand> generated = llmClient.generateQuizCommandsFromMarkdown(
                     joinChunks(chunks, draft.start(), draft.end()),
-                    promptProvider.keywordInstruction(keywords) + "\n\n"
+                    promptProvider.countInstruction(keywords.size()) + "\n\n"
                             + promptProvider.generationContext(allocationInputs, s + 1));
             // 키워드당 1문제 계약을 코드가 강제 — 초과분은 절단하되 조용히 넘어가지 않는다
             if (generated.size() > keywords.size()) {

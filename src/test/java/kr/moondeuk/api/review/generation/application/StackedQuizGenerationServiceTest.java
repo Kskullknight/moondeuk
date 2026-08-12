@@ -214,7 +214,9 @@ class StackedQuizGenerationServiceTest {
         ArgumentCaptor<String> instruction = ArgumentCaptor.forClass(String.class);
         verify(llmClient, times(1)).generateQuizCommandsFromMarkdown(
                 eq("주제A-1\n\n주제A-2\n\n주제A-3"), instruction.capture());
-        assertThat(instruction.getValue()).contains("개념A").contains("개념B");
+        // 키워드는 개수 결정에만 쓰고 생성에는 넘기지 않는다 — 출제 대상 선택은 모델의 몫
+        assertThat(instruction.getValue()).contains("2문제");
+        assertThat(instruction.getValue()).doesNotContain("개념A").doesNotContain("개념B");
         // 전역 맥락 복원 — 생성 지시문에 문서 전체 개요(다른 세그먼트 요약 포함)가 담긴다
         assertThat(instruction.getValue()).contains("주제A 요약(1-3)").contains("주제B 요약(1)");
         // 세그먼트별 배분 결과가 응답 메타에 담긴다
@@ -277,9 +279,10 @@ class StackedQuizGenerationServiceTest {
 
         assertThat(result.segments().get(0).keywords()).containsExactly("개념1", "개념2");
         assertThat(result.segments().get(1).keywords()).containsExactly("개념3");
+        // 절단된 키워드 수(1개)가 문항 수 지시로 반영된다
         ArgumentCaptor<String> instruction = ArgumentCaptor.forClass(String.class);
         verify(llmClient).generateQuizCommandsFromMarkdown(eq("주제B-1"), instruction.capture());
-        assertThat(instruction.getValue()).contains("개념3").doesNotContain("개념4");
+        assertThat(instruction.getValue()).contains("1문제");
     }
 
     @Test
