@@ -79,6 +79,7 @@ public class StackedQuizGenerationService {
         int segment = 1;
         int segmentStart = 0;
         int segmentChunkCount = 2;
+        seedPairSimilarity(boundaries, segmentSims, chunks, 0, segment);
         String summary = summarizeStep(summaryModelId, segment, steps,
                 promptProvider.firstUserPrompt(chunks.get(0).getText(), chunks.get(1).getText(),
                         averageLength(chunks.get(0).getText(), chunks.get(1).getText())));
@@ -87,7 +88,8 @@ public class StackedQuizGenerationService {
         while (i < chunks.size()) {
             String nextChunk = chunks.get(i).getText();
             double sim = cosine(embeddingClient.embed(summary), embeddingClient.embed(nextChunk));
-            // 세그먼트 첫 유사도는 기준선 미형성 — 판정 없이 편입만 한다 (설계 문서 §2)
+            // 기준선은 세그먼트 시작 쌍 유사도(seedPairSimilarity)가 만든다 — 세 번째 청크부터 판정.
+            // minSegmentChunks 조건은 상향 설정(3+) 시 초반 판정을 미루는 안전판으로만 남긴다
             boolean judged = segmentChunkCount >= minSegmentChunks && !segmentSims.isEmpty();
             Double baseline = segmentSims.isEmpty() ? null : mean(segmentSims);
             Double threshold = baseline == null ? null : boundaryAlpha * baseline;
@@ -103,6 +105,7 @@ public class StackedQuizGenerationService {
                 segmentSims.clear();
                 segmentStart = i;
                 if (i + 1 < chunks.size()) {
+                    seedPairSimilarity(boundaries, segmentSims, chunks, i, segment);
                     summary = summarizeStep(summaryModelId, segment, steps,
                             promptProvider.firstUserPrompt(nextChunk, chunks.get(i + 1).getText(),
                                     averageLength(nextChunk, chunks.get(i + 1).getText())));
@@ -152,6 +155,20 @@ public class StackedQuizGenerationService {
             throw new IllegalStateException("재압축 후에도 입력 토큰 마진 초과: " + maxInputTokens);
         }
         return compressed;
+    }
+
+    // 세그먼트 첫 두 청크(원문끼리)의 유사도 측정 — 첫 쌍은 비교할 기준선이 없고 최소 세그먼트(2청크)
+    // 규칙상 이 사이는 끊지 않으므로, 판정 없이 기준선에만 편입한다. 이 값이 기준선을 만들어
+    // 세 번째 청크부터 판정이 가능해진다. 이후 판정은 요약 vs 청크 비교라 측정 대상이 다른데,
+    // 요약이 목표 길이(청크 크기 수준)로 유지되므로 혼합해도 스케일 차이는 작다고 보고 실측으로 확인한다.
+    private void seedPairSimilarity(List<BoundaryDecision> boundaries, List<Double> segmentSims,
+                                    List<Chunk> chunks, int start, int segment) {
+        double sim = cosine(embeddingClient.embed(chunks.get(start).getText()),
+                embeddingClient.embed(chunks.get(start + 1).getText()));
+        boundaries.add(new BoundaryDecision(start + 1, sim, null, null, false));
+        segmentSims.add(sim);
+        log.info("적층 세그먼트 시작 쌍 유사도 [seg={}, chunks={}·{}, sim={}]",
+                segment, start, start + 1, round4(sim));
     }
 
     // 요약 목표 길이 = 두 입력의 평균 문자 수 — 요약이 청크 크기 수준을 유지하게 하는 손실 압축 지시값

@@ -92,10 +92,12 @@ class StackedQuizGenerationServiceTest {
         assertThat(result.steps().get(1).summary()).isEqualTo("요약123");
         assertThat(result.quizzes()).hasSize(1);
         verify(llmClient, never()).generateQuizCommandsFromMarkdown("요약123");
-        // 청크3 편입 전 판정 1회 기록 — 세그먼트 첫 유사도라 기준선 없이 편입만
-        assertThat(result.boundaries()).hasSize(1);
-        assertThat(result.boundaries().get(0).boundary()).isFalse();
+        // 첫 쌍(청크1·2) 측정이 기준선을 만들어 청크3부터 판정된다
+        assertThat(result.boundaries()).hasSize(2);
         assertThat(result.boundaries().get(0).baselineMean()).isNull();
+        assertThat(result.boundaries().get(0).boundary()).isFalse();
+        assertThat(result.boundaries().get(1).baselineMean()).isCloseTo(1.0, within(1e-9));
+        assertThat(result.boundaries().get(1).boundary()).isFalse();
     }
 
     @Test
@@ -112,11 +114,11 @@ class StackedQuizGenerationServiceTest {
 
         StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
 
-        // 청크3(주제A): sim=1, 기준선 편입. 청크4(주제B): sim=0 < 0.75×1 → 경계
+        // 첫 쌍(A1·A2): sim=1 기준선 편입. 청크3(주제A): sim=1 유지. 청크4(주제B): sim=0 < 0.75×1 → 경계
         assertThat(result.segmentCount()).isEqualTo(2);
-        assertThat(result.boundaries()).hasSize(2);
-        assertThat(result.boundaries().get(1).boundary()).isTrue();
-        assertThat(result.boundaries().get(1).similarity()).isCloseTo(0.0, within(1e-6));
+        assertThat(result.boundaries()).hasSize(3);
+        assertThat(result.boundaries().get(2).boundary()).isTrue();
+        assertThat(result.boundaries().get(2).similarity()).isCloseTo(0.0, within(1e-6));
         // 세그먼트1: 원본 청크 1~3을 이어붙여 생성 / 세그먼트2: 홀로 남은 마지막 청크는 원문으로 생성
         verify(llmClient).generateQuizCommandsFromMarkdown("주제A-1\n\n주제A-2\n\n주제A-3");
         verify(llmClient).generateQuizCommandsFromMarkdown("주제B-1");
@@ -143,6 +145,28 @@ class StackedQuizGenerationServiceTest {
         verify(llmClient).generateQuizCommandsFromMarkdown("주제A-1\n\n주제A-2\n\n주제A-3");
         verify(llmClient).generateQuizCommandsFromMarkdown("주제B-1\n\n주제B-2");
         assertThat(result.quizzes()).hasSize(2);
+        // 재시작 세그먼트도 첫 쌍(B1·B2) 유사도를 측정해 기준선에 편입한다
+        assertThat(result.boundaries()).hasSize(4);
+        assertThat(result.boundaries().get(3).baselineMean()).isNull();
+        assertThat(result.boundaries().get(3).boundary()).isFalse();
+    }
+
+    @Test
+    void 첫_쌍_유사도가_기준선이_되어_청크3부터_경계를_감지한다() {
+        givenChunks("주제A-1", "주제A-2", "주제B-1");
+        when(embeddingClient.embed(anyString())).thenAnswer(inv -> {
+            String text = inv.getArgument(0);
+            return text.contains("주제B") ? new float[]{0f, 1f} : new float[]{1f, 0f};
+        });
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString())).thenReturn("주제A 요약(1-2)");
+        when(llmClient.generateQuizCommandsFromMarkdown(anyString())).thenReturn(List.of(quiz()));
+
+        StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
+
+        // 첫 쌍 sim=1이 기준선 → 청크3(주제B) sim=0 < 0.75×1 → 세 번째 청크에서 바로 경계
+        assertThat(result.segmentCount()).isEqualTo(2);
+        verify(llmClient).generateQuizCommandsFromMarkdown("주제A-1\n\n주제A-2");
+        verify(llmClient).generateQuizCommandsFromMarkdown("주제B-1");
     }
 
     @Test

@@ -72,8 +72,10 @@ class StackedGeneratePreviewApiIntegrationTest extends AbstractApiIntegrationTes
                     .andExpect(jsonPath("$.steps[0].modelId").value("test.summary-model"))
                     .andExpect(jsonPath("$.steps[0].segment").value(1))
                     .andExpect(jsonPath("$.steps[0].summary").isNotEmpty())
-                    .andExpect(jsonPath("$.boundaries.length()").value(1))
-                    .andExpect(jsonPath("$.boundaries[0].boundary").value(false));
+                    // 첫 쌍(청크1·2) 측정 1건 + 청크3 판정 1건
+                    .andExpect(jsonPath("$.boundaries.length()").value(2))
+                    .andExpect(jsonPath("$.boundaries[0].boundary").value(false))
+                    .andExpect(jsonPath("$.boundaries[1].boundary").value(false));
 
             FakeLlmClient fake = (FakeLlmClient) llmClient;
             assertThat(fake.lastSummaryModelId).isEqualTo("test.summary-model");
