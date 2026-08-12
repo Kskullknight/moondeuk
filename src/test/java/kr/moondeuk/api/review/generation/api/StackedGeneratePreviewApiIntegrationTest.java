@@ -77,7 +77,9 @@ class StackedGeneratePreviewApiIntegrationTest extends AbstractApiIntegrationTes
 
             FakeLlmClient fake = (FakeLlmClient) llmClient;
             assertThat(fake.lastSummaryModelId).isEqualTo("test.summary-model");
-            assertThat(fake.lastGeneratedMarkdown).contains("가짜 요약");
+            // 생성 입력은 요약(손실 압축)이 아니라 세그먼트 원본 청크다 (2026-08-12 변경)
+            assertThat(fake.lastGeneratedMarkdown).contains("# A").contains("## C");
+            assertThat(fake.lastGeneratedMarkdown).doesNotContain("가짜 요약");
         }
 
         @Test

@@ -12,7 +12,8 @@ import java.util.Map;
 
 // 롤링 요약(적층) 프롬프트 — DEV-415 실험 전용. 템플릿은 resources/prompts/ 소속 (QuizPromptProvider 컨벤션).
 // 특정 모델 전제 없이 작성한다 (OSS 요약 모델 5종 공용, 설계 문서 §4).
-// 길이 정책: 길이 상한을 지시하지 않는다 — "개념 누락 없이 필요한 만큼만 압축"이 기본,
+// 길이 정책(2026-08-12 변경): 요약은 생성 입력이 아니라 경계 신호·맥락 운반용이므로 손실 압축한다 —
+// 호출자가 준 목표 길이(두 입력의 평균)에 맞추도록 지시해 요약이 청크 크기 수준을 유지하게 한다.
 // 토큰 마진 초과 시에만 compressUserPrompt로 재압축한다 (설계 문서 §2).
 @Component
 public class StackedSummaryPromptProvider {
@@ -37,13 +38,14 @@ public class StackedSummaryPromptProvider {
         return systemPrompt;
     }
 
-    public String firstUserPrompt(String chunk1, String chunk2) {
-        return new PromptTemplate(firstTemplate).render(Map.of("chunk1", chunk1, "chunk2", chunk2));
+    public String firstUserPrompt(String chunk1, String chunk2, int targetChars) {
+        return new PromptTemplate(firstTemplate).render(Map.of(
+                "chunk1", chunk1, "chunk2", chunk2, "targetChars", targetChars));
     }
 
-    public String rollingUserPrompt(String previousSummary, String nextChunk) {
-        return new PromptTemplate(rollingTemplate)
-                .render(Map.of("previousSummary", previousSummary, "nextChunk", nextChunk));
+    public String rollingUserPrompt(String previousSummary, String nextChunk, int targetChars) {
+        return new PromptTemplate(rollingTemplate).render(Map.of(
+                "previousSummary", previousSummary, "nextChunk", nextChunk, "targetChars", targetChars));
     }
 
     public String compressUserPrompt(String summary) {

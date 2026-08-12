@@ -15,13 +15,18 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 // DEV-415 적층(롤링 요약) 생성 실험 — 프로덕션 v4 경로와 완전 분리, 아무것도 저장하지 않는다.
 // 청크 분할·소유권 검증은 SplitPreviewService를 재사용한다 (DEV-414 결과물).
 //
-// 세그먼트 분할(2026-08-11): 요약과 다음 청크의 임베딩 유사도가 세그먼트 내 기준선 대비
-// 급락(α×이동평균 미만)하면 주제 경계로 보고 — 그 시점 요약으로 퀴즈를 생성한 뒤
+// 세그먼트 분할(2026-08-11, 2026-08-12 복원): 요약과 다음 청크의 임베딩 유사도가 세그먼트 내
+// 기준선 대비 급락(α×이동평균 미만)하면 주제 경계로 보고 — 세그먼트를 마감한 뒤
 // 다음 청크부터 롤링을 재개한다. 최종 문항은 세그먼트별 생성 결과의 합집합.
+//
+// 요약의 역할(2026-08-12 변경): 경계 신호·맥락 운반용 손실 압축 — 목표 길이(두 입력의 평균)로
+// 청크 크기 수준을 유지해 임베딩 비교가 유효하도록 한다. 퀴즈 생성은 요약이 아니라
+// 세그먼트의 원본 청크를 이어붙여 수행한다 (요약 손실이 문항 품질에 전이되지 않도록).
 @Slf4j
 @Service
 public class StackedQuizGenerationService {
@@ -72,9 +77,11 @@ public class StackedQuizGenerationService {
         List<BoundaryDecision> boundaries = new ArrayList<>();
         List<Double> segmentSims = new ArrayList<>();
         int segment = 1;
+        int segmentStart = 0;
         int segmentChunkCount = 2;
         String summary = summarizeStep(summaryModelId, segment, steps,
-                promptProvider.firstUserPrompt(chunks.get(0).getText(), chunks.get(1).getText()));
+                promptProvider.firstUserPrompt(chunks.get(0).getText(), chunks.get(1).getText(),
+                        averageLength(chunks.get(0).getText(), chunks.get(1).getText())));
 
         int i = 2;
         while (i < chunks.size()) {
@@ -90,13 +97,15 @@ public class StackedQuizGenerationService {
                     segment, i, round4(sim), baseline == null ? "-" : round4(baseline), boundary);
 
             if (boundary) {
-                // 세그먼트 마감: 지금까지의 요약으로 생성하고, 이 청크부터 롤링 재개
-                allQuizzes.addAll(llmClient.generateQuizCommandsFromMarkdown(summary));
+                // 세그먼트 마감: 요약(손실 압축)이 아니라 세그먼트 원본 청크로 생성하고, 이 청크부터 롤링 재개
+                allQuizzes.addAll(llmClient.generateQuizCommandsFromMarkdown(joinChunks(chunks, segmentStart, i)));
                 segment++;
                 segmentSims.clear();
+                segmentStart = i;
                 if (i + 1 < chunks.size()) {
                     summary = summarizeStep(summaryModelId, segment, steps,
-                            promptProvider.firstUserPrompt(nextChunk, chunks.get(i + 1).getText()));
+                            promptProvider.firstUserPrompt(nextChunk, chunks.get(i + 1).getText(),
+                                    averageLength(nextChunk, chunks.get(i + 1).getText())));
                     segmentChunkCount = 2;
                     i += 2;
                 } else {
@@ -109,13 +118,14 @@ public class StackedQuizGenerationService {
                 segmentSims.add(sim);
                 summary = ensureWithinBudget(summaryModelId, segment, steps, summary, nextChunk);
                 summary = summarizeStep(summaryModelId, segment, steps,
-                        promptProvider.rollingUserPrompt(summary, nextChunk));
+                        promptProvider.rollingUserPrompt(summary, nextChunk, averageLength(summary, nextChunk)));
                 segmentChunkCount++;
                 i++;
             }
         }
         if (summary != null) {
-            allQuizzes.addAll(llmClient.generateQuizCommandsFromMarkdown(summary));
+            allQuizzes.addAll(llmClient.generateQuizCommandsFromMarkdown(
+                    joinChunks(chunks, segmentStart, chunks.size())));
         }
         return new StackedGenerationResult(chunks.size(), segment, allQuizzes, steps, boundaries);
     }
@@ -142,6 +152,18 @@ public class StackedQuizGenerationService {
             throw new IllegalStateException("재압축 후에도 입력 토큰 마진 초과: " + maxInputTokens);
         }
         return compressed;
+    }
+
+    // 요약 목표 길이 = 두 입력의 평균 문자 수 — 요약이 청크 크기 수준을 유지하게 하는 손실 압축 지시값
+    private static int averageLength(String a, String b) {
+        return (a.length() + b.length()) / 2;
+    }
+
+    // 세그먼트 원본 복원 [from, to) — 구분자는 스플리터 병합(JOIN)과 동일한 빈 줄
+    private static String joinChunks(List<Chunk> chunks, int from, int to) {
+        return chunks.subList(from, to).stream()
+                .map(Chunk::getText)
+                .collect(Collectors.joining("\n\n"));
     }
 
     static double cosine(float[] a, float[] b) {

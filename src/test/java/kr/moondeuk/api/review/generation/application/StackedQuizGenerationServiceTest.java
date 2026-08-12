@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -21,6 +22,7 @@ import kr.moondeuk.api.support.StackedSummaryPrompts;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.Arrays;
 import java.util.List;
@@ -75,11 +77,12 @@ class StackedQuizGenerationServiceTest {
     }
 
     @Test
-    void 경계가_없으면_요약을_끝까지_적층해_한_번만_생성한다() {
+    void 경계가_없으면_끝에서_세그먼트_원문_전체로_한_번만_생성한다() {
         givenChunks("청크1", "청크2", "청크3");
         when(llmClient.summarize(eq(MODEL), anyString(), anyString()))
                 .thenReturn("요약12", "요약123");
-        when(llmClient.generateQuizCommandsFromMarkdown("요약123")).thenReturn(List.of(quiz()));
+        // 요약은 경계 신호용 손실 압축 — 생성은 세그먼트 원본 청크를 이어붙여 수행한다
+        when(llmClient.generateQuizCommandsFromMarkdown("청크1\n\n청크2\n\n청크3")).thenReturn(List.of(quiz()));
 
         StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
 
@@ -88,6 +91,7 @@ class StackedQuizGenerationServiceTest {
         assertThat(result.steps()).hasSize(2);
         assertThat(result.steps().get(1).summary()).isEqualTo("요약123");
         assertThat(result.quizzes()).hasSize(1);
+        verify(llmClient, never()).generateQuizCommandsFromMarkdown("요약123");
         // 청크3 편입 전 판정 1회 기록 — 세그먼트 첫 유사도라 기준선 없이 편입만
         assertThat(result.boundaries()).hasSize(1);
         assertThat(result.boundaries().get(0).boundary()).isFalse();
@@ -113,8 +117,8 @@ class StackedQuizGenerationServiceTest {
         assertThat(result.boundaries()).hasSize(2);
         assertThat(result.boundaries().get(1).boundary()).isTrue();
         assertThat(result.boundaries().get(1).similarity()).isCloseTo(0.0, within(1e-6));
-        // 세그먼트1: 요약(1-3)으로 생성 / 세그먼트2: 홀로 남은 마지막 청크는 원문으로 생성
-        verify(llmClient).generateQuizCommandsFromMarkdown("주제A 요약(1-3)");
+        // 세그먼트1: 원본 청크 1~3을 이어붙여 생성 / 세그먼트2: 홀로 남은 마지막 청크는 원문으로 생성
+        verify(llmClient).generateQuizCommandsFromMarkdown("주제A-1\n\n주제A-2\n\n주제A-3");
         verify(llmClient).generateQuizCommandsFromMarkdown("주제B-1");
         assertThat(result.quizzes()).hasSize(2);
     }
@@ -136,9 +140,25 @@ class StackedQuizGenerationServiceTest {
         // 세그먼트2는 주제B 두 청크로 첫 요약을 새로 시작한다
         assertThat(result.steps()).hasSize(3);
         assertThat(result.steps().get(2).segment()).isEqualTo(2);
-        verify(llmClient).generateQuizCommandsFromMarkdown("주제A 요약(1-3)");
-        verify(llmClient).generateQuizCommandsFromMarkdown("주제B 요약(1-2)");
+        verify(llmClient).generateQuizCommandsFromMarkdown("주제A-1\n\n주제A-2\n\n주제A-3");
+        verify(llmClient).generateQuizCommandsFromMarkdown("주제B-1\n\n주제B-2");
         assertThat(result.quizzes()).hasSize(2);
+    }
+
+    @Test
+    void 요약_프롬프트에_두_입력의_평균_길이가_목표로_담긴다() {
+        // 첫 스텝: (10+20)/2=15자 목표, 롤링 스텝: (요약8자+청크12자)/2=10자 목표
+        givenChunks("가".repeat(10), "나".repeat(20), "다".repeat(12));
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString()))
+                .thenReturn("요".repeat(8), "요".repeat(6));
+        when(llmClient.generateQuizCommandsFromMarkdown(anyString())).thenReturn(List.of(quiz()));
+
+        service.generate(MEMBER, FILE, MODEL);
+
+        ArgumentCaptor<String> prompts = ArgumentCaptor.forClass(String.class);
+        verify(llmClient, times(2)).summarize(eq(MODEL), anyString(), prompts.capture());
+        assertThat(prompts.getAllValues().get(0)).contains("15자");
+        assertThat(prompts.getAllValues().get(1)).contains("10자");
     }
 
     @Test
