@@ -63,12 +63,9 @@ class FileSplitterFactoryTest {
         }
 
         @Test
-        void PDF_스플리터는_아직_분할을_지원하지_않는다() {
-            // given
-            Content content = Content.create("content-2", "member-1", "문서.pdf", FileType.PDF, 10L, "s3://bucket/doc.pdf");
-
-            // when & then
-            assertThatThrownBy(() -> factory.create(FileType.PDF).splitFile(content))
+        void PDF는_전용_프리뷰_경로를_쓰므로_생성_시점에_거부한다() {
+            // when & then — PDF 분할은 pdf-split-preview(PdfSplitPreviewService) 경로가 담당한다(DEV-423)
+            assertThatThrownBy(() -> factory.create(FileType.PDF))
                     .isInstanceOf(UnsupportedOperationException.class);
         }
     }

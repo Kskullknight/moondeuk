@@ -63,6 +63,13 @@ public class ApiTestConfig {
         return new FakeS3ContentWriter();
     }
 
+    // PAGE_PDF 파생물 저장(S3PdfSliceStore)의 실 S3 호출을 막는다 — 키 규칙 동일, 바이트 보관
+    @Bean
+    @Primary
+    public FakePdfSliceStore fakePdfSliceStore() {
+        return new FakePdfSliceStore();
+    }
+
     @Bean
     @Primary
     public S3UploadUrlIssuer fakeS3UploadUrlIssuer() {

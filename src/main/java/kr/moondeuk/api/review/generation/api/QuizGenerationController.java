@@ -7,12 +7,15 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import kr.moondeuk.api.review.generation.api.dto.GenerateReviewRequest;
 import kr.moondeuk.api.review.generation.api.dto.JobResponse;
+import kr.moondeuk.api.review.generation.api.dto.PdfSplitPreviewRequest;
+import kr.moondeuk.api.review.generation.api.dto.PdfSplitPreviewResponse;
 import kr.moondeuk.api.review.generation.api.dto.RawStackedGeneratePreviewRequest;
 import kr.moondeuk.api.review.generation.api.dto.SplitPreviewRequest;
 import kr.moondeuk.api.review.generation.api.dto.SplitPreviewResponse;
 import kr.moondeuk.api.review.generation.api.dto.StackedGeneratePreviewRequest;
 import kr.moondeuk.api.review.generation.api.dto.StackedGeneratePreviewResponse;
 import kr.moondeuk.api.review.generation.api.dto.StartedJobsResponse;
+import kr.moondeuk.api.review.generation.application.PdfSplitPreviewService;
 import kr.moondeuk.api.review.generation.application.ReviewService;
 import kr.moondeuk.api.review.generation.application.SplitPreviewService;
 import kr.moondeuk.api.review.generation.application.StackedQuizGenerationService;
@@ -39,6 +42,7 @@ public class QuizGenerationController {
 
     private final ReviewService reviewService;
     private final SplitPreviewService splitPreviewService;
+    private final PdfSplitPreviewService pdfSplitPreviewService;
     private final StackedQuizGenerationService stackedQuizGenerationService;
 
     @Operation(summary = "복습 생성 시작",
@@ -84,6 +88,22 @@ public class QuizGenerationController {
         return SplitPreviewResponse.from(splitPreviewService.preview(
                 jwt.getSubject(), request.fileId(),
                 request.minChars(), request.maxChars(), request.forceMergeChars()));
+    }
+
+    @Operation(summary = "PDF 분할(청킹) 미리보기 — 실험(DEV-423)",
+            description = "PDF 페이지를 바이트 예산(또는 고정 페이지 수)으로 묶은 부분 PDF 슬라이스를 만들고, "
+                    + "파생 PDF + manifest를 S3(chunkingfile 프리픽스, TTL 태그)에 남긴다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "previewId + 슬라이스 목록 반환", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "필수 누락·모드 동시 지정·PDF 아닌 파일·손상/암호화 PDF"),
+            @ApiResponse(responseCode = "403", description = "콘텐츠 소유자가 아님"),
+            @ApiResponse(responseCode = "404", description = "콘텐츠를 찾을 수 없음")
+    })
+    @PostMapping("/pdf-split-preview")
+    public PdfSplitPreviewResponse pdfSplitPreview(@AuthenticationPrincipal Jwt jwt,
+                                                   @RequestBody PdfSplitPreviewRequest request) {
+        return PdfSplitPreviewResponse.from(pdfSplitPreviewService.preview(
+                jwt.getSubject(), request.fileId(), request.maxSliceBytes(), request.pagesPerSlice()));
     }
 
     @Operation(summary = "적층(롤링 요약) 생성 미리보기 — 실험(DEV-415)",

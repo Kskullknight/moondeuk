@@ -37,7 +37,8 @@ public class FileSplitterFactory {
     public FileSplitter create(FileType fileType, Integer minChars, Integer maxChars, Integer forceMergeChars) {
         return switch (fileType) {
             case MD -> new MarkdownSplitter(contentReader, markdownStrategy(minChars, maxChars, forceMergeChars));
-            case PDF -> new PdfSplitter();
+            // PDF 분할은 전용 프리뷰 경로(PdfSplitPreviewService, DEV-423)가 담당한다 — Chunk가 아닌 PdfSlice 산출
+            case PDF -> throw new UnsupportedOperationException("PDF 분할은 pdf-split-preview 경로를 사용한다");
         };
     }
 

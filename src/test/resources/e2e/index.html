@@ -230,6 +230,26 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
   <div id="stackedResult"></div>
 </div>
 
+<!-- PDF SPLIT PREVIEW (DEV-423) -->
+<div class="card">
+  <h2>4.7단계 · PDF 분할(청킹) 미리보기 <span class="badge">DEV-423</span> <span id="sPdfSplit" class="badge">대기</span></h2>
+  <div class="row">
+    <select id="pdfSplitFileSelect"><option value="">파일 선택 (4단계에서 자동 채움)</option></select>
+    <input id="pdfSplitFileIdInput" type="text" placeholder="또는 fileId 직접 입력" style="width:18rem">
+    <input id="pdfSplitBudgetInput" type="number" min="1" placeholder="maxSliceBytes (기본 4718592)" style="width:12rem">
+    <input id="pdfSplitPagesInput" type="number" min="1" placeholder="pagesPerSlice (예산 대신)" style="width:12rem">
+    <button id="btnPdfSplitPreview" class="primary" disabled>미리보기 (POST /api/reviews/pdf-split-preview)</button>
+  </div>
+  <p class="muted">PDF 페이지를 <strong>바이트 예산</strong>(기본 4.5MB) 그리디로 묶은 부분 PDF 슬라이스를
+  만듭니다 (PDF만 지원, MD는 400). <code>pagesPerSlice</code>를 주면 고정 페이지 수 모드 —
+  <code>maxSliceBytes</code>와 <strong>동시 지정은 400</strong>(모드 충돌). 파생 슬라이스 PDF와 manifest는
+  S3 <code>member/{id}/chunkingfile/{previewId}/</code>에 저장되고(TTL 태그) 응답에 <code>previewId</code>·
+  <code>s3Key</code>·<code>pdfByteSize</code>가 실립니다. previewText는 표시용 추출 텍스트라
+  이미지 기반 PDF(스캔·PPT 내보내기)에선 비어 있을 수 있습니다 — 내용은 부분 PDF를 모델이 직접 파싱하는
+  후속 단계에서 접근합니다. 예산 초과 단일 페이지도 에러 없이 단독 슬라이스로 통과(관대 정책), 암호화·손상 PDF는 400.</p>
+  <div id="pdfSplitResult"></div>
+</div>
+
 <!-- STEP 5 -->
 <div class="card">
   <h2>5단계 · 리뷰(퀴즈) 생성 <span id="s5" class="badge">대기</span></h2>
@@ -681,6 +701,7 @@ function addContent(c) {
   renderContents();
   refreshSplitFileSelect();
   refreshStackedFileSelect();
+  refreshPdfSplitFileSelect();
   // 5단계 입력에 fileId 자동 축적
   $("fileIdsInput").value = contents.map(x => x.fileId).join(", ");
   updateReviewButton();
@@ -794,6 +815,63 @@ $("btnSplitPreview").onclick = async () => {
       <span class="muted">${c.text.length}자</span>
       <pre style="white-space:pre-wrap;margin:.35rem 0 0">${esc(c.text)}</pre>
     </div>`).join("") || '<p class="muted">chunk 없음</p>';
+};
+
+/* ---------- 4.7단계: PDF 분할(청킹) 미리보기 (DEV-423) ---------- */
+function refreshPdfSplitFileSelect() {
+  const sel = $("pdfSplitFileSelect");
+  const prev = sel.value;
+  const pdfs = contents.filter(c => (c.fileType || "").toUpperCase() === "PDF");
+  sel.innerHTML = '<option value="">파일 선택 (4단계에서 자동 채움)</option>' + pdfs.map(c =>
+    `<option value="${esc(c.fileId)}">${esc(c.name)} (${esc(c.fileType)})</option>`).join("");
+  sel.value = pdfs.some(c => c.fileId === prev) ? prev : (pdfs.at(-1)?.fileId ?? "");
+  if (sel.value) $("pdfSplitFileIdInput").value = sel.value;
+  updatePdfSplitButton();
+}
+function updatePdfSplitButton() {
+  $("btnPdfSplitPreview").disabled = !$("pdfSplitFileIdInput").value.trim();
+}
+$("pdfSplitFileSelect").onchange = () => {
+  if ($("pdfSplitFileSelect").value) $("pdfSplitFileIdInput").value = $("pdfSplitFileSelect").value;
+  updatePdfSplitButton();
+};
+$("pdfSplitFileIdInput").oninput = updatePdfSplitButton;
+$("btnPdfSplitPreview").onclick = async () => {
+  const fileId = $("pdfSplitFileIdInput").value.trim();
+  if (!fileId) { setBadge("sPdfSplit", "fileId를 입력하세요", "err"); return; }
+  setBadge("sPdfSplit", "분할 중…", "wait");
+  const body = { fileId };
+  const maxSliceBytes = $("pdfSplitBudgetInput").value.trim();
+  const pagesPerSlice = $("pdfSplitPagesInput").value.trim();
+  if (maxSliceBytes) body.maxSliceBytes = Number(maxSliceBytes);
+  if (pagesPerSlice) body.pagesPerSlice = Number(pagesPerSlice);
+  const r = await call("POST", "/api/reviews/pdf-split-preview", body);
+  if (r.status !== 200 || !Array.isArray(r.json?.slices)) {
+    setBadge("sPdfSplit", "실패 " + r.status, "err");
+    $("pdfSplitResult").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+    return;
+  }
+  const slices = r.json.slices;
+  setBadge("sPdfSplit", `${slices.length}개 slice`, "ok");
+  const head = `<p class="muted">previewId: <code>${esc(r.json.previewId)}</code> —
+    파생 PDF·manifest가 S3 chunkingfile 프리픽스에 저장됨</p>`;
+  const allEmpty = slices.every(c => !c.previewText);
+  const scanHint = allEmpty ? `<p class="muted">⚠ 추출된 텍스트가 없습니다 — 이미지 기반 PDF(스캔·PPT
+    내보내기)로 보입니다. 내용은 부분 PDF를 모델이 직접 파싱하는 후속 단계에서 접근합니다.</p>` : "";
+  $("pdfSplitResult").innerHTML = head + scanHint + (slices.map((c, i) => {
+    const meta = [
+      `p.${c.pageStart}–${c.pageEnd}`,
+      `PDF ${c.pdfByteSize.toLocaleString()}B`,
+      `텍스트 ${c.textByteSize}B`,
+    ].join(" · ");
+    return `
+    <div class="q">
+      <span class="qtype">#${i + 1}</span>
+      <span class="muted">${meta}</span>
+      <div class="muted">└ <code>${esc(c.s3Key)}</code></div>
+      <pre style="white-space:pre-wrap;margin:.35rem 0 0">${esc(c.previewText)}</pre>
+    </div>`;
+  }).join("") || '<p class="muted">slice 없음</p>');
 };
 
 /* ---------- 4.6단계: 적층(롤링 요약) 생성 실험 (DEV-415) ---------- */
