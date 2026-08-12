@@ -211,10 +211,15 @@ public class StackedQuizGenerationService {
                 segment, start, start + 1, round4(sim));
     }
 
+    // 추론 모델(gpt-oss·DeepSeek 등)은 텍스트 전에 생각 토큰이 출력 상한을 소모한다 — 텍스트 몫과
+    // 별도의 여유분. 상한은 천장일 뿐이라 추론 없는 모델의 비용에는 영향 없다 (gpt-oss 실측:
+    // 여유 없는 1024 상한에서 생각 토큰이 전부 소모돼 요약 텍스트 0자 → EMPTY_SUMMARY).
+    private static final int REASONING_HEADROOM_TOKENS = 2048;
+
     // 요약 출력 하드캡 — 목표(문자 수)를 토큰 상한으로 사용해 길이 지시를 무시하는 모델의 폭주를
     // 물리적으로 차단한다. 한국어 목표 N자 ≈ N/2 실토큰이라 N토큰 상한은 약 2배 여유. 하한 1024.
     private static int outputCap(int targetChars) {
-        return Math.max(1024, targetChars);
+        return Math.max(1024, targetChars) + REASONING_HEADROOM_TOKENS;
     }
 
     // 세그먼트 원본 복원 [from, to) — 구분자는 스플리터 병합(JOIN)과 동일한 빈 줄

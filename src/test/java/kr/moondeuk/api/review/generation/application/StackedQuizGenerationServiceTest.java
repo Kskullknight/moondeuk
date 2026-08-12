@@ -240,26 +240,27 @@ class StackedQuizGenerationServiceTest {
     }
 
     @Test
-    void 요약_출력_상한은_목표_길이에서_유도되고_최소_1024토큰이다() {
-        // 목표(청크 평균 문자 수)가 작아도 상한은 1024 미만으로 내려가지 않는다
+    void 요약_출력_상한은_목표_길이에서_유도되고_추론_여유분을_더한다() {
+        // 목표(청크 평균 문자 수)가 작아도 하한 1024 + 추론 여유 2048 = 3072 미만으로 안 내려간다
+        // (추론 모델은 생각 토큰이 출력 상한을 소모하므로 텍스트 몫 외 여유가 필요 — gpt-oss 실측)
         givenChunks("가".repeat(10), "나".repeat(20));
         when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt())).thenReturn("요약12");
         when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenReturn(List.of(quiz()));
 
         service.generate(MEMBER, FILE, MODEL);
 
-        verify(llmClient).summarize(eq(MODEL), anyString(), anyString(), eq(1024));
+        verify(llmClient).summarize(eq(MODEL), anyString(), anyString(), eq(3072));
     }
 
     @Test
-    void 요약_출력_상한은_큰_목표에서는_목표_문자_수를_따른다() {
+    void 요약_출력_상한은_큰_목표에서는_목표_문자_수에_여유분을_더한다() {
         givenChunks("가".repeat(3000), "나".repeat(3000));
         when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt())).thenReturn("요약12");
         when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenReturn(List.of(quiz()));
 
         service.generate(MEMBER, FILE, MODEL);
 
-        verify(llmClient).summarize(eq(MODEL), anyString(), anyString(), eq(3000));
+        verify(llmClient).summarize(eq(MODEL), anyString(), anyString(), eq(5048));
     }
 
     @Test

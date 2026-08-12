@@ -178,9 +178,25 @@ public class SdkBedrockLlmClient implements LlmClient {
 
     // DEV-415 적층 실험 — 지정 모델로 평문 요약 1회. 구조화 출력 없이 텍스트만 받는다 (OSS 모델 호환).
     // 호출별 상한(호출자가 목표 길이에서 유도)을 적용하되 전역 상한(summary-max-tokens)을 넘지 않는다.
+    // 추론 모델이 생각 토큰으로 상한을 전부 소모하면 텍스트가 빈다 — 전역 상한으로 1회 재시도 후 실패.
     @Override
     public String summarize(String summaryModelId, String systemPrompt, String userPrompt, int maxOutputTokens) {
         int effectiveMaxTokens = Math.min(maxOutputTokens, summaryMaxTokens);
+        String summary = trySummarize(summaryModelId, systemPrompt, userPrompt, effectiveMaxTokens);
+        if (summary == null && effectiveMaxTokens < summaryMaxTokens) {
+            log.warn("요약 텍스트 없음 [model={}, maxTokens={}] — 전역 상한({})으로 재시도",
+                    summaryModelId, effectiveMaxTokens, summaryMaxTokens);
+            summary = trySummarize(summaryModelId, systemPrompt, userPrompt, summaryMaxTokens);
+        }
+        if (summary == null) {
+            throw new BedrockApiException("EMPTY_SUMMARY", 200, null);
+        }
+        return summary;
+    }
+
+    // 요약 1회 시도 — 텍스트 블록이 없으면 null (호출자가 재시도·실패 판단)
+    private String trySummarize(String summaryModelId, String systemPrompt, String userPrompt,
+                                int effectiveMaxTokens) {
         Span span = tracer.spanBuilder("chat " + summaryModelId).startSpan();
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
@@ -214,8 +230,8 @@ public class SdkBedrockLlmClient implements LlmClient {
                     .map(ContentBlock::text)
                     .filter(text -> text != null && !text.isBlank())
                     .findFirst()
-                    .orElseThrow(() -> new BedrockApiException("EMPTY_SUMMARY", 200, null));
-            if (captureContent) {
+                    .orElse(null);
+            if (captureContent && summary != null) {
                 span.setAttribute("gen_ai.completion", summary);
             }
             return summary;

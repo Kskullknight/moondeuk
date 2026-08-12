@@ -437,6 +437,69 @@ class SdkBedrockLlmClientTest {
     }
 
     @Nested
+    class 요약_빈_텍스트_재시도 {
+
+        private final BedrockRuntimeClient bedrockClient = mock(BedrockRuntimeClient.class);
+        private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
+                bedrockClient, mock(QuizPromptProvider.class), mock(S3ContentReader.class),
+                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, 8192, false, LIMITS);
+
+        private static ConverseResponse 텍스트_없는_응답() {
+            // 추론 모델이 생각 토큰으로 출력 상한을 전부 소모한 케이스 — 텍스트 블록이 비어 있다
+            return ConverseResponse.builder()
+                    .output(ConverseOutput.fromMessage(Message.builder()
+                            .role(ConversationRole.ASSISTANT)
+                            .content(ContentBlock.fromText(""))
+                            .build()))
+                    .stopReason(StopReason.MAX_TOKENS)
+                    .build();
+        }
+
+        private static ConverseResponse 텍스트_응답(String text) {
+            return ConverseResponse.builder()
+                    .output(ConverseOutput.fromMessage(Message.builder()
+                            .role(ConversationRole.ASSISTANT)
+                            .content(ContentBlock.fromText(text))
+                            .build()))
+                    .stopReason(StopReason.END_TURN)
+                    .build();
+        }
+
+        @Test
+        void 요약_텍스트가_비면_전역_상한으로_1회_재시도한다() {
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenReturn(텍스트_없는_응답(), 텍스트_응답("재시도 요약"));
+
+            String summary = llmClient.summarize("test-model", "sys", "user", 1024);
+
+            assertThat(summary).isEqualTo("재시도 요약");
+            verify(bedrockClient, org.mockito.Mockito.times(2))
+                    .converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any());
+        }
+
+        @Test
+        void 재시도_후에도_비면_EMPTY_SUMMARY로_실패한다() {
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenReturn(텍스트_없는_응답(), 텍스트_없는_응답());
+
+            assertThatThrownBy(() -> llmClient.summarize("test-model", "sys", "user", 1024))
+                    .isInstanceOf(BedrockApiException.class)
+                    .hasMessageContaining("EMPTY_SUMMARY");
+        }
+
+        @Test
+        void 이미_전역_상한으로_호출했으면_재시도하지_않는다() {
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenReturn(텍스트_없는_응답());
+
+            assertThatThrownBy(() -> llmClient.summarize("test-model", "sys", "user", 8192))
+                    .isInstanceOf(BedrockApiException.class);
+            verify(bedrockClient, org.mockito.Mockito.times(1))
+                    .converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any());
+        }
+    }
+
+    @Nested
     class Bedrock_호출_실패 {
 
         private final BedrockRuntimeClient bedrockClient = mock(BedrockRuntimeClient.class);
