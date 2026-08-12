@@ -144,11 +144,11 @@ public class StackedQuizGenerationService {
         }
 
         // 배분: 전체 세그먼트 요약을 한 번에 보고 총 예산 내에서 키워드를 전역 배분 (세그먼트 간 중복 방지)
-        List<List<String>> keywordsBySegment = llmClient.allocateQuizKeywords(
+        List<List<String>> keywordsBySegment = enforceBudget(llmClient.allocateQuizKeywords(
                 promptProvider.allocateSystemPrompt(),
                 promptProvider.allocateUserPrompt(
                         drafts.stream().map(SegmentDraft::allocationInput).toList(), totalQuizBudget),
-                drafts.size());
+                drafts.size()));
 
         // 생성: 세그먼트 원문 + 키워드 지시(키워드당 1문제) — 키워드 0개 세그먼트는 출제 가치 없음, 스킵
         List<QuizCommand> allQuizzes = new ArrayList<>();
@@ -160,11 +160,36 @@ public class StackedQuizGenerationService {
             if (keywords.isEmpty()) {
                 continue;
             }
-            allQuizzes.addAll(llmClient.generateQuizCommandsFromMarkdown(
+            List<QuizCommand> generated = llmClient.generateQuizCommandsFromMarkdown(
                     joinChunks(chunks, draft.start(), draft.end()),
-                    promptProvider.keywordInstruction(keywords)));
+                    promptProvider.keywordInstruction(keywords));
+            // 키워드당 1문제 계약을 코드가 강제 — 초과분은 절단하되 조용히 넘어가지 않는다
+            if (generated.size() > keywords.size()) {
+                log.warn("키워드 수 초과 생성 절단 [seg={}, 키워드={}, 생성={}]",
+                        s + 1, keywords.size(), generated.size());
+                generated = generated.subList(0, keywords.size());
+            }
+            allQuizzes.addAll(generated);
         }
         return new StackedGenerationResult(chunks.size(), segment, allQuizzes, steps, boundaries, plans);
+    }
+
+    // 총량 보장은 프롬프트가 아니라 코드가 한다 — 배분이 예산을 넘기면 앞 세그먼트부터 남은 예산까지만
+    // 남긴다 (실측: 프롬프트 지시만으로는 예산 30에 51문제가 나옴)
+    private List<List<String>> enforceBudget(List<List<String>> keywordsBySegment) {
+        int total = keywordsBySegment.stream().mapToInt(List::size).sum();
+        if (total <= totalQuizBudget) {
+            return keywordsBySegment;
+        }
+        log.warn("배분 예산 초과 절단 [예산={}, 배분={}]", totalQuizBudget, total);
+        List<List<String>> trimmed = new ArrayList<>();
+        int remaining = totalQuizBudget;
+        for (List<String> keywords : keywordsBySegment) {
+            int keep = Math.min(keywords.size(), remaining);
+            trimmed.add(keywords.subList(0, keep));
+            remaining -= keep;
+        }
+        return trimmed;
     }
 
     // 세그먼트 초안 — [start, end)는 0-base 청크 범위, allocationInput은 요약(1청크 세그먼트는 원문)

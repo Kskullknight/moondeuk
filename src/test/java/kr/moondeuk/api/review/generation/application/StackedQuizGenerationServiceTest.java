@@ -57,8 +57,12 @@ class StackedQuizGenerationServiceTest {
     }
 
     private StackedQuizGenerationService newService(int maxInputTokens) {
+        return newService(maxInputTokens, 30);
+    }
+
+    private StackedQuizGenerationService newService(int maxInputTokens, int totalQuizBudget) {
         return new StackedQuizGenerationService(splitPreviewService, llmClient, embeddingClient,
-                StackedSummaryPrompts.realProvider(), maxInputTokens, 0.75, 2, 30);
+                StackedSummaryPrompts.realProvider(), maxInputTokens, 0.75, 2, totalQuizBudget);
     }
 
     private void givenChunks(String... texts) {
@@ -220,6 +224,45 @@ class StackedQuizGenerationServiceTest {
         assertThat(result.segmentCount()).isEqualTo(2);
         verify(llmClient).generateQuizCommandsFromMarkdown(eq("주제A-1\n\n주제A-2"), anyString());
         verify(llmClient).generateQuizCommandsFromMarkdown(eq("주제B-1"), anyString());
+    }
+
+    @Test
+    void 배분이_예산을_초과하면_코드가_남은_예산까지만_잘라낸다() {
+        // 예산 3인데 배분이 4개(2+2)를 반환 — 앞에서부터 소진해 세그먼트2는 1개만 남는다
+        service = newService(100_000, 3);
+        givenChunks("주제A-1", "주제A-2", "주제A-3", "주제B-1");
+        when(embeddingClient.embed(anyString())).thenAnswer(inv -> {
+            String text = inv.getArgument(0);
+            return text.contains("주제B") ? new float[]{0f, 1f} : new float[]{1f, 0f};
+        });
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt()))
+                .thenReturn("주제A 요약(1-2)", "주제A 요약(1-3)");
+        when(llmClient.allocateQuizKeywords(anyString(), anyString(), anyInt()))
+                .thenReturn(List.of(List.of("개념1", "개념2"), List.of("개념3", "개념4")));
+        when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenReturn(List.of(quiz()));
+
+        StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
+
+        assertThat(result.segments().get(0).keywords()).containsExactly("개념1", "개념2");
+        assertThat(result.segments().get(1).keywords()).containsExactly("개념3");
+        ArgumentCaptor<String> instruction = ArgumentCaptor.forClass(String.class);
+        verify(llmClient).generateQuizCommandsFromMarkdown(eq("주제B-1"), instruction.capture());
+        assertThat(instruction.getValue()).contains("개념3").doesNotContain("개념4");
+    }
+
+    @Test
+    void 생성이_키워드_수보다_많은_문항을_내면_잘라낸다() {
+        givenChunks("청크1", "청크2");
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt())).thenReturn("요약12");
+        when(llmClient.allocateQuizKeywords(anyString(), anyString(), anyInt()))
+                .thenReturn(List.of(List.of("개념1")));
+        // 키워드 1개인데 3문제를 반환 — 키워드당 1문제 계약을 코드가 강제한다
+        when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString()))
+                .thenReturn(List.of(quiz(), quiz(), quiz()));
+
+        StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
+
+        assertThat(result.quizzes()).hasSize(1);
     }
 
     @Test
