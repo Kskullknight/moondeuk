@@ -101,6 +101,7 @@ public class QuizGenerationController {
             throw new IllegalArgumentException("summaryModelId는 필수입니다");
         }
         return StackedGeneratePreviewResponse.from(stackedQuizGenerationService.generate(
-                jwt.getSubject(), request.fileId(), request.summaryModelId()));
+                jwt.getSubject(), request.fileId(), request.summaryModelId(),
+                request.minChars(), request.maxChars(), request.forceMergeChars()));
     }
 }

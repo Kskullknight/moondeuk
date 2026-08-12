@@ -65,8 +65,14 @@ public class StackedQuizGenerationService {
     }
 
     public StackedGenerationResult generate(String memberId, String fileId, String summaryModelId) {
-        // 병합 크기는 스플리터 기본값(min 300자·max 3,000자·강제 병합 100자) 사용 — 오버라이드는 split-preview로 튜닝
-        List<Chunk> chunks = splitPreviewService.preview(memberId, fileId, null, null, null);
+        return generate(memberId, fileId, summaryModelId, null, null, null);
+    }
+
+    // minChars/maxChars/forceMergeChars는 청크 크기 실험용 오버라이드 — null이면 스플리터 기본값
+    // (min 300자·max 3,000자·강제 병합 100자). 검증은 병합 전략 생성자가 담당 (split-preview와 동일)
+    public StackedGenerationResult generate(String memberId, String fileId, String summaryModelId,
+                                            Integer minChars, Integer maxChars, Integer forceMergeChars) {
+        List<Chunk> chunks = splitPreviewService.preview(memberId, fileId, minChars, maxChars, forceMergeChars);
         if (chunks.size() <= 1) {
             // 청크 1개면 요약이 무의미 — v4와 동일하게 원문으로 바로 생성 (설계 문서 §2)
             String text = chunks.isEmpty() ? "" : chunks.get(0).getText();

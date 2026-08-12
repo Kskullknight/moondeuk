@@ -70,6 +70,18 @@ class StackedQuizGenerationServiceTest {
         when(splitPreviewService.preview(MEMBER, FILE, null, null, null)).thenReturn(chunks);
     }
 
+    @Test
+    void 병합_크기_오버라이드는_스플리터로_전달된다() {
+        // 청크 크기 실험용 — split-preview와 동일하게 요청 단위 오버라이드 허용 (null이면 기본값)
+        when(splitPreviewService.preview(MEMBER, FILE, 1000, 6000, 100))
+                .thenReturn(List.of(Chunk.of("전체 내용")));
+        when(llmClient.generateQuizCommandsFromMarkdown("전체 내용")).thenReturn(List.of(quiz()));
+
+        StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL, 1000, 6000, 100);
+
+        assertThat(result.quizzes()).hasSize(1);
+    }
+
     private static QuizCommand quiz() {
         return new QuizCommand("질문?", "정답", List.of("정답", "오답1", "오답2", "오답3"));
     }
