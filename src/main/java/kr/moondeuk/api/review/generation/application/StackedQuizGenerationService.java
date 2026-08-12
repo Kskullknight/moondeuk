@@ -49,6 +49,10 @@ public class StackedQuizGenerationService {
                     llmClient.generateQuizCommandsFromMarkdown(text), List.of());
         }
 
+        // 첫 스텝은 요약이 없어 재압축 구제가 불가능하다 — 호출 전 검증만으로 중단한다
+        if (estimateTokens(chunks.get(0).getText()) + estimateTokens(chunks.get(1).getText()) > maxInputTokens) {
+            throw new IllegalStateException("첫 두 청크가 입력 토큰 마진 초과: " + maxInputTokens);
+        }
         List<SummaryStep> steps = new ArrayList<>();
         String summary = summarizeStep(summaryModelId, steps,
                 promptProvider.firstUserPrompt(chunks.get(0).getText(), chunks.get(1).getText()));

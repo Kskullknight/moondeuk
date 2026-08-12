@@ -116,6 +116,20 @@ class StackedQuizGenerationServiceTest {
     }
 
     @Test
+    void 첫_두_청크가_마진을_넘으면_요약_호출_없이_중단한다() {
+        // 첫 스텝은 요약이 없어 재압축 구제가 불가능하다 — 호출 전 검증만으로 중단해야 한다
+        service = newService(10);
+        givenChunks("가".repeat(30), "나".repeat(30));
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString())).thenReturn("요약12");
+        when(llmClient.generateQuizCommandsFromMarkdown(any())).thenReturn(List.of(quiz()));
+
+        assertThatThrownBy(() -> service.generate(MEMBER, FILE, MODEL))
+                .isInstanceOf(IllegalStateException.class);
+        verify(llmClient, never()).summarize(anyString(), anyString(), anyString());
+        verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString());
+    }
+
+    @Test
     void 휴리스틱_토큰_추정은_한글을_2자당_1토큰으로_센다() {
         // "가나다라" 4자 → 2토큰, "abcd" 4자 → 1토큰
         assertThat(StackedQuizGenerationService.estimateTokens("가나다라")).isEqualTo(2);
