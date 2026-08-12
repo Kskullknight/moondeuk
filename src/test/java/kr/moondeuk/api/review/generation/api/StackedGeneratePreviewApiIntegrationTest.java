@@ -86,6 +86,39 @@ class StackedGeneratePreviewApiIntegrationTest extends AbstractApiIntegrationTes
         }
 
         @Test
+        void 원문_직접_입력으로_업로드_없이_실행한다() throws Exception {
+            // given — raw 경로: 파일 시딩 없이 요청 본문의 마크다운으로 바로 실행
+            String token = login("sub-stacked-raw");
+            String section = "본문 내용 채우기 ".repeat(40);
+            String markdown = "# A\\n" + section + "\\n## B\\n" + section + "\\n## C\\n" + section;
+
+            // when & then
+            mockMvc.perform(post("/api/reviews/stacked-generate-preview/raw")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"markdown": "%s", "summaryModelId": "test.summary-model"}
+                                    """.formatted(markdown)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.chunkCount").value(3))
+                    .andExpect(jsonPath("$.steps.length()").value(3))
+                    .andExpect(jsonPath("$.quizzes.length()").value(1));
+        }
+
+        @Test
+        void 원문이_비어_있으면_400() throws Exception {
+            String token = login("sub-stacked-raw-empty");
+
+            mockMvc.perform(post("/api/reviews/stacked-generate-preview/raw")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"markdown": " ", "summaryModelId": "test.summary-model"}
+                                    """))
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
         void 청크가_하나인_문서는_요약_없이_원문으로_생성한다() throws Exception {
             // given — 헤더 없는 문서 → 청크 1개 → 요약 스킵
             String token = login("sub-stacked-single");

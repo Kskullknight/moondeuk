@@ -4,6 +4,7 @@ import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.strategy.MarkdownHeaderHierarchyMergeStrategy;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.strategy.MarkdownHeaderSplitStrategy;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.strategy.SplitStrategy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -35,12 +36,16 @@ public class FileSplitterFactory {
     // 미리보기 실험용 오버라이드 — null이면 기본값을 쓴다. PDF는 병합 개념이 없어 오버라이드를 무시한다.
     public FileSplitter create(FileType fileType, Integer minChars, Integer maxChars, Integer forceMergeChars) {
         return switch (fileType) {
-            case MD -> new MarkdownSplitter(contentReader,
-                    new MarkdownHeaderHierarchyMergeStrategy(new MarkdownHeaderSplitStrategy(),
-                            minChars != null ? minChars : mdMergeMinChars,
-                            maxChars != null ? maxChars : mdMergeMaxChars,
-                            forceMergeChars != null ? forceMergeChars : mdMergeForceChars));
+            case MD -> new MarkdownSplitter(contentReader, markdownStrategy(minChars, maxChars, forceMergeChars));
             case PDF -> new PdfSplitter();
         };
+    }
+
+    // 실험용 — 콘텐츠 다운로드 없이 마크다운 분할 전략만 노출 (원문 직접 입력 경로)
+    public SplitStrategy markdownStrategy(Integer minChars, Integer maxChars, Integer forceMergeChars) {
+        return new MarkdownHeaderHierarchyMergeStrategy(new MarkdownHeaderSplitStrategy(),
+                minChars != null ? minChars : mdMergeMinChars,
+                maxChars != null ? maxChars : mdMergeMaxChars,
+                forceMergeChars != null ? forceMergeChars : mdMergeForceChars);
     }
 }

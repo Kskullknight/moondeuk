@@ -75,7 +75,19 @@ public class StackedQuizGenerationService {
     // (min 300자·max 3,000자·강제 병합 100자). 검증은 병합 전략 생성자가 담당 (split-preview와 동일)
     public StackedGenerationResult generate(String memberId, String fileId, String summaryModelId,
                                             Integer minChars, Integer maxChars, Integer forceMergeChars) {
-        List<Chunk> chunks = splitPreviewService.preview(memberId, fileId, minChars, maxChars, forceMergeChars);
+        return runPipeline(splitPreviewService.preview(memberId, fileId, minChars, maxChars, forceMergeChars),
+                summaryModelId);
+    }
+
+    // 테스트 편의용 raw 경로 — 업로드·파일 조회 없이 원문 마크다운으로 동일 파이프라인을 실행한다
+    public StackedGenerationResult generateFromMarkdown(String markdown, String summaryModelId,
+                                                        Integer minChars, Integer maxChars,
+                                                        Integer forceMergeChars) {
+        return runPipeline(splitPreviewService.previewRaw(markdown, minChars, maxChars, forceMergeChars),
+                summaryModelId);
+    }
+
+    private StackedGenerationResult runPipeline(List<Chunk> chunks, String summaryModelId) {
         if (chunks.size() <= 1) {
             // 청크 1개면 요약이 무의미 — v4와 동일하게 원문으로 바로 생성 (설계 문서 §2)
             String text = chunks.isEmpty() ? "" : chunks.get(0).getText();

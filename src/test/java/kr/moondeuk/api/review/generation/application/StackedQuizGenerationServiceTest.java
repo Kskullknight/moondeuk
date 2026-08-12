@@ -71,6 +71,19 @@ class StackedQuizGenerationServiceTest {
     }
 
     @Test
+    void 원문_직접_입력_경로는_파일_없이_동일_파이프라인을_탄다() {
+        // 테스트 편의용 raw 경로 — 업로드·S3 없이 마크다운을 바로 분할해 같은 파이프라인 실행
+        when(splitPreviewService.previewRaw("# 원문 내용", 1000, 6000, 100))
+                .thenReturn(List.of(Chunk.of("전체 내용")));
+        when(llmClient.generateQuizCommandsFromMarkdown("전체 내용")).thenReturn(List.of(quiz()));
+
+        StackedGenerationResult result = service.generateFromMarkdown("# 원문 내용", MODEL, 1000, 6000, 100);
+
+        assertThat(result.chunkCount()).isEqualTo(1);
+        assertThat(result.quizzes()).hasSize(1);
+    }
+
+    @Test
     void 병합_크기_오버라이드는_스플리터로_전달된다() {
         // 청크 크기 실험용 — split-preview와 동일하게 요청 단위 오버라이드 허용 (null이면 기본값)
         when(splitPreviewService.preview(MEMBER, FILE, 1000, 6000, 100))

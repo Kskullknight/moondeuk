@@ -218,6 +218,12 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
     <button id="btnStacked" class="primary" disabled>실행 (POST /api/reviews/stacked-generate-preview)</button>
     <span id="stackedTimer" class="muted"></span>
   </div>
+  <p class="muted">청크 병합 크기는 위 <strong>분할 미리보기 카드의 minChars/maxChars/forceMergeChars 값을 그대로 사용</strong>합니다
+  (비어 있으면 서버 기본값) — 미리보기에서 확인한 분할과 동일하게 적층됩니다.</p>
+  <div class="row">
+    <textarea id="stackedRawInput" rows="4"
+      placeholder="원문 마크다운 직접 입력 (선택) — 입력하면 fileId 대신 이 텍스트로 실행 (/raw 엔드포인트, 업로드 불필요)"></textarea>
+  </div>
   <p class="muted">청크를 <strong>롤링 요약으로 적층</strong>한 뒤 최종 요약에서 퀴즈를 1회 생성합니다
   (요약 모델만 선택 모델, 생성은 프로덕션 모델 고정). <strong>실제 Bedrock 과금</strong>이 발생하고,
   요약이 순차라 <strong>큰 문서는 수 분</strong> 걸립니다. 청크 1개짜리 문서는 요약 없이 바로 생성됩니다(steps 비어 있음).</p>
@@ -804,8 +810,10 @@ function stackedModelId() {
   return $("stackedModelSelect").value || $("stackedModelInput").value.trim();
 }
 function updateStackedButton() {
-  $("btnStacked").disabled = !(tokens?.accessToken && $("stackedFileIdInput").value.trim() && stackedModelId());
+  const hasSource = $("stackedFileIdInput").value.trim() || $("stackedRawInput").value.trim();
+  $("btnStacked").disabled = !(tokens?.accessToken && hasSource && stackedModelId());
 }
+$("stackedRawInput").oninput = updateStackedButton;
 $("stackedFileSelect").onchange = () => {
   if ($("stackedFileSelect").value) $("stackedFileIdInput").value = $("stackedFileSelect").value;
   updateStackedButton();
@@ -819,14 +827,24 @@ $("stackedModelInput").oninput = updateStackedButton;
 $("btnStacked").onclick = async () => {
   const fileId = $("stackedFileIdInput").value.trim();
   const summaryModelId = stackedModelId();
-  if (!fileId || !summaryModelId) { setBadge("sStacked", "fileId·모델을 입력하세요", "err"); return; }
+  const rawText = $("stackedRawInput").value.trim();
+  if ((!fileId && !rawText) || !summaryModelId) { setBadge("sStacked", "fileId(또는 원문)·모델을 입력하세요", "err"); return; }
   setBadge("sStacked", "적층 생성 중… (수 분 걸릴 수 있음)", "wait");
   $("stackedResult").innerHTML = "";
   const startedAt = Date.now();
   const timer = setInterval(() => {
     $("stackedTimer").textContent = `${Math.round((Date.now() - startedAt) / 1000)}초 경과`;
   }, 1000);
-  const r = await call("POST", "/api/reviews/stacked-generate-preview", { fileId, summaryModelId });
+  // 분할 미리보기 카드의 병합 크기 값을 그대로 사용 — 미리보기에서 본 분할과 동일하게 적층.
+  // 원문 텍스트가 입력돼 있으면 업로드 없이 /raw 엔드포인트로 실행한다
+  const splitNum = id => { const v = $(id).value.trim(); return v ? Number(v) : undefined; };
+  const splitOverrides = { minChars: splitNum("splitMinInput"), maxChars: splitNum("splitMaxInput"),
+    forceMergeChars: splitNum("splitForceInput") };
+  const r = rawText
+    ? await call("POST", "/api/reviews/stacked-generate-preview/raw",
+        { markdown: rawText, summaryModelId, ...splitOverrides })
+    : await call("POST", "/api/reviews/stacked-generate-preview",
+        { fileId, summaryModelId, ...splitOverrides });
   clearInterval(timer);
   const elapsed = Math.round((Date.now() - startedAt) / 1000);
   $("stackedTimer").textContent = `${elapsed}초 소요`;

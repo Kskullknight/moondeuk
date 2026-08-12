@@ -7,6 +7,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import kr.moondeuk.api.review.generation.api.dto.GenerateReviewRequest;
 import kr.moondeuk.api.review.generation.api.dto.JobResponse;
+import kr.moondeuk.api.review.generation.api.dto.RawStackedGeneratePreviewRequest;
 import kr.moondeuk.api.review.generation.api.dto.SplitPreviewRequest;
 import kr.moondeuk.api.review.generation.api.dto.SplitPreviewResponse;
 import kr.moondeuk.api.review.generation.api.dto.StackedGeneratePreviewRequest;
@@ -102,6 +103,25 @@ public class QuizGenerationController {
         }
         return StackedGeneratePreviewResponse.from(stackedQuizGenerationService.generate(
                 jwt.getSubject(), request.fileId(), request.summaryModelId(),
+                request.minChars(), request.maxChars(), request.forceMergeChars()));
+    }
+
+    @Operation(summary = "적층 생성 미리보기 (원문 직접 입력) — 실험(DEV-415)",
+            description = "업로드·파일 조회 없이 요청 본문의 마크다운으로 적층 파이프라인을 실행한다. "
+                    + "결과를 저장하지 않는 실험 전용 엔드포인트.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "생성 문항 + 단계별 메타 반환", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "markdown·summaryModelId 누락")
+    })
+    @PostMapping("/stacked-generate-preview/raw")
+    public StackedGeneratePreviewResponse stackedGeneratePreviewRaw(
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestBody RawStackedGeneratePreviewRequest request) {
+        if (request.summaryModelId() == null || request.summaryModelId().isBlank()) {
+            throw new IllegalArgumentException("summaryModelId는 필수입니다");
+        }
+        return StackedGeneratePreviewResponse.from(stackedQuizGenerationService.generateFromMarkdown(
+                request.markdown(), request.summaryModelId(),
                 request.minChars(), request.maxChars(), request.forceMergeChars()));
     }
 }
