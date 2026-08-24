@@ -48,14 +48,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest {
 
     protected static final String CLIENT_ID = "test-client-id.apps.googleusercontent.com";
-    protected static final RSAKey GOOGLE_KEY = generateGoogleKey();
+    protected static final String APPLE_BUNDLE_ID = "com.moondeuk.app";
+    protected static final RSAKey GOOGLE_KEY = generateKey("google-kid");
+    protected static final RSAKey APPLE_KEY = generateKey("apple-kid");
     protected static final HttpServer JWKS_SERVER = startJwksServer();
     protected static final FakeNotionServer NOTION = new FakeNotionServer();
 
     @DynamicPropertySource
     static void apiProperties(DynamicPropertyRegistry registry) {
-        registry.add("app.auth.google.jwk-set-uri",
-                () -> "http://localhost:" + JWKS_SERVER.getAddress().getPort() + "/jwks");
+        String jwksUri = "http://localhost:" + JWKS_SERVER.getAddress().getPort() + "/jwks";
+        registry.add("app.auth.google.jwk-set-uri", () -> jwksUri);
+        registry.add("app.auth.apple.jwk-set-uri", () -> jwksUri);
         registry.add("app.connection.notion.base-url", NOTION::baseUrl);
     }
 
@@ -156,29 +159,38 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
     }
 
     protected static String googleIdToken(String subject, String email) {
+        return signedIdToken(GOOGLE_KEY, "https://accounts.google.com", CLIENT_ID, subject, email);
+    }
+
+    protected static String appleIdToken(String subject, String email) {
+        return signedIdToken(APPLE_KEY, "https://appleid.apple.com", APPLE_BUNDLE_ID, subject, email);
+    }
+
+    private static String signedIdToken(RSAKey key, String issuer, String audience,
+                                        String subject, String email) {
         try {
             Instant now = Instant.now();
             SignedJWT jwt = new SignedJWT(
-                    new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(GOOGLE_KEY.getKeyID()).build(),
+                    new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID()).build(),
                     new JWTClaimsSet.Builder()
-                            .issuer("https://accounts.google.com")
-                            .audience(CLIENT_ID)
+                            .issuer(issuer)
+                            .audience(audience)
                             .subject(subject)
                             .claim("email", email)
                             .claim("email_verified", true)
                             .issueTime(Date.from(now))
                             .expirationTime(Date.from(now.plusSeconds(3600)))
                             .build());
-            jwt.sign(new RSASSASigner(GOOGLE_KEY));
+            jwt.sign(new RSASSASigner(key));
             return jwt.serialize();
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
     }
 
-    static RSAKey generateGoogleKey() {
+    static RSAKey generateKey(String keyId) {
         try {
-            return new RSAKeyGenerator(2048).keyID("google-kid").generate();
+            return new RSAKeyGenerator(2048).keyID(keyId).generate();
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
@@ -186,7 +198,8 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
 
     static HttpServer startJwksServer() {
         try {
-            byte[] jwks = new JWKSet(GOOGLE_KEY.toPublicJWK()).toString().getBytes(StandardCharsets.UTF_8);
+            byte[] jwks = new JWKSet(List.of(GOOGLE_KEY.toPublicJWK(), APPLE_KEY.toPublicJWK()))
+                    .toString().getBytes(StandardCharsets.UTF_8);
             HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
             server.createContext("/jwks", exchange -> {
                 exchange.getResponseHeaders().add("Content-Type", "application/json");

@@ -57,7 +57,7 @@ class AuthServiceTest {
         TokenService tokenService = new TokenService(
                 new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(rsaKey))),
                 new InMemoryRefreshTokenRepository(),
-                new AuthProperties(null, Duration.ofMinutes(15), Duration.ofDays(14), null));
+                new AuthProperties(null, null, Duration.ofMinutes(15), Duration.ofDays(14), null));
 
         StubGoogleVerifier googleVerifier = new StubGoogleVerifier(
                 new VerifiedIdToken("google-sub-1", "user@example.com"));

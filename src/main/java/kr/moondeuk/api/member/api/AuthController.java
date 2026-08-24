@@ -1,5 +1,6 @@
 package kr.moondeuk.api.member.api;
 
+import kr.moondeuk.api.member.api.dto.AppleLoginRequest;
 import kr.moondeuk.api.member.api.dto.GoogleLoginRequest;
 import kr.moondeuk.api.member.api.dto.LoginResponse;
 import kr.moondeuk.api.member.api.dto.RefreshRequest;
@@ -21,7 +22,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-@Tag(name = "인증", description = "구글 로그인 및 자체 토큰 발급·회전·폐기")
+@Tag(name = "인증", description = "소셜 로그인(구글·애플) 및 자체 토큰 발급·회전·폐기")
 @SecurityRequirements // 인증 엔드포인트는 JWT 없이 호출한다 — 전역 bearerAuth 요구 해제
 @RestController
 @RequestMapping("/api/auth")
@@ -39,6 +40,16 @@ public class AuthController {
     @PostMapping("/google")
     public LoginResponse loginWithGoogle(@RequestBody GoogleLoginRequest request) {
         return LoginResponse.from(authService.login(LoginProvider.GOOGLE, request.idToken()));
+    }
+
+    @Operation(summary = "애플 로그인", description = "클라이언트가 받은 애플 identity token을 검증하고 자체 액세스/리프레시 토큰을 발급한다. 미가입 시 자동 가입한다. authorizationCode는 탈퇴 시 애플 토큰 revoke 대비 계약으로 현재는 사용하지 않는다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "로그인 성공, 토큰 쌍 발급", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "401", description = "유효하지 않은 애플 identity token")
+    })
+    @PostMapping("/apple")
+    public LoginResponse loginWithApple(@RequestBody AppleLoginRequest request) {
+        return LoginResponse.from(authService.login(LoginProvider.APPLE, request.idToken()));
     }
 
     @Operation(summary = "토큰 재발급", description = "리프레시 토큰을 회전하여 새 액세스/리프레시 토큰 쌍을 발급한다. 기존 리프레시 토큰은 폐기된다.")

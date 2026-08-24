@@ -54,7 +54,7 @@ class TokenServiceTest {
         tokenService = new TokenService(
                 new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(rsaKey))),
                 refreshTokenRepository,
-                new AuthProperties(null, ACCESS_TTL, REFRESH_TTL, null));
+                new AuthProperties(null, null, ACCESS_TTL, REFRESH_TTL, null));
     }
 
     @Nested
