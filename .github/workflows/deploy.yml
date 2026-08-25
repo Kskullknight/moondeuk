@@ -1,0 +1,195 @@
+# ECS 배포 파이프라인 — Jenkins(moondeuk-infra/jenkins/Jenkinsfile*)를 대체한다.
+#
+# 잡 구성:
+#   build  : 모든 PR과 develop/main 푸시에서 실행. gradlew build(컴파일·테스트·bootJar) 후 jar를 아티팩트로 남긴다.
+#            AWS를 건드리지 않아 어느 브랜치에서든 안전하게 돈다.
+#   deploy : develop/main 푸시에서만. build의 jar로 런타임 이미지를 만들어 ECR push → ECS 네이티브 블루/그린.
+#            develop → moondeuk-dev, main → moondeuk-prod.
+#
+# 배포 단계는 prod Jenkinsfile의 "트래픽 전환까지 대기" 방식을 두 환경에 공통 적용한다
+# (dev는 bake 0분이라 BAKE_TIME 없이 바로 SUCCESSFUL).
+#
+# 자격: GitHub OIDC → moondeuk-github-deploy-{dev,prod} 롤 assume. 액세스 키 없음.
+# 롤 신뢰 정책이 브랜치까지 고정돼 있어 다른 브랜치·PR·포크에서는 assume 자체가 거부된다.
+# (롤 생성: moondeuk-infra/iam/create-moondeuk-github-oidc-roles.sh)
+name: deploy
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # OIDC 토큰 발급
+  contents: read
+
+# 같은 환경 배포는 직렬화(Jenkins disableConcurrentBuilds와 동일). 대기 중 빌드는 취소하지 않는다 —
+# ECS 배포가 진행 중일 때 다음 배포를 끼워 넣으면 blue/green 상태가 꼬인다.
+concurrency:
+  group: deploy-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-northeast-2
+  ECR_REGISTRY: 111111111111.dkr.ecr.ap-northeast-2.amazonaws.com
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # Jenkins에선 JDK가 없어 컨테이너 안에서 돌렸지만 러너엔 JDK를 직접 올린다.
+      # Testcontainers(MySQL 등)는 러너의 Docker 데몬을 그대로 쓴다.
+      # 의존성·빌드 캐시는 gradle/actions가 GitHub 캐시에 보관 — Jenkins의 영속
+      # 워크스페이스(.gradle-home)를 대체한다.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref_name != 'develop' }}   # 캐시는 develop만 갱신, 나머지는 읽기만
+
+      - name: Build & Test
+        run: ./gradlew --no-daemon build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bootjar
+          path: build/libs/*.jar
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && (github.ref_name == 'develop' || github.ref_name == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # --- 환경 결정 ----------------------------------------------------------
+      - name: Resolve environment
+        id: env
+        run: |
+          case "${{ github.ref_name }}" in
+            develop) ENV=dev;  SMOKE_URL=https://api-dev.moondeuk.kr/actuator/health ;;
+            main)    ENV=prod; SMOKE_URL=https://api.moondeuk.kr/actuator/health ;;
+            *) echo "unsupported branch"; exit 1 ;;
+          esac
+          NAME="moondeuk-$ENV"
+          TAG=$(git rev-parse --short=8 HEAD)
+          {
+            echo "env=$ENV"
+            echo "name=$NAME"
+            echo "role=arn:aws:iam::111111111111:role/moondeuk-github-deploy-$ENV"
+            echo "tag=$TAG"
+            echo "image=$ECR_REGISTRY/$NAME:$TAG"
+            echo "smoke_url=$SMOKE_URL"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootjar
+          path: build/libs
+
+      # --- 이미지 ---------------------------------------------------------------
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ steps.env.outputs.role }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Docker build & push
+        run: |
+          DOCKER_BUILDKIT=1 docker build --platform linux/amd64 \
+            -f Dockerfile.runtime -t "${{ steps.env.outputs.image }}" .
+          docker push "${{ steps.env.outputs.image }}"
+
+      # --- 태스크 정의 ------------------------------------------------------------
+      # family 최신 ACTIVE 리비전을 템플릿으로 사용 → terraform apply로 바뀐 환경변수도 자동 반영.
+      # APP_VERSION은 sentry.release가 읽는 값 — 빌드 시점에만 확정되므로 여기서 주입(멱등).
+      - name: Register task definition
+        id: taskdef
+        env:
+          NAME: ${{ steps.env.outputs.name }}
+          IMAGE: ${{ steps.env.outputs.image }}
+          TAG: ${{ steps.env.outputs.tag }}
+        run: |
+          aws ecs describe-task-definition --task-definition "$NAME" \
+              --query taskDefinition --output json \
+          | jq --arg IMAGE "$IMAGE" --arg TAG "$TAG" '
+              .containerDefinitions[0].image = $IMAGE
+              | .containerDefinitions[0].environment |=
+                  (map(select(.name != "APP_VERSION")) + [{name: "APP_VERSION", value: $TAG}])
+              | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                    .compatibilities, .registeredAt, .registeredBy)
+            ' > taskdef-new.json
+          ARN=$(aws ecs register-task-definition --cli-input-json file://taskdef-new.json \
+                  --query 'taskDefinition.taskDefinitionArn' --output text)
+          echo "arn=$ARN" >> "$GITHUB_OUTPUT"
+          echo "registered $ARN"
+
+      # --- 배포 (ECS 네이티브 블루/그린) --------------------------------------------
+      # update-service 하나로 ECS가 green 기동 → 리스너 전환 → bake → blue 종료를 오케스트레이션.
+      # 파이프라인은 "신버전이 트래픽 100%를 받는 상태"(BAKE_TIME 또는 SUCCESSFUL)까지만 기다린다.
+      # prod bake(5분) 중 알람 롤백은 ECS가 백그라운드에서 수행하고 deploy-notify Lambda가 Slack에 알린다.
+      # ROLLBACK_*/STOPPED는 즉시 실패 — circuit breaker 롤백을 성공으로 오판하지 않는다.
+      - name: Deploy
+        env:
+          NAME: ${{ steps.env.outputs.name }}
+          TD_ARN: ${{ steps.taskdef.outputs.arn }}
+        run: |
+          latest_deployment() {
+            aws ecs list-service-deployments --cluster "$NAME" --service "$NAME" --max-results 1 \
+              --query 'serviceDeployments[0].serviceDeploymentArn' --output text
+          }
+          # update-service 직후엔 목록 최신 항목이 아직 이전 배포일 수 있다 — 이전 ARN을 기억해 두고 새 ARN을 기다린다.
+          PREV=$(latest_deployment)
+          aws ecs update-service --cluster "$NAME" --service "$NAME" --task-definition "$TD_ARN" \
+              --query 'service.serviceArn' --output text
+
+          DEP="$PREV"
+          for i in $(seq 1 12); do
+            DEP=$(latest_deployment)
+            [ "$DEP" != "$PREV" ] && [ "$DEP" != "None" ] && break
+            sleep 5
+          done
+          if [ "$DEP" = "$PREV" ] || [ "$DEP" = "None" ] || [ -z "$DEP" ]; then
+            echo "::error::새 배포가 60초 내 시작되지 않음"; exit 1
+          fi
+          echo "배포 추적: $DEP"
+
+          # 15초 × 60 = 최대 15분 (green 기동 ~2분 + 헬스체크 + 전환)
+          for i in $(seq 1 60); do
+            STATUS=$(aws ecs describe-service-deployments --service-deployment-arns "$DEP" \
+                       --query 'serviceDeployments[0].status' --output text)
+            case "$STATUS" in
+              BAKE_TIME|SUCCESSFUL)
+                echo "트래픽 전환 완료 ($STATUS): $TD_ARN"; exit 0 ;;
+              ROLLBACK_*|STOPPED|STOP_REQUESTED)
+                REASON=$(aws ecs describe-service-deployments --service-deployment-arns "$DEP" \
+                           --query 'serviceDeployments[0].statusReason' --output text)
+                echo "::error::배포 실패 ($STATUS): $REASON"; exit 1 ;;
+            esac
+            echo "대기 중 ($STATUS) $i/60"; sleep 15
+          done
+          echo "::error::15분 내 트래픽 전환이 완료되지 않음"; exit 1
+
+      # --- 스모크 ------------------------------------------------------------------
+      # 전환 직후 일시적 실패만 흡수하는 짧은 재시도. 기동 직후 죽는 태스크는 위 단계가 이미 걸러냈다.
+      - name: Smoke test
+        run: |
+          for i in 1 2 3; do
+            if curl -sf -m 10 "${{ steps.env.outputs.smoke_url }}" | grep -q '"status":"UP"'; then
+              echo "Smoke test OK"; exit 0
+            fi
+            [ "$i" -lt 3 ] && sleep 2
+          done
+          echo "::error::Smoke test FAILED"; exit 1
