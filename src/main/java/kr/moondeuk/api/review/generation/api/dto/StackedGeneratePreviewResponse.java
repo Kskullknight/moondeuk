@@ -31,7 +31,7 @@ public record StackedGeneratePreviewResponse(
                         .toList(),
                 result.segments().stream()
                         .map(plan -> new SegmentItem(plan.segment(), plan.chunkStart(), plan.chunkEnd(),
-                                plan.keywords()))
+                                plan.keywords(), plan.quizCount()))
                         .toList());
     }
 
@@ -46,6 +46,6 @@ public record StackedGeneratePreviewResponse(
                                Double threshold, boolean boundary) {
     }
 
-    public record SegmentItem(int segment, int chunkStart, int chunkEnd, List<String> keywords) {
+    public record SegmentItem(int segment, int chunkStart, int chunkEnd, List<String> keywords, int quizCount) {
     }
 }
