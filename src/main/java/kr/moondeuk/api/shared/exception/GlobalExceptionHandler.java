@@ -9,6 +9,10 @@ import kr.moondeuk.api.connection.exception.NotionApiException;
 import kr.moondeuk.api.connection.exception.NotionPageIncompleteException;
 import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
 import kr.moondeuk.api.member.exception.*;
+import kr.moondeuk.api.invite.exception.AlreadyRedeemedException;
+import kr.moondeuk.api.invite.exception.InviteCodeNotFoundException;
+import kr.moondeuk.api.invite.exception.RedeemWindowExpiredException;
+import kr.moondeuk.api.invite.exception.SelfInviteException;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
@@ -100,6 +104,13 @@ public class GlobalExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }
 
+    @ExceptionHandler(InviteCodeNotFoundException.class)
+    public ProblemDetail handleInviteCodeNotFound(InviteCodeNotFoundException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
+        problem.setProperty("code", "INVITE_CODE_NOT_FOUND");
+        return problem;
+    }
+
     @ExceptionHandler({ConnectionSyncInProgressException.class, ConnectionRevokedException.class,
             ConnectionRequiredException.class, ReviewCardNotActiveException.class,
             ReviewCardAlreadyReviewedException.class})
@@ -162,4 +173,24 @@ public class GlobalExceptionHandler {
         return problem;
     }
 
+    @ExceptionHandler(SelfInviteException.class)
+    public ProblemDetail handleSelfInvite(SelfInviteException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "SELF_INVITE");
+        return problem;
+    }
+
+    @ExceptionHandler(AlreadyRedeemedException.class)
+    public ProblemDetail handleAlreadyRedeemed(AlreadyRedeemedException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "ALREADY_REDEEMED");
+        return problem;
+    }
+
+    @ExceptionHandler(RedeemWindowExpiredException.class)
+    public ProblemDetail handleRedeemWindowExpired(RedeemWindowExpiredException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
+        problem.setProperty("code", "REDEEM_WINDOW_EXPIRED");
+        return problem;
+    }
 }

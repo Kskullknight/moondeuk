@@ -9,6 +9,9 @@ import kr.moondeuk.api.content.repository.FileJpaRepository;
 import kr.moondeuk.api.content.repository.NotionImageJpaEntity;
 import kr.moondeuk.api.content.repository.NotionImageJpaRepository;
 import kr.moondeuk.api.exam.repository.ExamJpaRepository;
+import kr.moondeuk.api.invite.domain.InviteRedemption;
+import kr.moondeuk.api.invite.infrastructure.persistence.InviteCodeJpaRepository;
+import kr.moondeuk.api.invite.infrastructure.persistence.InviteRedemptionJpaRepository;
 import kr.moondeuk.api.member.domain.Member;
 import kr.moondeuk.api.member.domain.repository.RefreshTokenRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.MemberJpaRepository;
@@ -49,6 +52,8 @@ public class MemberPurgeService {
     private final NotionImageJpaRepository notionImageJpaRepository;
     private final ExamJpaRepository examJpaRepository;
     private final S3FileDeleter s3FileDeleter;
+    private final InviteCodeJpaRepository inviteCodeJpaRepository;
+    private final InviteRedemptionJpaRepository inviteRedemptionJpaRepository;
 
     @Transactional(readOnly = true)
     public List<Member> findExpired(Instant threshold) {
@@ -109,6 +114,16 @@ public class MemberPurgeService {
 
         // 5. 시험 (문항·선지는 cascade)
         examJpaRepository.deleteAll(examJpaRepository.findByOwnerId(memberId));
+
+        // 5.5. 초대 — 코드는 삭제, 귀속 기록은 남기되 member id만 익명화
+        //      (invitee_subject_hash는 보존: 재가입 중복 보상 차단 근거. 단방향 해시라 개인 식별 불가)
+        inviteCodeJpaRepository.deleteById(memberId);
+        List<InviteRedemption> redemptions =
+                inviteRedemptionJpaRepository.findAllByInviterMemberIdOrInviteeMemberId(memberId, memberId);
+        for (InviteRedemption redemption : redemptions) {
+            redemption.anonymizeMember(memberId);
+        }
+        inviteRedemptionJpaRepository.saveAll(redemptions);
 
         // 6. 설정·토큰·회원 본체
         memberSettingJpaRepository.deleteById(memberId);
