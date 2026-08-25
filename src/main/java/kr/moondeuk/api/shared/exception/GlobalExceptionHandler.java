@@ -37,6 +37,8 @@ import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAccessDeniedExcepti
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAlreadyReviewedException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotActiveException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotFoundException;
+import kr.moondeuk.api.review.workbench.exception.WorkbenchRunAccessDeniedException;
+import kr.moondeuk.api.review.workbench.exception.WorkbenchRunNotFoundException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -93,7 +95,8 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler({ConnectionAccessDeniedException.class, QuizFolderAccessDeniedException.class,
-            ContentAccessDeniedException.class, ReviewCardAccessDeniedException.class})
+            ContentAccessDeniedException.class, ReviewCardAccessDeniedException.class,
+            WorkbenchRunAccessDeniedException.class})
     public ProblemDetail handleForbidden(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
     }
@@ -101,7 +104,8 @@ public class GlobalExceptionHandler {
     @ExceptionHandler({ConnectionNotFoundException.class, NotionPageNotFoundException.class,
             QuizGenerationJobNotFoundException.class, QuizFolderNotFoundException.class,
             QuizNotFoundException.class, ContentNotFoundException.class,
-            ReviewCardNotFoundException.class, MemberNotFoundException.class})
+            ReviewCardNotFoundException.class, MemberNotFoundException.class,
+            WorkbenchRunNotFoundException.class})
     public ProblemDetail handleNotFound(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }
