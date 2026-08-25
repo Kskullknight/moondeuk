@@ -95,6 +95,11 @@ public class WorkbenchRunService {
         return run;
     }
 
+    // UI가 체크박스로 보여줄 등록 파이프라인 — 클러스터링 등 새 구현체가 붙으면 자동 포함
+    public List<String> pipelineIds() {
+        return pipelines.keySet().stream().sorted().toList();
+    }
+
     public WorkbenchRun get(String memberId, String runId) {
         WorkbenchRun run = registry.find(runId).orElseThrow(() -> new WorkbenchRunNotFoundException(runId));
         if (!run.isOwnedBy(memberId)) {

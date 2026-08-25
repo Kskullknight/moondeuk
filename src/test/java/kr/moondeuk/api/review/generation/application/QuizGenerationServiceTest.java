@@ -575,6 +575,13 @@ class QuizGenerationServiceTest {
                     .filter(c -> memberId.equals(c.getMemberId()) && notionPageId.equals(c.getNotionPageId()))
                     .findFirst();
         }
+
+        @Override
+        public List<Content> findAllByMemberIdAndFileType(String memberId, FileType fileType) {
+            return store.values().stream()
+                    .filter(c -> memberId.equals(c.getMemberId()) && fileType == c.getFileType())
+                    .toList();
+        }
     }
 
     static class InMemoryReviewCardRepository implements kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepository {

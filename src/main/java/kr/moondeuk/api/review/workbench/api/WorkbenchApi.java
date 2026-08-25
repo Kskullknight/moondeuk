@@ -6,6 +6,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import kr.moondeuk.api.review.workbench.api.dto.StartWorkbenchRunRequest;
+import kr.moondeuk.api.review.workbench.api.dto.WorkbenchFilesResponse;
 import kr.moondeuk.api.review.workbench.api.dto.WorkbenchRunResponse;
 import kr.moondeuk.api.review.workbench.api.dto.WorkbenchRunStartedResponse;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -33,4 +34,8 @@ public interface WorkbenchApi {
             @ApiResponse(responseCode = "404", description = "실행을 찾을 수 없음 (서버 재시작 후에는 파일만 남는다)")
     })
     WorkbenchRunResponse get(Jwt jwt, @Parameter(description = "실행 ID", required = true) String runId);
+
+    @Operation(summary = "워크벤치 대상 파일 목록", description = "본인의 마크다운 콘텐츠를 최신순으로 반환한다 (UI 파일 선택용).")
+    @ApiResponses({@ApiResponse(responseCode = "200", description = "파일 목록", useReturnTypeSchema = true)})
+    WorkbenchFilesResponse files(Jwt jwt);
 }
