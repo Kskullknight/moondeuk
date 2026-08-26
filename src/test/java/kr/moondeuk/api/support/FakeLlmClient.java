@@ -75,24 +75,19 @@ public class FakeLlmClient implements LlmClient {
                 : generateQuizCommandsFromMarkdown(markdown, keywordInstruction);
     }
 
+    // 모든 세그먼트 중요도 5 — 코드가 예산을 균등 배분하게 된다
     @Override
-    public List<List<String>> allocateQuizKeywords(String generationModelId, String systemPrompt, String userPrompt,
-                                                   int segmentCount) {
+    public List<kr.moondeuk.api.review.generation.application.dto.SegmentImportance> rateSegments(
+            String generationModelId, String systemPrompt, String userPrompt, int segmentCount) {
         lastGenerationModelId = generationModelId;
-        return allocateQuizKeywords(systemPrompt, userPrompt, segmentCount);
-    }
-
-    // 세그먼트당 키워드 1개씩 배분한다 — "키워드1", "키워드2", ...
-    @Override
-    public List<List<String>> allocateQuizKeywords(String systemPrompt, String userPrompt, int segmentCount) {
         lastAllocateUserPrompt = userPrompt;
         if (error != null) {
             throw error;
         }
-        List<List<String>> allocation = new java.util.ArrayList<>();
+        List<kr.moondeuk.api.review.generation.application.dto.SegmentImportance> result = new java.util.ArrayList<>();
         for (int i = 0; i < segmentCount; i++) {
-            allocation.add(List.of("키워드" + (i + 1)));
+            result.add(new kr.moondeuk.api.review.generation.application.dto.SegmentImportance(i + 1, 5, "가짜 근거"));
         }
-        return allocation;
+        return result;
     }
 }

@@ -46,8 +46,8 @@ class SemanticPipelineTest {
                 .thenReturn(new SummaryBatch(List.of("s1", "s2"),
                         List.of(new LlmCallRecord("summary", 1, "model", 1, 1, 1L))));
         when(generator.generate(eq(CHUNKS), anyList(), eq(25), eq("gen-model"))).thenReturn(new SegmentGeneration(
-                List.of(new SegmentQuizzes(1, 0, 2, List.of("k"), List.of(quiz("q1"))),
-                        new SegmentQuizzes(2, 2, 4, List.of("k"), List.of(quiz("q2")))),
+                List.of(new SegmentQuizzes(1, 0, 2, 5, "r", 1, List.of(quiz("q1"))),
+                        new SegmentQuizzes(2, 2, 4, 5, "r", 1, List.of(quiz("q2")))),
                 List.of(new LlmCallRecord("allocate", null, null, 1, 1, 1L))));
         PipelineContext context = new PipelineContext(() -> List.of(X, X, Y, Y), "model", "gen-model", 25, Map.of());
 
@@ -77,7 +77,7 @@ class SemanticPipelineTest {
         when(summarizer.summarizeAll(eq(CHUNKS), anyList(), eq("model")))
                 .thenReturn(new SummaryBatch(List.of("s"), List.of()));
         when(generator.generate(eq(CHUNKS), anyList(), eq(25), isNull())).thenReturn(new SegmentGeneration(
-                List.of(new SegmentQuizzes(1, 0, 4, List.of("k"), List.of(quiz("q")))), List.of()));
+                List.of(new SegmentQuizzes(1, 0, 4, 5, "r", 1, List.of(quiz("q")))), List.of()));
         PipelineContext context = new PipelineContext(() -> List.of(X, X, Y, Y), "model", null, 25,
                 Map.of("targetChars", 100, "maxChars", 200));
 

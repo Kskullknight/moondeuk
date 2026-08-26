@@ -38,19 +38,14 @@ public class SpringAiBedrockLlmClient implements LlmClient {
     }
 
     @Override
-    public List<List<String>> allocateQuizKeywords(String systemPrompt, String userPrompt, int segmentCount) {
-        throw new UnsupportedOperationException("적층 실험(DEV-415)은 sdkBedrockLlmClient 전용입니다");
-    }
-
-    @Override
     public List<QuizCommand> generateQuizCommandsFromMarkdown(String generationModelId, String markdown,
                                                               String keywordInstruction) {
         throw new UnsupportedOperationException("적층 실험(DEV-415)은 sdkBedrockLlmClient 전용입니다");
     }
 
     @Override
-    public List<List<String>> allocateQuizKeywords(String generationModelId, String systemPrompt, String userPrompt,
-                                                   int segmentCount) {
+    public List<kr.moondeuk.api.review.generation.application.dto.SegmentImportance> rateSegments(
+            String generationModelId, String systemPrompt, String userPrompt, int segmentCount) {
         throw new UnsupportedOperationException("적층 실험(DEV-415)은 sdkBedrockLlmClient 전용입니다");
     }
 

@@ -31,7 +31,7 @@ class WorkbenchRunFileStoreTest {
         WorkbenchRunFileStore store = new WorkbenchRunFileStore(outputDir.toString());
         PipelineResult result = new PipelineResult(
                 List.of(new GeneratedQuiz("q", "a", List.of("a", "b"), new Provenance(0, 1))),
-                List.of(new PipelineResult.Group(1, 0, 1, List.of("k"), 1)), List.of(), Map.of("note", "x"));
+                List.of(new PipelineResult.Group(1, 0, 1, 5, "근거", 1, 1)), List.of(), Map.of("note", "x"));
         WorkbenchRun run = WorkbenchRun.start("run-1", "m", "f", "model", List.of("v4"), 1,
                         Instant.parse("2026-08-25T00:00:00Z"))
                 .withOutcome("v4", PipelineOutcome.succeeded(result, 3L))

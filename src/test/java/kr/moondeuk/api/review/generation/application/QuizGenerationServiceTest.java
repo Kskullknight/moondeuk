@@ -655,19 +655,14 @@ class QuizGenerationServiceTest {
         }
 
         @Override
-        public List<List<String>> allocateQuizKeywords(String systemPrompt, String userPrompt, int segmentCount) {
-            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
-        }
-
-        @Override
         public List<QuizCommand> generateQuizCommandsFromMarkdown(String generationModelId, String markdown,
                                                                   String keywordInstruction) {
             throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
         }
 
         @Override
-        public List<List<String>> allocateQuizKeywords(String generationModelId, String systemPrompt, String userPrompt,
-                                                       int segmentCount) {
+        public List<kr.moondeuk.api.review.generation.application.dto.SegmentImportance> rateSegments(
+                String generationModelId, String systemPrompt, String userPrompt, int segmentCount) {
             throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
         }
 

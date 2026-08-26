@@ -88,7 +88,7 @@ class PipelinesTest {
                     List.of(quiz("q1"), quiz("q2"), quiz("q3")),
                     List.of(new StackedGenerationResult.SummaryStep(1, 1, "model", 10, 5, 3L, "요약")),
                     boundaries,
-                    List.of(new SegmentPlan(1, 0, 2, List.of("a", "b"), 2), new SegmentPlan(2, 2, 3, List.of("c"), 1)),
+                    List.of(new SegmentPlan(1, 0, 2, 6, "핵심", 2, 2), new SegmentPlan(2, 2, 3, 3, "보조", 1, 1)),
                     List.of(new LlmCallRecord("allocate", null, null, 1, 1, 1L))));
 
             // when
@@ -98,6 +98,7 @@ class PipelinesTest {
             assertThat(result.quizzes()).extracting(PipelineResult.GeneratedQuiz::provenance)
                     .containsExactly(new Provenance(0, 2), new Provenance(0, 2), new Provenance(2, 3));
             assertThat(result.groups()).extracting(PipelineResult.Group::quizCount).containsExactly(2, 1);
+            assertThat(result.groups()).extracting(PipelineResult.Group::weight).containsExactly(6, 3);
             assertThat(result.steps()).extracting(LlmCallRecord::kind).containsExactly("summary", "allocate");
             assertThat(result.steps().get(0).modelId()).isEqualTo("model");
             assertThat(result.meta()).containsEntry("boundaries", boundaries);

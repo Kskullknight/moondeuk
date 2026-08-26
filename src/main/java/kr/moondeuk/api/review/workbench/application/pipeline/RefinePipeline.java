@@ -39,7 +39,7 @@ public class RefinePipeline implements QuizPipeline {
 
         // 청크 1개면 서비스가 통째 생성하고 세그먼트 계획을 비운다 — 출처는 전체 범위
         List<SegmentPlan> plans = result.segments().isEmpty()
-                ? List.of(new SegmentPlan(1, 0, chunks.size(), List.of(), result.quizzes().size()))
+                ? List.of(new SegmentPlan(1, 0, chunks.size(), 0, null, result.quizzes().size(), result.quizzes().size()))
                 : result.segments();
 
         // 문항은 세그먼트 순서대로 이어 붙어 있으므로 계획의 생성 수로 잘라 출처를 복원한다
@@ -59,8 +59,8 @@ public class RefinePipeline implements QuizPipeline {
         steps.addAll(result.calls());
 
         return new PipelineResult(quizzes,
-                plans.stream().map(p -> new Group(p.segment(), p.chunkStart(), p.chunkEnd(), p.keywords(),
-                        p.quizCount())).toList(),
+                plans.stream().map(p -> new Group(p.segment(), p.chunkStart(), p.chunkEnd(), p.weight(), p.reason(),
+                        p.allocated(), p.quizCount())).toList(),
                 steps,
                 Map.of("boundaries", result.boundaries(), "budgetSource", "stacked.quiz.total-budget"));
     }

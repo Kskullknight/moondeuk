@@ -27,7 +27,7 @@ final class SegmentResults {
     }
 
     private static Group group(SegmentQuizzes segment) {
-        return new Group(segment.segment(), segment.chunkStart(), segment.chunkEnd(), segment.keywords(),
-                segment.quizCount());
+        return new Group(segment.segment(), segment.chunkStart(), segment.chunkEnd(), segment.weight(),
+                segment.reason(), segment.allocated(), segment.quizCount());
     }
 }

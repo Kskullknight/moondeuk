@@ -44,7 +44,7 @@ public class BaselinePipeline implements QuizPipeline {
                 .sum();
         return new PipelineResult(
                 quizzes.stream().map(q -> new GeneratedQuiz(q.question(), q.answer(), q.choices(), null)).toList(),
-                List.of(new Group(1, 0, chunks.size(), List.of(), quizzes.size())),
+                List.of(new Group(1, 0, chunks.size(), 0, null, quizzes.size(), quizzes.size())),
                 List.of(new LlmCallRecord("generate", null, context.generationModelId(), TokenEstimator.estimateTokens(markdown),
                         outputTokens, durationMs)),
                 Map.of());

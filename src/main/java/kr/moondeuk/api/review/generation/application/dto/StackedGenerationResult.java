@@ -6,7 +6,7 @@ import java.util.List;
 
 // DEV-415 적층 실험 결과 — 비영속, 실험 엔드포인트 응답 전용.
 // quizzes는 세그먼트별 생성 결과의 합집합, boundaries는 경계 판정 전 기록(α 튜닝 실측 근거),
-// segments는 배분 결과(세그먼트별 키워드·생성 수) — 배분·생성 대응 관측용. calls는 배분·생성 LLM 호출 기록 (DEV-442).
+// segments는 배분 결과(세그먼트별 중요도·배분 수·생성 수) — 배분·생성 대응 관측용. calls는 배분·생성 LLM 호출 기록 (DEV-442).
 public record StackedGenerationResult(
         int chunkCount,
         int segmentCount,
@@ -29,12 +29,15 @@ public record StackedGenerationResult(
     ) {
     }
 
-    // 세그먼트별 출제 키워드 배분 결과와 실제 생성 문항 수(quizCount — 절단 후) — chunkStart(포함)~chunkEnd(제외)는 0-base 청크 범위
+    // 세그먼트별 중요도(weight 0~10·reason)와 코드가 배분한 문항 수(allocated), 실제 생성 수(quizCount — 절단 후).
+    // chunkStart(포함)~chunkEnd(제외)는 0-base 청크 범위
     public record SegmentPlan(
             int segment,
             int chunkStart,
             int chunkEnd,
-            List<String> keywords,
+            int weight,
+            String reason,
+            int allocated,
             int quizCount
     ) {
     }

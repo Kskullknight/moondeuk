@@ -9,6 +9,7 @@ import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Scope;
 import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
 import kr.moondeuk.api.content.domain.ImageType;
+import kr.moondeuk.api.review.generation.application.dto.SegmentImportance;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
@@ -85,7 +86,7 @@ public class SdkBedrockLlmClient implements LlmClient {
             """;
 
     // DEV-415 적층 실험 — 세그먼트별 출제 키워드 배분 응답 스키마 (segment는 1부터 시작하는 번호)
-    static final String ALLOCATION_SCHEMA = """
+    static final String IMPORTANCE_SCHEMA = """
             {
               "type": "object",
               "properties": {
@@ -95,9 +96,10 @@ public class SdkBedrockLlmClient implements LlmClient {
                     "type": "object",
                     "properties": {
                       "segment": {"type": "integer", "description": "1부터 시작하는 세그먼트 번호"},
-                      "keywords": {"type": "array", "items": {"type": "string"}}
+                      "weight": {"type": "integer", "description": "출제 중요도 0~10 (0이면 출제 안 함)"},
+                      "reason": {"type": "string", "description": "판단 근거 한 줄"}
                     },
-                    "required": ["segment", "keywords"],
+                    "required": ["segment", "weight", "reason"],
                     "additionalProperties": false
                   }
                 }
@@ -334,17 +336,11 @@ public class SdkBedrockLlmClient implements LlmClient {
         }
     }
 
-    // DEV-415 적층 실험 — 세그먼트 요약들로 출제 키워드를 전역 배분한다. 생성 모델(프로덕션 고정)의
-    // 구조화 출력으로 세그먼트 번호별 키워드를 받고, 번호 순 목록으로 정렬해 반환한다.
+    // 세그먼트 중요도 평가 (DEV-442) — 문항 수 배분은 코드가 가중치로 산출한다. 모델 ID가 null이면 프로덕션 기본 모델.
     @Override
-    public List<List<String>> allocateQuizKeywords(String systemPrompt, String userPrompt, int segmentCount) {
-        return allocateQuizKeywords(modelId, systemPrompt, userPrompt, segmentCount);
-    }
-
-    // 워크벤치(DEV-442) — 생성 모델을 실험 변수로 바꿀 수 있게 모델 ID를 받는다
-    @Override
-    public List<List<String>> allocateQuizKeywords(String generationModelId, String systemPrompt, String userPrompt,
-                                                   int segmentCount) {
+    public List<SegmentImportance> rateSegments(String requestedModelId, String systemPrompt, String userPrompt,
+                                                int segmentCount) {
+        String generationModelId = requestedModelId != null ? requestedModelId : modelId;
         Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
@@ -367,19 +363,19 @@ public class SdkBedrockLlmClient implements LlmClient {
                         .outputConfig(output -> output.textFormat(format -> format
                                 .type(OutputFormatType.JSON_SCHEMA)
                                 .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
-                                        .name("allocation")
-                                        .description("세그먼트별 출제 키워드 배분")
-                                        .schema(ALLOCATION_SCHEMA)))))
+                                        .name("importance")
+                                        .description("세그먼트별 출제 중요도")
+                                        .schema(IMPORTANCE_SCHEMA)))))
                         .inferenceConfig(config -> config.maxTokens(maxTokens)));
             } catch (AwsServiceException e) {
-                log.error("Bedrock 배분 호출 실패 [{} / HTTP {}]", awsErrorCode(e), e.statusCode(), e);
+                log.error("Bedrock 중요도 평가 호출 실패 [{} / HTTP {}]", awsErrorCode(e), e.statusCode(), e);
                 throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
             } catch (SdkClientException e) {
                 log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
                 throw new BedrockApiException(e);
             }
             tagUsage(span, response, generationModelId);
-            return extractAllocation(response, segmentCount, span);
+            return extractImportance(response, segmentCount, span);
         } catch (RuntimeException e) {
             span.recordException(e);
             span.setStatus(StatusCode.ERROR);
@@ -390,8 +386,8 @@ public class SdkBedrockLlmClient implements LlmClient {
         }
     }
 
-    // 배분 JSON을 세그먼트 번호(1-base) 순 목록으로 변환 — 응답에 없는 번호는 빈 목록, 범위 밖 번호는 무시
-    private List<List<String>> extractAllocation(ConverseResponse response, int segmentCount, Span span) {
+    // 중요도 JSON을 세그먼트 번호(1-base) 순 목록으로 변환 — 응답에 없는 번호는 weight 0, 범위 밖 번호는 무시
+    private List<SegmentImportance> extractImportance(ConverseResponse response, int segmentCount, Span span) {
         String json = response.output().message().content().stream()
                 .map(ContentBlock::text)
                 .filter(text -> text != null && !text.isBlank())
@@ -400,9 +396,9 @@ public class SdkBedrockLlmClient implements LlmClient {
         if (captureContent) {
             span.setAttribute("gen_ai.completion", json);
         }
-        List<List<String>> result = new ArrayList<>();
+        List<SegmentImportance> result = new ArrayList<>();
         for (int i = 0; i < segmentCount; i++) {
-            result.add(List.of());
+            result.add(new SegmentImportance(i + 1, 0, ""));
         }
         try {
             Map<String, Object> parsed = objectMapper.readValue(json, new TypeReference<>() {});
@@ -411,11 +407,13 @@ public class SdkBedrockLlmClient implements LlmClient {
             for (Map<String, Object> entry : segments) {
                 int index = ((Number) entry.get("segment")).intValue() - 1;
                 if (index >= 0 && index < segmentCount) {
-                    result.set(index, objectMapper.convertValue(entry.get("keywords"), new TypeReference<>() {}));
+                    Object reason = entry.get("reason");
+                    result.set(index, new SegmentImportance(index + 1, ((Number) entry.get("weight")).intValue(),
+                            reason == null ? "" : reason.toString()));
                 }
             }
         } catch (Exception e) {
-            log.error("배분 응답 파싱 실패 [응답 길이: {}]", json.length(), e);
+            log.error("중요도 응답 파싱 실패 [응답 길이: {}]", json.length(), e);
             throw new QuizJsonParseException(response.stopReasonAsString(), e);
         }
         return result;

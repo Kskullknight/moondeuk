@@ -18,7 +18,9 @@ public record PipelineResult(
     public record GeneratedQuiz(String question, String answer, List<String> choices, Provenance provenance) {
     }
 
-    // index는 1-base. [chunkStart, chunkEnd)는 0-base 청크 범위. quizCount는 절단 후 실제 생성 수.
-    public record Group(int index, int chunkStart, int chunkEnd, List<String> keywords, int quizCount) {
+    // index는 1-base. [chunkStart, chunkEnd)는 0-base 청크 범위. weight/reason은 LLM 중요도(없으면 0/null),
+    // allocated는 코드가 배분한 문항 수, quizCount는 절단 후 실제 생성 수.
+    public record Group(int index, int chunkStart, int chunkEnd, int weight, String reason, int allocated,
+                        int quizCount) {
     }
 }
