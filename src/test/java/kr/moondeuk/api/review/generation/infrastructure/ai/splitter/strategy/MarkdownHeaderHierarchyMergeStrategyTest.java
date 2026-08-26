@@ -383,4 +383,23 @@ class MarkdownHeaderHierarchyMergeStrategyTest {
             assertThat(textsOf(chunks)).containsExactly("# A\n짧음\n\n## A-1\n짧음\n\n# B\n짧음");
         }
     }
+
+    @Nested
+    class 섹션_상한_분할과의_조합 {
+
+        @Test
+        void 상한_분할된_형제_조각은_max를_넘어_병합되지_않는다() {
+            // given — 상한 40으로 잘린 조각 2개(각 ~36자)는 헤더가 같은 형제. min(1) 이상이라 병합 후보도 아니고,
+            // 합치면 max(40)를 넘으므로 그대로 남아야 한다
+            String markdown = "# 제목\n" + "가".repeat(30) + "\n\n" + "나".repeat(30);
+            MarkdownHeaderHierarchyMergeStrategy strategy = new MarkdownHeaderHierarchyMergeStrategy(
+                    new MarkdownSectionCapStrategy(new MarkdownHeaderSplitStrategy(), 40), 1, 40, 0);
+
+            // when
+            List<Chunk> chunks = strategy.split(markdown);
+
+            // then
+            assertThat(textsOf(chunks)).containsExactly("# 제목\n" + "가".repeat(30), "# 제목\n" + "나".repeat(30));
+        }
+    }
 }

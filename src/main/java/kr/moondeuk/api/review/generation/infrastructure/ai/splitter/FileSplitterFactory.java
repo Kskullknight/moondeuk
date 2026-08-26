@@ -4,6 +4,7 @@ import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.strategy.MarkdownHeaderHierarchyMergeStrategy;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.strategy.MarkdownHeaderSplitStrategy;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.strategy.MarkdownSectionCapStrategy;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.strategy.SplitStrategy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -17,16 +18,24 @@ public class FileSplitterFactory {
     private final int mdMergeMinChars;
     private final int mdMergeMaxChars;
     private final int mdMergeForceChars;
+    // 헤더 섹션 하나의 크기 상한 — 병합 앞에서 적용되어 청크(임베딩·세그먼트 재분할의 원자 단위)의 상한을 보장한다 (DEV-441)
+    private final int mdSectionMaxChars;
 
     // 파라미터 이름 s3ContentReader가 BedrockConfig의 프리사인 불요 private reader 빈을 선택한다
     public FileSplitterFactory(S3ContentReader s3ContentReader,
                                @Value("${app.review.split.md-merge-min-chars}") int mdMergeMinChars,
                                @Value("${app.review.split.md-merge-max-chars}") int mdMergeMaxChars,
-                               @Value("${app.review.split.md-merge-force-chars}") int mdMergeForceChars) {
+                               @Value("${app.review.split.md-merge-force-chars}") int mdMergeForceChars,
+                               @Value("${app.review.split.md-section-max-chars}") int mdSectionMaxChars) {
+        if (mdSectionMaxChars < mdMergeMaxChars) {
+            throw new IllegalArgumentException("섹션 상한은 병합 max 이상이어야 합니다: section=" + mdSectionMaxChars
+                    + ", mergeMax=" + mdMergeMaxChars);
+        }
         this.contentReader = s3ContentReader;
         this.mdMergeMinChars = mdMergeMinChars;
         this.mdMergeMaxChars = mdMergeMaxChars;
         this.mdMergeForceChars = mdMergeForceChars;
+        this.mdSectionMaxChars = mdSectionMaxChars;
     }
 
     public FileSplitter create(FileType fileType) {
@@ -42,8 +51,10 @@ public class FileSplitterFactory {
         };
     }
 
+    // 헤더 절단 → 섹션 상한 절단 → 계층 병합. 상한 절단이 병합보다 먼저여야 잘린 꼬리 파편을 병합이 흡수한다
     private SplitStrategy markdownStrategy(Integer minChars, Integer maxChars, Integer forceMergeChars) {
-        return new MarkdownHeaderHierarchyMergeStrategy(new MarkdownHeaderSplitStrategy(),
+        return new MarkdownHeaderHierarchyMergeStrategy(
+                new MarkdownSectionCapStrategy(new MarkdownHeaderSplitStrategy(), mdSectionMaxChars),
                 minChars != null ? minChars : mdMergeMinChars,
                 maxChars != null ? maxChars : mdMergeMaxChars,
                 forceMergeChars != null ? forceMergeChars : mdMergeForceChars);

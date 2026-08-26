@@ -11,8 +11,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 // 헤더 절단 결과의 자잘한 섹션(min 미만)을 헤더 계층을 존중하며 병합하는 데코레이터.
-// 섹션 첫 줄을 재파싱해 헤더 트리를 복원한 뒤 bottom-up으로 병합하므로,
-// 생성자는 "섹션 첫 줄 = 헤더" 출력 계약을 지키는 MarkdownHeaderSplitStrategy만 받는다.
+// 섹션 첫 줄을 재파싱해 헤더 트리를 복원해 bottom-up으로 병합하므로, inner는 "섹션 첫 줄 = 헤더" 출력 계약을
+// 지켜야 한다 — MarkdownHeaderSplitStrategy 또는 그 계약을 보존하는 데코레이터(MarkdownSectionCapStrategy).
 // 크기는 String.length() 기준 UTF-16 코드 유닛 — 한글 등 BMP 문자는 1, emoji·일부 확장 한자는 2로 센다.
 // min은 병합 트리거일 뿐 하한 보장이 아니고, max는 병합 결과의 상한일 뿐이라
 // 원래 max를 넘는 단일 섹션은 쪼개지 않고 그대로 통과한다.
@@ -22,12 +22,12 @@ public class MarkdownHeaderHierarchyMergeStrategy implements SplitStrategy {
     private static final Pattern HEADER = Pattern.compile("^(#{1,6})(\\s.*)?$");
     private static final String JOIN = "\n\n";
 
-    private final MarkdownHeaderSplitStrategy inner;
+    private final SplitStrategy inner;
     private final int minChars;
     private final int maxChars;
     private final int forceMergeChars;
 
-    public MarkdownHeaderHierarchyMergeStrategy(MarkdownHeaderSplitStrategy inner,
+    public MarkdownHeaderHierarchyMergeStrategy(SplitStrategy inner,
                                                 int minChars, int maxChars, int forceMergeChars) {
         if (minChars <= 0) {
             throw new IllegalArgumentException("min은 1 이상이어야 합니다: " + minChars);
