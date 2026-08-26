@@ -107,7 +107,7 @@
     <h3>지표</h3>
     <div style="overflow-x:auto"><table id="metrics"></table></div>
 
-    <h3>세그먼트 구성 <span class="muted">청크 축 위 그룹 경계 — 색 블록 하나가 생성 단위, 숫자 = 생성 문항 수 / w중요도(0~10). 마우스를 올리면 배분 근거</span></h3>
+    <h3>세그먼트 구성 <span class="muted">청크 축 위 그룹 경계 — 색 블록 하나가 생성 단위, 숫자 = 생성 문항 수. 마우스를 올리면 배분 근거</span></h3>
     <div class="timeline" id="timeline"></div>
 
     <h3>배분 근거</h3>
@@ -289,7 +289,7 @@
     const n = run.chunkCount;
     $('timeline').innerHTML = `<div class="muted">청크</div><div class="axis">${Array.from({ length: n }, (_, i) => `<span>${i}</span>`).join('')}</div>` +
       ok.map(id => `<div><span class="dot" style="background:${colorOf(id)}"></span>${id}</div><div class="track">` +
-        run.pipelines[id].groups.map(g => `<span style="flex:${g.chunkEnd - g.chunkStart};background:${colorOf(id)};opacity:${g.quizCount ? 1 : .35}" title="그룹 ${g.index} [${g.chunkStart},${g.chunkEnd}) 중요도 ${g.weight} · 배분 ${g.allocated} · 생성 ${g.quizCount}${g.reason ? '\n' + g.reason : ''}">${g.quizCount}${g.weight ? '<small style=\'opacity:.7\'>/w' + g.weight + '</small>' : ''}</span>`).join('') + '</div>').join('');
+        run.pipelines[id].groups.map(g => `<span style="flex:${g.chunkEnd - g.chunkStart};background:${colorOf(id)};opacity:${g.quizCount ? 1 : .35}" title="그룹 ${g.index} [${g.chunkStart},${g.chunkEnd}) 중요도 ${g.weight} · 배분 ${g.allocated} · 생성 ${g.quizCount}${g.reason ? '\n' + g.reason : ''}">${g.quizCount}</span>`).join('') + '</div>').join('');
 
     // 배분 근거 — 세그먼트별 중요도·배분·생성
     $('allocation').innerHTML = ok.filter(id => run.pipelines[id].groups.some(g => g.reason)).map(id =>
