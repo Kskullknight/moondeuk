@@ -2,6 +2,7 @@ package kr.moondeuk.api.review.workbench.application;
 
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.domain.TokenEstimator;
+import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.StackedSummaryPromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -27,17 +28,20 @@ public class SegmentSummarizer {
     private final LlmClient llmClient;
     private final StackedSummaryPromptProvider promptProvider;
     private final TaskExecutor executor;
+    private final BedrockConcurrencyLimiter limiter;
     private final int maxInputTokens;
     private final double summaryTargetRatio;
 
     public SegmentSummarizer(@Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
                              StackedSummaryPromptProvider promptProvider,
                              @Qualifier("virtualTaskExecutor") TaskExecutor executor,
+                             BedrockConcurrencyLimiter limiter,
                              @Value("${stacked.max-input-tokens:100000}") int maxInputTokens,
                              @Value("${stacked.summary.target-ratio:0.4}") double summaryTargetRatio) {
         this.llmClient = llmClient;
         this.promptProvider = promptProvider;
         this.executor = executor;
+        this.limiter = limiter;
         this.maxInputTokens = maxInputTokens;
         this.summaryTargetRatio = summaryTargetRatio;
     }
@@ -59,7 +63,8 @@ public class SegmentSummarizer {
         for (int i = 0; i < texts.size(); i++) {
             int segment = i + 1;
             String text = texts.get(i);
-            futures.add(CompletableFuture.supplyAsync(() -> summarize(segment, text, modelId), executor));
+            futures.add(CompletableFuture.supplyAsync(() -> limiter.run(() -> summarize(segment, text, modelId)),
+                    executor));
         }
         List<Summary> summaries;
         try {

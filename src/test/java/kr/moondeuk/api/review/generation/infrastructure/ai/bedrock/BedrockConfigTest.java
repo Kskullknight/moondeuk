@@ -20,7 +20,7 @@ class BedrockConfigTest {
 
             // when
             BedrockRuntimeClient client =
-                    config.bedrockRuntimeClient("us-east-1", Duration.ofMinutes(10), 1);
+                    config.bedrockRuntimeClient("us-east-1", Duration.ofMinutes(10), 1, 64, Duration.ofMinutes(2));
 
             // then
             assertThat(client.serviceClientConfiguration().overrideConfiguration().retryStrategy())
@@ -34,7 +34,7 @@ class BedrockConfigTest {
 
             // when
             BedrockRuntimeClient client =
-                    config.bedrockRuntimeClient("us-east-1", Duration.ofMinutes(7), 1);
+                    config.bedrockRuntimeClient("us-east-1", Duration.ofMinutes(7), 1, 64, Duration.ofMinutes(2));
 
             // then
             assertThat(client.serviceClientConfiguration().overrideConfiguration().apiCallTimeout())

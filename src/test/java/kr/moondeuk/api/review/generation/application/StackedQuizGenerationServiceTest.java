@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -14,6 +15,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import kr.moondeuk.api.review.generation.application.dto.SegmentImportance;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
@@ -46,11 +48,11 @@ class StackedQuizGenerationServiceTest {
         embeddingClient = mock(EmbeddingClient.class);
         // 기본: 모든 텍스트가 같은 방향 벡터 → 유사도 1 → 경계 없음 (단일 세그먼트)
         when(embeddingClient.embed(anyString())).thenReturn(new float[]{1f, 0f});
-        // 기본 배분: 세그먼트당 키워드 1개 ("키워드1", "키워드2", ...)
-        when(llmClient.allocateQuizKeywords(anyString(), anyString(), anyInt())).thenAnswer(inv -> {
-            int count = inv.getArgument(2);
+        // 기본 중요도: 모든 세그먼트 5 → 코드가 예산을 균등 배분
+        when(llmClient.rateSegments(isNull(), anyString(), anyString(), anyInt())).thenAnswer(inv -> {
+            int count = inv.getArgument(3);
             return java.util.stream.IntStream.range(0, count)
-                    .mapToObj(k -> List.of("키워드" + (k + 1)))
+                    .mapToObj(k -> new SegmentImportance(k + 1, 5, "근거" + (k + 1)))
                     .toList();
         });
         service = newService(100_000);
@@ -193,12 +195,13 @@ class StackedQuizGenerationServiceTest {
         service.generate(MEMBER, FILE, MODEL);
 
         ArgumentCaptor<String> allocatePrompt = ArgumentCaptor.forClass(String.class);
-        verify(llmClient).allocateQuizKeywords(anyString(), allocatePrompt.capture(), eq(2));
+        verify(llmClient).rateSegments(isNull(), anyString(), allocatePrompt.capture(), eq(2));
         assertThat(allocatePrompt.getValue()).contains("주제A 요약(1-3)").contains("주제B 요약(1)");
     }
 
     @Test
-    void 키워드가_없는_세그먼트는_생성을_건너뛰고_키워드는_지시문에_담긴다() {
+    void 가중치_0_세그먼트는_생성을_건너뛰고_배분_수가_지시문에_담긴다() {
+        service = newService(100_000, 2);
         givenChunks("주제A-1", "주제A-2", "주제A-3", "주제B-1");
         when(embeddingClient.embed(anyString())).thenAnswer(inv -> {
             String text = inv.getArgument(0);
@@ -206,9 +209,9 @@ class StackedQuizGenerationServiceTest {
         });
         when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt()))
                 .thenReturn("주제A 요약(1)", "주제A 요약(1-2)", "주제A 요약(1-3)", "주제B 요약(1)");
-        // 세그먼트1에만 키워드 2개 배분, 세그먼트2는 출제 가치 없음(0개)
-        when(llmClient.allocateQuizKeywords(anyString(), anyString(), anyInt()))
-                .thenReturn(List.of(List.of("개념A", "개념B"), List.of()));
+        // 세그먼트1만 중요(5), 세그먼트2는 출제 가치 없음(0) → 예산 2가 전부 세그먼트1로
+        when(llmClient.rateSegments(isNull(), anyString(), anyString(), anyInt()))
+                .thenReturn(List.of(new SegmentImportance(1, 5, "핵심"), new SegmentImportance(2, 0, "목차")));
         when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenReturn(List.of(quiz()));
 
         StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
@@ -216,15 +219,16 @@ class StackedQuizGenerationServiceTest {
         ArgumentCaptor<String> instruction = ArgumentCaptor.forClass(String.class);
         verify(llmClient, times(1)).generateQuizCommandsFromMarkdown(
                 eq("주제A-1\n\n주제A-2\n\n주제A-3"), instruction.capture());
-        // 키워드는 개수 결정에만 쓰고 생성에는 넘기지 않는다 — 출제 대상 선택은 모델의 몫
+        // 중요도 근거는 생성에 넘기지 않는다 — 출제 대상 선택은 모델의 몫
         assertThat(instruction.getValue()).contains("2문제");
-        assertThat(instruction.getValue()).doesNotContain("개념A").doesNotContain("개념B");
+        assertThat(instruction.getValue()).doesNotContain("핵심").doesNotContain("목차");
         // 전역 맥락 복원 — 생성 지시문에 문서 전체 개요(다른 세그먼트 요약 포함)가 담긴다
         assertThat(instruction.getValue()).contains("주제A 요약(1-3)").contains("주제B 요약(1)");
         // 세그먼트별 배분 결과가 응답 메타에 담긴다
         assertThat(result.segments()).hasSize(2);
-        assertThat(result.segments().get(0).keywords()).containsExactly("개념A", "개념B");
-        assertThat(result.segments().get(1).keywords()).isEmpty();
+        assertThat(result.segments().get(0).allocated()).isEqualTo(2);
+        assertThat(result.segments().get(0).weight()).isEqualTo(5);
+        assertThat(result.segments().get(1).allocated()).isZero();
     }
 
     @Test
@@ -263,8 +267,8 @@ class StackedQuizGenerationServiceTest {
     }
 
     @Test
-    void 배분이_예산을_초과하면_코드가_남은_예산까지만_잘라낸다() {
-        // 예산 3인데 배분이 4개(2+2)를 반환 — 앞에서부터 소진해 세그먼트2는 1개만 남는다
+    void 예산은_가중치_비율로_나뉘고_동률은_앞_세그먼트가_받는다() {
+        // 예산 3, 가중치 5/5 → 1.5/1.5 → 바닥 1+1, 남은 1개는 동률이라 앞 세그먼트 → 2+1
         service = newService(100_000, 3);
         givenChunks("주제A-1", "주제A-2", "주제A-3", "주제B-1");
         when(embeddingClient.embed(anyString())).thenAnswer(inv -> {
@@ -273,27 +277,24 @@ class StackedQuizGenerationServiceTest {
         });
         when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt()))
                 .thenReturn("주제A 요약(1-2)", "주제A 요약(1-3)");
-        when(llmClient.allocateQuizKeywords(anyString(), anyString(), anyInt()))
-                .thenReturn(List.of(List.of("개념1", "개념2"), List.of("개념3", "개념4")));
         when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenReturn(List.of(quiz()));
 
         StackedGenerationResult result = service.generate(MEMBER, FILE, MODEL);
 
-        assertThat(result.segments().get(0).keywords()).containsExactly("개념1", "개념2");
-        assertThat(result.segments().get(1).keywords()).containsExactly("개념3");
-        // 절단된 키워드 수(1개)가 문항 수 지시로 반영된다
+        assertThat(result.segments().get(0).allocated()).isEqualTo(2);
+        assertThat(result.segments().get(1).allocated()).isEqualTo(1);
+        // 배분 수(1개)가 문항 수 지시로 반영된다
         ArgumentCaptor<String> instruction = ArgumentCaptor.forClass(String.class);
         verify(llmClient).generateQuizCommandsFromMarkdown(eq("주제B-1"), instruction.capture());
         assertThat(instruction.getValue()).contains("1문제");
     }
 
     @Test
-    void 생성이_키워드_수보다_많은_문항을_내면_잘라낸다() {
+    void 생성이_배분_수보다_많은_문항을_내면_잘라낸다() {
+        service = newService(100_000, 1);
         givenChunks("청크1", "청크2");
         when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt())).thenReturn("요약12");
-        when(llmClient.allocateQuizKeywords(anyString(), anyString(), anyInt()))
-                .thenReturn(List.of(List.of("개념1")));
-        // 키워드 1개인데 3문제를 반환 — 키워드당 1문제 계약을 코드가 강제한다
+        // 배분 1개인데 3문제를 반환 — 배분 수 계약을 코드가 강제한다
         when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString()))
                 .thenReturn(List.of(quiz(), quiz(), quiz()));
 

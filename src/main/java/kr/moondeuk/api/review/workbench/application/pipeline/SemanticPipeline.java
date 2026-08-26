@@ -20,7 +20,7 @@ import java.util.Map;
 import java.util.stream.IntStream;
 
 // AB의 C 조건 — 원문 인접 임베딩 거리로 경계를 정한다 (DEV-442, 멘토 권고안). 경계 판정에 LLM 호출 0회.
-// 이후는 structural과 같은 요약기·꼬리를 쓰므로 두 조건의 차이는 오직 경계 판정뿐이다.
+// 이후는 세그먼트별 독립 요약 → 전역 배분 → 세그먼트 원문 생성 꼬리(refine과 공유).
 // 요청 options.semantic.{targetChars,maxChars,minChars}로 세그먼트 크기 기본값을 덮어쓸 수 있다 (골든셋 튜닝용).
 @Component
 public class SemanticPipeline implements QuizPipeline {
@@ -63,7 +63,8 @@ public class SemanticPipeline implements QuizPipeline {
                 .mapToObj(i -> new SegmentSpec(plan.segments().get(i)[0], plan.segments().get(i)[1],
                         summaries.summaries().get(i)))
                 .toList();
-        SegmentGeneration generation = generator.generate(chunks, specs, context.totalBudget());
+        SegmentGeneration generation = generator.generate(chunks, specs, context.totalBudget(),
+                context.generationModelId());
 
         List<LlmCallRecord> steps = new ArrayList<>(summaries.calls());
         steps.addAll(generation.calls());

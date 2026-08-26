@@ -1,5 +1,6 @@
 package kr.moondeuk.api.content.repository;
 
+import kr.moondeuk.api.content.domain.FileType;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
@@ -11,4 +12,6 @@ public interface FileJpaRepository extends JpaRepository<FileJpaEntity, String> 
 
     // 하드 삭제 purge 용
     List<FileJpaEntity> findAllByMemberId(String memberId);
+
+    List<FileJpaEntity> findAllByMemberIdAndFileTypeOrderByCreatedAtDesc(String memberId, FileType fileType);
 }

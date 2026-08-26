@@ -575,6 +575,13 @@ class QuizGenerationServiceTest {
                     .filter(c -> memberId.equals(c.getMemberId()) && notionPageId.equals(c.getNotionPageId()))
                     .findFirst();
         }
+
+        @Override
+        public List<Content> findAllByMemberIdAndFileType(String memberId, FileType fileType) {
+            return store.values().stream()
+                    .filter(c -> memberId.equals(c.getMemberId()) && fileType == c.getFileType())
+                    .toList();
+        }
     }
 
     static class InMemoryReviewCardRepository implements kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepository {
@@ -648,7 +655,14 @@ class QuizGenerationServiceTest {
         }
 
         @Override
-        public List<List<String>> allocateQuizKeywords(String systemPrompt, String userPrompt, int segmentCount) {
+        public List<QuizCommand> generateQuizCommandsFromMarkdown(String generationModelId, String markdown,
+                                                                  String keywordInstruction) {
+            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
+
+        @Override
+        public List<kr.moondeuk.api.review.generation.application.dto.SegmentImportance> rateSegments(
+                String generationModelId, String systemPrompt, String userPrompt, int segmentCount) {
             throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
         }
 

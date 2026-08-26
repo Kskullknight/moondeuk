@@ -1,8 +1,10 @@
 package kr.moondeuk.api.content.repository;
 
 import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.content.domain.FileType;
 import org.springframework.stereotype.Repository;
 
+import java.util.List;
 import java.util.Optional;
 
 @Repository
@@ -28,6 +30,13 @@ public class ContentRepositoryImpl implements ContentRepository {
     @Override
     public Optional<Content> findByMemberIdAndNotionPageId(String memberId, String notionPageId) {
         return jpa.findByMemberIdAndNotionPageId(memberId, notionPageId).map(ContentRepositoryImpl::toDomain);
+    }
+
+    @Override
+    public List<Content> findAllByMemberIdAndFileType(String memberId, FileType fileType) {
+        return jpa.findAllByMemberIdAndFileTypeOrderByCreatedAtDesc(memberId, fileType).stream()
+                .map(ContentRepositoryImpl::toDomain)
+                .toList();
     }
 
     private static FileJpaEntity toEntity(Content content) {

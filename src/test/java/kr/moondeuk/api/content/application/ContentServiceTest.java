@@ -784,6 +784,13 @@ class ContentServiceTest {
                     .findFirst();
         }
 
+        @Override
+        public List<Content> findAllByMemberIdAndFileType(String memberId, FileType fileType) {
+            return store.values().stream()
+                    .filter(c -> memberId.equals(c.getMemberId()) && fileType == c.getFileType())
+                    .toList();
+        }
+
         int count() {
             return store.size();
         }

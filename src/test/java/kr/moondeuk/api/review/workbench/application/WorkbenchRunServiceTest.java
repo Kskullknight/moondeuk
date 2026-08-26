@@ -47,6 +47,7 @@ class WorkbenchRunServiceTest {
     private EmbeddingClient embeddingClient;
     private WorkbenchMetricsService metricsService;
     private WorkbenchRunFileStore fileStore;
+    private WorkbenchCostSource costSource;
     private WorkbenchRunRegistry registry;
     private QuizPipeline okPipeline;
     private QuizPipeline failingPipeline;
@@ -60,6 +61,7 @@ class WorkbenchRunServiceTest {
         metricsService = mock(WorkbenchMetricsService.class);
         when(metricsService.compute(any())).thenReturn(Map.of("ok", new PipelineMetrics(0, null, 0, 0, 0, 0L)));
         fileStore = mock(WorkbenchRunFileStore.class);
+        costSource = mock(WorkbenchCostSource.class);
         registry = new WorkbenchRunRegistry();
         okPipeline = pipeline("ok", ctx -> EMPTY);
         failingPipeline = pipeline("boom", ctx -> {
@@ -83,7 +85,7 @@ class WorkbenchRunServiceTest {
 
     private WorkbenchRunService service(QuizPipeline... pipelines) {
         return new WorkbenchRunService(splitPreviewService, List.of(pipelines), embeddingClient, registry,
-                metricsService, fileStore, new SyncTaskExecutor(),
+                metricsService, fileStore, costSource, new SyncTaskExecutor(),
                 Clock.fixed(Instant.parse("2026-08-25T00:00:00Z"), ZoneOffset.UTC), 25);
     }
 
@@ -177,6 +179,24 @@ class WorkbenchRunServiceTest {
     }
 
     @Test
+    void 생성_모델은_컨텍스트로_전달되고_공백이면_null이다() {
+        // given
+        java.util.List<String> seen = new java.util.ArrayList<>();
+        QuizPipeline probe = pipeline("probe", ctx -> {
+            seen.add(ctx.generationModelId());
+            return EMPTY;
+        });
+        WorkbenchRunService service = service(probe);
+
+        // when
+        service.start(MEMBER, FILE, List.of("probe"), "model", "gen-model", null, Map.of());
+        service.start(MEMBER, FILE, List.of("probe"), "model", " ", null, Map.of());
+
+        // then
+        assertThat(seen).containsExactly("gen-model", null);
+    }
+
+    @Test
     void 완료_시_메트릭을_계산하고_파일로_저장한다() {
         // when
         WorkbenchRun started = service(okPipeline).start(MEMBER, FILE, List.of("ok"), "model", Map.of());
@@ -215,6 +235,52 @@ class WorkbenchRunServiceTest {
         assertThat(run.status()).isEqualTo(RunStatus.FAILED);
         assertThat(run.error()).contains("임베딩 장애");
         assertThat(run.outcomes().get("ok").status()).isEqualTo(PipelineStatus.SUCCEEDED);
+    }
+
+    @Test
+    void 비용_불러오기는_파이프라인별로_합산해_저장하고_파일도_갱신한다() {
+        // given
+        WorkbenchRunService service = service(okPipeline);
+        WorkbenchRun run = service.start(MEMBER, FILE, List.of("ok"), "model", Map.of());
+        when(costSource.fetch(run.runId())).thenReturn(List.of(
+                new kr.moondeuk.api.review.workbench.domain.TracedLlmCall("ok", "m", 100, 10, 0.5),
+                new kr.moondeuk.api.review.workbench.domain.TracedLlmCall("ok", "m", 200, 20, 0.25)));
+
+        // when
+        WorkbenchRun updated = service.loadCosts(MEMBER, run.runId());
+
+        // then
+        assertThat(updated.costs().get("ok").llmCalls()).isEqualTo(2);
+        assertThat(updated.costs().get("ok").promptTokens()).isEqualTo(300);
+        assertThat(updated.costs().get("ok").costUsd()).isEqualTo(0.75);
+        verify(fileStore, times(2)).save(any());
+    }
+
+    @Test
+    void 비용_출처가_설정_문제로_실패하면_400_예외로_바꾼다() {
+        WorkbenchRunService service = service(okPipeline);
+        WorkbenchRun run = service.start(MEMBER, FILE, List.of("ok"), "model", Map.of());
+        when(costSource.fetch(run.runId())).thenThrow(new IllegalStateException("트레이싱 꺼짐"));
+
+        assertThatThrownBy(() -> service.loadCosts(MEMBER, run.runId()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("트레이싱");
+    }
+
+    @Test
+    void 파이프라인_실행_중에는_스레드에_run과_파이프라인이_심기고_끝나면_지워진다() {
+        // given
+        java.util.List<String> seen = new java.util.ArrayList<>();
+        QuizPipeline probe = pipeline("probe", ctx -> {
+            seen.add(WorkbenchTraceContext.runId() + "/" + WorkbenchTraceContext.pipeline());
+            return EMPTY;
+        });
+
+        // when
+        WorkbenchRun run = service(probe).start(MEMBER, FILE, List.of("probe"), "model", Map.of());
+
+        // then
+        assertThat(seen).containsExactly(run.runId() + "/probe");
+        assertThat(WorkbenchTraceContext.runId()).isNull();
     }
 
     @Test

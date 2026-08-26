@@ -9,6 +9,7 @@ import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Scope;
 import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
 import kr.moondeuk.api.content.domain.ImageType;
+import kr.moondeuk.api.review.generation.application.dto.SegmentImportance;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
@@ -85,7 +86,7 @@ public class SdkBedrockLlmClient implements LlmClient {
             """;
 
     // DEV-415 적층 실험 — 세그먼트별 출제 키워드 배분 응답 스키마 (segment는 1부터 시작하는 번호)
-    static final String ALLOCATION_SCHEMA = """
+    static final String IMPORTANCE_SCHEMA = """
             {
               "type": "object",
               "properties": {
@@ -95,9 +96,10 @@ public class SdkBedrockLlmClient implements LlmClient {
                     "type": "object",
                     "properties": {
                       "segment": {"type": "integer", "description": "1부터 시작하는 세그먼트 번호"},
-                      "keywords": {"type": "array", "items": {"type": "string"}}
+                      "weight": {"type": "integer", "description": "출제 중요도 0~10 (0이면 출제 안 함)"},
+                      "reason": {"type": "string", "description": "판단 근거 한 줄"}
                     },
-                    "required": ["segment", "keywords"],
+                    "required": ["segment", "weight", "reason"],
                     "additionalProperties": false
                   }
                 }
@@ -144,6 +146,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     @Override
     public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
         Span span = tracer.spanBuilder("chat " + modelId).startSpan();
+        tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             // LangSmith 가격표의 Bedrock 항목은 provider가 amazon_bedrock으로 등록되어 있어
@@ -199,6 +202,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     private String trySummarize(String summaryModelId, String systemPrompt, String userPrompt,
                                 int effectiveMaxTokens) {
         Span span = tracer.spanBuilder("chat " + summaryModelId).startSpan();
+        tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
@@ -255,25 +259,37 @@ public class SdkBedrockLlmClient implements LlmClient {
     }
 
     // DEV-415 적층 실험 — 세그먼트 원문(메모리 상 마크다운)에서 v4와 동일 프롬프트·스키마로 생성.
-    // 생성 모델은 프로덕션 modelId 고정 — 실험 변수는 요약 모델뿐이다 (설계 문서 §4).
+    // 생성 모델은 기본 프로덕션 modelId — 워크벤치(DEV-442)는 모델 ID를 받는 오버로드로 바꿔 쓴다.
     @Override
     public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown) {
-        return generateFromMarkdown(markdown, promptProvider.userPrompt(""));
+        return generateFromMarkdown(modelId, markdown, promptProvider.userPrompt(""));
     }
 
     // 키워드 지시를 v4 사용자 프롬프트 뒤에 덧붙인다 — 문항 수는 키워드 지시가 우선한다고 지시문에 명시.
     @Override
     public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown, String keywordInstruction) {
-        return generateFromMarkdown(markdown, promptProvider.userPrompt("") + "\n\n" + keywordInstruction);
+        return generateQuizCommandsFromMarkdown(modelId, markdown, keywordInstruction);
     }
 
-    private List<QuizCommand> generateFromMarkdown(String markdown, String userPromptText) {
-        Span span = tracer.spanBuilder("chat " + modelId).startSpan();
+    // 워크벤치(DEV-442) — 생성 모델을 실험 변수로. keywordInstruction이 null이면 v4와 동일한 통째 생성 프롬프트
+    @Override
+    public List<QuizCommand> generateQuizCommandsFromMarkdown(String generationModelId, String markdown,
+                                                              String keywordInstruction) {
+        String userPrompt = promptProvider.userPrompt("");
+        if (keywordInstruction != null) {
+            userPrompt += "\n\n" + keywordInstruction;
+        }
+        return generateFromMarkdown(generationModelId, markdown, userPrompt);
+    }
+
+    private List<QuizCommand> generateFromMarkdown(String generationModelId, String markdown, String userPromptText) {
+        Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
+        tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
             span.setAttribute("gen_ai.operation.name", "chat");
-            span.setAttribute("gen_ai.request.model", modelId);
+            span.setAttribute("gen_ai.request.model", generationModelId);
             span.setAttribute("gen_ai.request.max_tokens", maxTokens);
             byte[] documentBytes = markdown.getBytes(StandardCharsets.UTF_8);
             requireNonEmptyDocument(documentBytes, DocumentFormat.MD);
@@ -290,7 +306,7 @@ public class SdkBedrockLlmClient implements LlmClient {
             long converseStart = System.nanoTime();
             try {
                 response = bedrockClient.converse(request -> request
-                        .modelId(modelId)
+                        .modelId(generationModelId)
                         .system(SystemContentBlock.fromText(promptProvider.systemPrompt()))
                         .messages(Message.builder().role(ConversationRole.USER).content(blocks).build())
                         .outputConfig(output -> output.textFormat(format -> format
@@ -311,7 +327,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                 throw new BedrockApiException(e);
             }
             span.setAttribute("langsmith.metadata.bedrock_ms", elapsedMs(converseStart));
-            tagUsage(span, response);
+            tagUsage(span, response, generationModelId);
             return extractQuizCommands(response, span);
         } catch (RuntimeException e) {
             span.recordException(e);
@@ -323,16 +339,18 @@ public class SdkBedrockLlmClient implements LlmClient {
         }
     }
 
-    // DEV-415 적층 실험 — 세그먼트 요약들로 출제 키워드를 전역 배분한다. 생성 모델(프로덕션 고정)의
-    // 구조화 출력으로 세그먼트 번호별 키워드를 받고, 번호 순 목록으로 정렬해 반환한다.
+    // 세그먼트 중요도 평가 (DEV-442) — 문항 수 배분은 코드가 가중치로 산출한다. 모델 ID가 null이면 프로덕션 기본 모델.
     @Override
-    public List<List<String>> allocateQuizKeywords(String systemPrompt, String userPrompt, int segmentCount) {
-        Span span = tracer.spanBuilder("chat " + modelId).startSpan();
+    public List<SegmentImportance> rateSegments(String requestedModelId, String systemPrompt, String userPrompt,
+                                                int segmentCount) {
+        String generationModelId = requestedModelId != null ? requestedModelId : modelId;
+        Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
+        tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
             span.setAttribute("gen_ai.operation.name", "chat");
-            span.setAttribute("gen_ai.request.model", modelId);
+            span.setAttribute("gen_ai.request.model", generationModelId);
             span.setAttribute("gen_ai.request.max_tokens", maxTokens);
             if (captureContent) {
                 span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
@@ -340,7 +358,7 @@ public class SdkBedrockLlmClient implements LlmClient {
             ConverseResponse response;
             try {
                 response = bedrockClient.converse(request -> request
-                        .modelId(modelId)
+                        .modelId(generationModelId)
                         .system(SystemContentBlock.fromText(systemPrompt))
                         .messages(Message.builder()
                                 .role(ConversationRole.USER)
@@ -349,19 +367,19 @@ public class SdkBedrockLlmClient implements LlmClient {
                         .outputConfig(output -> output.textFormat(format -> format
                                 .type(OutputFormatType.JSON_SCHEMA)
                                 .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
-                                        .name("allocation")
-                                        .description("세그먼트별 출제 키워드 배분")
-                                        .schema(ALLOCATION_SCHEMA)))))
+                                        .name("importance")
+                                        .description("세그먼트별 출제 중요도")
+                                        .schema(IMPORTANCE_SCHEMA)))))
                         .inferenceConfig(config -> config.maxTokens(maxTokens)));
             } catch (AwsServiceException e) {
-                log.error("Bedrock 배분 호출 실패 [{} / HTTP {}]", awsErrorCode(e), e.statusCode(), e);
+                log.error("Bedrock 중요도 평가 호출 실패 [{} / HTTP {}]", awsErrorCode(e), e.statusCode(), e);
                 throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
             } catch (SdkClientException e) {
                 log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
                 throw new BedrockApiException(e);
             }
-            tagUsage(span, response);
-            return extractAllocation(response, segmentCount, span);
+            tagUsage(span, response, generationModelId);
+            return extractImportance(response, segmentCount, span);
         } catch (RuntimeException e) {
             span.recordException(e);
             span.setStatus(StatusCode.ERROR);
@@ -372,8 +390,8 @@ public class SdkBedrockLlmClient implements LlmClient {
         }
     }
 
-    // 배분 JSON을 세그먼트 번호(1-base) 순 목록으로 변환 — 응답에 없는 번호는 빈 목록, 범위 밖 번호는 무시
-    private List<List<String>> extractAllocation(ConverseResponse response, int segmentCount, Span span) {
+    // 중요도 JSON을 세그먼트 번호(1-base) 순 목록으로 변환 — 응답에 없는 번호는 weight 0, 범위 밖 번호는 무시
+    private List<SegmentImportance> extractImportance(ConverseResponse response, int segmentCount, Span span) {
         String json = response.output().message().content().stream()
                 .map(ContentBlock::text)
                 .filter(text -> text != null && !text.isBlank())
@@ -382,9 +400,9 @@ public class SdkBedrockLlmClient implements LlmClient {
         if (captureContent) {
             span.setAttribute("gen_ai.completion", json);
         }
-        List<List<String>> result = new ArrayList<>();
+        List<SegmentImportance> result = new ArrayList<>();
         for (int i = 0; i < segmentCount; i++) {
-            result.add(List.of());
+            result.add(new SegmentImportance(i + 1, 0, ""));
         }
         try {
             Map<String, Object> parsed = objectMapper.readValue(json, new TypeReference<>() {});
@@ -393,11 +411,13 @@ public class SdkBedrockLlmClient implements LlmClient {
             for (Map<String, Object> entry : segments) {
                 int index = ((Number) entry.get("segment")).intValue() - 1;
                 if (index >= 0 && index < segmentCount) {
-                    result.set(index, objectMapper.convertValue(entry.get("keywords"), new TypeReference<>() {}));
+                    Object reason = entry.get("reason");
+                    result.set(index, new SegmentImportance(index + 1, ((Number) entry.get("weight")).intValue(),
+                            reason == null ? "" : reason.toString()));
                 }
             }
         } catch (Exception e) {
-            log.error("배분 응답 파싱 실패 [응답 길이: {}]", json.length(), e);
+            log.error("중요도 응답 파싱 실패 [응답 길이: {}]", json.length(), e);
             throw new QuizJsonParseException(response.stopReasonAsString(), e);
         }
         return result;
@@ -498,6 +518,20 @@ public class SdkBedrockLlmClient implements LlmClient {
         span.setAttribute("langsmith.metadata.bedrock_ms", elapsedMs(converseStart));
         tagUsage(span, response);
         return extractQuizCommands(response, span);
+    }
+
+    // 워크벤치 실행 중이면 스팬에 run·파이프라인을 남긴다 — LangSmith에서 실행별 비용을 골라내는 키 (DEV-442)
+    private static void tagWorkbench(Span span) {
+        String runId = kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.runId();
+        if (runId != null) {
+            span.setAttribute("langsmith.metadata." + kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.RUN_ID,
+                    runId);
+            String pipeline = kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.pipeline();
+            if (pipeline != null) {
+                span.setAttribute("langsmith.metadata."
+                        + kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.PIPELINE, pipeline);
+            }
+        }
     }
 
     // MiB 환산(3.75MB 상한 표기와 동일 기준), 소수 3자리 반올림 — LangSmith 표시용

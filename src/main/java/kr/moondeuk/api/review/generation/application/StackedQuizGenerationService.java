@@ -84,11 +84,20 @@ public class StackedQuizGenerationService {
 
     // 이미 분할된 청크로 Refine 파이프라인을 돌린다 — 워크벤치(DEV-442)가 분할을 공유해 다른 파이프라인과 비교할 때의 진입점
     public StackedGenerationResult generateFromChunks(List<Chunk> chunks, String summaryModelId) {
+        return generateFromChunks(chunks, summaryModelId, null);
+    }
+
+    // generationModelId가 null이면 프로덕션 기본 모델 — 워크벤치가 생성 모델을 실험 변수로 바꿀 때만 지정
+    public StackedGenerationResult generateFromChunks(List<Chunk> chunks, String summaryModelId,
+                                                      String generationModelId) {
         if (chunks.size() <= 1) {
             // 청크 1개면 요약이 무의미 — v4와 동일하게 원문으로 바로 생성 (설계 문서 §2)
             String text = chunks.isEmpty() ? "" : chunks.get(0).getText();
-            return new StackedGenerationResult(chunks.size(), chunks.size(),
-                    llmClient.generateQuizCommandsFromMarkdown(text), List.of(), List.of(), List.of(), List.of());
+            List<QuizCommand> quizzes = generationModelId == null
+                    ? llmClient.generateQuizCommandsFromMarkdown(text)
+                    : llmClient.generateQuizCommandsFromMarkdown(generationModelId, text, null);
+            return new StackedGenerationResult(chunks.size(), chunks.size(), quizzes, List.of(), List.of(), List.of(),
+                    List.of());
         }
 
         List<SegmentDraft> drafts = new ArrayList<>();
@@ -148,7 +157,7 @@ public class StackedQuizGenerationService {
         List<SegmentSpec> specs = drafts.stream()
                 .map(draft -> new SegmentSpec(draft.start(), draft.end(), draft.allocationInput()))
                 .toList();
-        SegmentGeneration generation = segmentQuizGenerator.generate(chunks, specs, totalQuizBudget);
+        SegmentGeneration generation = segmentQuizGenerator.generate(chunks, specs, totalQuizBudget, generationModelId);
         return new StackedGenerationResult(chunks.size(), segment, generation.allQuizzes(), steps, boundaries,
                 generation.plans(), generation.calls());
     }

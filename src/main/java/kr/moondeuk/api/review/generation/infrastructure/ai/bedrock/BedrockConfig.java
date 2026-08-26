@@ -29,7 +29,9 @@ public class BedrockConfig {
     public BedrockRuntimeClient bedrockRuntimeClient(
             @Value("${app.ai.bedrock.aws.region}") String region,
             @Value("${app.ai.bedrock.sdk.read-timeout}") Duration readTimeout,
-            @Value("${app.ai.bedrock.sdk.max-attempts}") int maxAttempts) {
+            @Value("${app.ai.bedrock.sdk.max-attempts}") int maxAttempts,
+            @Value("${app.ai.bedrock.sdk.max-connections:64}") int maxConnections,
+            @Value("${app.ai.bedrock.sdk.connection-acquisition-timeout:PT2M}") Duration acquisitionTimeout) {
         // 퀴즈 생성(문서 첨부 + 구조화 출력)은 60초를 넘길 수 있다. SDK 기본값(단일 시도 60초 +
         // standard 재시도)이면 타임아웃 시 값비싼 호출을 자동 재시도하므로, 타임아웃·재시도 횟수를
         // 프로퍼티로 관리한다(max-attempts=1이면 재시도 없음). unary converse는 생성 대기 중 응답
@@ -43,9 +45,13 @@ public class BedrockConfig {
                         .retryStrategy(AwsRetryStrategy.standardRetryStrategy().toBuilder()
                                 .maxAttempts(maxAttempts)
                                 .build()))
+                // 연결 풀: 워크벤치 팬아웃(DEV-442)이 여러 호출을 동시에 내므로 SDK 기본(50, 10초 대기)보다 넉넉히.
+                // 풀이 차면 실패 대신 기다린다 — 동시성 상한은 BedrockConcurrencyLimiter가 별도로 건다
                 .httpClientBuilder(ApacheHttpClient.builder()
                         .socketTimeout(readTimeout)
-                        .connectionTimeout(Duration.ofSeconds(10)))
+                        .connectionTimeout(Duration.ofSeconds(10))
+                        .maxConnections(maxConnections)
+                        .connectionAcquisitionTimeout(acquisitionTimeout))
                 .build();
     }
 

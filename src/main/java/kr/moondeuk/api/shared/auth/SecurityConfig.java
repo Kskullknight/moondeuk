@@ -50,6 +50,8 @@ public class SecurityConfig {
                         // 공개 차단은 ALB 리스너 규칙(/actuator/* → 404)이 담당.
                         .requestMatchers("/actuator/prometheus").permitAll()
                         .requestMatchers("/api/auth/**").permitAll()
+                        // 청킹 실험 워크벤치 UI(정적 페이지)와 그 부트스트랩 설정 — 페이지 안에서 구글 로그인 후 API를 호출한다 (DEV-442)
+                        .requestMatchers("/workbench/**", "/api/workbench/config").permitAll()
                         // 노션 OAuth redirect는 브라우저가 토큰 없이 도착한다
                         .requestMatchers("/api/connections/notion/callback").permitAll()
                         // RevenueCat 웹훅 — 자체 Authorization 헤더 대조로 인증한다(컨트롤러에서 검증)
