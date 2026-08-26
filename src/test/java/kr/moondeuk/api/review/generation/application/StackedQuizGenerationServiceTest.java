@@ -62,7 +62,9 @@ class StackedQuizGenerationServiceTest {
 
     private StackedQuizGenerationService newService(int maxInputTokens, int totalQuizBudget) {
         return new StackedQuizGenerationService(splitPreviewService, llmClient, embeddingClient,
-                StackedSummaryPrompts.realProvider(), maxInputTokens, 0.75, 2, totalQuizBudget, 0.4);
+                StackedSummaryPrompts.realProvider(),
+                new SegmentQuizGenerator(llmClient, StackedSummaryPrompts.realProvider()),
+                maxInputTokens, 0.75, 2, totalQuizBudget, 0.4);
     }
 
     private void givenChunks(String... texts) {

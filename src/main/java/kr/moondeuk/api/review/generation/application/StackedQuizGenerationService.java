@@ -4,6 +4,10 @@ import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.BoundaryDecision;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.SegmentPlan;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.SummaryStep;
+import kr.moondeuk.api.review.generation.application.dto.SegmentGeneration;
+import kr.moondeuk.api.review.generation.application.dto.SegmentSpec;
+import kr.moondeuk.api.review.generation.domain.TokenEstimator;
+import kr.moondeuk.api.review.generation.domain.VectorMath;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.StackedSummaryPromptProvider;
@@ -16,7 +20,6 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
 
 // DEV-415 적층(롤링 요약) 생성 실험 — 프로덕션 v4 경로와 완전 분리, 아무것도 저장하지 않는다.
 // 청크 분할·소유권 검증은 SplitPreviewService를 재사용한다 (DEV-414 결과물).
@@ -34,13 +37,11 @@ import java.util.stream.Collectors;
 @Service
 public class StackedQuizGenerationService {
 
-    private static final int ASCII_CHARS_PER_TOKEN = 4;
-    private static final int NON_ASCII_CHARS_PER_TOKEN = 2;
-
     private final SplitPreviewService splitPreviewService;
     private final LlmClient llmClient;
     private final EmbeddingClient embeddingClient;
     private final StackedSummaryPromptProvider promptProvider;
+    private final SegmentQuizGenerator segmentQuizGenerator;
     private final int maxInputTokens;
     private final double boundaryAlpha;
     private final int minSegmentChunks;
@@ -51,6 +52,7 @@ public class StackedQuizGenerationService {
                                         @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
                                         EmbeddingClient embeddingClient,
                                         StackedSummaryPromptProvider promptProvider,
+                                        SegmentQuizGenerator segmentQuizGenerator,
                                         @Value("${stacked.max-input-tokens:100000}") int maxInputTokens,
                                         @Value("${stacked.boundary.alpha:0.75}") double boundaryAlpha,
                                         @Value("${stacked.boundary.min-segment-chunks:2}") int minSegmentChunks,
@@ -60,6 +62,7 @@ public class StackedQuizGenerationService {
         this.llmClient = llmClient;
         this.embeddingClient = embeddingClient;
         this.promptProvider = promptProvider;
+        this.segmentQuizGenerator = segmentQuizGenerator;
         this.maxInputTokens = maxInputTokens;
         this.boundaryAlpha = boundaryAlpha;
         this.minSegmentChunks = minSegmentChunks;
@@ -75,16 +78,17 @@ public class StackedQuizGenerationService {
     // (min 300자·max 3,000자·강제 병합 100자). 검증은 병합 전략 생성자가 담당 (split-preview와 동일)
     public StackedGenerationResult generate(String memberId, String fileId, String summaryModelId,
                                             Integer minChars, Integer maxChars, Integer forceMergeChars) {
-        return runPipeline(splitPreviewService.preview(memberId, fileId, minChars, maxChars, forceMergeChars),
+        return generateFromChunks(splitPreviewService.preview(memberId, fileId, minChars, maxChars, forceMergeChars),
                 summaryModelId);
     }
 
-    private StackedGenerationResult runPipeline(List<Chunk> chunks, String summaryModelId) {
+    // 이미 분할된 청크로 Refine 파이프라인을 돌린다 — 워크벤치(DEV-442)가 분할을 공유해 다른 파이프라인과 비교할 때의 진입점
+    public StackedGenerationResult generateFromChunks(List<Chunk> chunks, String summaryModelId) {
         if (chunks.size() <= 1) {
             // 청크 1개면 요약이 무의미 — v4와 동일하게 원문으로 바로 생성 (설계 문서 §2)
             String text = chunks.isEmpty() ? "" : chunks.get(0).getText();
             return new StackedGenerationResult(chunks.size(), chunks.size(),
-                    llmClient.generateQuizCommandsFromMarkdown(text), List.of(), List.of(), List.of());
+                    llmClient.generateQuizCommandsFromMarkdown(text), List.of(), List.of(), List.of(), List.of());
         }
 
         List<SegmentDraft> drafts = new ArrayList<>();
@@ -140,55 +144,13 @@ public class StackedQuizGenerationService {
         // 모든 세그먼트가 단독 요약으로 시작하므로 마지막 세그먼트도 항상 요약을 갖는다
         drafts.add(new SegmentDraft(segmentStart, chunks.size(), summary));
 
-        // 배분: 전체 세그먼트 요약을 한 번에 보고 총 예산 내에서 키워드를 전역 배분 (세그먼트 간 중복 방지)
-        List<String> allocationInputs = drafts.stream().map(SegmentDraft::allocationInput).toList();
-        List<List<String>> keywordsBySegment = enforceBudget(llmClient.allocateQuizKeywords(
-                promptProvider.allocateSystemPrompt(),
-                promptProvider.allocateUserPrompt(allocationInputs, totalQuizBudget),
-                drafts.size()));
-
-        // 생성: 세그먼트 원문 + 키워드 지시(키워드당 1문제) + 문서 전체 개요(전역 맥락 복원) —
-        // 키워드 0개 세그먼트는 출제 가치 없음, 스킵
-        List<QuizCommand> allQuizzes = new ArrayList<>();
-        List<SegmentPlan> plans = new ArrayList<>();
-        for (int s = 0; s < drafts.size(); s++) {
-            SegmentDraft draft = drafts.get(s);
-            List<String> keywords = keywordsBySegment.get(s);
-            plans.add(new SegmentPlan(s + 1, draft.start(), draft.end(), keywords));
-            if (keywords.isEmpty()) {
-                continue;
-            }
-            List<QuizCommand> generated = llmClient.generateQuizCommandsFromMarkdown(
-                    joinChunks(chunks, draft.start(), draft.end()),
-                    promptProvider.countInstruction(keywords.size()) + "\n\n"
-                            + promptProvider.generationContext(allocationInputs, s + 1));
-            // 키워드당 1문제 계약을 코드가 강제 — 초과분은 절단하되 조용히 넘어가지 않는다
-            if (generated.size() > keywords.size()) {
-                log.warn("키워드 수 초과 생성 절단 [seg={}, 키워드={}, 생성={}]",
-                        s + 1, keywords.size(), generated.size());
-                generated = generated.subList(0, keywords.size());
-            }
-            allQuizzes.addAll(generated);
-        }
-        return new StackedGenerationResult(chunks.size(), segment, allQuizzes, steps, boundaries, plans);
-    }
-
-    // 총량 보장은 프롬프트가 아니라 코드가 한다 — 배분이 예산을 넘기면 앞 세그먼트부터 남은 예산까지만
-    // 남긴다 (실측: 프롬프트 지시만으로는 예산 30에 51문제가 나옴)
-    private List<List<String>> enforceBudget(List<List<String>> keywordsBySegment) {
-        int total = keywordsBySegment.stream().mapToInt(List::size).sum();
-        if (total <= totalQuizBudget) {
-            return keywordsBySegment;
-        }
-        log.warn("배분 예산 초과 절단 [예산={}, 배분={}]", totalQuizBudget, total);
-        List<List<String>> trimmed = new ArrayList<>();
-        int remaining = totalQuizBudget;
-        for (List<String> keywords : keywordsBySegment) {
-            int keep = Math.min(keywords.size(), remaining);
-            trimmed.add(keywords.subList(0, keep));
-            remaining -= keep;
-        }
-        return trimmed;
+        // 배분(전역 1회)·생성(세그먼트 원문)은 파이프라인 공통 꼬리 — SegmentQuizGenerator (DEV-442 추출)
+        List<SegmentSpec> specs = drafts.stream()
+                .map(draft -> new SegmentSpec(draft.start(), draft.end(), draft.allocationInput()))
+                .toList();
+        SegmentGeneration generation = segmentQuizGenerator.generate(chunks, specs, totalQuizBudget);
+        return new StackedGenerationResult(chunks.size(), segment, generation.allQuizzes(), steps, boundaries,
+                generation.plans(), generation.calls());
     }
 
     // 세그먼트 초안 — [start, end)는 0-base 청크 범위, allocationInput은 세그먼트 최종 요약
@@ -232,33 +194,13 @@ public class StackedQuizGenerationService {
                 promptProvider.firstUserPrompt(chunkText, target), outputCap(target));
     }
 
-    // 요약 출력 하드캡 = 목표 문자 수 × 1.5토큰 (하한 512) — 한국어 최악 토크나이저(Nova 실측
-    // 1자 ≈ 1.3토큰) 기준으로도 목표 길이 요약은 잘리지 않고, 목표를 크게 초과하는 폭주만 차단.
-    // 추론 모델이 생각 토큰으로 상한을 소모해 텍스트가 비면 summarize가 전역 상한으로 1회 재시도한다.
     private static int outputCap(int targetChars) {
-        return Math.max(512, targetChars * 3 / 2);
+        return TokenEstimator.summaryOutputCap(targetChars);
     }
 
-    // 세그먼트 원본 복원 [from, to) — 구분자는 스플리터 병합(JOIN)과 동일한 빈 줄
-    private static String joinChunks(List<Chunk> chunks, int from, int to) {
-        return chunks.subList(from, to).stream()
-                .map(Chunk::getText)
-                .collect(Collectors.joining("\n\n"));
-    }
-
+    // 순수 연산은 generation.domain으로 옮겼다 — 기존 호출·테스트 호환용 위임
     static double cosine(float[] a, float[] b) {
-        double dot = 0;
-        double normA = 0;
-        double normB = 0;
-        for (int i = 0; i < a.length; i++) {
-            dot += a[i] * b[i];
-            normA += a[i] * a[i];
-            normB += b[i] * b[i];
-        }
-        if (normA == 0 || normB == 0) {
-            return 0;
-        }
-        return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+        return VectorMath.cosine(a, b);
     }
 
     private static double mean(List<Double> values) {
@@ -269,22 +211,7 @@ public class StackedQuizGenerationService {
         return Math.round(value * 10_000.0) / 10_000.0;
     }
 
-    // 휴리스틱 토큰 추정 — ASCII 4자/토큰, 비ASCII(한글 등) 2자/토큰.
-    // DEV-414 초안의 HeuristicTokenCounter와 동일 계수였으나 재작성판에서 삭제돼 실험 모듈에 내장한다.
     static int estimateTokens(String text) {
-        int ascii = 0;
-        int nonAscii = 0;
-        for (int i = 0; i < text.length(); i++) {
-            if (text.charAt(i) < 128) {
-                ascii++;
-            } else {
-                nonAscii++;
-            }
-        }
-        return ceilDiv(ascii, ASCII_CHARS_PER_TOKEN) + ceilDiv(nonAscii, NON_ASCII_CHARS_PER_TOKEN);
-    }
-
-    private static int ceilDiv(int amount, int perToken) {
-        return (amount + perToken - 1) / perToken;
+        return TokenEstimator.estimateTokens(text);
     }
 }

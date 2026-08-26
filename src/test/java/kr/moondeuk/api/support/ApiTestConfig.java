@@ -9,6 +9,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.task.SyncTaskExecutor;
+import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.annotation.AsyncConfigurer;
 
 import java.util.concurrent.Executor;
@@ -32,6 +33,13 @@ public class ApiTestConfig {
                 return new SyncTaskExecutor();
             }
         };
+    }
+
+    // 청킹 실험 팬아웃(임베딩 배치·세그먼트 요약·워크벤치 파이프라인)을 요청 스레드에서 실행한다 —
+    // @Async가 아니라 직접 제출이라 AsyncConfigurer가 안 먹으므로 빈 이름으로 덮어쓴다 (allow-bean-definition-overriding=true)
+    @Bean("virtualTaskExecutor")
+    public TaskExecutor syncVirtualTaskExecutor() {
+        return new SyncTaskExecutor();
     }
 
     // 운영 빈 이름을 그대로 덮어쓴다 — allow-bean-definition-overriding=true 필요
