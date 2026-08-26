@@ -14,10 +14,13 @@ import kr.moondeuk.api.review.generation.api.dto.SplitPreviewResponse;
 import kr.moondeuk.api.review.generation.api.dto.StackedGeneratePreviewRequest;
 import kr.moondeuk.api.review.generation.api.dto.StackedGeneratePreviewResponse;
 import kr.moondeuk.api.review.generation.api.dto.StartedJobsResponse;
+import kr.moondeuk.api.review.generation.api.dto.TokenCountPreviewRequest;
+import kr.moondeuk.api.review.generation.api.dto.TokenCountPreviewResponse;
 import kr.moondeuk.api.review.generation.application.PdfSplitPreviewService;
 import kr.moondeuk.api.review.generation.application.ReviewService;
 import kr.moondeuk.api.review.generation.application.SplitPreviewService;
 import kr.moondeuk.api.review.generation.application.StackedQuizGenerationService;
+import kr.moondeuk.api.review.generation.application.TokenCountPreviewService;
 import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -43,6 +46,7 @@ public class QuizGenerationController {
     private final SplitPreviewService splitPreviewService;
     private final PdfSplitPreviewService pdfSplitPreviewService;
     private final StackedQuizGenerationService stackedQuizGenerationService;
+    private final TokenCountPreviewService tokenCountPreviewService;
 
     @Operation(summary = "복습 생성 시작",
             description = "폴더 단위로 퀴즈 생성 작업을 비동기로 시작하고, 폴더당 작업 ID를 즉시 반환한다.")
@@ -123,6 +127,24 @@ public class QuizGenerationController {
         return StackedGeneratePreviewResponse.from(stackedQuizGenerationService.generate(
                 jwt.getSubject(), request.fileId(), request.summaryModelId(),
                 request.minChars(), request.maxChars(), request.forceMergeChars()));
+    }
+
+    @Operation(summary = "입력 토큰 계산 미리보기 — 실험(DEV-438)",
+            description = "업로드 파일(MD·PDF)을 퀴즈 생성과 같은 document 블록으로 조립해 LLM 입력 토큰 수를 "
+                    + "미리 계산한다. 저장 없음. provider 설정(bedrock=CountTokens 정확값 / local=JTokkit 근사값)을 따른다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "modelId + inputTokens 반환", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "fileId 누락·미지원 입력·손상 미디어"),
+            @ApiResponse(responseCode = "403", description = "콘텐츠 소유자가 아님"),
+            @ApiResponse(responseCode = "404", description = "콘텐츠를 찾을 수 없음"),
+            @ApiResponse(responseCode = "502", description = "토큰 계산 provider 호출 실패")
+    })
+    @PostMapping("/token-count-preview")
+    public TokenCountPreviewResponse tokenCountPreview(@AuthenticationPrincipal Jwt jwt,
+                                                       @RequestBody TokenCountPreviewRequest request) {
+        return TokenCountPreviewResponse.from(tokenCountPreviewService.preview(
+                jwt.getSubject(), request.fileId(), request.modelId(), request.userPrompt(),
+                Boolean.TRUE.equals(request.enableCitations())));
     }
 
 }

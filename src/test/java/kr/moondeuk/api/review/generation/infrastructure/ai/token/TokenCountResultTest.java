@@ -13,28 +13,45 @@ class TokenCountResultTest {
     class 결과_생성 {
 
         @Test
-        void 토큰_수를_보존한다() {
+        void 텍스트와_이미지_토큰_수를_구분해_보존한다() {
             // given & when
-            TokenCountResult result = new TokenCountResult(123);
+            TokenCountResult result = new TokenCountResult(100, 27);
 
             // then
-            assertThat(result.inputTokens()).isEqualTo(123);
+            assertThat(result.textTokens()).isEqualTo(100);
+            assertThat(result.imageTokens()).isEqualTo(27);
         }
 
         @Test
-        void 토큰_수_0은_허용한다() {
+        void 총합은_텍스트와_이미지의_합이다() {
             // given & when
-            TokenCountResult result = new TokenCountResult(0);
+            TokenCountResult result = new TokenCountResult(100, 27);
 
             // then
-            assertThat(result.inputTokens()).isZero();
+            assertThat(result.totalTokens()).isEqualTo(127);
         }
 
         @Test
-        void 음수_토큰_수는_거부한다() {
+        void 모두_0은_허용한다() {
+            // given & when
+            TokenCountResult result = new TokenCountResult(0, 0);
+
+            // then
+            assertThat(result.totalTokens()).isZero();
+        }
+
+        @Test
+        void 음수_텍스트_토큰은_거부한다() {
             // when & then
             assertThatIllegalArgumentException()
-                    .isThrownBy(() -> new TokenCountResult(-1));
+                    .isThrownBy(() -> new TokenCountResult(-1, 0));
+        }
+
+        @Test
+        void 음수_이미지_토큰은_거부한다() {
+            // when & then
+            assertThatIllegalArgumentException()
+                    .isThrownBy(() -> new TokenCountResult(0, -1));
         }
     }
 

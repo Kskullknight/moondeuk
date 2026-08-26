@@ -246,6 +246,33 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
   <div id="pdfSplitResult"></div>
 </div>
 
+<!-- TOKEN COUNT PREVIEW (DEV-438) -->
+<div class="card">
+  <h2>4.8단계 · 입력 토큰 계산 미리보기 <span class="badge">DEV-438</span> <span id="sTokenCount" class="badge">대기</span></h2>
+  <div class="row">
+    <select id="tokenCountFileSelect"><option value="">파일 선택 (4단계에서 자동 채움)</option></select>
+    <input id="tokenCountFileIdInput" type="text" placeholder="또는 fileId 직접 입력" style="width:18rem">
+    <input id="tokenCountModelInput" type="text" placeholder="모델 ID (비우면 서버 기본)" style="width:18rem">
+    <input id="tokenCountPromptInput" type="text" placeholder="userPrompt (선택)" style="width:16rem">
+    <label style="white-space:nowrap"><input type="checkbox" id="tokenCountCitations"> PDF 비주얼 모드(citations)</label>
+    <button id="btnTokenCount" class="primary" disabled>계산 (POST /api/reviews/token-count-preview)</button>
+  </div>
+  <p class="muted">업로드 파일(MD·PDF)을 퀴즈 생성과 같은 <strong>document 블록</strong>으로 조립해
+  LLM 입력 토큰 수를 미리 계산합니다 (저장 없음). 결과는 서버의
+  <code>app.ai.token-counter.provider</code> 설정을 따릅니다 — <strong>bedrock</strong>이면 CountTokens API
+  (<code>bedrock:CountTokens</code> IAM 권한 필요. CountTokens가 document·image 블록과 프로필 ID를 받지
+  못해, 문서는 텍스트로 펼쳐 실제 토크나이저로 계산하고 이미지는 ceil(w×h/750)을 합산하는
+  <strong>하이브리드</strong>로 동작), <strong>local</strong>이면 JTokkit(cl100k_base) 근사값.
+  결과는 <strong>텍스트/이미지 토큰으로 구분</strong>해 표시됩니다. 노션 유래 콘텐츠는 퀴즈 생성과 같은
+  규칙(첨부 가능 형식만, 등장 순서, 상한 20장)으로 <strong>이관 이미지를 함께 계산</strong>하며,
+  직접 업로드한 MD·PDF는 연결 이미지가 없어 이미지 토큰이 0입니다(본문 이미지 표식은 생략 — 수 토큰 근사).
+  <strong>PDF 비주얼 모드(citations)</strong> 체크 시 Claude가 페이지를 텍스트+이미지로 함께 처리하는 기준으로
+  계산합니다(페이지당 장변 1568px 가정 ceil(w×h/750) — Letter 1쪽 ≈ 2,534토큰). 체크 해제(기본)가
+  현재 퀴즈 생성 요청과 동일한 값입니다 — citations 없는 Converse 요청은 텍스트 추출 모드로 처리·과금됩니다.
+  미지원 입력·손상 미디어는 400, provider 호출 실패는 502로 구분됩니다.</p>
+  <div id="tokenCountResult"></div>
+</div>
+
 <!-- STEP 5 -->
 <div class="card">
   <h2>5단계 · 리뷰(퀴즈) 생성 <span id="s5" class="badge">대기</span></h2>
@@ -698,6 +725,7 @@ function addContent(c) {
   refreshSplitFileSelect();
   refreshStackedFileSelect();
   refreshPdfSplitFileSelect();
+  refreshTokenCountFileSelect();
   // 5단계 입력에 fileId 자동 축적
   $("fileIdsInput").value = contents.map(x => x.fileId).join(", ");
   updateReviewButton();
@@ -868,6 +896,51 @@ $("btnPdfSplitPreview").onclick = async () => {
       <pre style="white-space:pre-wrap;margin:.35rem 0 0">${esc(c.previewText)}</pre>
     </div>`;
   }).join("") || '<p class="muted">slice 없음</p>');
+};
+
+/* ---------- 4.8단계: 입력 토큰 계산 미리보기 (DEV-438) ---------- */
+function refreshTokenCountFileSelect() {
+  const sel = $("tokenCountFileSelect");
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">파일 선택 (4단계에서 자동 채움)</option>' + contents.map(c =>
+    `<option value="${esc(c.fileId)}">${esc(c.name)} (${esc(c.fileType)})</option>`).join("");
+  sel.value = contents.some(c => c.fileId === prev) ? prev : (contents.at(-1)?.fileId ?? "");
+  if (sel.value) $("tokenCountFileIdInput").value = sel.value;
+  updateTokenCountButton();
+}
+function updateTokenCountButton() {
+  $("btnTokenCount").disabled = !$("tokenCountFileIdInput").value.trim();
+}
+$("tokenCountFileSelect").onchange = () => {
+  if ($("tokenCountFileSelect").value) $("tokenCountFileIdInput").value = $("tokenCountFileSelect").value;
+  updateTokenCountButton();
+};
+$("tokenCountFileIdInput").oninput = updateTokenCountButton;
+$("btnTokenCount").onclick = async () => {
+  const fileId = $("tokenCountFileIdInput").value.trim();
+  if (!fileId) { setBadge("sTokenCount", "fileId를 입력하세요", "err"); return; }
+  setBadge("sTokenCount", "계산 중…", "wait");
+  const body = { fileId };
+  const modelId = $("tokenCountModelInput").value.trim();
+  const userPrompt = $("tokenCountPromptInput").value.trim();
+  if (modelId) body.modelId = modelId;
+  if (userPrompt) body.userPrompt = userPrompt;
+  if ($("tokenCountCitations").checked) body.enableCitations = true;
+  const r = await call("POST", "/api/reviews/token-count-preview", body);
+  if (r.status !== 200 || typeof r.json?.inputTokens !== "number") {
+    setBadge("sTokenCount", "실패 " + r.status, "err");
+    $("tokenCountResult").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+    return;
+  }
+  setBadge("sTokenCount", `${r.json.inputTokens.toLocaleString()} 토큰`, "ok");
+  $("tokenCountResult").innerHTML = `
+    <div class="q">
+      <span class="qtype">입력 토큰</span>
+      <strong>총 ${r.json.inputTokens.toLocaleString()}</strong>
+      <span class="muted"> · 텍스트 ${r.json.textTokens.toLocaleString()}
+      · 이미지 ${r.json.imageTokens.toLocaleString()}
+      · 모델: <code>${esc(r.json.modelId)}</code></span>
+    </div>`;
 };
 
 /* ---------- 4.6단계: 적층(롤링 요약) 생성 실험 (DEV-415) ---------- */

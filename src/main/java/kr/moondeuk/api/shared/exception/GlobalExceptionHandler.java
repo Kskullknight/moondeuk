@@ -19,6 +19,7 @@ import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
+import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
@@ -175,6 +176,18 @@ public class GlobalExceptionHandler {
     public ProblemDetail handlePdfProcessingFailed(PdfProcessingException e) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
         problem.setProperty("code", "PDF_PROCESSING_FAILED");
+        return problem;
+    }
+
+    // 토큰 계산 실패(DEV-438) — 입력 문제(미지원·손상)는 400, provider 측 실패는 502로 구분한다.
+    @ExceptionHandler(TokenCountException.class)
+    public ProblemDetail handleTokenCountFailed(TokenCountException e) {
+        HttpStatus status = e.failureType() == TokenCountException.FailureType.PROVIDER_FAILURE
+                ? HttpStatus.BAD_GATEWAY
+                : HttpStatus.BAD_REQUEST;
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, e.getMessage());
+        problem.setProperty("code", "TOKEN_COUNT_FAILED");
+        problem.setProperty("failureType", e.failureType().name());
         return problem;
     }
 

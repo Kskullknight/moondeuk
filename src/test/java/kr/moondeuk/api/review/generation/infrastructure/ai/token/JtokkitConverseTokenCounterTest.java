@@ -94,7 +94,8 @@ class JtokkitConverseTokenCounterTest {
             TokenCountResult result = counter.count(MODEL_ID, request);
 
             // then
-            assertThat(result.inputTokens()).isEqualTo(tokens("user") + tokens(text));
+            assertThat(result.textTokens()).isEqualTo(tokens("user") + tokens(text));
+            assertThat(result.imageTokens()).isZero();
         }
 
         @Test
@@ -109,7 +110,7 @@ class JtokkitConverseTokenCounterTest {
             TokenCountResult result = counter.count(MODEL_ID, request);
 
             // then
-            assertThat(result.inputTokens()).isEqualTo(tokens("user") + tokens(text));
+            assertThat(result.textTokens()).isEqualTo(tokens("user") + tokens(text));
         }
 
         @Test
@@ -124,7 +125,7 @@ class JtokkitConverseTokenCounterTest {
             TokenCountResult result = counter.count(MODEL_ID, request);
 
             // then
-            assertThat(result.inputTokens()).isEqualTo(tokens("user") + tokens(text));
+            assertThat(result.textTokens()).isEqualTo(tokens("user") + tokens(text));
         }
 
         @Test
@@ -151,7 +152,7 @@ class JtokkitConverseTokenCounterTest {
             int expected = tokens(system1) + tokens(system2)
                     + tokens("user") + tokens(userText)
                     + tokens("assistant") + tokens(assistantText);
-            assertThat(result.inputTokens()).isEqualTo(expected);
+            assertThat(result.textTokens()).isEqualTo(expected);
         }
 
         @Test
@@ -170,7 +171,7 @@ class JtokkitConverseTokenCounterTest {
             TokenCountResult result = counter.count(MODEL_ID, request);
 
             // then
-            assertThat(result.inputTokens()).isEqualTo(tokens("user") + tokens(first) + tokens(second));
+            assertThat(result.textTokens()).isEqualTo(tokens("user") + tokens(first) + tokens(second));
         }
 
         @Test
@@ -182,7 +183,7 @@ class JtokkitConverseTokenCounterTest {
             TokenCountResult result = counter.count(MODEL_ID, request);
 
             // then
-            assertThat(result.inputTokens()).isZero();
+            assertThat(result.textTokens()).isZero();
         }
     }
 
@@ -202,7 +203,7 @@ class JtokkitConverseTokenCounterTest {
             TokenCountResult result = counter.count(MODEL_ID, request);
 
             // then
-            assertThat(result.inputTokens()).isEqualTo(
+            assertThat(result.textTokens()).isEqualTo(
                     tokens("user") + tokens("hi") + tokens("{\"thinking\":true}"));
         }
 
@@ -227,7 +228,7 @@ class JtokkitConverseTokenCounterTest {
 
             // then
             String expectedJson = "{\"config\":{\"mode\":\"fast\",\"budget\":512},\"tags\":[\"a\",\"b\"]}";
-            assertThat(result.inputTokens()).isEqualTo(
+            assertThat(result.textTokens()).isEqualTo(
                     tokens("user") + tokens("hi") + tokens(expectedJson));
         }
     }
@@ -259,7 +260,7 @@ class JtokkitConverseTokenCounterTest {
             TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
 
             // then
-            assertThat(result.inputTokens()).isEqualTo(
+            assertThat(result.textTokens()).isEqualTo(
                     tokens("user") + tokens("study-material") + tokens(markdown));
         }
 
@@ -278,7 +279,7 @@ class JtokkitConverseTokenCounterTest {
             TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
 
             // then
-            assertThat(result.inputTokens()).isEqualTo(tokens("user") + tokens("notes") + tokens(text));
+            assertThat(result.textTokens()).isEqualTo(tokens("user") + tokens("notes") + tokens(text));
         }
 
         @Test
@@ -294,7 +295,7 @@ class JtokkitConverseTokenCounterTest {
             TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
 
             // then
-            assertThat(result.inputTokens()).isEqualTo(
+            assertThat(result.textTokens()).isEqualTo(
                     tokens("user") + tokens("inline") + tokens("inline document text"));
         }
 
@@ -312,8 +313,47 @@ class JtokkitConverseTokenCounterTest {
             TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
 
             // then
-            assertThat(result.inputTokens()).isEqualTo(
+            assertThat(result.textTokens()).isEqualTo(
                     tokens("user") + tokens("notes") + tokens("3장 강의 자료") + tokens("body"));
+        }
+
+        @Test
+        void citations_활성_PDF는_페이지_이미지_토큰을_함께_합산한다() {
+            // given - Claude 비주얼 모드와 동일: 추출 텍스트 + 페이지를 이미지로 처리.
+            // 페이지 렌더 크기는 비전 상한(장변 1568px) 가정 — Letter(612×792pt) 2쪽
+            // → 1212×1568, ceil(1,900,416 / 750) = 2534 토큰/쪽 × 2 = 5068
+            byte[] pdf = TokenCountFixtures.pdfWithPages("page one", "page two");
+            DocumentBlock document = DocumentBlock.builder()
+                    .format(DocumentFormat.PDF)
+                    .name("cited")
+                    .citations(c -> c.enabled(true))
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(pdf)))
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
+
+            // then
+            assertThat(result.textTokens()).isEqualTo(
+                    tokens("user") + tokens("cited") + tokens(extractText(pdf)));
+            assertThat(result.imageTokens()).isEqualTo(5068);
+        }
+
+        @Test
+        void citations_비활성_PDF는_텍스트만_합산한다() {
+            // given - Bedrock Converse는 citations 없이는 텍스트 추출 모드로 동작한다
+            byte[] pdf = TokenCountFixtures.pdfWithPages("only text mode");
+            DocumentBlock document = DocumentBlock.builder()
+                    .format(DocumentFormat.PDF)
+                    .name("plain")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(pdf)))
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
+
+            // then
+            assertThat(result.imageTokens()).isZero();
         }
 
         @Test
@@ -330,7 +370,7 @@ class JtokkitConverseTokenCounterTest {
             TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
 
             // then
-            assertThat(result.inputTokens()).isEqualTo(
+            assertThat(result.textTokens()).isEqualTo(
                     tokens("user") + tokens("lecture") + tokens(extractText(pdf)));
         }
 
@@ -360,24 +400,26 @@ class JtokkitConverseTokenCounterTest {
         }
 
         @Test
-        void 이미지는_면적을_750으로_나눠_올림한_값으로_계산한다() {
-            // when & then - ceil(200×100 / 750) = 27
-            assertThat(counter.count(MODEL_ID, imageRequest(200, 100)).inputTokens())
-                    .isEqualTo(tokens("user") + 27);
+        void 이미지는_면적을_750으로_나눠_올림한_값을_이미지_토큰으로_계산한다() {
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, imageRequest(200, 100));
+
+            // then - ceil(200×100 / 750) = 27, role은 텍스트 토큰으로 구분된다
+            assertThat(result.imageTokens()).isEqualTo(27);
+            assertThat(result.textTokens()).isEqualTo(tokens("user"));
+            assertThat(result.totalTokens()).isEqualTo(tokens("user") + 27);
         }
 
         @Test
         void 면적이_750으로_나누어_떨어지면_올림_없이_계산한다() {
             // when & then - 30×25 = 750 → 1
-            assertThat(counter.count(MODEL_ID, imageRequest(30, 25)).inputTokens())
-                    .isEqualTo(tokens("user") + 1);
+            assertThat(counter.count(MODEL_ID, imageRequest(30, 25)).imageTokens()).isEqualTo(1);
         }
 
         @Test
         void 최소_크기_이미지도_1토큰_이상으로_계산한다() {
             // when & then - ceil(1×1 / 750) = 1
-            assertThat(counter.count(MODEL_ID, imageRequest(1, 1)).inputTokens())
-                    .isEqualTo(tokens("user") + 1);
+            assertThat(counter.count(MODEL_ID, imageRequest(1, 1)).imageTokens()).isEqualTo(1);
         }
     }
 
@@ -413,12 +455,13 @@ class JtokkitConverseTokenCounterTest {
             // when
             TokenCountResult result = counter.count(MODEL_ID, request);
 
-            // then - ceil(150×100 / 750) = 20
-            int expected = tokens(system) + tokens("user")
+            // then - ceil(150×100 / 750) = 20은 이미지 토큰으로, 나머지는 텍스트 토큰으로 구분된다
+            int expectedText = tokens(system) + tokens("user")
                     + tokens("study-material") + tokens(markdown)
-                    + 20
                     + tokens(instruction);
-            assertThat(result.inputTokens()).isEqualTo(expected);
+            assertThat(result.textTokens()).isEqualTo(expectedText);
+            assertThat(result.imageTokens()).isEqualTo(20);
+            assertThat(result.totalTokens()).isEqualTo(expectedText + 20);
         }
     }
 
@@ -518,22 +561,6 @@ class JtokkitConverseTokenCounterTest {
 
             // when & then
             assertFailure(request, TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT);
-        }
-
-        @Test
-        void citations_활성_문서는_미지원으로_거부한다() {
-            // given - citations 활성 시 Bedrock이 페이지를 텍스트+이미지로 함께 처리해
-            // 텍스트 추출만으로는 크게 과소계산하므로 거부한다
-            ContentBlock block = ContentBlock.fromDocument(DocumentBlock.builder()
-                    .format(DocumentFormat.PDF)
-                    .name("cited")
-                    .citations(c -> c.enabled(true))
-                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(
-                            TokenCountFixtures.pdfWithPages("page one"))))
-                    .build());
-
-            // when & then
-            assertFailure(requestOf(block), TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT);
         }
 
         @Test
