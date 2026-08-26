@@ -19,7 +19,8 @@ class QuotaServiceTest {
     private final GenerationUsageRepository usageRepository = mock(GenerationUsageRepository.class);
     private final BillingProperties properties = new BillingProperties(
             new BillingProperties.RevenueCatProperties("token"),
-            new BillingProperties.QuotaProperties(15));
+            new BillingProperties.QuotaProperties(15),
+            new BillingProperties.CreditPackProperties("moondeuk_credit_10", 10));
     private final QuotaService quotaService = new QuotaService(usageRepository, properties);
 
     @Test

@@ -48,9 +48,9 @@ class EntitlementApiIntegrationTest extends AbstractApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.tier").value("premium"))
                 .andExpect(jsonPath("$.credit.balance").value(5))
-                .andExpect(jsonPath("$.monthlyQuota.limit").value(15))
+                .andExpect(jsonPath("$.monthlyQuota.limit").value(10))
                 .andExpect(jsonPath("$.monthlyQuota.used").value(0))
-                .andExpect(jsonPath("$.monthlyQuota.remaining").value(15));
+                .andExpect(jsonPath("$.monthlyQuota.remaining").value(10));
     }
 
     @Test
