@@ -2,6 +2,7 @@ package kr.moondeuk.api.review.generation.application;
 
 import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
 
+import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.InvalidQuizChoicesException;
@@ -15,6 +16,7 @@ import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
@@ -43,6 +45,7 @@ public class QuizGenerationService {
     private final LlmClient llmClient;
     private final ReviewCardService reviewCardService;
     private final PostHogAnalytics analytics;
+    private final GenerationBillingService generationBillingService;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
@@ -50,7 +53,8 @@ public class QuizGenerationService {
                                  NotionImageRepository notionImageRepository,
                                  @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
                                  ReviewCardService reviewCardService,
-                                 PostHogAnalytics analytics) {
+                                 PostHogAnalytics analytics,
+                                 GenerationBillingService generationBillingService) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
         this.contentRepository = contentRepository;
@@ -58,6 +62,7 @@ public class QuizGenerationService {
         this.llmClient = llmClient;
         this.reviewCardService = reviewCardService;
         this.analytics = analytics;
+        this.generationBillingService = generationBillingService;
     }
 
     @Async
@@ -102,6 +107,8 @@ public class QuizGenerationService {
             job.fail(overallFailureMessage(job));
             jobRepository.save(job);
             analytics.quizGenerationFailed(job.getMemberId(), "no_content");
+            generationBillingService.settle(job.getMemberId(), job.getChargeMethod(),
+                    job.getId(), job.getFiles().size(), 0);
             return;
         }
 
@@ -128,6 +135,11 @@ public class QuizGenerationService {
             analytics.quizGenerationFailed(job.getMemberId(), generationFailureReason(e));
         }
         jobRepository.save(job);
+        // 정산 — 쿼터: 성공 파일 적립 / 크레딧: 실패 파일 환불. 잡 상태 저장 후 수행해
+        // 정산 실패가 잡 결과를 깨지 않게 한다.
+        generationBillingService.settle(job.getMemberId(), job.getChargeMethod(), job.getId(),
+                job.getFiles().size(),
+                job.getStatus() == QuizGenerationStatus.SUCCEEDED ? job.succeededFileIds().size() : 0);
     }
 
     // 폴더 생성 단계 실패를 PostHog reason 값으로 축약한다 (DEV-278).

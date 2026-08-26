@@ -15,6 +15,7 @@ import kr.moondeuk.api.member.domain.repository.MemberRepository;
 import kr.moondeuk.api.member.exception.MemberNotFoundException;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,6 +36,7 @@ public class InviteService {
     private final InviteProperties inviteProperties;
     private final MemberRepository memberRepository;
     private final PostHogAnalytics postHogAnalytics;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Transactional
     public MyInviteResponse getMyInvite(String memberId) {
@@ -86,9 +88,11 @@ public class InviteService {
         }
 
         try {
-            inviteRedemptionRepository.save(
+            InviteRedemption redemption = inviteRedemptionRepository.save(
                     InviteRedemption.record(inviter.getMemberId(), memberId, subjectHash, code));
             postHogAnalytics.inviteRedeemed(inviter.getMemberId(), memberId);
+            eventPublisher.publishEvent(new InviteRedeemedEvent(
+                    inviter.getMemberId(), memberId, redemption.getId()));
         } catch (DataIntegrityViolationException e) {
             // 동시 요청 race — UNIQUE 제약이 최종 방어선
             throw new AlreadyRedeemedException();

@@ -52,6 +52,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/auth/**").permitAll()
                         // 노션 OAuth redirect는 브라우저가 토큰 없이 도착한다
                         .requestMatchers("/api/connections/notion/callback").permitAll()
+                        // RevenueCat 웹훅 — 자체 Authorization 헤더 대조로 인증한다(컨트롤러에서 검증)
+                        .requestMatchers("/api/webhooks/revenuecat").permitAll()
                         // Swagger UI/OpenAPI 문서 - 실제 노출은 springdoc enabled 플래그(dev 프로파일)로만 제어된다
                         .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**", "/v3/api-docs.yaml").permitAll()
                         .anyRequest().authenticated())

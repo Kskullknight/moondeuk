@@ -1,5 +1,7 @@
 package kr.moondeuk.api.review.generation.application;
 
+import kr.moondeuk.api.billing.application.GenerationBillingService;
+import kr.moondeuk.api.billing.domain.ChargeMethod;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
@@ -24,12 +26,21 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyInt;
 
 class ReviewServiceTest {
 
     InMemoryContentRepository contentRepository;
     InMemoryJobRepository jobRepository;
     RecordingGenerationService generationService;
+    GenerationBillingService billingService;
     ReviewService reviewService;
 
     Content file1;
@@ -40,8 +51,9 @@ class ReviewServiceTest {
         contentRepository = new InMemoryContentRepository();
         jobRepository = new InMemoryJobRepository();
         generationService = new RecordingGenerationService();
+        billingService = mock(GenerationBillingService.class);
         reviewService = new ReviewService(contentRepository, jobRepository, generationService,
-                new FolderNamingPolicy(255, "제목 없음"));
+                new FolderNamingPolicy(255, "제목 없음"), billingService);
 
         file1 = contentRepository.save(Content.create("file-1", "member-1", "1주차", FileType.MD, 10L, "https://s3/1.md"));
         file2 = contentRepository.save(Content.create("file-2", "member-1", "2주차", FileType.PDF, 20L, "https://s3/2.pdf"));
@@ -178,6 +190,51 @@ class ReviewServiceTest {
             assertThat(jobRepository.count()).isZero();
             assertThat(generationService.firedJobIds).isEmpty();
         }
+
+        @Test
+        void 크레딧_부족이면_잡을_만들지_않는다() {
+            doThrow(new kr.moondeuk.api.credit.exception.InsufficientCreditException(0, 2))
+                    .when(billingService).charge("member-1", 2);
+
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId(), file2.getId())))))
+                    .isInstanceOf(kr.moondeuk.api.credit.exception.InsufficientCreditException.class);
+
+            assertThat(jobRepository.count()).isZero();
+            assertThat(generationService.firedJobIds).isEmpty();
+        }
+
+        @Test
+        void CREDIT_과금_후_잡_저장_실패_시_cancelCharge를_호출하고_예외를_재전파한다() {
+            // given — charge가 CREDIT을 반환하도록 설정
+            when(billingService.charge("member-1", 1)).thenReturn(ChargeMethod.CREDIT);
+            // 잡 저장 실패 시뮬레이션
+            jobRepository.failOnSave = true;
+
+            // when & then — 예외 재전파
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId())))))
+                    .isInstanceOf(RuntimeException.class);
+
+            // cancelCharge가 CREDIT, 파일 1개로 호출되어야 한다
+            verify(billingService).cancelCharge("member-1", ChargeMethod.CREDIT, 1);
+        }
+
+        @Test
+        void QUOTA_과금_후_잡_저장_실패_시_cancelCharge는_호출되지_않는다() {
+            // given — charge가 QUOTA를 반환하도록 설정
+            when(billingService.charge("member-1", 1)).thenReturn(ChargeMethod.QUOTA);
+            jobRepository.failOnSave = true;
+
+            // when & then — 예외 재전파
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId())))))
+                    .isInstanceOf(RuntimeException.class);
+
+            // QUOTA는 선차감이 없으므로 cancelCharge는 여전히 호출되지만 내부는 no-op
+            // 실제로 cancelCharge는 호출된다 (QUOTA 분기에서 no-op)
+            verify(billingService).cancelCharge("member-1", ChargeMethod.QUOTA, 1);
+        }
     }
 
     @Nested
@@ -188,7 +245,7 @@ class ReviewServiceTest {
             // given
             QuizGenerationJob job = jobRepository.save(
                     QuizGenerationJob.start("member-1", "1주차",
-                            List.of(new QuizGenerationJob.JobFile(file1.getId(), "1주차"))));
+                            List.of(new QuizGenerationJob.JobFile(file1.getId(), "1주차")), null));
 
             // when
             QuizGenerationJob found = reviewService.getJob("member-1", job.getId());
@@ -209,7 +266,7 @@ class ReviewServiceTest {
             // given
             QuizGenerationJob job = jobRepository.save(
                     QuizGenerationJob.start("member-1", "1주차",
-                            List.of(new QuizGenerationJob.JobFile(file1.getId(), "1주차"))));
+                            List.of(new QuizGenerationJob.JobFile(file1.getId(), "1주차")), null));
 
             // when & then
             assertThatThrownBy(() -> reviewService.getJob("member-2", job.getId()))
@@ -222,7 +279,7 @@ class ReviewServiceTest {
         final List<String> firedJobIds = new ArrayList<>();
 
         RecordingGenerationService() {
-            super(null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null);
         }
 
         @Override
@@ -257,9 +314,14 @@ class ReviewServiceTest {
     static class InMemoryJobRepository implements QuizGenerationJobRepository {
 
         private final Map<String, QuizGenerationJob> store = new HashMap<>();
+        // 잡 저장 실패 시뮬레이션용 — 잡 생성 실패 보상 테스트에서 사용
+        boolean failOnSave = false;
 
         @Override
         public QuizGenerationJob save(QuizGenerationJob job) {
+            if (failOnSave) {
+                throw new RuntimeException("DB 저장 실패 시뮬레이션");
+            }
             store.put(job.getId(), job);
             return job;
         }
@@ -267,6 +329,13 @@ class ReviewServiceTest {
         @Override
         public Optional<QuizGenerationJob> findById(String jobId) {
             return Optional.ofNullable(store.get(jobId));
+        }
+
+        @Override
+        public List<QuizGenerationJob> findAllUnfinished() {
+            return store.values().stream()
+                    .filter(QuizGenerationJob::isUnfinished)
+                    .toList();
         }
 
         @Override

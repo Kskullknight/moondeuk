@@ -1,5 +1,7 @@
 package kr.moondeuk.api.review.generation.application;
 
+import kr.moondeuk.api.billing.application.GenerationBillingService;
+import kr.moondeuk.api.billing.domain.ChargeMethod;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
@@ -25,6 +27,7 @@ public class ReviewService {
     private final QuizGenerationJobRepository jobRepository;
     private final QuizGenerationService generationService;
     private final FolderNamingPolicy namingPolicy;
+    private final GenerationBillingService generationBillingService;
 
     // 이미 업로드된 file(콘텐츠)들로부터 폴더 단위로 퀴즈 생성을 시작한다.
     // 검증은 원자적 — 전 폴더의 전 파일을 먼저 확인하고, 하나라도 실패하면 잡을 전혀 만들지 않는다.
@@ -51,17 +54,30 @@ public class ReviewService {
             }
         }
 
-        List<StartedJob> started = folders.stream()
-                .map(folder -> {
-                    String folderName = resolveName(folder, contents);
-                    List<QuizGenerationJob.JobFile> files = folder.fileIds().stream()
-                            .map(fileId -> new QuizGenerationJob.JobFile(fileId, contents.get(fileId).getName()))
-                            .toList();
-                    QuizGenerationJob job = jobRepository.save(
-                            QuizGenerationJob.start(memberId, folderName, files));
-                    return new StartedJob(folderName, job.getId(), job.getStatus());
-                })
-                .toList();
+        // 과금은 검증 통과 후·잡 생성 전 — 구독: 월쿼터 검사, 무료: 크레딧 선차감(파일당 1).
+        // 같은 파일이 여러 폴더에 들어가면 폴더마다 생성(LLM 호출)이 일어나므로 중복 제거 없이 센다.
+        int requestedFileCount = folders.stream().mapToInt(folder -> folder.fileIds().size()).sum();
+        ChargeMethod chargeMethod = generationBillingService.charge(memberId, requestedFileCount);
+
+        // 잡 저장 실패 시 선차감 크레딧을 즉시 복구한다 — 정산할 잡이 없으므로 settle 경로 사용 불가.
+        // QUOTA·null은 cancelCharge가 no-op이므로 항상 안전하게 호출된다.
+        List<StartedJob> started;
+        try {
+            started = folders.stream()
+                    .map(folder -> {
+                        String folderName = resolveName(folder, contents);
+                        List<QuizGenerationJob.JobFile> files = folder.fileIds().stream()
+                                .map(fileId -> new QuizGenerationJob.JobFile(fileId, contents.get(fileId).getName()))
+                                .toList();
+                        QuizGenerationJob job = jobRepository.save(
+                                QuizGenerationJob.start(memberId, folderName, files, chargeMethod));
+                        return new StartedJob(folderName, job.getId(), job.getStatus());
+                    })
+                    .toList();
+        } catch (Exception e) {
+            generationBillingService.cancelCharge(memberId, chargeMethod, requestedFileCount);
+            throw e;
+        }
 
         started.forEach(job -> generationService.generateAsync(job.jobId()));
         return started;

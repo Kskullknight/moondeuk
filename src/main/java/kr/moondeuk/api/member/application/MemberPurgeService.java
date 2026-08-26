@@ -9,6 +9,8 @@ import kr.moondeuk.api.content.repository.FileJpaRepository;
 import kr.moondeuk.api.content.repository.NotionImageJpaEntity;
 import kr.moondeuk.api.content.repository.NotionImageJpaRepository;
 import kr.moondeuk.api.exam.repository.ExamJpaRepository;
+import kr.moondeuk.api.credit.infrastructure.persistence.CreditTransactionJpaRepository;
+import kr.moondeuk.api.credit.infrastructure.persistence.MemberCreditJpaRepository;
 import kr.moondeuk.api.invite.domain.InviteRedemption;
 import kr.moondeuk.api.invite.infrastructure.persistence.InviteCodeJpaRepository;
 import kr.moondeuk.api.invite.infrastructure.persistence.InviteRedemptionJpaRepository;
@@ -54,6 +56,8 @@ public class MemberPurgeService {
     private final S3FileDeleter s3FileDeleter;
     private final InviteCodeJpaRepository inviteCodeJpaRepository;
     private final InviteRedemptionJpaRepository inviteRedemptionJpaRepository;
+    private final MemberCreditJpaRepository memberCreditJpaRepository;
+    private final CreditTransactionJpaRepository creditTransactionJpaRepository;
 
     @Transactional(readOnly = true)
     public List<Member> findExpired(Instant threshold) {
@@ -124,6 +128,12 @@ public class MemberPurgeService {
             redemption.anonymizeMember(memberId);
         }
         inviteRedemptionJpaRepository.saveAll(redemptions);
+
+        // 5.6. 크레딧 — 지급형 재화라 법적 보관 의무 없음. 잔액·원장 모두 삭제한다
+        //      (재가입 중복 보상 방어는 invite_redemption.invitee_subject_hash가 담당.
+        //       purge 후 재가입 시 가입 보너스 재지급은 허용 — 30일 유예가 필요해 어뷰징 비실용).
+        memberCreditJpaRepository.deleteById(memberId);
+        creditTransactionJpaRepository.deleteAllByMemberId(memberId);
 
         // 6. 설정·토큰·회원 본체
         memberSettingJpaRepository.deleteById(memberId);

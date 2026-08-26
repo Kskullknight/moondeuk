@@ -4,6 +4,7 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
 import java.util.Optional;
 
 @Repository
@@ -31,6 +32,13 @@ public class QuizGenerationJobRepositoryImpl implements QuizGenerationJobReposit
     @Override
     public Optional<QuizGenerationJob> findById(String jobId) {
         return jpa.findById(jobId).map(QuizGenerationJobJpaEntity::toQuizGenerationJob);
+    }
+
+    @Override
+    public List<QuizGenerationJob> findAllUnfinished() {
+        return jpa.findAllUnfinished().stream()
+                .map(QuizGenerationJobJpaEntity::toQuizGenerationJob)
+                .toList();
     }
 
     @Override

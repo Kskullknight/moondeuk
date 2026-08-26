@@ -11,6 +11,13 @@ public interface QuizGenerationJobJpaRepository extends JpaRepository<QuizGenera
     // 하드 삭제 purge 용
     List<QuizGenerationJobJpaEntity> findAllByMemberId(String memberId);
 
+    // 재기동 크레딧 정산용 — PENDING/RUNNING 잡 전체 로드 (bulk-fail 전 호출)
+    @Query("""
+            SELECT j FROM QuizGenerationJobJpaEntity j
+            WHERE j.status IN (kr.moondeuk.api.review.generation.domain.QuizGenerationStatus.PENDING,
+                               kr.moondeuk.api.review.generation.domain.QuizGenerationStatus.RUNNING)
+            """)
+    List<QuizGenerationJobJpaEntity> findAllUnfinished();
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""

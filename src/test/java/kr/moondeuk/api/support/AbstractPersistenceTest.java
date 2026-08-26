@@ -1,5 +1,10 @@
 package kr.moondeuk.api.support;
 
+import kr.moondeuk.api.billing.infrastructure.persistence.JpaGenerationUsageRepository;
+import kr.moondeuk.api.billing.infrastructure.persistence.JpaMemberSubscriptionRepository;
+import kr.moondeuk.api.billing.infrastructure.persistence.JpaRevenueCatEventRepository;
+import kr.moondeuk.api.credit.infrastructure.persistence.JpaCreditTransactionRepository;
+import kr.moondeuk.api.credit.infrastructure.persistence.JpaMemberCreditRepository;
 import kr.moondeuk.api.connection.repository.NotionConnectionRepositoryImpl;
 import kr.moondeuk.api.connection.repository.NotionPageRepositoryImpl;
 import kr.moondeuk.api.content.repository.ContentRepositoryImpl;
@@ -50,7 +55,12 @@ import org.springframework.context.annotation.Import;
         ReviewLogRepositoryImpl.class,
         ReviewSummaryReaderImpl.class,
         QuizGenerationJobRepositoryImpl.class,
-        ExamRepositoryImpl.class
+        ExamRepositoryImpl.class,
+        JpaMemberSubscriptionRepository.class,
+        JpaGenerationUsageRepository.class,
+        JpaRevenueCatEventRepository.class,
+        JpaMemberCreditRepository.class,
+        JpaCreditTransactionRepository.class
 })
 public abstract class AbstractPersistenceTest extends AbstractIntegrationTest {
 }

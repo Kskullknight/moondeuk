@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.domain;
 
+import kr.moondeuk.api.billing.domain.ChargeMethod;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.AccessLevel;
@@ -42,8 +43,12 @@ public class QuizGenerationJob {
     private String errorMessage;
     private Instant createdAt;
     private List<JobFile> files;
+    // 잡 시작 시점의 과금 방식 스냅샷 — 잡 진행 중 구독 상태가 바뀌어도 정산은 이 값을 따른다.
+    // null은 이 배포 이전에 생성된 레거시 잡 — 종전 쿼터 방식으로 정산한다.
+    private ChargeMethod chargeMethod;
 
-    public static QuizGenerationJob start(String memberId, String folderName, List<JobFile> files) {
+    public static QuizGenerationJob start(String memberId, String folderName, List<JobFile> files,
+                                          ChargeMethod chargeMethod) {
         QuizGenerationJob job = new QuizGenerationJob();
         job.id = UUID.randomUUID().toString();
         job.memberId = memberId;
@@ -52,12 +57,14 @@ public class QuizGenerationJob {
         job.status = QuizGenerationStatus.PENDING;
         job.progress = 0;
         job.createdAt = Instant.now();
+        job.chargeMethod = chargeMethod;
         return job;
     }
 
     public static QuizGenerationJob reconstitute(String id, String memberId, String folderName,
                                                  QuizGenerationStatus status, int progress, String folderId,
-                                                 String errorMessage, Instant createdAt, List<JobFile> files) {
+                                                 String errorMessage, Instant createdAt, List<JobFile> files,
+                                                 ChargeMethod chargeMethod) {
         QuizGenerationJob job = new QuizGenerationJob();
         job.id = id;
         job.memberId = memberId;
@@ -68,6 +75,7 @@ public class QuizGenerationJob {
         job.errorMessage = errorMessage;
         job.createdAt = createdAt;
         job.files = files;
+        job.chargeMethod = chargeMethod;
         return job;
     }
 

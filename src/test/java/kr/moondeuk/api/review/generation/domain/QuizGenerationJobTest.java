@@ -12,7 +12,7 @@ class QuizGenerationJobTest {
 
     QuizGenerationJob job() {
         return QuizGenerationJob.start("member-1", "1주차 노트",
-                List.of(new QuizGenerationJob.JobFile("file-1", "노트.pdf")));
+                List.of(new QuizGenerationJob.JobFile("file-1", "노트.pdf")), null);
     }
 
     @Nested
@@ -114,7 +114,7 @@ class QuizGenerationJobTest {
             // given
             QuizGenerationJob job = QuizGenerationJob.start("member-1", "폴더명",
                     List.of(new QuizGenerationJob.JobFile("file-1", "노트.pdf"),
-                            new QuizGenerationJob.JobFile("file-2", "슬라이드.pptx")));
+                            new QuizGenerationJob.JobFile("file-2", "슬라이드.pptx")), null);
             job.run();
 
             // when
@@ -132,7 +132,7 @@ class QuizGenerationJobTest {
             // given
             QuizGenerationJob job = QuizGenerationJob.start("member-1", "폴더명",
                     List.of(new QuizGenerationJob.JobFile("file-1", "노트.pdf"),
-                            new QuizGenerationJob.JobFile("file-2", "슬라이드.pptx")));
+                            new QuizGenerationJob.JobFile("file-2", "슬라이드.pptx")), null);
             job.run();
 
             // when
