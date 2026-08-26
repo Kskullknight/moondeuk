@@ -44,6 +44,9 @@ class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(status().isOk())
                     .andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
             org.assertj.core.api.Assertions.assertThat(html).contains("워크벤치").contains("/api/workbench/config");
+            // 디렉터리 경로는 index.html로 리다이렉트 (정적 핸들러는 하위 디렉터리 welcome page를 안 연다)
+            mockMvc.perform(get("/workbench/")).andExpect(status().is3xxRedirection());
+            mockMvc.perform(get("/workbench")).andExpect(status().is3xxRedirection());
         }
     }
 
