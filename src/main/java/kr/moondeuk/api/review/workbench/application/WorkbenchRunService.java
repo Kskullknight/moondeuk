@@ -67,12 +67,12 @@ public class WorkbenchRunService {
 
     public WorkbenchRun start(String memberId, String fileId, List<String> pipelineIds, String summaryModelId,
                               Map<String, Map<String, Object>> options) {
-        return start(memberId, fileId, pipelineIds, summaryModelId, null, options);
+        return start(memberId, fileId, pipelineIds, summaryModelId, null, null, options);
     }
 
-    // options: 파이프라인 id → 그 파이프라인 몫의 오버라이드. 모르는 id의 옵션은 무시한다.
+    // generationModelId: null이면 프로덕션 기본 생성 모델. options: 파이프라인 id → 그 파이프라인 몫의 오버라이드(모르는 id는 무시).
     public WorkbenchRun start(String memberId, String fileId, List<String> pipelineIds, String summaryModelId,
-                              Integer totalBudget, Map<String, Map<String, Object>> options) {
+                              String generationModelId, Integer totalBudget, Map<String, Map<String, Object>> options) {
         if (summaryModelId == null || summaryModelId.isBlank()) {
             throw new IllegalArgumentException("summaryModelId는 필수입니다");
         }
@@ -91,7 +91,9 @@ public class WorkbenchRunService {
         registry.put(run);
         int budget = totalBudget != null ? totalBudget : defaultBudget;
         Map<String, Map<String, Object>> safeOptions = options == null ? Map.of() : options;
-        executor.execute(() -> orchestrate(run.runId(), chunks, pipelineIds, summaryModelId, budget, safeOptions));
+        String generationModel = generationModelId == null || generationModelId.isBlank() ? null : generationModelId.trim();
+        executor.execute(() -> orchestrate(run.runId(), chunks, pipelineIds, summaryModelId, generationModel, budget,
+                safeOptions));
         return run;
     }
 
@@ -109,13 +111,14 @@ public class WorkbenchRunService {
     }
 
     private void orchestrate(String runId, List<Chunk> chunks, List<String> pipelineIds, String summaryModelId,
-                             int budget, Map<String, Map<String, Object>> options) {
+                             String generationModelId, int budget, Map<String, Map<String, Object>> options) {
         try {
             Supplier<List<float[]>> sharedEmbeddings = memoize(
                     () -> embeddingClient.embedAll(chunks.stream().map(Chunk::getText).toList()));
             List<CompletableFuture<Void>> futures = pipelineIds.stream()
                     .map(id -> CompletableFuture.runAsync(() -> runPipeline(runId, id, chunks, new PipelineContext(
-                            sharedEmbeddings, summaryModelId, budget, options.getOrDefault(id, Map.of()))), executor))
+                            sharedEmbeddings, summaryModelId, generationModelId, budget,
+                            options.getOrDefault(id, Map.of()))), executor))
                     .toList();
             CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
 

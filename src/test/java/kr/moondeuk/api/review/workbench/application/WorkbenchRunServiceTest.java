@@ -177,6 +177,24 @@ class WorkbenchRunServiceTest {
     }
 
     @Test
+    void 생성_모델은_컨텍스트로_전달되고_공백이면_null이다() {
+        // given
+        java.util.List<String> seen = new java.util.ArrayList<>();
+        QuizPipeline probe = pipeline("probe", ctx -> {
+            seen.add(ctx.generationModelId());
+            return EMPTY;
+        });
+        WorkbenchRunService service = service(probe);
+
+        // when
+        service.start(MEMBER, FILE, List.of("probe"), "model", "gen-model", null, Map.of());
+        service.start(MEMBER, FILE, List.of("probe"), "model", " ", null, Map.of());
+
+        // then
+        assertThat(seen).containsExactly("gen-model", null);
+    }
+
+    @Test
     void 완료_시_메트릭을_계산하고_파일로_저장한다() {
         // when
         WorkbenchRun started = service(okPipeline).start(MEMBER, FILE, List.of("ok"), "model", Map.of());

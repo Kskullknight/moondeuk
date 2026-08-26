@@ -20,4 +20,10 @@ public interface LlmClient {
     // DEV-415 적층 실험용 — 세그먼트 요약들로 출제 키워드를 전역 배분 (생성 모델 고정, 구조화 출력).
     // 반환은 세그먼트 순서(1..segmentCount)의 키워드 목록 — 배분받지 못한 세그먼트는 빈 목록.
     List<List<String>> allocateQuizKeywords(String systemPrompt, String userPrompt, int segmentCount);
+
+    // 워크벤치(DEV-442) — 생성 모델을 호출마다 지정한다. keywordInstruction은 null 허용(통째 생성).
+    List<QuizCommand> generateQuizCommandsFromMarkdown(String generationModelId, String markdown, String keywordInstruction);
+
+    List<List<String>> allocateQuizKeywords(String generationModelId, String systemPrompt, String userPrompt,
+                                            int segmentCount);
 }

@@ -34,7 +34,8 @@ public class RefinePipeline implements QuizPipeline {
 
     @Override
     public PipelineResult run(List<Chunk> chunks, PipelineContext context) {
-        StackedGenerationResult result = stackedService.generateFromChunks(chunks, context.summaryModelId());
+        StackedGenerationResult result = stackedService.generateFromChunks(chunks, context.summaryModelId(),
+                context.generationModelId());
 
         // 청크 1개면 서비스가 통째 생성하고 세그먼트 계획을 비운다 — 출처는 전체 범위
         List<SegmentPlan> plans = result.segments().isEmpty()

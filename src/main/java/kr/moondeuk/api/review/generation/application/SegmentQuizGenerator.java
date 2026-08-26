@@ -37,14 +37,22 @@ public class SegmentQuizGenerator {
     }
 
     public SegmentGeneration generate(List<Chunk> chunks, List<SegmentSpec> segments, int totalBudget) {
+        return generate(chunks, segments, totalBudget, null);
+    }
+
+    // generationModelId가 null이면 프로덕션 기본 모델(기존 경로), 아니면 그 모델로 배분·생성 (워크벤치 실험 변수)
+    public SegmentGeneration generate(List<Chunk> chunks, List<SegmentSpec> segments, int totalBudget,
+                                      String generationModelId) {
         List<LlmCallRecord> calls = new ArrayList<>();
         List<String> allocationInputs = segments.stream().map(SegmentSpec::allocationInput).toList();
 
         String allocateUserPrompt = promptProvider.allocateUserPrompt(allocationInputs, totalBudget);
         long allocateStart = System.nanoTime();
-        List<List<String>> keywordsBySegment = enforceBudget(llmClient.allocateQuizKeywords(
-                promptProvider.allocateSystemPrompt(), allocateUserPrompt, segments.size()), totalBudget);
-        calls.add(new LlmCallRecord("allocate", null, null, TokenEstimator.estimateTokens(allocateUserPrompt),
+        List<List<String>> keywordsBySegment = enforceBudget(generationModelId == null
+                ? llmClient.allocateQuizKeywords(promptProvider.allocateSystemPrompt(), allocateUserPrompt, segments.size())
+                : llmClient.allocateQuizKeywords(generationModelId, promptProvider.allocateSystemPrompt(),
+                        allocateUserPrompt, segments.size()), totalBudget);
+        calls.add(new LlmCallRecord("allocate", null, generationModelId, TokenEstimator.estimateTokens(allocateUserPrompt),
                 TokenEstimator.estimateTokens(String.join(",", keywordsBySegment.stream().flatMap(List::stream).toList())),
                 elapsedMs(allocateStart)));
 
@@ -61,7 +69,9 @@ public class SegmentQuizGenerator {
             String instruction = promptProvider.countInstruction(keywords.size()) + "\n\n"
                     + promptProvider.generationContext(allocationInputs, s + 1);
             long generateStart = System.nanoTime();
-            List<QuizCommand> generated = llmClient.generateQuizCommandsFromMarkdown(markdown, instruction);
+            List<QuizCommand> generated = generationModelId == null
+                    ? llmClient.generateQuizCommandsFromMarkdown(markdown, instruction)
+                    : llmClient.generateQuizCommandsFromMarkdown(generationModelId, markdown, instruction);
             long durationMs = elapsedMs(generateStart);
             // 키워드당 1문제 계약을 코드가 강제 — 초과분은 절단하되 조용히 넘어가지 않는다
             if (generated.size() > keywords.size()) {
@@ -69,7 +79,7 @@ public class SegmentQuizGenerator {
                         s + 1, keywords.size(), generated.size());
                 generated = generated.subList(0, keywords.size());
             }
-            calls.add(new LlmCallRecord("generate", s + 1, null,
+            calls.add(new LlmCallRecord("generate", s + 1, generationModelId,
                     TokenEstimator.estimateTokens(markdown) + TokenEstimator.estimateTokens(instruction),
                     estimateQuizTokens(generated), durationMs));
             results.add(new SegmentQuizzes(s + 1, spec.chunkStart(), spec.chunkEnd(), keywords, generated));

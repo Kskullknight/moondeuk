@@ -148,6 +148,24 @@ class SegmentQuizGeneratorTest {
     }
 
     @Test
+    void 생성_모델이_지정되면_배분과_생성_모두_그_모델로_호출하고_기록에_남긴다() {
+        // given
+        when(llmClient.allocateQuizKeywords(eq("gen-model"), anyString(), anyString(), eq(1)))
+                .thenReturn(List.of(List.of("k")));
+        when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), anyString()))
+                .thenReturn(List.of(quiz("q")));
+
+        // when
+        SegmentGeneration result = generator.generate(CHUNKS, List.of(new SegmentSpec(0, 3, "A")), 30, "gen-model");
+
+        // then
+        assertThat(result.allQuizzes()).hasSize(1);
+        assertThat(result.calls()).extracting(LlmCallRecord::modelId).containsExactly("gen-model", "gen-model");
+        verify(llmClient, never()).allocateQuizKeywords(anyString(), anyString(), anyInt());
+        verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString(), anyString());
+    }
+
+    @Test
     void 세그먼트_계획에는_생성_문항_수가_기록된다() {
         // given
         when(llmClient.allocateQuizKeywords(anyString(), anyString(), anyInt()))

@@ -80,7 +80,8 @@
     <div class="row">
       <label>파일 (마크다운) <select id="file" style="min-width:320px"></select></label>
       <button id="reload-files">새로고침</button>
-      <label>요약 모델 ID <input id="model" style="width:280px" placeholder="qwen.qwen3-next-80b-a3b"></label>
+      <label>요약 모델 <select id="model" style="min-width:260px"></select></label>
+      <label>생성 모델 <select id="gen-model" style="min-width:260px"></select></label>
       <label>총 문항 예산 <input id="budget" type="number" min="1" max="60" placeholder="25"></label>
     </div>
     <div class="row" style="margin-top:10px">
@@ -127,7 +128,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const state = { token: localStorage.getItem('wb.token'), config: null, run: null, timer: null };
-  const colorOf = (id) => ({ v4: 'var(--p-v4)', structural: 'var(--p-structural)', refine: 'var(--p-refine)', semantic: 'var(--p-semantic)' })[id] || 'var(--p-other)';
+  const colorOf = (id) => ({ baseline: 'var(--p-v4)', refine: 'var(--p-refine)', semantic: 'var(--p-semantic)' })[id] || 'var(--p-other)';
   $('origin').textContent = location.origin;
 
   // ---------- API ----------
@@ -157,6 +158,7 @@
   async function boot() {
     state.config = await api('/api/workbench/config');
     renderPipelines(state.config.pipelines);
+    renderModels();
     if (state.token) { onLoggedIn(); return; }
     const init = () => {
       if (!window.google) { setTimeout(init, 200); return; }
@@ -178,7 +180,6 @@
     $('who-text').textContent = 'memberId ' + sub;
     $('who').classList.remove('hidden'); $('gsi-button').classList.add('hidden');
     $('login-note').classList.add('hidden'); $('form').classList.remove('hidden');
-    $('model').value = localStorage.getItem('wb.model') || '';
     loadFiles();
   }
   function logout() {
@@ -191,6 +192,15 @@
   function renderPipelines(ids) {
     $('pipelines').innerHTML = ids.map(id =>
       `<label><input type="checkbox" value="${id}" checked><span class="dot" style="background:${colorOf(id)}"></span>${id}</label>`).join('');
+  }
+  function renderModels() {
+    const c = state.config;
+    const opt = (v, selected) => `<option value="${esc(v)}"${selected ? ' selected' : ''}>${esc(v)}</option>`;
+    const savedSummary = localStorage.getItem('wb.model') || c.summaryModels[0];
+    $('model').innerHTML = c.summaryModels.map(v => opt(v, v === savedSummary)).join('');
+    const gens = c.generationModels.includes(c.defaultGenerationModel) ? c.generationModels : [c.defaultGenerationModel, ...c.generationModels];
+    const savedGen = localStorage.getItem('wb.genModel') || c.defaultGenerationModel;
+    $('gen-model').innerHTML = gens.map(v => opt(v, v === savedGen) ).join('');
   }
   async function loadFiles() {
     try {
@@ -206,18 +216,20 @@
     hide('form-err');
     const pipelines = [...document.querySelectorAll('#pipelines input:checked')].map(i => i.value);
     const fileId = $('file').value;
-    const summaryModelId = $('model').value.trim();
+    const summaryModelId = $('model').value;
+    const generationModelId = $('gen-model').value;
     if (!fileId) return show('form-err', '파일을 선택하세요');
     if (!pipelines.length) return show('form-err', '파이프라인을 하나 이상 선택하세요');
-    if (!summaryModelId) return show('form-err', '요약 모델 ID를 입력하세요');
+    if (!summaryModelId) return show('form-err', '요약 모델을 선택하세요');
     localStorage.setItem('wb.model', summaryModelId);
+    localStorage.setItem('wb.genModel', generationModelId);
     const options = {};
     const sem = {};
     if ($('s-target').value) sem.targetChars = +$('s-target').value;
     if ($('s-max').value) sem.maxChars = +$('s-max').value;
     if ($('s-min').value) sem.minChars = +$('s-min').value;
     if (Object.keys(sem).length) options.semantic = sem;
-    const body = { fileId, pipelines, summaryModelId, options };
+    const body = { fileId, pipelines, summaryModelId, generationModelId, options };
     if ($('budget').value) body.totalBudget = +$('budget').value;
     try {
       $('run').disabled = true;

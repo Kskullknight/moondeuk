@@ -255,25 +255,36 @@ public class SdkBedrockLlmClient implements LlmClient {
     }
 
     // DEV-415 적층 실험 — 세그먼트 원문(메모리 상 마크다운)에서 v4와 동일 프롬프트·스키마로 생성.
-    // 생성 모델은 프로덕션 modelId 고정 — 실험 변수는 요약 모델뿐이다 (설계 문서 §4).
+    // 생성 모델은 기본 프로덕션 modelId — 워크벤치(DEV-442)는 모델 ID를 받는 오버로드로 바꿔 쓴다.
     @Override
     public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown) {
-        return generateFromMarkdown(markdown, promptProvider.userPrompt(""));
+        return generateFromMarkdown(modelId, markdown, promptProvider.userPrompt(""));
     }
 
     // 키워드 지시를 v4 사용자 프롬프트 뒤에 덧붙인다 — 문항 수는 키워드 지시가 우선한다고 지시문에 명시.
     @Override
     public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown, String keywordInstruction) {
-        return generateFromMarkdown(markdown, promptProvider.userPrompt("") + "\n\n" + keywordInstruction);
+        return generateQuizCommandsFromMarkdown(modelId, markdown, keywordInstruction);
     }
 
-    private List<QuizCommand> generateFromMarkdown(String markdown, String userPromptText) {
-        Span span = tracer.spanBuilder("chat " + modelId).startSpan();
+    // 워크벤치(DEV-442) — 생성 모델을 실험 변수로. keywordInstruction이 null이면 v4와 동일한 통째 생성 프롬프트
+    @Override
+    public List<QuizCommand> generateQuizCommandsFromMarkdown(String generationModelId, String markdown,
+                                                              String keywordInstruction) {
+        String userPrompt = promptProvider.userPrompt("");
+        if (keywordInstruction != null) {
+            userPrompt += "\n\n" + keywordInstruction;
+        }
+        return generateFromMarkdown(generationModelId, markdown, userPrompt);
+    }
+
+    private List<QuizCommand> generateFromMarkdown(String generationModelId, String markdown, String userPromptText) {
+        Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
             span.setAttribute("gen_ai.operation.name", "chat");
-            span.setAttribute("gen_ai.request.model", modelId);
+            span.setAttribute("gen_ai.request.model", generationModelId);
             span.setAttribute("gen_ai.request.max_tokens", maxTokens);
             byte[] documentBytes = markdown.getBytes(StandardCharsets.UTF_8);
             requireNonEmptyDocument(documentBytes, DocumentFormat.MD);
@@ -290,7 +301,7 @@ public class SdkBedrockLlmClient implements LlmClient {
             long converseStart = System.nanoTime();
             try {
                 response = bedrockClient.converse(request -> request
-                        .modelId(modelId)
+                        .modelId(generationModelId)
                         .system(SystemContentBlock.fromText(promptProvider.systemPrompt()))
                         .messages(Message.builder().role(ConversationRole.USER).content(blocks).build())
                         .outputConfig(output -> output.textFormat(format -> format
@@ -311,7 +322,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                 throw new BedrockApiException(e);
             }
             span.setAttribute("langsmith.metadata.bedrock_ms", elapsedMs(converseStart));
-            tagUsage(span, response);
+            tagUsage(span, response, generationModelId);
             return extractQuizCommands(response, span);
         } catch (RuntimeException e) {
             span.recordException(e);
@@ -327,12 +338,19 @@ public class SdkBedrockLlmClient implements LlmClient {
     // 구조화 출력으로 세그먼트 번호별 키워드를 받고, 번호 순 목록으로 정렬해 반환한다.
     @Override
     public List<List<String>> allocateQuizKeywords(String systemPrompt, String userPrompt, int segmentCount) {
-        Span span = tracer.spanBuilder("chat " + modelId).startSpan();
+        return allocateQuizKeywords(modelId, systemPrompt, userPrompt, segmentCount);
+    }
+
+    // 워크벤치(DEV-442) — 생성 모델을 실험 변수로 바꿀 수 있게 모델 ID를 받는다
+    @Override
+    public List<List<String>> allocateQuizKeywords(String generationModelId, String systemPrompt, String userPrompt,
+                                                   int segmentCount) {
+        Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
             span.setAttribute("gen_ai.operation.name", "chat");
-            span.setAttribute("gen_ai.request.model", modelId);
+            span.setAttribute("gen_ai.request.model", generationModelId);
             span.setAttribute("gen_ai.request.max_tokens", maxTokens);
             if (captureContent) {
                 span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
@@ -340,7 +358,7 @@ public class SdkBedrockLlmClient implements LlmClient {
             ConverseResponse response;
             try {
                 response = bedrockClient.converse(request -> request
-                        .modelId(modelId)
+                        .modelId(generationModelId)
                         .system(SystemContentBlock.fromText(systemPrompt))
                         .messages(Message.builder()
                                 .role(ConversationRole.USER)
@@ -360,7 +378,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                 log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
                 throw new BedrockApiException(e);
             }
-            tagUsage(span, response);
+            tagUsage(span, response, generationModelId);
             return extractAllocation(response, segmentCount, span);
         } catch (RuntimeException e) {
             span.recordException(e);

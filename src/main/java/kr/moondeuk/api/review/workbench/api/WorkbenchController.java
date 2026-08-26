@@ -33,7 +33,8 @@ public class WorkbenchController implements WorkbenchApi {
     public WorkbenchRunStartedResponse start(@AuthenticationPrincipal Jwt jwt,
                                              @RequestBody StartWorkbenchRunRequest request) {
         return WorkbenchRunStartedResponse.from(workbenchRunService.start(jwt.getSubject(), request.fileId(),
-                request.pipelines(), request.summaryModelId(), request.totalBudget(), request.options()));
+                request.pipelines(), request.summaryModelId(), request.generationModelId(), request.totalBudget(),
+                request.options()));
     }
 
     @Override

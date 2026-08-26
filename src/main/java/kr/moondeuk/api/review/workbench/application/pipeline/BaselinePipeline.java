@@ -16,25 +16,28 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 // 기준선 — 문서를 통째로 1회 생성 (현행 프로덕션 v4와 같은 입력·프롬프트). 출처를 알 수 없어 provenance는 null.
+// 생성 모델은 컨텍스트의 generationModelId(null이면 프로덕션 기본).
 @Component
-public class V4Pipeline implements QuizPipeline {
+public class BaselinePipeline implements QuizPipeline {
 
     private final LlmClient llmClient;
 
-    public V4Pipeline(@Qualifier("sdkBedrockLlmClient") LlmClient llmClient) {
+    public BaselinePipeline(@Qualifier("sdkBedrockLlmClient") LlmClient llmClient) {
         this.llmClient = llmClient;
     }
 
     @Override
     public String id() {
-        return "v4";
+        return "baseline";
     }
 
     @Override
     public PipelineResult run(List<Chunk> chunks, PipelineContext context) {
         String markdown = chunks.stream().map(Chunk::getText).collect(Collectors.joining("\n\n"));
         long start = System.nanoTime();
-        List<QuizCommand> quizzes = llmClient.generateQuizCommandsFromMarkdown(markdown);
+        List<QuizCommand> quizzes = context.generationModelId() == null
+                ? llmClient.generateQuizCommandsFromMarkdown(markdown)
+                : llmClient.generateQuizCommandsFromMarkdown(context.generationModelId(), markdown, null);
         long durationMs = (System.nanoTime() - start) / 1_000_000;
         int outputTokens = quizzes.stream()
                 .mapToInt(q -> TokenEstimator.estimateTokens(q.question() + q.answer() + String.join("", q.choices())))
@@ -42,7 +45,7 @@ public class V4Pipeline implements QuizPipeline {
         return new PipelineResult(
                 quizzes.stream().map(q -> new GeneratedQuiz(q.question(), q.answer(), q.choices(), null)).toList(),
                 List.of(new Group(1, 0, chunks.size(), List.of(), quizzes.size())),
-                List.of(new LlmCallRecord("generate", null, null, TokenEstimator.estimateTokens(markdown),
+                List.of(new LlmCallRecord("generate", null, context.generationModelId(), TokenEstimator.estimateTokens(markdown),
                         outputTokens, durationMs)),
                 Map.of());
     }

@@ -64,6 +64,24 @@ public class FakeLlmClient implements LlmClient {
         return commands;
     }
 
+    // 워크벤치(DEV-442) — 어떤 생성 모델로 호출됐는지 기록
+    public String lastGenerationModelId;
+
+    @Override
+    public List<QuizCommand> generateQuizCommandsFromMarkdown(String generationModelId, String markdown,
+                                                              String keywordInstruction) {
+        lastGenerationModelId = generationModelId;
+        return keywordInstruction == null ? generateQuizCommandsFromMarkdown(markdown)
+                : generateQuizCommandsFromMarkdown(markdown, keywordInstruction);
+    }
+
+    @Override
+    public List<List<String>> allocateQuizKeywords(String generationModelId, String systemPrompt, String userPrompt,
+                                                   int segmentCount) {
+        lastGenerationModelId = generationModelId;
+        return allocateQuizKeywords(systemPrompt, userPrompt, segmentCount);
+    }
+
     // 세그먼트당 키워드 1개씩 배분한다 — "키워드1", "키워드2", ...
     @Override
     public List<List<String>> allocateQuizKeywords(String systemPrompt, String userPrompt, int segmentCount) {

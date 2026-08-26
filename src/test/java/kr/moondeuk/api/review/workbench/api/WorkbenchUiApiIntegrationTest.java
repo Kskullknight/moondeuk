@@ -34,7 +34,10 @@ class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
             mockMvc.perform(get("/api/workbench/config"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.googleClientId").value("test-client-id.apps.googleusercontent.com"))
-                    .andExpect(jsonPath("$.pipelines", hasItems("v4", "structural", "refine", "semantic")));
+                    .andExpect(jsonPath("$.pipelines", hasItems("baseline", "refine", "semantic")))
+                    .andExpect(jsonPath("$.summaryModels", hasItems("test.summary-model", "other.summary-model")))
+                    .andExpect(jsonPath("$.generationModels", hasItems("test.generation-model")))
+                    .andExpect(jsonPath("$.defaultGenerationModel").value("us.anthropic.claude-sonnet-4-5-20250929-v1:0"));
         }
 
         @Test
