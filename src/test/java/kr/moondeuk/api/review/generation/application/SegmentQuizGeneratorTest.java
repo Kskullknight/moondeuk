@@ -100,8 +100,8 @@ class SegmentQuizGeneratorTest {
     }
 
     @Test
-    void 배분이_예산을_초과하면_앞에서부터_남은_예산까지만_남긴다() {
-        // given — 예산 3, 배분 2+3
+    void 배분이_예산을_초과하면_세그먼트별로_비례_축소한다() {
+        // given — 예산 3, 배분 2+3 → 1.2 / 1.8 → 바닥 1+1, 남은 1개는 소수부가 큰 세그먼트2로
         when(llmClient.allocateQuizKeywords(anyString(), anyString(), eq(2)))
                 .thenReturn(List.of(List.of("a", "b"), List.of("c", "d", "e")));
         when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenReturn(List.of(quiz("q")));
@@ -111,8 +111,30 @@ class SegmentQuizGeneratorTest {
                 List.of(new SegmentSpec(0, 2, "A"), new SegmentSpec(2, 3, "B")), 3);
 
         // then
-        assertThat(result.segments().get(0).keywords()).containsExactly("a", "b");
-        assertThat(result.segments().get(1).keywords()).containsExactly("c");
+        assertThat(result.segments().get(0).keywords()).containsExactly("a");
+        assertThat(result.segments().get(1).keywords()).containsExactly("c", "d");
+    }
+
+    @Test
+    void 비례_축소는_뒤_세그먼트를_통째로_비우지_않는다() {
+        // given — 예산 25, 배분 [40, 30, 20, 5] (합 95) — 실측 케이스. 앞에서부터 소진하면 [25,0,0,0]이 된다
+        List<List<String>> huge = List.of(keywords(40), keywords(30), keywords(20), keywords(5));
+
+        // when
+        List<List<String>> kept = SegmentQuizGenerator.enforceBudget(huge, 25);
+
+        // then — 40/95*25=10.5, 30/95*25=7.9, 20/95*25=5.3, 5/95*25=1.3 → 10+7+5+1=23, 남은 2는 소수부 순(0.9, 0.5)
+        assertThat(kept).extracting(List::size).containsExactly(11, 8, 5, 1);
+    }
+
+    @Test
+    void 배분이_예산_이하면_그대로_둔다() {
+        List<List<String>> ok = List.of(keywords(2), keywords(3));
+        assertThat(SegmentQuizGenerator.enforceBudget(ok, 5)).isEqualTo(ok);
+    }
+
+    private static List<String> keywords(int n) {
+        return java.util.stream.IntStream.range(0, n).mapToObj(i -> "k" + i).toList();
     }
 
     @Test

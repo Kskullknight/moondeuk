@@ -264,7 +264,7 @@ class StackedQuizGenerationServiceTest {
 
     @Test
     void 배분이_예산을_초과하면_코드가_남은_예산까지만_잘라낸다() {
-        // 예산 3인데 배분이 4개(2+2)를 반환 — 앞에서부터 소진해 세그먼트2는 1개만 남는다
+        // 예산 3인데 배분이 4개(2+2)를 반환 — 비례 축소(1.5/1.5 → 바닥 1+1, 남은 1개는 동률이라 앞 세그먼트)로 2+1
         service = newService(100_000, 3);
         givenChunks("주제A-1", "주제A-2", "주제A-3", "주제B-1");
         when(embeddingClient.embed(anyString())).thenAnswer(inv -> {

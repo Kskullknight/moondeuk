@@ -87,19 +87,40 @@ public class SegmentQuizGenerator {
         return new SegmentGeneration(results, calls);
     }
 
-    // 배분이 예산을 넘기면 앞 세그먼트부터 남은 예산까지만 남긴다
-    private static List<List<String>> enforceBudget(List<List<String>> keywordsBySegment, int totalBudget) {
+    // 배분이 예산을 넘기면 세그먼트별로 비례 축소한다 (최대 잉여 반올림, 동률은 앞 세그먼트).
+    // 앞에서부터 예산을 소진하는 방식은 뒤 세그먼트를 통째로 0으로 만들어 후반부 누락을 코드가 만들었다 (실측: 배분 95/예산 25).
+    static List<List<String>> enforceBudget(List<List<String>> keywordsBySegment, int totalBudget) {
         int total = keywordsBySegment.stream().mapToInt(List::size).sum();
         if (total <= totalBudget) {
             return keywordsBySegment;
         }
-        log.warn("배분 예산 초과 절단 [예산={}, 배분={}]", totalBudget, total);
+        log.warn("배분 예산 초과 — 세그먼트별 비례 축소 [예산={}, 배분={}]", totalBudget, total);
+        int n = keywordsBySegment.size();
+        int[] keep = new int[n];
+        double[] remainder = new double[n];
+        int assigned = 0;
+        for (int i = 0; i < n; i++) {
+            double exact = (double) keywordsBySegment.get(i).size() * totalBudget / total;
+            keep[i] = (int) Math.floor(exact);
+            remainder[i] = exact - keep[i];
+            assigned += keep[i];
+        }
+        // 남은 몫은 소수부가 큰 세그먼트부터 1개씩 (동률은 낮은 인덱스)
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            order.add(i);
+        }
+        order.sort((a, b) -> remainder[b] != remainder[a] ? Double.compare(remainder[b], remainder[a]) : Integer.compare(a, b));
+        for (int i = 0; assigned < totalBudget && i < n; i++) {
+            int idx = order.get(i);
+            if (keep[idx] < keywordsBySegment.get(idx).size()) {
+                keep[idx]++;
+                assigned++;
+            }
+        }
         List<List<String>> trimmed = new ArrayList<>();
-        int remaining = totalBudget;
-        for (List<String> keywords : keywordsBySegment) {
-            int keep = Math.min(keywords.size(), remaining);
-            trimmed.add(keywords.subList(0, keep));
-            remaining -= keep;
+        for (int i = 0; i < n; i++) {
+            trimmed.add(keywordsBySegment.get(i).subList(0, keep[i]));
         }
         return trimmed;
     }
