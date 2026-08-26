@@ -146,6 +146,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     @Override
     public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
         Span span = tracer.spanBuilder("chat " + modelId).startSpan();
+        tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             // LangSmith 가격표의 Bedrock 항목은 provider가 amazon_bedrock으로 등록되어 있어
@@ -201,6 +202,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     private String trySummarize(String summaryModelId, String systemPrompt, String userPrompt,
                                 int effectiveMaxTokens) {
         Span span = tracer.spanBuilder("chat " + summaryModelId).startSpan();
+        tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
@@ -282,6 +284,7 @@ public class SdkBedrockLlmClient implements LlmClient {
 
     private List<QuizCommand> generateFromMarkdown(String generationModelId, String markdown, String userPromptText) {
         Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
+        tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
@@ -342,6 +345,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                                 int segmentCount) {
         String generationModelId = requestedModelId != null ? requestedModelId : modelId;
         Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
+        tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
@@ -514,6 +518,20 @@ public class SdkBedrockLlmClient implements LlmClient {
         span.setAttribute("langsmith.metadata.bedrock_ms", elapsedMs(converseStart));
         tagUsage(span, response);
         return extractQuizCommands(response, span);
+    }
+
+    // 워크벤치 실행 중이면 스팬에 run·파이프라인을 남긴다 — LangSmith에서 실행별 비용을 골라내는 키 (DEV-442)
+    private static void tagWorkbench(Span span) {
+        String runId = kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.runId();
+        if (runId != null) {
+            span.setAttribute("langsmith.metadata." + kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.RUN_ID,
+                    runId);
+            String pipeline = kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.pipeline();
+            if (pipeline != null) {
+                span.setAttribute("langsmith.metadata."
+                        + kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.PIPELINE, pipeline);
+            }
+        }
     }
 
     // MiB 환산(3.75MB 상한 표기와 동일 기준), 소수 3자리 반올림 — LangSmith 표시용

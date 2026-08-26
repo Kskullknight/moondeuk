@@ -104,7 +104,7 @@
 
   <section id="compare" class="hidden">
     <h2>비교</h2>
-    <h3>지표</h3>
+    <h3>지표 <button id="load-costs" style="margin-left:8px">LangSmith 비용 불러오기</button> <span class="muted" id="costs-note"></span></h3>
     <div style="overflow-x:auto"><table id="metrics"></table></div>
 
     <h3>세그먼트 구성 <span class="muted">청크 축 위 그룹 경계 — 색 블록 하나가 생성 단위, 숫자 = 생성 문항 수. 마우스를 올리면 배분 근거</span></h3>
@@ -281,6 +281,9 @@
       ['지연', id => run.pipelines[id].durationMs ? (run.pipelines[id].durationMs / 1000).toFixed(1) + 's' : '–'],
       ['그룹 수', id => run.pipelines[id].groups.length || '–'],
       ['LLM 호출', id => callSummary(run.pipelines[id].steps)],
+      ['실사용 토큰 (LangSmith)', id => cost(run, id) ? `${cost(run, id).promptTokens.toLocaleString()} / ${cost(run, id).completionTokens.toLocaleString()} · ${cost(run, id).llmCalls}건` : '<span class="muted">미조회</span>'],
+      ['비용 $ (LangSmith)', id => cost(run, id) ? `${cost(run, id).costUsd.toFixed(4)}${cost(run, id).unpricedModels.length ? ` <span class="err" title="가격표 미등록: ${esc(cost(run, id).unpricedModels.join(', '))}">⚠ 일부 미산정</span>` : ''}` : '<span class="muted">미조회</span>'],
+      ['문항당 $', id => cost(run, id) && cost(run, id).costPerQuizUsd != null ? cost(run, id).costPerQuizUsd.toFixed(4) : '–'],
     ];
     $('metrics').innerHTML = `<tr><th></th>${ids.map(id => `<th><span class="dot" style="background:${colorOf(id)}"></span>${id}</th>`).join('')}</tr>` +
       rows.map(([name, f]) => `<tr><th>${name}</th>${ids.map(id => `<td>${f(id)}</td>`).join('')}</tr>`).join('');
@@ -324,6 +327,18 @@
 
     $('raw').textContent = JSON.stringify(run, null, 2);
   }
+  function cost(run, id) { return run.costs && run.costs[id]; }
+  $('load-costs').onclick = async () => {
+    if (!state.run) return;
+    $('load-costs').disabled = true; $('costs-note').textContent = '조회 중…';
+    try {
+      const run = await api('/api/reviews/workbench/runs/' + state.run.runId + '/costs', { method: 'POST' });
+      state.run = run; renderCompare(run);
+      const n = Object.values(run.costs || {}).reduce((a, c) => a + c.llmCalls, 0);
+      $('costs-note').textContent = n ? `LLM 호출 ${n}건 반영` : '아직 트레이스가 없습니다 — 몇 초 뒤 다시 눌러주세요';
+    } catch (e) { $('costs-note').textContent = e.message; }
+    $('load-costs').disabled = false;
+  };
   function callSummary(steps) {
     const c = {}; (steps || []).forEach(s => { c[s.kind] = (c[s.kind] || 0) + 1; });
     return Object.entries(c).map(([k, v]) => `${k}×${v}`).join(' ') || '–';

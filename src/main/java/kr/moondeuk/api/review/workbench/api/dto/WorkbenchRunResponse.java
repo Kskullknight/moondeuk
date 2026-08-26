@@ -1,6 +1,7 @@
 package kr.moondeuk.api.review.workbench.api.dto;
 
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
+import kr.moondeuk.api.review.workbench.domain.PipelineCost;
 import kr.moondeuk.api.review.workbench.domain.PipelineMetrics;
 import kr.moondeuk.api.review.workbench.domain.PipelineOutcome;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
@@ -23,6 +24,7 @@ public record WorkbenchRunResponse(
         String status,
         Map<String, PipelineItem> pipelines,
         Map<String, PipelineMetrics> metrics,
+        Map<String, PipelineCost> costs,
         String createdAt,
         String finishedAt,
         String error,
@@ -33,7 +35,7 @@ public record WorkbenchRunResponse(
         Map<String, PipelineItem> pipelines = new LinkedHashMap<>();
         run.outcomes().forEach((id, outcome) -> pipelines.put(id, PipelineItem.from(outcome)));
         return new WorkbenchRunResponse(run.runId(), run.fileId(), run.summaryModelId(), run.pipelineIds(),
-                run.chunkCount(), run.status().name(), pipelines, run.metrics(),
+                run.chunkCount(), run.status().name(), pipelines, run.metrics(), run.costs(),
                 iso(run.createdAt()), iso(run.finishedAt()), run.error(), run.persistError());
     }
 

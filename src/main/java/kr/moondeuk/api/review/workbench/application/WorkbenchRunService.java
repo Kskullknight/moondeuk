@@ -5,6 +5,8 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.workbench.application.pipeline.PipelineContext;
 import kr.moondeuk.api.review.workbench.application.pipeline.QuizPipeline;
+import kr.moondeuk.api.review.workbench.domain.CostAggregator;
+import kr.moondeuk.api.review.workbench.domain.PipelineCost;
 import kr.moondeuk.api.review.workbench.domain.PipelineMetrics;
 import kr.moondeuk.api.review.workbench.domain.PipelineOutcome;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
@@ -41,6 +43,7 @@ public class WorkbenchRunService {
     private final WorkbenchRunRegistry registry;
     private final WorkbenchMetricsService metricsService;
     private final WorkbenchRunFileStore fileStore;
+    private final WorkbenchCostSource costSource;
     private final TaskExecutor executor;
     private final Clock clock;
     private final int defaultBudget;
@@ -51,6 +54,7 @@ public class WorkbenchRunService {
                                WorkbenchRunRegistry registry,
                                WorkbenchMetricsService metricsService,
                                WorkbenchRunFileStore fileStore,
+                               WorkbenchCostSource costSource,
                                @Qualifier("virtualTaskExecutor") TaskExecutor executor,
                                Clock clock,
                                @Value("${stacked.quiz.total-budget:30}") int defaultBudget) {
@@ -60,6 +64,7 @@ public class WorkbenchRunService {
         this.registry = registry;
         this.metricsService = metricsService;
         this.fileStore = fileStore;
+        this.costSource = costSource;
         this.executor = executor;
         this.clock = clock;
         this.defaultBudget = defaultBudget;
@@ -132,8 +137,28 @@ public class WorkbenchRunService {
         }
     }
 
+    // LangSmith에서 이 실행의 LLM 호출 실사용량·비용을 불러와 파이프라인별로 합산해 저장한다 (내보내기 지연 — 재호출 가능)
+    public WorkbenchRun loadCosts(String memberId, String runId) {
+        WorkbenchRun run = get(memberId, runId);
+        Map<String, Integer> quizCounts = new java.util.LinkedHashMap<>();
+        run.outcomes().forEach((id, outcome) -> quizCounts.put(id,
+                outcome.result() == null ? 0 : outcome.result().quizzes().size()));
+        List<kr.moondeuk.api.review.workbench.domain.TracedLlmCall> calls;
+        try {
+            calls = costSource.fetch(runId);
+        } catch (IllegalStateException e) {
+            // 트레이싱 꺼짐·프로젝트 없음 등 설정 문제 — 사용자에게 400으로 이유를 돌려준다
+            throw new IllegalArgumentException(e.getMessage(), e);
+        }
+        Map<String, PipelineCost> costs = CostAggregator.aggregate(calls, quizCounts);
+        WorkbenchRun updated = registry.update(runId, r -> r.withCosts(costs));
+        persist(updated);
+        return registry.find(runId).orElse(updated);
+    }
+
     private void runPipeline(String runId, String pipelineId, List<Chunk> chunks, PipelineContext context) {
         long start = System.nanoTime();
+        WorkbenchTraceContext.enter(runId, pipelineId);
         try {
             PipelineResult result = pipelines.get(pipelineId).run(chunks, context);
             registry.update(runId, run -> run.withOutcome(pipelineId, PipelineOutcome.succeeded(result, elapsed(start))));
@@ -142,6 +167,8 @@ public class WorkbenchRunService {
         } catch (Exception e) {
             log.error("워크벤치 파이프라인 실패 [runId={}, pipeline={}]", runId, pipelineId, e);
             registry.update(runId, run -> run.withOutcome(pipelineId, PipelineOutcome.failed(e, elapsed(start))));
+        } finally {
+            WorkbenchTraceContext.exit();
         }
     }
 

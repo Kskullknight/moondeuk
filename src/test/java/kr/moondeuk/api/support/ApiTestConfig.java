@@ -42,6 +42,15 @@ public class ApiTestConfig {
         return new SyncTaskExecutor();
     }
 
+    // 워크벤치 비용 조회 — 실 LangSmith 호출 금지. 파이프라인 baseline 호출 1건(가격 있음)·semantic 호출 1건(가격 없음)을 돌려준다
+    @Bean
+    @Primary
+    public kr.moondeuk.api.review.workbench.application.WorkbenchCostSource fakeWorkbenchCostSource() {
+        return runId -> java.util.List.of(
+                new kr.moondeuk.api.review.workbench.domain.TracedLlmCall("baseline", "test.generation-model", 1000, 100, 0.0123),
+                new kr.moondeuk.api.review.workbench.domain.TracedLlmCall("semantic", "unpriced-model", 500, 50, null));
+    }
+
     // 운영 빈 이름을 그대로 덮어쓴다 — allow-bean-definition-overriding=true 필요
     @Bean("sdkBedrockLlmClient")
     public LlmClient sdkBedrockLlmClient() {

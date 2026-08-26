@@ -97,6 +97,28 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.persistError").doesNotExist());
             assertThat(Files.exists(Path.of(outputDir).resolve(runId + ".json"))).isTrue();
         }
+
+        @Test
+        void 비용_불러오기는_LangSmith_호출을_파이프라인별로_합산해_돌려준다() throws Exception {
+            // given — ApiTestConfig의 fake 출처: baseline 1건(0.0123$), semantic 1건(가격 없음)
+            String token = login("sub-workbench-costs");
+            String runId = startRun(token, seedMarkdown(subjectOf(token)), "[\"baseline\", \"semantic\"]");
+
+            // when & then
+            mockMvc.perform(post("/api/reviews/workbench/runs/" + runId + "/costs")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.costs.baseline.llmCalls").value(1))
+                    .andExpect(jsonPath("$.costs.baseline.promptTokens").value(1000))
+                    .andExpect(jsonPath("$.costs.baseline.costUsd").value(0.0123))
+                    .andExpect(jsonPath("$.costs.baseline.costPerQuizUsd").isNumber())
+                    .andExpect(jsonPath("$.costs.semantic.costUsd").value(0.0))
+                    .andExpect(jsonPath("$.costs.semantic.unpricedModels[0]").value("unpriced-model"));
+            // 조회에도 남아 있고 파일에도 갱신된다
+            mockMvc.perform(get("/api/reviews/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
+                    .andExpect(jsonPath("$.costs.baseline.llmCalls").value(1));
+            assertThat(Files.readString(Path.of(outputDir).resolve(runId + ".json"))).contains("\"costUsd\"");
+        }
     }
 
     @Nested

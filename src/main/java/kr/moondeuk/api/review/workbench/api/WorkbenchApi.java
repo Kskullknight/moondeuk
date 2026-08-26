@@ -35,6 +35,17 @@ public interface WorkbenchApi {
     })
     WorkbenchRunResponse get(Jwt jwt, @Parameter(description = "실행 ID", required = true) String runId);
 
+    @Operation(summary = "실행 비용 불러오기",
+            description = "LangSmith에서 이 실행의 LLM 호출 실사용량과 비용(가격표 기준)을 불러와 파이프라인별로 합산해 저장한다. "
+                    + "트레이스 내보내기 지연이 있어 완료 직후엔 비어 있을 수 있다 — 다시 호출하면 갱신된다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "비용이 채워진 실행", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "트레이싱 비활성 등 LangSmith 조회 불가"),
+            @ApiResponse(responseCode = "403", description = "본인 소유가 아닌 실행"),
+            @ApiResponse(responseCode = "404", description = "실행을 찾을 수 없음")
+    })
+    WorkbenchRunResponse loadCosts(Jwt jwt, @Parameter(description = "실행 ID", required = true) String runId);
+
     @Operation(summary = "워크벤치 대상 파일 목록", description = "본인의 마크다운 콘텐츠를 최신순으로 반환한다 (UI 파일 선택용).")
     @ApiResponses({@ApiResponse(responseCode = "200", description = "파일 목록", useReturnTypeSchema = true)})
     WorkbenchFilesResponse files(Jwt jwt);

@@ -38,6 +38,12 @@ public class WorkbenchController implements WorkbenchApi {
     }
 
     @Override
+    @PostMapping("/runs/{runId}/costs")
+    public WorkbenchRunResponse loadCosts(@AuthenticationPrincipal Jwt jwt, @PathVariable String runId) {
+        return WorkbenchRunResponse.from(workbenchRunService.loadCosts(jwt.getSubject(), runId));
+    }
+
+    @Override
     @GetMapping("/files")
     public WorkbenchFilesResponse files(@AuthenticationPrincipal Jwt jwt) {
         return WorkbenchFilesResponse.from(contentRepository.findAllByMemberIdAndFileType(jwt.getSubject(), FileType.MD));
