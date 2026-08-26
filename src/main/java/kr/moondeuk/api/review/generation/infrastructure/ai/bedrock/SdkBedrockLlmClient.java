@@ -15,6 +15,7 @@ import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
+import kr.moondeuk.api.review.generation.infrastructure.ai.token.ConverseParts;
 import kr.moondeuk.api.review.generation.domain.McqPremisePolicy;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
@@ -212,15 +213,14 @@ public class SdkBedrockLlmClient implements LlmClient {
             if (captureContent) {
                 span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
             }
+            // 토큰 계산(CountTokens)과 같은 조립을 공유한다 — 계산 요청과 실호출 요청의 어긋남 방지.
+            ConverseParts parts = ConverseParts.systemAndUserText(systemPrompt, userPrompt);
             ConverseResponse response;
             try {
                 response = bedrockClient.converse(request -> request
                         .modelId(summaryModelId)
-                        .system(SystemContentBlock.fromText(systemPrompt))
-                        .messages(Message.builder()
-                                .role(ConversationRole.USER)
-                                .content(ContentBlock.fromText(userPrompt))
-                                .build())
+                        .system(parts.system())
+                        .messages(parts.messages())
                         .inferenceConfig(config -> config.maxTokens(effectiveMaxTokens)));
             } catch (AwsServiceException e) {
                 log.error("Bedrock 요약 호출 실패 [{} / HTTP {} / model={}]",

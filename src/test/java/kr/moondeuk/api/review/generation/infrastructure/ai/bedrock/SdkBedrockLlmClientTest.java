@@ -15,6 +15,7 @@ import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
 import kr.moondeuk.api.content.domain.ImageType;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
+import kr.moondeuk.api.review.generation.infrastructure.ai.token.ConverseParts;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
@@ -34,6 +35,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseOutput;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseRequest;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseResponse;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseTokensRequest;
 import software.amazon.awssdk.services.bedrockruntime.model.ImageFormat;
 import software.amazon.awssdk.services.bedrockruntime.model.Message;
 import software.amazon.awssdk.services.bedrockruntime.model.StopReason;
@@ -796,6 +798,45 @@ class SdkBedrockLlmClientTest {
             assertThatThrownBy(() -> llmClient.generateQuizCommands(source, ""))
                     .isInstanceOf(RuntimeException.class)
                     .hasMessageContaining("S3 다운로드 실패");
+        }
+    }
+
+    @Nested
+    class 요약_요청_조립_동등성 {
+
+        private final BedrockRuntimeClient bedrockClient = mock(BedrockRuntimeClient.class);
+        private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
+                bedrockClient, mock(QuizPromptProvider.class), mock(S3ContentReader.class),
+                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, 8192, false, LIMITS);
+
+        @Test
+        void 요약_converse_요청과_토큰_계산_요청의_조립이_같다() {
+            // given - 계산용 요청과 실호출 요청이 이중 조립으로 어긋나지 않는지 잠근다
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenReturn(ConverseResponse.builder()
+                            .output(ConverseOutput.fromMessage(Message.builder()
+                                    .role(ConversationRole.ASSISTANT)
+                                    .content(ContentBlock.fromText("요약"))
+                                    .build()))
+                            .stopReason(StopReason.END_TURN)
+                            .build());
+
+            // when
+            llmClient.summarize("summary-model", "시스템 지시", "사용자 요청", 512);
+
+            // then
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Consumer<ConverseRequest.Builder>> captor =
+                    ArgumentCaptor.forClass((Class) Consumer.class);
+            verify(bedrockClient).converse(captor.capture());
+            ConverseRequest.Builder builder = ConverseRequest.builder();
+            captor.getValue().accept(builder);
+            ConverseRequest actual = builder.build();
+
+            ConverseTokensRequest tokensRequest =
+                    ConverseParts.systemAndUserText("시스템 지시", "사용자 요청").toTokensRequest();
+            assertThat(actual.system()).isEqualTo(tokensRequest.system());
+            assertThat(actual.messages()).isEqualTo(tokensRequest.messages());
         }
     }
 }

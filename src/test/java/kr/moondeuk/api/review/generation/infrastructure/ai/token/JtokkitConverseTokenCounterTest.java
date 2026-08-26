@@ -1,0 +1,592 @@
+package kr.moondeuk.api.review.generation.infrastructure.ai.token;
+
+import com.knuddels.jtokkit.Encodings;
+import com.knuddels.jtokkit.api.Encoding;
+import com.knuddels.jtokkit.api.EncodingType;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.core.document.Document;
+import software.amazon.awssdk.services.bedrockruntime.model.ContentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseTokensRequest;
+import software.amazon.awssdk.services.bedrockruntime.model.DocumentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.DocumentFormat;
+import software.amazon.awssdk.services.bedrockruntime.model.DocumentSource;
+import software.amazon.awssdk.services.bedrockruntime.model.ImageBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ImageFormat;
+import software.amazon.awssdk.services.bedrockruntime.model.ImageSource;
+import software.amazon.awssdk.services.bedrockruntime.model.Message;
+import software.amazon.awssdk.services.bedrockruntime.model.S3Location;
+import software.amazon.awssdk.services.bedrockruntime.model.SystemContentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ToolInputSchema;
+import software.amazon.awssdk.services.bedrockruntime.model.ToolSpecification;
+import software.amazon.awssdk.services.bedrockruntime.model.ToolUseBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.VideoBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.VideoFormat;
+import software.amazon.awssdk.services.bedrockruntime.model.VideoSource;
+
+import kr.moondeuk.api.review.generation.exception.TokenCountException;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+
+class JtokkitConverseTokenCounterTest {
+
+    private static final String MODEL_ID = "us.anthropic.claude-sonnet-4-6";
+    // 기대값 산출용 — adapter와 같은 토크나이저를 쓰되, 테스트가 검증하는 것은 "요청 구조를 빠짐없이 합산하는가"다.
+    private static final Encoding CL100K = Encodings.newDefaultEncodingRegistry()
+            .getEncoding(EncodingType.CL100K_BASE);
+
+    private final JtokkitConverseTokenCounter counter = new JtokkitConverseTokenCounter();
+
+    private static int tokens(String text) {
+        return CL100K.countTokensOrdinary(text);
+    }
+
+    private static Message userMessage(String text) {
+        return Message.builder()
+                .role(ConversationRole.USER)
+                .content(ContentBlock.fromText(text))
+                .build();
+    }
+
+    @Nested
+    class 인자_검증 {
+
+        @Test
+        void 모델_ID가_없으면_거부한다() {
+            // given
+            ConverseTokensRequest request = ConverseTokensRequest.builder()
+                    .messages(userMessage("hello")).build();
+
+            // when & then
+            assertThatIllegalArgumentException().isThrownBy(() -> counter.count(" ", request));
+            assertThatIllegalArgumentException().isThrownBy(() -> counter.count(null, request));
+        }
+
+        @Test
+        void 입력이_null이면_거부한다() {
+            // when & then
+            assertThatIllegalArgumentException().isThrownBy(() -> counter.count(MODEL_ID, null));
+        }
+    }
+
+    @Nested
+    class 텍스트_합산 {
+
+        @Test
+        void ASCII_텍스트_메시지의_토큰을_role과_함께_합산한다() {
+            // given
+            String text = "Generate a quiz from this document.";
+            ConverseTokensRequest request = ConverseTokensRequest.builder()
+                    .messages(userMessage(text))
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, request);
+
+            // then
+            assertThat(result.inputTokens()).isEqualTo(tokens("user") + tokens(text));
+        }
+
+        @Test
+        void 한글_텍스트도_합산한다() {
+            // given
+            String text = "이 문서로 복습 퀴즈를 만들어줘.";
+            ConverseTokensRequest request = ConverseTokensRequest.builder()
+                    .messages(userMessage(text))
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, request);
+
+            // then
+            assertThat(result.inputTokens()).isEqualTo(tokens("user") + tokens(text));
+        }
+
+        @Test
+        void 특수_토큰_문자열은_평문으로_취급한다() {
+            // given - encodeOrdinary 계열이 아니면 <|endoftext|>에서 예외가 난다
+            String text = "before <|endoftext|> after";
+            ConverseTokensRequest request = ConverseTokensRequest.builder()
+                    .messages(userMessage(text))
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, request);
+
+            // then
+            assertThat(result.inputTokens()).isEqualTo(tokens("user") + tokens(text));
+        }
+
+        @Test
+        void system_블록과_여러_메시지의_텍스트를_모두_합산한다() {
+            // given
+            String system1 = "너는 퀴즈 출제자다.";
+            String system2 = "JSON으로만 답하라.";
+            String userText = "1장을 요약해줘.";
+            String assistantText = "1장의 핵심은 다음과 같습니다.";
+            ConverseTokensRequest request = ConverseTokensRequest.builder()
+                    .system(SystemContentBlock.fromText(system1), SystemContentBlock.fromText(system2))
+                    .messages(
+                            userMessage(userText),
+                            Message.builder()
+                                    .role(ConversationRole.ASSISTANT)
+                                    .content(ContentBlock.fromText(assistantText))
+                                    .build())
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, request);
+
+            // then
+            int expected = tokens(system1) + tokens(system2)
+                    + tokens("user") + tokens(userText)
+                    + tokens("assistant") + tokens(assistantText);
+            assertThat(result.inputTokens()).isEqualTo(expected);
+        }
+
+        @Test
+        void 한_메시지의_여러_텍스트_블록을_모두_합산한다() {
+            // given
+            String first = "첫 번째 지시.";
+            String second = "두 번째 지시.";
+            ConverseTokensRequest request = ConverseTokensRequest.builder()
+                    .messages(Message.builder()
+                            .role(ConversationRole.USER)
+                            .content(ContentBlock.fromText(first), ContentBlock.fromText(second))
+                            .build())
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, request);
+
+            // then
+            assertThat(result.inputTokens()).isEqualTo(tokens("user") + tokens(first) + tokens(second));
+        }
+
+        @Test
+        void 빈_요청은_0을_반환한다() {
+            // given
+            ConverseTokensRequest request = ConverseTokensRequest.builder().build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, request);
+
+            // then
+            assertThat(result.inputTokens()).isZero();
+        }
+    }
+
+    @Nested
+    class 추가_요청_필드_합산 {
+
+        @Test
+        void additionalModelRequestFields를_JSON으로_합산한다() {
+            // given
+            ConverseTokensRequest request = ConverseTokensRequest.builder()
+                    .messages(userMessage("hi"))
+                    .additionalModelRequestFields(Document.mapBuilder()
+                            .putBoolean("thinking", true).build())
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, request);
+
+            // then
+            assertThat(result.inputTokens()).isEqualTo(
+                    tokens("user") + tokens("hi") + tokens("{\"thinking\":true}"));
+        }
+
+        @Test
+        void 중첩_맵과_리스트_문자열_숫자를_모두_JSON으로_환산한다() {
+            // given
+            Document fields = Document.mapBuilder()
+                    .putDocument("config", Document.mapBuilder()
+                            .putString("mode", "fast")
+                            .putNumber("budget", 512)
+                            .build())
+                    .putDocument("tags", Document.listBuilder()
+                            .addString("a").addString("b").build())
+                    .build();
+            ConverseTokensRequest request = ConverseTokensRequest.builder()
+                    .messages(userMessage("hi"))
+                    .additionalModelRequestFields(fields)
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, request);
+
+            // then
+            String expectedJson = "{\"config\":{\"mode\":\"fast\",\"budget\":512},\"tags\":[\"a\",\"b\"]}";
+            assertThat(result.inputTokens()).isEqualTo(
+                    tokens("user") + tokens("hi") + tokens(expectedJson));
+        }
+    }
+
+    @Nested
+    class 문서_합산 {
+
+        private ConverseTokensRequest documentRequest(DocumentBlock document) {
+            return ConverseTokensRequest.builder()
+                    .messages(Message.builder()
+                            .role(ConversationRole.USER)
+                            .content(ContentBlock.fromDocument(document))
+                            .build())
+                    .build();
+        }
+
+        @Test
+        void 마크다운_문서는_이름과_UTF8_본문을_합산한다() {
+            // given
+            String markdown = "# 제목\n\n한글 본문입니다.";
+            DocumentBlock document = DocumentBlock.builder()
+                    .format(DocumentFormat.MD)
+                    .name("study-material")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(
+                            markdown.getBytes(StandardCharsets.UTF_8))))
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
+
+            // then
+            assertThat(result.inputTokens()).isEqualTo(
+                    tokens("user") + tokens("study-material") + tokens(markdown));
+        }
+
+        @Test
+        void TXT_문서도_텍스트로_합산한다() {
+            // given
+            String text = "plain text notes";
+            DocumentBlock document = DocumentBlock.builder()
+                    .format(DocumentFormat.TXT)
+                    .name("notes")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(
+                            text.getBytes(StandardCharsets.UTF_8))))
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
+
+            // then
+            assertThat(result.inputTokens()).isEqualTo(tokens("user") + tokens("notes") + tokens(text));
+        }
+
+        @Test
+        void TEXT_source는_그대로_합산한다() {
+            // given
+            DocumentBlock document = DocumentBlock.builder()
+                    .format(DocumentFormat.TXT)
+                    .name("inline")
+                    .source(DocumentSource.fromText("inline document text"))
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
+
+            // then
+            assertThat(result.inputTokens()).isEqualTo(
+                    tokens("user") + tokens("inline") + tokens("inline document text"));
+        }
+
+        @Test
+        void context_필드도_합산한다() {
+            // given
+            DocumentBlock document = DocumentBlock.builder()
+                    .format(DocumentFormat.TXT)
+                    .name("notes")
+                    .context("3장 강의 자료")
+                    .source(DocumentSource.fromText("body"))
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
+
+            // then
+            assertThat(result.inputTokens()).isEqualTo(
+                    tokens("user") + tokens("notes") + tokens("3장 강의 자료") + tokens("body"));
+        }
+
+        @Test
+        void PDF_문서는_추출한_텍스트를_합산한다() {
+            // given
+            byte[] pdf = TokenCountFixtures.pdfWithPages("Hello world", "Second page");
+            DocumentBlock document = DocumentBlock.builder()
+                    .format(DocumentFormat.PDF)
+                    .name("lecture")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(pdf)))
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
+
+            // then
+            assertThat(result.inputTokens()).isEqualTo(
+                    tokens("user") + tokens("lecture") + tokens(extractText(pdf)));
+        }
+
+        private String extractText(byte[] pdf) {
+            try (PDDocument document = Loader.loadPDF(pdf)) {
+                return new PDFTextStripper().getText(document);
+            } catch (IOException e) {
+                throw new UncheckedIOException("기대값용 PDF 텍스트 추출 실패", e);
+            }
+        }
+    }
+
+    @Nested
+    class 이미지_합산 {
+
+        private ConverseTokensRequest imageRequest(int width, int height) {
+            return ConverseTokensRequest.builder()
+                    .messages(Message.builder()
+                            .role(ConversationRole.USER)
+                            .content(ContentBlock.fromImage(ImageBlock.builder()
+                                    .format(ImageFormat.PNG)
+                                    .source(ImageSource.fromBytes(SdkBytes.fromByteArray(
+                                            TokenCountFixtures.pngBytes(width, height))))
+                                    .build()))
+                            .build())
+                    .build();
+        }
+
+        @Test
+        void 이미지는_면적을_750으로_나눠_올림한_값으로_계산한다() {
+            // when & then - ceil(200×100 / 750) = 27
+            assertThat(counter.count(MODEL_ID, imageRequest(200, 100)).inputTokens())
+                    .isEqualTo(tokens("user") + 27);
+        }
+
+        @Test
+        void 면적이_750으로_나누어_떨어지면_올림_없이_계산한다() {
+            // when & then - 30×25 = 750 → 1
+            assertThat(counter.count(MODEL_ID, imageRequest(30, 25)).inputTokens())
+                    .isEqualTo(tokens("user") + 1);
+        }
+
+        @Test
+        void 최소_크기_이미지도_1토큰_이상으로_계산한다() {
+            // when & then - ceil(1×1 / 750) = 1
+            assertThat(counter.count(MODEL_ID, imageRequest(1, 1)).inputTokens())
+                    .isEqualTo(tokens("user") + 1);
+        }
+    }
+
+    @Nested
+    class 혼합_합산 {
+
+        @Test
+        void 문서와_이미지와_텍스트가_섞인_요청을_모두_합산한다() {
+            // given - 실제 퀴즈 생성 요청 형태: system + (document → image → text) 순 USER 메시지
+            String system = "너는 퀴즈 출제자다.";
+            String markdown = "# 정리 노트\n\n내용";
+            String instruction = "퀴즈 5개를 만들어줘.";
+            ConverseTokensRequest request = ConverseTokensRequest.builder()
+                    .system(SystemContentBlock.fromText(system))
+                    .messages(Message.builder()
+                            .role(ConversationRole.USER)
+                            .content(
+                                    ContentBlock.fromDocument(DocumentBlock.builder()
+                                            .format(DocumentFormat.MD)
+                                            .name("study-material")
+                                            .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(
+                                                    markdown.getBytes(StandardCharsets.UTF_8))))
+                                            .build()),
+                                    ContentBlock.fromImage(ImageBlock.builder()
+                                            .format(ImageFormat.PNG)
+                                            .source(ImageSource.fromBytes(SdkBytes.fromByteArray(
+                                                    TokenCountFixtures.pngBytes(150, 100))))
+                                            .build()),
+                                    ContentBlock.fromText(instruction))
+                            .build())
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, request);
+
+            // then - ceil(150×100 / 750) = 20
+            int expected = tokens(system) + tokens("user")
+                    + tokens("study-material") + tokens(markdown)
+                    + 20
+                    + tokens(instruction);
+            assertThat(result.inputTokens()).isEqualTo(expected);
+        }
+    }
+
+    @Nested
+    class 실패_계약 {
+
+        private ConverseTokensRequest requestOf(ContentBlock block) {
+            return ConverseTokensRequest.builder()
+                    .messages(Message.builder().role(ConversationRole.USER).content(block).build())
+                    .build();
+        }
+
+        private void assertFailure(ConverseTokensRequest request, TokenCountException.FailureType expected) {
+            org.assertj.core.api.Assertions.assertThatExceptionOfType(TokenCountException.class)
+                    .isThrownBy(() -> counter.count(MODEL_ID, request))
+                    .satisfies(e -> assertThat(e.failureType()).isEqualTo(expected));
+        }
+
+        @Test
+        void S3_참조_문서는_미지원으로_거부한다() {
+            // given - 계약: 호출자가 미리 내려받아 인라인 bytes로 전달해야 한다
+            ContentBlock block = ContentBlock.fromDocument(DocumentBlock.builder()
+                    .format(DocumentFormat.PDF)
+                    .name("remote")
+                    .source(DocumentSource.fromS3Location(S3Location.builder()
+                            .uri("s3://bucket/key.pdf").build()))
+                    .build());
+
+            // when & then
+            assertFailure(requestOf(block), TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT);
+        }
+
+        @Test
+        void S3_참조_이미지는_미지원으로_거부한다() {
+            // given
+            ContentBlock block = ContentBlock.fromImage(ImageBlock.builder()
+                    .format(ImageFormat.PNG)
+                    .source(ImageSource.fromS3Location(S3Location.builder()
+                            .uri("s3://bucket/image.png").build()))
+                    .build());
+
+            // when & then
+            assertFailure(requestOf(block), TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT);
+        }
+
+        @Test
+        void 바이너리_오피스_포맷은_미지원으로_거부한다() {
+            // given
+            ContentBlock block = ContentBlock.fromDocument(DocumentBlock.builder()
+                    .format(DocumentFormat.DOCX)
+                    .name("doc")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(new byte[]{1, 2, 3})))
+                    .build());
+
+            // when & then
+            assertFailure(requestOf(block), TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT);
+        }
+
+        @Test
+        void 비디오_블록은_미지원으로_거부한다() {
+            // given
+            ContentBlock block = ContentBlock.fromVideo(VideoBlock.builder()
+                    .format(VideoFormat.MP4)
+                    .source(VideoSource.builder()
+                            .bytes(SdkBytes.fromByteArray(new byte[]{1, 2, 3})).build())
+                    .build());
+
+            // when & then
+            assertFailure(requestOf(block), TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT);
+        }
+
+        @Test
+        void toolUse_블록은_미지원으로_거부한다() {
+            // given - 이 프로젝트는 tool을 쓰지 않으므로 계산 대신 명시적으로 거부한다
+            ContentBlock block = ContentBlock.fromToolUse(ToolUseBlock.builder()
+                    .toolUseId("tooluse-1")
+                    .name("get_weather")
+                    .input(Document.fromString("{}"))
+                    .build());
+
+            // when & then
+            assertFailure(requestOf(block), TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT);
+        }
+
+        @Test
+        void toolConfig가_있으면_미지원으로_거부한다() {
+            // given
+            ConverseTokensRequest request = ConverseTokensRequest.builder()
+                    .messages(userMessage("hi"))
+                    .toolConfig(t -> t.tools(software.amazon.awssdk.services.bedrockruntime.model.Tool
+                            .fromToolSpec(ToolSpecification.builder()
+                                    .name("noop")
+                                    .inputSchema(ToolInputSchema.fromJson(
+                                            Document.mapBuilder().putString("type", "object").build()))
+                                    .build())))
+                    .build();
+
+            // when & then
+            assertFailure(request, TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT);
+        }
+
+        @Test
+        void citations_활성_문서는_미지원으로_거부한다() {
+            // given - citations 활성 시 Bedrock이 페이지를 텍스트+이미지로 함께 처리해
+            // 텍스트 추출만으로는 크게 과소계산하므로 거부한다
+            ContentBlock block = ContentBlock.fromDocument(DocumentBlock.builder()
+                    .format(DocumentFormat.PDF)
+                    .name("cited")
+                    .citations(c -> c.enabled(true))
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(
+                            TokenCountFixtures.pdfWithPages("page one"))))
+                    .build());
+
+            // when & then
+            assertFailure(requestOf(block), TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT);
+        }
+
+        @Test
+        void error가_기록된_이미지는_미지원으로_거부한다() {
+            // given
+            ContentBlock block = ContentBlock.fromImage(ImageBlock.builder()
+                    .format(ImageFormat.PNG)
+                    .error(e -> e.message("fetch failed"))
+                    .source(ImageSource.fromBytes(SdkBytes.fromByteArray(
+                            TokenCountFixtures.pngBytes(10, 10))))
+                    .build());
+
+            // when & then
+            assertFailure(requestOf(block), TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT);
+        }
+
+        @Test
+        void 손상된_PDF는_미디어_오류로_거부한다() {
+            // given
+            ContentBlock block = ContentBlock.fromDocument(DocumentBlock.builder()
+                    .format(DocumentFormat.PDF)
+                    .name("broken")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromUtf8String("PDF 아님")))
+                    .build());
+
+            // when & then
+            assertFailure(requestOf(block), TokenCountException.FailureType.INVALID_MEDIA);
+        }
+
+        @Test
+        void 손상된_이미지는_미디어_오류로_거부한다() {
+            // given
+            ContentBlock block = ContentBlock.fromImage(ImageBlock.builder()
+                    .format(ImageFormat.PNG)
+                    .source(ImageSource.fromBytes(SdkBytes.fromByteArray(new byte[]{9, 9, 9, 9})))
+                    .build());
+
+            // when & then
+            assertFailure(requestOf(block), TokenCountException.FailureType.INVALID_MEDIA);
+        }
+
+        @Test
+        void 잘못된_UTF8_텍스트_문서는_미디어_오류로_거부한다() {
+            // given - 0xFF는 UTF-8에서 유효하지 않은 바이트다
+            ContentBlock block = ContentBlock.fromDocument(DocumentBlock.builder()
+                    .format(DocumentFormat.MD)
+                    .name("bad-encoding")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(
+                            new byte[]{(byte) 0xFF, (byte) 0xFE, 0x41})))
+                    .build());
+
+            // when & then
+            assertFailure(requestOf(block), TokenCountException.FailureType.INVALID_MEDIA);
+        }
+    }
+}

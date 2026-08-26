@@ -42,6 +42,8 @@ dependencies {
 	implementation 'com.twelvemonkeys.imageio:imageio-webp:3.12.0'
 	// PDF 분할 실험(DEV-423) — 페이지 텍스트 추출·페이지 단위 부분 PDF 생성. 재현성 위해 버전 고정.
 	implementation 'org.apache.pdfbox:pdfbox:3.0.8'
+	// LLM 입력 토큰 로컬 근사(cl100k_base 토크나이저, DEV-438) — 전이 의존성에 기대지 않도록 직접 선언·버전 고정.
+	implementation 'com.knuddels:jtokkit:1.1.0'
 	implementation 'org.springframework.boot:spring-boot-micrometer-tracing-brave'
 	implementation 'io.micrometer:micrometer-tracing-bridge-brave'
 	implementation 'io.opentelemetry:opentelemetry-sdk'
