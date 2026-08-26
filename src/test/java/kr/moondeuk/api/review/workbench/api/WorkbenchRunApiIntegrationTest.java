@@ -64,13 +64,13 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
     class 실행 {
 
         @Test
-        void 세_파이프라인을_한_문서로_실행하고_같은_형태의_결과와_지표를_돌려준다() throws Exception {
+        void 네_파이프라인을_한_문서로_실행하고_같은_형태의_결과와_지표를_돌려준다() throws Exception {
             // given
             String token = login("sub-workbench-ok");
             String fileId = seedMarkdown(subjectOf(token));
 
             // when
-            String runId = startRun(token, fileId, "[\"v4\", \"structural\", \"refine\"]");
+            String runId = startRun(token, fileId, "[\"v4\", \"structural\", \"refine\", \"semantic\"]");
 
             // then — 모든 파이프라인 성공, v4는 출처가 없어 십분위 null, 파일도 남는다
             mockMvc.perform(get("/api/reviews/workbench/runs/" + runId)
@@ -86,6 +86,11 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.pipelines.structural.quizzes[0].provenance.chunkStart").value(0))
                     .andExpect(jsonPath("$.pipelines.structural.groups.length()").value(3))
                     .andExpect(jsonPath("$.pipelines.refine.meta.boundaries.length()").value(2))
+                    // 페이크 임베딩은 전부 같은 벡터 → 거리 0. 문서(~1.2k자) < target(10k) → 세그먼트 1개
+                    .andExpect(jsonPath("$.pipelines.semantic.status").value("SUCCEEDED"))
+                    .andExpect(jsonPath("$.pipelines.semantic.groups.length()").value(1))
+                    .andExpect(jsonPath("$.pipelines.semantic.meta.distances.length()").value(2))
+                    .andExpect(jsonPath("$.pipelines.semantic.meta.targetChars").value(10000))
                     .andExpect(jsonPath("$.metrics.v4.positionDeciles").doesNotExist())
                     .andExpect(jsonPath("$.metrics.structural.positionDeciles.length()").value(10))
                     .andExpect(jsonPath("$.metrics.structural.estimatedTokens").isNumber())
