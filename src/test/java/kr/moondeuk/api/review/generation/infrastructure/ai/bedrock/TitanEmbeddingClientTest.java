@@ -16,7 +16,8 @@ class TitanEmbeddingClientTest {
 
     // Bedrock 호출 없이 embedAll의 순서·실패 전파만 본다 — embed를 텍스트 길이 벡터로 흉내낸다
     private static TitanEmbeddingClient client(List<String> calls) {
-        return new TitanEmbeddingClient(null, "test-model", new SyncTaskExecutor()) {
+        return new TitanEmbeddingClient(null, "test-model", new SyncTaskExecutor(),
+                new kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter(8)) {
             @Override
             public float[] embed(String text) {
                 calls.add(text);

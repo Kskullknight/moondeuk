@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.generation.infrastructure.ai.bedrock;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
+import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -32,22 +33,26 @@ public class TitanEmbeddingClient implements EmbeddingClient {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final String modelId;
     private final TaskExecutor executor;
+    private final BedrockConcurrencyLimiter limiter;
 
     public TitanEmbeddingClient(BedrockRuntimeClient bedrockClient,
                                 @Value("${app.ai.bedrock.stacked.embedding-model-id:amazon.titan-embed-text-v2:0}")
                                 String modelId,
-                                @Qualifier("virtualTaskExecutor") TaskExecutor executor) {
+                                @Qualifier("virtualTaskExecutor") TaskExecutor executor,
+                                BedrockConcurrencyLimiter limiter) {
         this.bedrockClient = bedrockClient;
         this.modelId = modelId;
         this.executor = executor;
+        this.limiter = limiter;
     }
 
     // Titan은 배치 API가 없어 요청을 병렬로 낸다 (DEV-441). 각 청크가 독립이라 순서 의존이 없고, 결과는 입력 순서로 모은다.
     // 하나라도 실패하면 그 원인 예외를 그대로 던진다 — 나머지 요청은 취소하지 않는다 (짧은 호출이라 비용이 미미).
+    // 동시 호출 수는 BedrockConcurrencyLimiter가 제한한다 (연결 풀 고갈 방지).
     @Override
     public List<float[]> embedAll(List<String> texts) {
         List<CompletableFuture<float[]>> futures = texts.stream()
-                .map(text -> CompletableFuture.supplyAsync(() -> embed(text), executor))
+                .map(text -> CompletableFuture.supplyAsync(() -> limiter.run(() -> embed(text)), executor))
                 .toList();
         try {
             return futures.stream().map(CompletableFuture::join).toList();
