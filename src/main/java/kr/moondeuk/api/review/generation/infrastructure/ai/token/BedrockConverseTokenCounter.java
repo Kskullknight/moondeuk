@@ -62,19 +62,7 @@ public class BedrockConverseTokenCounter implements ConverseTokenCounter {
                     default -> blocks.add(block);
                 }
             }
-            if (!blocks.isEmpty()) {
-                flattenedMessages.add(message.toBuilder().content(blocks).build());
-            }
-        }
-        if (flattenedMessages.isEmpty()) {
-            // 이미지 등 로컬 환산 성분만 남은 요청 — CountTokens는 빈 메시지를 받을 수 없다.
-            // system 등 계산 못 한 성분이 남아 있으면 과소계산 대신 거부한다.
-            if (!input.system().isEmpty() || input.toolConfig() != null
-                    || input.additionalModelRequestFields() != null) {
-                throw new TokenCountException(TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT,
-                        "텍스트 메시지 없이 system·tool 설정만 있는 요청은 계산할 수 없습니다.");
-            }
-            return toResult(0, imageTokens);
+            flattenedMessages.add(message.toBuilder().content(blocks).build());
         }
         ConverseTokensRequest flattened = input.toBuilder().messages(flattenedMessages).build();
 
@@ -102,20 +90,17 @@ public class BedrockConverseTokenCounter implements ConverseTokenCounter {
         return toResult(inputTokens, imageTokens);
     }
 
-    // 문서를 이름 → 컨텍스트 → 본문 순의 텍스트 블록으로 펼치고, PDF는 페이지 이미지 토큰
+    // 문서를 이름 → 본문 순의 텍스트 블록으로 펼치고, PDF는 페이지 이미지 토큰
     // 추정치(페이지 수 × 모델 티어 상한)를 반환한다(로컬 합산분).
     private static long flattenDocument(String modelId, DocumentBlock document, List<ContentBlock> blocks) {
         if (document.name() != null) {
             blocks.add(ContentBlock.fromText(document.name()));
         }
-        if (document.context() != null) {
-            blocks.add(ContentBlock.fromText(document.context()));
-        }
         blocks.add(ContentBlock.fromText(ConverseMediaSupport.documentBodyText(document)));
         return ConverseMediaSupport.documentPageImageTokens(modelId, document);
     }
 
-    // 총합(totalTokens)도 int로 노출되므로 합 기준으로 overflow를 검사한다.
+    // 호출자가 텍스트+이미지 합계를 int로 노출하므로 합 기준으로 overflow를 검사한다.
     private TokenCountResult toResult(long textTokens, long imageTokens) {
         if (textTokens + imageTokens > Integer.MAX_VALUE) {
             throw new TokenCountException(TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT,

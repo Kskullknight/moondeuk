@@ -60,12 +60,11 @@ final class ConverseMediaSupport {
         }
     }
 
-    // 문서 본문을 텍스트로 환산한다 (name·context는 호출자가 별도 합산).
+    // 문서 본문을 텍스트로 환산한다 (name은 호출자가 별도 합산). 미리보기는 인라인 bytes만 보낸다.
     static String documentBodyText(DocumentBlock document) {
         return switch (document.source().type()) {
             case BYTES -> documentBytesText(document.format(), document.source().bytes().asByteArray());
-            case TEXT -> document.source().text();
-            case S3_LOCATION, CONTENT, UNKNOWN_TO_SDK_VERSION ->
+            case TEXT, S3_LOCATION, CONTENT, UNKNOWN_TO_SDK_VERSION ->
                     throw unsupported("document source: " + document.source().type());
         };
     }
@@ -74,10 +73,11 @@ final class ConverseMediaSupport {
         if (format == null) {
             throw unsupported("document format 미지정");
         }
+        // 업로드 가능한 형식(FileType)은 MD·PDF뿐이다 — 그 외는 계산 대상이 아니다.
         return switch (format) {
             case PDF -> extractPdfText(bytes);
-            case TXT, MD, HTML, CSV -> decodeUtf8(bytes);
-            case DOC, DOCX, XLS, XLSX, UNKNOWN_TO_SDK_VERSION ->
+            case MD -> decodeUtf8(bytes);
+            case TXT, HTML, CSV, DOC, DOCX, XLS, XLSX, UNKNOWN_TO_SDK_VERSION ->
                     throw unsupported("document format: " + format);
         };
     }
@@ -107,9 +107,6 @@ final class ConverseMediaSupport {
 
     // 이미지 토큰 추정: 실제 픽셀 치수를 모델 티어 상한에 맞춰 축소한 뒤 ⌈w/28⌉×⌈h/28⌉.
     static long imagePixelTokens(String modelId, ImageBlock image) {
-        if (image.error() != null) {
-            throw unsupported("error가 기록된 이미지");
-        }
         return switch (image.source().type()) {
             case BYTES -> pixelTokens(VisionTier.of(modelId), image.source().bytes().asByteArray());
             case S3_LOCATION, UNKNOWN_TO_SDK_VERSION ->

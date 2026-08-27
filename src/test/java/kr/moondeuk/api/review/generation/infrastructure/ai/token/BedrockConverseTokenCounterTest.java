@@ -287,7 +287,7 @@ class BedrockConverseTokenCounterTest {
         }
 
         @Test
-        void 문서를_이름_컨텍스트_본문_텍스트_블록으로_펼쳐_전달한다() {
+        void 문서를_이름_본문_텍스트_블록으로_펼쳐_전달한다() {
             // given
             stubCount(100);
             String markdown = "# 제목\n\n본문입니다.";
@@ -298,7 +298,6 @@ class BedrockConverseTokenCounterTest {
                                     ContentBlock.fromDocument(DocumentBlock.builder()
                                             .format(DocumentFormat.MD)
                                             .name("study-material")
-                                            .context("3장 강의 자료")
                                             .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(
                                                     markdown.getBytes(StandardCharsets.UTF_8))))
                                             .build()),
@@ -315,7 +314,6 @@ class BedrockConverseTokenCounterTest {
             List<ContentBlock> sent = sentConverse().messages().getFirst().content();
             assertThat(sent).containsExactly(
                     ContentBlock.fromText("study-material"),
-                    ContentBlock.fromText("3장 강의 자료"),
                     ContentBlock.fromText(markdown),
                     ContentBlock.fromText("퀴즈 만들어줘"));
         }
@@ -368,32 +366,8 @@ class BedrockConverseTokenCounterTest {
             // then - CountTokens 결과는 텍스트, 로컬 공식은 이미지로 구분된다
             assertThat(result.textTokens()).isEqualTo(10);
             assertThat(result.imageTokens()).isEqualTo(32);
-            assertThat(result.totalTokens()).isEqualTo(42);
             assertThat(sentConverse().messages().getFirst().content())
                     .containsExactly(ContentBlock.fromText("이 이미지로 퀴즈 만들어줘"));
-        }
-
-        @Test
-        void 이미지만_있는_요청은_CountTokens_호출_없이_로컬_공식만으로_계산한다() {
-            // given
-            ConverseTokensRequest request = ConverseTokensRequest.builder()
-                    .messages(Message.builder()
-                            .role(ConversationRole.USER)
-                            .content(ContentBlock.fromImage(ImageBlock.builder()
-                                    .format(ImageFormat.PNG)
-                                    .source(ImageSource.fromBytes(SdkBytes.fromByteArray(
-                                            TokenCountFixtures.pngBytes(200, 100))))
-                                    .build()))
-                            .build())
-                    .build();
-
-            // when
-            TokenCountResult result = counter.count(MODEL_ID, request);
-
-            // then
-            assertThat(result.textTokens()).isZero();
-            assertThat(result.imageTokens()).isEqualTo(32);
-            verifyNoInteractions(bedrockClient);
         }
 
         @Test

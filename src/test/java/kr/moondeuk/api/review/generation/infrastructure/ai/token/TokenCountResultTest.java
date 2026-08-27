@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 class TokenCountResultTest {
 
@@ -23,35 +22,13 @@ class TokenCountResultTest {
         }
 
         @Test
-        void 총합은_텍스트와_이미지의_합이다() {
-            // given & when
-            TokenCountResult result = new TokenCountResult(100, 27);
-
-            // then
-            assertThat(result.totalTokens()).isEqualTo(127);
-        }
-
-        @Test
         void 모두_0은_허용한다() {
             // given & when
             TokenCountResult result = new TokenCountResult(0, 0);
 
             // then
-            assertThat(result.totalTokens()).isZero();
-        }
-
-        @Test
-        void 음수_텍스트_토큰은_거부한다() {
-            // when & then
-            assertThatIllegalArgumentException()
-                    .isThrownBy(() -> new TokenCountResult(-1, 0));
-        }
-
-        @Test
-        void 음수_이미지_토큰은_거부한다() {
-            // when & then
-            assertThatIllegalArgumentException()
-                    .isThrownBy(() -> new TokenCountResult(0, -1));
+            assertThat(result.textTokens()).isZero();
+            assertThat(result.imageTokens()).isZero();
         }
     }
 

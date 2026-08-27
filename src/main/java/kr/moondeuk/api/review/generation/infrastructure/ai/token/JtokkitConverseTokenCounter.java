@@ -90,9 +90,6 @@ public class JtokkitConverseTokenCounter implements ConverseTokenCounter {
         if (document.name() != null) {
             text += countText(document.name());
         }
-        if (document.context() != null) {
-            text += countText(document.context());
-        }
         text += countText(ConverseMediaSupport.documentBodyText(document));
         return new Split(text, ConverseMediaSupport.documentPageImageTokens(modelId, document));
     }
@@ -102,7 +99,7 @@ public class JtokkitConverseTokenCounter implements ConverseTokenCounter {
     }
 
     // 합산은 long으로 하고 결과 변환 시점에만 int 범위를 검사한다 — 대형 입력의 조용한 overflow 방지.
-    // 총합(totalTokens)도 int로 노출되므로 합 기준으로 검사한다.
+    // 호출자가 텍스트+이미지 합계를 int로 노출하므로 합 기준으로 검사한다.
     private TokenCountResult toResult(long textTotal, long imageTotal) {
         if (textTotal + imageTotal > Integer.MAX_VALUE) {
             throw unsupported("합산 토큰 수가 int 범위를 초과했습니다: " + (textTotal + imageTotal));

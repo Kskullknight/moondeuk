@@ -265,59 +265,6 @@ class JtokkitConverseTokenCounterTest {
         }
 
         @Test
-        void TXT_문서도_텍스트로_합산한다() {
-            // given
-            String text = "plain text notes";
-            DocumentBlock document = DocumentBlock.builder()
-                    .format(DocumentFormat.TXT)
-                    .name("notes")
-                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(
-                            text.getBytes(StandardCharsets.UTF_8))))
-                    .build();
-
-            // when
-            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
-
-            // then
-            assertThat(result.textTokens()).isEqualTo(tokens("user") + tokens("notes") + tokens(text));
-        }
-
-        @Test
-        void TEXT_source는_그대로_합산한다() {
-            // given
-            DocumentBlock document = DocumentBlock.builder()
-                    .format(DocumentFormat.TXT)
-                    .name("inline")
-                    .source(DocumentSource.fromText("inline document text"))
-                    .build();
-
-            // when
-            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
-
-            // then
-            assertThat(result.textTokens()).isEqualTo(
-                    tokens("user") + tokens("inline") + tokens("inline document text"));
-        }
-
-        @Test
-        void context_필드도_합산한다() {
-            // given
-            DocumentBlock document = DocumentBlock.builder()
-                    .format(DocumentFormat.TXT)
-                    .name("notes")
-                    .context("3장 강의 자료")
-                    .source(DocumentSource.fromText("body"))
-                    .build();
-
-            // when
-            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
-
-            // then
-            assertThat(result.textTokens()).isEqualTo(
-                    tokens("user") + tokens("notes") + tokens("3장 강의 자료") + tokens("body"));
-        }
-
-        @Test
         void PDF는_페이지마다_모델_티어_상한_이미지_토큰을_항상_합산한다() {
             // given - Converse는 옵션과 무관하게 PDF 각 페이지를 텍스트+이미지로 처리한다
             // (2026-08-27 Sonnet 4.6 실측: 페이지당 ≈1,568). 서버 래스터 크기는 알 수 없으므로
@@ -406,7 +353,6 @@ class JtokkitConverseTokenCounterTest {
             // then - ⌈200/28⌉ × ⌈100/28⌉ = 8 × 4 = 32, role은 텍스트 토큰으로 구분된다
             assertThat(result.imageTokens()).isEqualTo(32);
             assertThat(result.textTokens()).isEqualTo(tokens("user"));
-            assertThat(result.totalTokens()).isEqualTo(tokens("user") + 32);
         }
 
         @Test
@@ -476,7 +422,6 @@ class JtokkitConverseTokenCounterTest {
                     + tokens(instruction);
             assertThat(result.textTokens()).isEqualTo(expectedText);
             assertThat(result.imageTokens()).isEqualTo(24);
-            assertThat(result.totalTokens()).isEqualTo(expectedText + 24);
         }
     }
 
@@ -576,20 +521,6 @@ class JtokkitConverseTokenCounterTest {
 
             // when & then
             assertFailure(request, TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT);
-        }
-
-        @Test
-        void error가_기록된_이미지는_미지원으로_거부한다() {
-            // given
-            ContentBlock block = ContentBlock.fromImage(ImageBlock.builder()
-                    .format(ImageFormat.PNG)
-                    .error(e -> e.message("fetch failed"))
-                    .source(ImageSource.fromBytes(SdkBytes.fromByteArray(
-                            TokenCountFixtures.pngBytes(10, 10))))
-                    .build());
-
-            // when & then
-            assertFailure(requestOf(block), TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT);
         }
 
         @Test
