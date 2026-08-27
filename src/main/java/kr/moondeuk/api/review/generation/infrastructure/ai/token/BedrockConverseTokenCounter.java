@@ -19,7 +19,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.ValidationException;
 import java.util.ArrayList;
 import java.util.List;
 
-// Bedrock CountTokens API 기반 정확 계산 adapter — 실패 시 로컬 근사로 자동 폴백하지 않는다.
+// Bedrock CountTokens API(텍스트) + 로컬 이미지 추정 하이브리드 adapter — 실패 시 로컬 근사로 자동 폴백하지 않는다.
 // 사용 환경에는 converse와 별개로 bedrock:CountTokens IAM 권한이 필요하다.
 // 메시지는 호출자 측에서 그대로 노출될 수 있으므로 AWS 상세 메시지는 담지 않는다(cause로만 보존).
 public class BedrockConverseTokenCounter implements ConverseTokenCounter {
@@ -49,15 +49,15 @@ public class BedrockConverseTokenCounter implements ConverseTokenCounter {
         }
         // CountTokens는 document·image 블록을 받지 못한다("Document input not supported for token
         // counting" — us-east-1 실측, 2026-08-26). 문서는 텍스트로 펼쳐 전달하고(실제 토크나이저 기준
-        // 계산), 이미지는 ceil(w×h/750) 로컬 공식으로 합산하는 하이브리드로 동작한다.
+        // 계산), 이미지·PDF 페이지는 로컬 추정(패치식·티어 상한)으로 합산하는 하이브리드로 동작한다.
         long imageTokens = 0;
         List<Message> flattenedMessages = new ArrayList<>();
         for (Message message : input.messages()) {
             List<ContentBlock> blocks = new ArrayList<>();
             for (ContentBlock block : message.content()) {
                 switch (block.type()) {
-                    case DOCUMENT -> imageTokens += flattenDocument(block.document(), blocks);
-                    case IMAGE -> imageTokens += ConverseMediaSupport.imagePixelTokens(block.image());
+                    case DOCUMENT -> imageTokens += flattenDocument(modelId, block.document(), blocks);
+                    case IMAGE -> imageTokens += ConverseMediaSupport.imagePixelTokens(modelId, block.image());
                     // 그 외 블록은 그대로 전달 — 지원 여부 판정은 CountTokens에 맡긴다(거부 시 예외 매핑).
                     default -> blocks.add(block);
                 }
@@ -102,9 +102,9 @@ public class BedrockConverseTokenCounter implements ConverseTokenCounter {
         return toResult(inputTokens, imageTokens);
     }
 
-    // 문서를 이름 → 컨텍스트 → 본문 순의 텍스트 블록으로 펼치고, citations 활성 PDF는
-    // Claude 비주얼 모드와 동일하게 페이지 이미지 토큰을 반환한다(로컬 합산분).
-    private static long flattenDocument(DocumentBlock document, List<ContentBlock> blocks) {
+    // 문서를 이름 → 컨텍스트 → 본문 순의 텍스트 블록으로 펼치고, PDF는 페이지 이미지 토큰
+    // 추정치(페이지 수 × 모델 티어 상한)를 반환한다(로컬 합산분).
+    private static long flattenDocument(String modelId, DocumentBlock document, List<ContentBlock> blocks) {
         if (document.name() != null) {
             blocks.add(ContentBlock.fromText(document.name()));
         }
@@ -112,7 +112,7 @@ public class BedrockConverseTokenCounter implements ConverseTokenCounter {
             blocks.add(ContentBlock.fromText(document.context()));
         }
         blocks.add(ContentBlock.fromText(ConverseMediaSupport.documentBodyText(document)));
-        return ConverseMediaSupport.documentPageImageTokens(document);
+        return ConverseMediaSupport.documentPageImageTokens(modelId, document);
     }
 
     // 총합(totalTokens)도 int로 노출되므로 합 기준으로 overflow를 검사한다.

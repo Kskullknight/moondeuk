@@ -42,7 +42,7 @@ public class JtokkitConverseTokenCounter implements ConverseTokenCounter {
         for (Message message : input.messages()) {
             textTotal += countText(message.roleAsString());
             for (ContentBlock block : message.content()) {
-                Split split = countContent(block);
+                Split split = countContent(modelId, block);
                 textTotal += split.text();
                 imageTotal += split.image();
             }
@@ -72,11 +72,11 @@ public class JtokkitConverseTokenCounter implements ConverseTokenCounter {
         };
     }
 
-    private Split countContent(ContentBlock block) {
+    private Split countContent(String modelId, ContentBlock block) {
         return switch (block.type()) {
             case TEXT -> Split.text(countText(block.text()));
-            case DOCUMENT -> countDocument(block.document());
-            case IMAGE -> Split.image(ConverseMediaSupport.imagePixelTokens(block.image()));
+            case DOCUMENT -> countDocument(modelId, block.document());
+            case IMAGE -> Split.image(ConverseMediaSupport.imagePixelTokens(modelId, block.image()));
             case TOOL_USE, TOOL_RESULT,
                  VIDEO, AUDIO, GUARD_CONTENT, CACHE_POINT, REASONING_CONTENT,
                  CITATIONS_CONTENT, SEARCH_RESULT, UNKNOWN_TO_SDK_VERSION ->
@@ -84,8 +84,8 @@ public class JtokkitConverseTokenCounter implements ConverseTokenCounter {
         };
     }
 
-    // citations 활성 PDF는 Claude 비주얼 모드와 동일하게 페이지 이미지 토큰도 합산한다.
-    private Split countDocument(DocumentBlock document) {
+    // PDF는 추출 텍스트에 더해 페이지마다 모델 티어 상한의 이미지 토큰을 항상 합산한다(추정치).
+    private Split countDocument(String modelId, DocumentBlock document) {
         long text = 0;
         if (document.name() != null) {
             text += countText(document.name());
@@ -94,7 +94,7 @@ public class JtokkitConverseTokenCounter implements ConverseTokenCounter {
             text += countText(document.context());
         }
         text += countText(ConverseMediaSupport.documentBodyText(document));
-        return new Split(text, ConverseMediaSupport.documentPageImageTokens(document));
+        return new Split(text, ConverseMediaSupport.documentPageImageTokens(modelId, document));
     }
 
     private long countText(String text) {

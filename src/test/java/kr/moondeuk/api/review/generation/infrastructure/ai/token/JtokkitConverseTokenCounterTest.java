@@ -318,15 +318,14 @@ class JtokkitConverseTokenCounterTest {
         }
 
         @Test
-        void citations_활성_PDF는_페이지_이미지_토큰을_함께_합산한다() {
-            // given - Claude 비주얼 모드와 동일: 추출 텍스트 + 페이지를 이미지로 처리.
-            // 페이지 렌더 크기는 비전 상한(장변 1568px) 가정 — Letter(612×792pt) 2쪽
-            // → 1212×1568, ceil(1,900,416 / 750) = 2534 토큰/쪽 × 2 = 5068
+        void PDF는_페이지마다_모델_티어_상한_이미지_토큰을_항상_합산한다() {
+            // given - Converse는 옵션과 무관하게 PDF 각 페이지를 텍스트+이미지로 처리한다
+            // (2026-08-27 Sonnet 4.6 실측: 페이지당 ≈1,568). 서버 래스터 크기는 알 수 없으므로
+            // 표준 티어 이미지당 최대 비전 토큰 1,568을 페이지당 보수 추정치로 쓴다 — Letter 2쪽 = 3136
             byte[] pdf = TokenCountFixtures.pdfWithPages("page one", "page two");
             DocumentBlock document = DocumentBlock.builder()
                     .format(DocumentFormat.PDF)
-                    .name("cited")
-                    .citations(c -> c.enabled(true))
+                    .name("lecture")
                     .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(pdf)))
                     .build();
 
@@ -335,25 +334,25 @@ class JtokkitConverseTokenCounterTest {
 
             // then
             assertThat(result.textTokens()).isEqualTo(
-                    tokens("user") + tokens("cited") + tokens(extractText(pdf)));
-            assertThat(result.imageTokens()).isEqualTo(5068);
+                    tokens("user") + tokens("lecture") + tokens(extractText(pdf)));
+            assertThat(result.imageTokens()).isEqualTo(3136);
         }
 
         @Test
-        void citations_비활성_PDF는_텍스트만_합산한다() {
-            // given - Bedrock Converse는 citations 없이는 텍스트 추출 모드로 동작한다
-            byte[] pdf = TokenCountFixtures.pdfWithPages("only text mode");
+        void 고해상_티어_모델은_PDF_페이지당_4784_토큰으로_추정한다() {
+            // given - Claude 4.7 이후는 고해상 티어(이미지당 최대 4,784 비전 토큰)
+            byte[] pdf = TokenCountFixtures.pdfWithPages("page one");
             DocumentBlock document = DocumentBlock.builder()
                     .format(DocumentFormat.PDF)
-                    .name("plain")
+                    .name("lecture")
                     .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(pdf)))
                     .build();
 
             // when
-            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
+            TokenCountResult result = counter.count("us.anthropic.claude-opus-4-7", documentRequest(document));
 
             // then
-            assertThat(result.imageTokens()).isZero();
+            assertThat(result.imageTokens()).isEqualTo(4784);
         }
 
         @Test
@@ -400,26 +399,42 @@ class JtokkitConverseTokenCounterTest {
         }
 
         @Test
-        void 이미지는_면적을_750으로_나눠_올림한_값을_이미지_토큰으로_계산한다() {
+        void 이미지는_28px_패치_수로_이미지_토큰을_계산한다() {
             // when
             TokenCountResult result = counter.count(MODEL_ID, imageRequest(200, 100));
 
-            // then - ceil(200×100 / 750) = 27, role은 텍스트 토큰으로 구분된다
-            assertThat(result.imageTokens()).isEqualTo(27);
+            // then - ⌈200/28⌉ × ⌈100/28⌉ = 8 × 4 = 32, role은 텍스트 토큰으로 구분된다
+            assertThat(result.imageTokens()).isEqualTo(32);
             assertThat(result.textTokens()).isEqualTo(tokens("user"));
-            assertThat(result.totalTokens()).isEqualTo(tokens("user") + 27);
+            assertThat(result.totalTokens()).isEqualTo(tokens("user") + 32);
         }
 
         @Test
-        void 면적이_750으로_나누어_떨어지면_올림_없이_계산한다() {
-            // when & then - 30×25 = 750 → 1
-            assertThat(counter.count(MODEL_ID, imageRequest(30, 25)).imageTokens()).isEqualTo(1);
+        void 패치_경계에_걸치는_치수는_올림한다() {
+            // when & then - 30×25 → ⌈30/28⌉ × ⌈25/28⌉ = 2 × 1 = 2
+            assertThat(counter.count(MODEL_ID, imageRequest(30, 25)).imageTokens()).isEqualTo(2);
         }
 
         @Test
         void 최소_크기_이미지도_1토큰_이상으로_계산한다() {
-            // when & then - ceil(1×1 / 750) = 1
+            // when & then - 1×1 → 1 × 1 = 1
             assertThat(counter.count(MODEL_ID, imageRequest(1, 1)).imageTokens()).isEqualTo(1);
+        }
+
+        @Test
+        void 문서_표의_기준값과_일치한다() {
+            // when & then - vision 문서 "Resolution and token cost" 표(표준 티어)
+            assertThat(counter.count(MODEL_ID, imageRequest(200, 200)).imageTokens()).isEqualTo(64);
+            assertThat(counter.count(MODEL_ID, imageRequest(1000, 1000)).imageTokens()).isEqualTo(1296);
+        }
+
+        @Test
+        void 티어_상한을_넘는_이미지는_비율을_유지해_축소한_크기로_계산한다() {
+            // when & then - 1920×1080: 표준 티어는 1456×819로 축소 → 52 × 30 = 1560,
+            // 고해상 티어(Claude 4.7+)는 축소 없이 69 × 39 = 2691 (문서 표 값)
+            assertThat(counter.count(MODEL_ID, imageRequest(1920, 1080)).imageTokens()).isEqualTo(1560);
+            assertThat(counter.count("us.anthropic.claude-opus-4-7", imageRequest(1920, 1080)).imageTokens())
+                    .isEqualTo(2691);
         }
     }
 
@@ -455,13 +470,13 @@ class JtokkitConverseTokenCounterTest {
             // when
             TokenCountResult result = counter.count(MODEL_ID, request);
 
-            // then - ceil(150×100 / 750) = 20은 이미지 토큰으로, 나머지는 텍스트 토큰으로 구분된다
+            // then - 150×100 → ⌈150/28⌉ × ⌈100/28⌉ = 6 × 4 = 24는 이미지 토큰으로, 나머지는 텍스트 토큰으로 구분된다
             int expectedText = tokens(system) + tokens("user")
                     + tokens("study-material") + tokens(markdown)
                     + tokens(instruction);
             assertThat(result.textTokens()).isEqualTo(expectedText);
-            assertThat(result.imageTokens()).isEqualTo(20);
-            assertThat(result.totalTokens()).isEqualTo(expectedText + 20);
+            assertThat(result.imageTokens()).isEqualTo(24);
+            assertThat(result.totalTokens()).isEqualTo(expectedText + 24);
         }
     }
 

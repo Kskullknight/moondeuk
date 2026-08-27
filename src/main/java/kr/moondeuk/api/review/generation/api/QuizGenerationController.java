@@ -131,7 +131,8 @@ public class QuizGenerationController {
 
     @Operation(summary = "입력 토큰 계산 미리보기 — 실험(DEV-438)",
             description = "업로드 파일(MD·PDF)을 퀴즈 생성과 같은 document 블록으로 조립해 LLM 입력 토큰 수를 "
-                    + "미리 계산한다. 저장 없음. provider 설정(bedrock=CountTokens 정확값 / local=JTokkit 근사값)을 따른다.")
+                    + "미리 계산한다. 저장 없음. 텍스트는 provider 설정(bedrock=CountTokens / local=JTokkit 근사)을 따르고, "
+                    + "이미지·PDF 페이지는 로컬 추정(28px 패치식, PDF는 페이지당 모델 티어 상한)으로 합산한다.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "modelId + inputTokens 반환", useReturnTypeSchema = true),
             @ApiResponse(responseCode = "400", description = "fileId 누락·미지원 입력·손상 미디어"),
@@ -143,8 +144,7 @@ public class QuizGenerationController {
     public TokenCountPreviewResponse tokenCountPreview(@AuthenticationPrincipal Jwt jwt,
                                                        @RequestBody TokenCountPreviewRequest request) {
         return TokenCountPreviewResponse.from(tokenCountPreviewService.preview(
-                jwt.getSubject(), request.fileId(), request.modelId(), request.userPrompt(),
-                Boolean.TRUE.equals(request.enableCitations())));
+                jwt.getSubject(), request.fileId(), request.modelId(), request.userPrompt()));
     }
 
 }

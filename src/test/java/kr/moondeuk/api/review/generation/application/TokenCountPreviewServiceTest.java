@@ -90,7 +90,7 @@ class TokenCountPreviewServiceTest {
         @Test
         void 마크다운_파일을_document_블록으로_조립해_계산한다() {
             // when
-            TokenCountPreview preview = service.preview(MEMBER, FILE, null, null, false);
+            TokenCountPreview preview = service.preview(MEMBER, FILE, null, null);
 
             // then - counter의 텍스트/이미지 구분이 그대로 전달된다
             assertThat(preview.modelId()).isEqualTo(DEFAULT_MODEL);
@@ -114,7 +114,7 @@ class TokenCountPreviewServiceTest {
             when(content.getFileType()).thenReturn(FileType.PDF);
 
             // when
-            service.preview(MEMBER, FILE, null, null, false);
+            service.preview(MEMBER, FILE, null, null);
 
             // then
             assertThat(capturedRequest().messages().getFirst().content().getFirst().document().format())
@@ -124,7 +124,7 @@ class TokenCountPreviewServiceTest {
         @Test
         void userPrompt가_있으면_문서_뒤에_텍스트_블록으로_붙인다() {
             // when
-            service.preview(MEMBER, FILE, null, "퀴즈 5개 만들어줘", false);
+            service.preview(MEMBER, FILE, null, "퀴즈 5개 만들어줘");
 
             // then
             List<ContentBlock> blocks = capturedRequest().messages().get(0).content();
@@ -135,7 +135,7 @@ class TokenCountPreviewServiceTest {
         @Test
         void modelId를_지정하면_그_모델로_계산한다() {
             // when
-            TokenCountPreview preview = service.preview(MEMBER, FILE, "other-model", null, false);
+            TokenCountPreview preview = service.preview(MEMBER, FILE, "other-model", null);
 
             // then
             assertThat(preview.modelId()).isEqualTo("other-model");
@@ -146,34 +146,12 @@ class TokenCountPreviewServiceTest {
         @Test
         void 빈_modelId는_기본_모델로_대체한다() {
             // when
-            TokenCountPreview preview = service.preview(MEMBER, FILE, "  ", null, false);
+            TokenCountPreview preview = service.preview(MEMBER, FILE, "  ", null);
 
             // then
             assertThat(preview.modelId()).isEqualTo(DEFAULT_MODEL);
         }
 
-        @Test
-        void citations_옵션을_켜면_document_블록에_citations를_활성화한다() {
-            // given - PDF를 Claude 비주얼 모드 기준으로 계산하고 싶을 때
-            when(content.getFileType()).thenReturn(FileType.PDF);
-
-            // when
-            service.preview(MEMBER, FILE, null, null, true);
-
-            // then
-            assertThat(capturedRequest().messages().getFirst().content().getFirst()
-                    .document().citations().enabled()).isTrue();
-        }
-
-        @Test
-        void 기본은_citations_없이_조립한다() {
-            // when - 실제 퀴즈 생성 요청과 동일한 형태
-            service.preview(MEMBER, FILE, null, null, false);
-
-            // then
-            assertThat(capturedRequest().messages().getFirst().content().getFirst()
-                    .document().citations()).isNull();
-        }
     }
 
     @Nested
@@ -193,7 +171,7 @@ class TokenCountPreviewServiceTest {
             when(contentReader.download("https://s3/img2")).thenReturn(new byte[]{2});
 
             // when
-            service.preview(MEMBER, FILE, null, "퀴즈 만들어줘", false);
+            service.preview(MEMBER, FILE, null, "퀴즈 만들어줘");
 
             // then - 문서 → 이미지들 → 지시문 순서, OTHER는 제외
             List<ContentBlock> blocks = capturedRequest().messages().getFirst().content();
@@ -218,7 +196,7 @@ class TokenCountPreviewServiceTest {
             when(contentReader.download("https://s3/img1")).thenReturn(new byte[]{1});
 
             // when
-            service.preview(MEMBER, FILE, null, null, false);
+            service.preview(MEMBER, FILE, null, null);
 
             // then - 문서 + 이미지 2장
             List<ContentBlock> blocks = capturedRequest().messages().getFirst().content();
@@ -229,7 +207,7 @@ class TokenCountPreviewServiceTest {
         @Test
         void 비노션_콘텐츠는_이미지를_조회하지_않는다() {
             // when
-            service.preview(MEMBER, FILE, null, null, false);
+            service.preview(MEMBER, FILE, null, null);
 
             // then
             verifyNoInteractions(notionImageRepository);
@@ -243,9 +221,9 @@ class TokenCountPreviewServiceTest {
         void fileId가_없으면_거부한다() {
             // when & then
             assertThatIllegalArgumentException()
-                    .isThrownBy(() -> service.preview(MEMBER, " ", null, null, false));
+                    .isThrownBy(() -> service.preview(MEMBER, " ", null, null));
             assertThatIllegalArgumentException()
-                    .isThrownBy(() -> service.preview(MEMBER, null, null, null, false));
+                    .isThrownBy(() -> service.preview(MEMBER, null, null, null));
             verifyNoInteractions(tokenCounter);
         }
 
@@ -255,7 +233,7 @@ class TokenCountPreviewServiceTest {
             when(contentRepository.findById("missing")).thenReturn(Optional.empty());
 
             // when & then
-            assertThatThrownBy(() -> service.preview(MEMBER, "missing", null, null, false))
+            assertThatThrownBy(() -> service.preview(MEMBER, "missing", null, null))
                     .isInstanceOf(ContentNotFoundException.class);
         }
 
@@ -265,7 +243,7 @@ class TokenCountPreviewServiceTest {
             when(content.isOwnedBy(MEMBER)).thenReturn(false);
 
             // when & then
-            assertThatThrownBy(() -> service.preview(MEMBER, FILE, null, null, false))
+            assertThatThrownBy(() -> service.preview(MEMBER, FILE, null, null))
                     .isInstanceOf(ContentAccessDeniedException.class);
         }
     }

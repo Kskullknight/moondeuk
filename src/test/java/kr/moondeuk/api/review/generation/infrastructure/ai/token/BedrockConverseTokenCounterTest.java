@@ -274,7 +274,7 @@ class BedrockConverseTokenCounterTest {
 
         // CountTokens는 document·image 블록을 받지 못한다("Document input not supported for token
         // counting" — us-east-1 실측, 2026-08-26). 문서는 텍스트로 펼쳐 전달하고(실제 토크나이저 기준),
-        // 이미지는 ceil(w×h/750) 로컬 공식으로 합산한다.
+        // 이미지는 28px 패치 수(⌈w/28⌉×⌈h/28⌉, 티어 상한 축소) 로컬 추정으로 합산한다.
         private ConverseTokensRequest sentConverse() {
             ArgumentCaptor<CountTokensRequest> captor = ArgumentCaptor.forClass(CountTokensRequest.class);
             verify(bedrockClient).countTokens(captor.capture());
@@ -347,7 +347,7 @@ class BedrockConverseTokenCounterTest {
 
         @Test
         void 이미지는_로컬_공식으로_합산하고_요청에서_제거한다() {
-            // given - ceil(200×100 / 750) = 27
+            // given - 200×100 → ⌈200/28⌉ × ⌈100/28⌉ = 32
             stubCount(10);
             ConverseTokensRequest request = ConverseTokensRequest.builder()
                     .messages(Message.builder()
@@ -367,8 +367,8 @@ class BedrockConverseTokenCounterTest {
 
             // then - CountTokens 결과는 텍스트, 로컬 공식은 이미지로 구분된다
             assertThat(result.textTokens()).isEqualTo(10);
-            assertThat(result.imageTokens()).isEqualTo(27);
-            assertThat(result.totalTokens()).isEqualTo(37);
+            assertThat(result.imageTokens()).isEqualTo(32);
+            assertThat(result.totalTokens()).isEqualTo(42);
             assertThat(sentConverse().messages().getFirst().content())
                     .containsExactly(ContentBlock.fromText("이 이미지로 퀴즈 만들어줘"));
         }
@@ -392,22 +392,21 @@ class BedrockConverseTokenCounterTest {
 
             // then
             assertThat(result.textTokens()).isZero();
-            assertThat(result.imageTokens()).isEqualTo(27);
+            assertThat(result.imageTokens()).isEqualTo(32);
             verifyNoInteractions(bedrockClient);
         }
 
         @Test
-        void citations_활성_PDF는_텍스트를_펼치고_페이지_이미지_토큰을_합산한다() {
-            // given - Claude 비주얼 모드와 동일: 추출 텍스트는 CountTokens로, 페이지 이미지는
-            // 비전 상한(장변 1568px) 가정 ceil(w×h/750)로 — Letter 1쪽 = 2534 토큰
+        void PDF는_텍스트를_펼치고_페이지마다_티어_상한_이미지_토큰을_항상_합산한다() {
+            // given - Converse는 옵션과 무관하게 PDF 페이지를 이미지로도 처리한다(2026-08-27 실측 ≈1,568/쪽).
+            // 추출 텍스트는 CountTokens로, 페이지 이미지는 표준 티어 상한 1,568을 보수 추정치로 — 1쪽 = 1568
             stubCount(50);
             ConverseTokensRequest request = ConverseTokensRequest.builder()
                     .messages(Message.builder()
                             .role(ConversationRole.USER)
                             .content(ContentBlock.fromDocument(DocumentBlock.builder()
                                     .format(DocumentFormat.PDF)
-                                    .name("cited")
-                                    .citations(c -> c.enabled(true))
+                                    .name("lecture")
                                     .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(
                                             TokenCountFixtures.pdfWithPages("page"))))
                                     .build()))
@@ -419,9 +418,9 @@ class BedrockConverseTokenCounterTest {
 
             // then
             assertThat(result.textTokens()).isEqualTo(50);
-            assertThat(result.imageTokens()).isEqualTo(2534);
+            assertThat(result.imageTokens()).isEqualTo(1568);
             List<ContentBlock> sent = sentConverse().messages().getFirst().content();
-            assertThat(sent.getFirst()).isEqualTo(ContentBlock.fromText("cited"));
+            assertThat(sent.getFirst()).isEqualTo(ContentBlock.fromText("lecture"));
             assertThat(sent.get(1).text()).contains("page");
         }
 

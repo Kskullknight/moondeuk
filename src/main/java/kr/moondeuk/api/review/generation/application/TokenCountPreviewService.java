@@ -56,10 +56,7 @@ public class TokenCountPreviewService {
         this.defaultModelId = defaultModelId;
     }
 
-    // enableCitations: PDF를 Claude 비주얼 모드(citations 활성) 기준으로 계산할지 —
-    // 실제 퀴즈 생성 요청과 같은 값을 원하면 false(기본).
-    public TokenCountPreview preview(String memberId, String fileId, String modelId, String userPrompt,
-                                     boolean enableCitations) {
+    public TokenCountPreview preview(String memberId, String fileId, String modelId, String userPrompt) {
         if (fileId == null || fileId.isBlank()) {
             throw new IllegalArgumentException("fileId는 필수입니다");
         }
@@ -73,14 +70,11 @@ public class TokenCountPreviewService {
         // 퀴즈 생성 요청과 같은 블록 순서(문서 → 이미지들 → 지시문)로 조립한다 — 계산 대상이 실제 요청
         // 형태와 같도록. 본문 이미지 표식([이미지 N])은 생략한다 — 수 토큰 수준 근사.
         List<ContentBlock> blocks = new ArrayList<>();
-        DocumentBlock.Builder documentBuilder = DocumentBlock.builder()
+        blocks.add(ContentBlock.fromDocument(DocumentBlock.builder()
                 .format(toDocumentFormat(content.getFileType()))
                 .name("study-material")
-                .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(documentBytes)));
-        if (enableCitations) {
-            documentBuilder.citations(c -> c.enabled(true));
-        }
-        blocks.add(ContentBlock.fromDocument(documentBuilder.build()));
+                .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(documentBytes)))
+                .build()));
         blocks.addAll(imageBlocks(content));
         if (userPrompt != null && !userPrompt.isBlank()) {
             blocks.add(ContentBlock.fromText(userPrompt));

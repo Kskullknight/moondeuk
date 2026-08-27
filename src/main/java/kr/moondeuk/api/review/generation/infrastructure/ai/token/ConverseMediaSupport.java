@@ -3,8 +3,6 @@ package kr.moondeuk.api.review.generation.infrastructure.ai.token;
 import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.pdmodel.PDPage;
-import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.text.PDFTextStripper;
 import software.amazon.awssdk.services.bedrockruntime.model.DocumentBlock;
 import software.amazon.awssdk.services.bedrockruntime.model.DocumentFormat;
@@ -30,10 +28,37 @@ final class ConverseMediaSupport {
     private ConverseMediaSupport() {
     }
 
-    // Claude 비주얼 PDF 모드(citations 활성) 가정: 각 페이지가 추출 텍스트에 더해 이미지로도 처리된다.
-    // 페이지 렌더 크기는 비전 규격 상한(장변 1568px)에 페이지 비율을 맞춘 값으로 가정한다 —
-    // 실측(3쪽 ≈ 7,000토큰)보다 소폭 과대 추정 쪽이라 예산 판단에 안전하다.
-    private static final int VISION_MAX_LONG_EDGE_PX = 1568;
+    // 비전 토큰 규격(Anthropic vision 문서): 이미지는 28×28px 패치 하나가 토큰 하나 — ⌈w/28⌉×⌈h/28⌉.
+    // 모델 티어마다 장변·토큰 상한이 있고, 넘는 이미지는 두 상한을 모두 만족하는 최대 크기로 비율을
+    // 유지해 축소된다. Claude 규격을 모든 modelId에 같은 방식으로 적용한다 — 비-Claude 모델(Nova 등)의
+    // 이미지 토큰화는 다르므로 그 경우는 정확하지 않은 추정치다.
+    private static final int PATCH_PX = 28;
+
+    enum VisionTier {
+        STANDARD(1568, 1568),
+        HIGH_RESOLUTION(2576, 4784);
+
+        private final int maxEdgePx;
+        private final int maxTokens;
+
+        VisionTier(int maxEdgePx, int maxTokens) {
+            this.maxEdgePx = maxEdgePx;
+            this.maxTokens = maxTokens;
+        }
+
+        int maxTokens() {
+            return maxTokens;
+        }
+
+        // Claude 4.7 이후(Opus 4.7/4.8/5, Sonnet 5, Fable 5, Mythos)는 고해상 티어, 그 외는 표준 티어.
+        static VisionTier of(String modelId) {
+            String id = modelId.toLowerCase();
+            boolean highResolution = id.contains("claude-opus-4-7") || id.contains("claude-opus-4-8")
+                    || id.contains("claude-opus-5") || id.contains("claude-sonnet-5")
+                    || id.contains("claude-fable-5") || id.contains("claude-mythos");
+            return highResolution ? HIGH_RESOLUTION : STANDARD;
+        }
+    }
 
     // 문서 본문을 텍스트로 환산한다 (name·context는 호출자가 별도 합산).
     static String documentBodyText(DocumentBlock document) {
@@ -57,62 +82,87 @@ final class ConverseMediaSupport {
         };
     }
 
-    // citations 활성 PDF의 페이지 이미지 토큰 — Claude 비주얼 모드와 동일하게 페이지마다
-    // ceil(w×h/750)을 합산한다. citations 비활성(텍스트 추출 모드)·PDF 아님·페이지 없음이면 0.
-    static long documentPageImageTokens(DocumentBlock document) {
-        if (document.citations() == null || !Boolean.TRUE.equals(document.citations().enabled())) {
-            return 0;
-        }
+    // PDF 페이지 이미지 토큰 추정 — Bedrock Converse는 옵션과 무관하게 PDF 각 페이지를 추출 텍스트에
+    // 더해 이미지로도 처리·과금한다(2026-08-27 Sonnet 4.6 us-east-1 실측: 페이지당 ≈1,568, 문서 블록
+    // 옵션 여부와 무관). 서버 측 래스터 크기는 알 수 없으므로(vision-coordinates 문서) 페이지마다
+    // 해당 모델 티어의 이미지당 최대 비전 토큰을 보수 상한 추정치로 합산한다. PDF 아님·페이지 없음이면 0.
+    static long documentPageImageTokens(String modelId, DocumentBlock document) {
         if (document.format() != DocumentFormat.PDF
                 || document.source().type() != DocumentSource.Type.BYTES) {
             return 0;
         }
-        return pdfPageImageTokens(document.source().bytes().asByteArray());
+        return (long) pdfPageCount(document.source().bytes().asByteArray()) * VisionTier.of(modelId).maxTokens();
     }
 
-    private static long pdfPageImageTokens(byte[] bytes) {
+    private static int pdfPageCount(byte[] bytes) {
         try (PDDocument document = Loader.loadPDF(bytes)) {
             if (document.isEncrypted()) {
                 throw invalidMedia("암호화된 PDF는 지원하지 않습니다.", null);
             }
-            long total = 0;
-            for (PDPage page : document.getPages()) {
-                PDRectangle box = page.getMediaBox();
-                total += pageImageTokens(box.getWidth(), box.getHeight());
-            }
-            return total;
+            return document.getNumberOfPages();
         } catch (IOException e) {
             throw invalidMedia("PDF를 해석하지 못했습니다.", e);
         }
     }
 
-    private static long pageImageTokens(float widthPoints, float heightPoints) {
-        double longEdge = Math.max(widthPoints, heightPoints);
-        double shortEdge = Math.min(widthPoints, heightPoints);
-        long scaledShort = Math.round(shortEdge * VISION_MAX_LONG_EDGE_PX / longEdge);
-        long area = (long) VISION_MAX_LONG_EDGE_PX * scaledShort;
-        return (area + 749) / 750;
-    }
-
-    // 이미지 토큰 근사식: ceil(width × height / 750) — 면적 곱은 long으로 계산해 overflow를 막는다.
-    static long imagePixelTokens(ImageBlock image) {
+    // 이미지 토큰 추정: 실제 픽셀 치수를 모델 티어 상한에 맞춰 축소한 뒤 ⌈w/28⌉×⌈h/28⌉.
+    static long imagePixelTokens(String modelId, ImageBlock image) {
         if (image.error() != null) {
             throw unsupported("error가 기록된 이미지");
         }
         return switch (image.source().type()) {
-            case BYTES -> pixelTokens(image.source().bytes().asByteArray());
+            case BYTES -> pixelTokens(VisionTier.of(modelId), image.source().bytes().asByteArray());
             case S3_LOCATION, UNKNOWN_TO_SDK_VERSION ->
                     throw unsupported("image source: " + image.source().type());
         };
     }
 
-    private static long pixelTokens(byte[] bytes) {
-        long[] dimensions = readImageDimensions(bytes);
-        long area = dimensions[0] * dimensions[1];
-        return (area + 749) / 750;
+    private static long pixelTokens(VisionTier tier, byte[] bytes) {
+        int[] dimensions = readImageDimensions(bytes);
+        int[] resized = resizedSize(dimensions[0], dimensions[1], tier);
+        return patchTokens(resized[0], resized[1]);
     }
 
-    private static long[] readImageDimensions(byte[] bytes) {
+    private static long patchTokens(int width, int height) {
+        return (long) Math.ceilDiv(width, PATCH_PX) * Math.ceilDiv(height, PATCH_PX);
+    }
+
+    // Claude가 이미지를 축소하는 규칙(vision-coordinates 문서의 레퍼런스 구현 이식): 두 상한(장변 px,
+    // 비전 토큰)을 모두 만족하는 가장 큰 비율 유지 크기를 장변 기준 이분 탐색으로 찾는다.
+    // 단변 반올림은 라이브 API와 같은 half-to-even(Math.rint). 이미 맞으면 그대로 반환.
+    private static int[] resizedSize(int width, int height, VisionTier tier) {
+        if (fits(width, height, tier)) {
+            return new int[]{width, height};
+        }
+        if (height > width) {
+            int[] rotated = resizedSize(height, width, tier);
+            return new int[]{rotated[1], rotated[0]};
+        }
+        double aspectRatio = (double) width / height;
+        int lo = 1;      // 항상 맞는 값
+        int hi = width;  // 항상 안 맞는 값
+        while (lo + 1 < hi) {
+            int mid = (lo + hi) / 2;
+            if (fits(mid, shortEdge(mid, aspectRatio), tier)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        return new int[]{lo, shortEdge(lo, aspectRatio)};
+    }
+
+    private static boolean fits(int width, int height, VisionTier tier) {
+        return Math.ceilDiv(width, PATCH_PX) * PATCH_PX <= tier.maxEdgePx
+                && Math.ceilDiv(height, PATCH_PX) * PATCH_PX <= tier.maxEdgePx
+                && patchTokens(width, height) <= tier.maxTokens;
+    }
+
+    private static int shortEdge(int longEdge, double aspectRatio) {
+        return Math.max((int) Math.rint(longEdge / aspectRatio), 1);
+    }
+
+    private static int[] readImageDimensions(byte[] bytes) {
         try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
             Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
             if (!readers.hasNext()) {
@@ -121,7 +171,7 @@ final class ConverseMediaSupport {
             ImageReader reader = readers.next();
             try {
                 reader.setInput(input);
-                return new long[]{reader.getWidth(0), reader.getHeight(0)};
+                return new int[]{reader.getWidth(0), reader.getHeight(0)};
             } finally {
                 reader.dispose();
             }

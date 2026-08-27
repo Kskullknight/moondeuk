@@ -120,7 +120,7 @@ class TokenCountPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
 
         @Test
         void 노션_콘텐츠는_이미지_토큰을_함께_계산한다() throws Exception {
-            // given - 50×30 PNG → ceil(1500 / 750) = 2 이미지 토큰
+            // given - 50×30 PNG → ⌈50/28⌉ × ⌈30/28⌉ = 4 이미지 토큰
             String token = login("sub-token-count-notion");
             String memberId = subjectOf(token);
             String markdown = "# 노션 페이지\n본문";
@@ -146,8 +146,8 @@ class TokenCountPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
                                     """.formatted(content.getId())))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.textTokens").value(expectedText))
-                    .andExpect(jsonPath("$.imageTokens").value(2))
-                    .andExpect(jsonPath("$.inputTokens").value(expectedText + 2));
+                    .andExpect(jsonPath("$.imageTokens").value(4))
+                    .andExpect(jsonPath("$.inputTokens").value(expectedText + 4));
         }
 
         private byte[] pngBytes(int width, int height) {
@@ -162,9 +162,10 @@ class TokenCountPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
-        void citations_옵션을_켜면_PDF_페이지_이미지_토큰을_함께_계산한다() throws Exception {
-            // given - Letter 1쪽 = 장변 1568px 가정 ceil(1212×1568 / 750) = 2534 이미지 토큰
-            String token = login("sub-token-count-citations");
+        void PDF는_페이지_이미지_토큰을_항상_합산한다() throws Exception {
+            // given - Converse는 PDF 페이지를 이미지로도 과금한다(실측 ≈1,568/쪽). 서버 래스터 크기를 알 수
+            // 없어 표준 티어 상한 1,568을 페이지당 추정치로 쓴다 — Letter 1쪽 = 1568 이미지 토큰
+            String token = login("sub-token-count-pdf");
             byte[] pdf = pdfBytes("visual page");
             String fileId = seedFile(subjectOf(token), "visual.pdf", FileType.PDF, pdf);
             int expectedText = tokens("user") + tokens("study-material") + tokens(extractText(pdf));
@@ -174,12 +175,12 @@ class TokenCountPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
-                                    {"fileId": "%s", "enableCitations": true}
+                                    {"fileId": "%s"}
                                     """.formatted(fileId)))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.textTokens").value(expectedText))
-                    .andExpect(jsonPath("$.imageTokens").value(2534))
-                    .andExpect(jsonPath("$.inputTokens").value(expectedText + 2534));
+                    .andExpect(jsonPath("$.imageTokens").value(1568))
+                    .andExpect(jsonPath("$.inputTokens").value(expectedText + 1568));
         }
 
         private byte[] pdfBytes(String text) {
