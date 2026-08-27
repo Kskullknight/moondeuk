@@ -17,6 +17,7 @@ import kr.moondeuk.api.invite.exception.RedeemWindowExpiredException;
 import kr.moondeuk.api.invite.exception.SelfInviteException;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
+import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.exception.TokenCountException;
@@ -71,6 +72,18 @@ public class GlobalExceptionHandler {
         problem.setProperty("code", "SOURCE_SIZE_EXCEEDED");
         problem.setProperty("limit", e.limitBytes());
         problem.setProperty("actual", e.actualBytes());
+        return problem;
+    }
+
+    // LLM 입력 토큰 상한 초과(DEV-447) — 업로드 바이트 상한(SOURCE_SIZE_EXCEEDED)과 별개 계약.
+    // 클라이언트가 "문서 분량" 안내와 해당 파일만 뺀 재요청을 조립할 수 있게 fileId·limit·actual을 내린다.
+    @ExceptionHandler(LlmInputTokenLimitExceededException.class)
+    public ProblemDetail handleLlmInputTokenExceeded(LlmInputTokenLimitExceededException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
+        problem.setProperty("code", "LLM_INPUT_TOKEN_EXCEEDED");
+        problem.setProperty("fileId", e.fileId());
+        problem.setProperty("limit", e.limitTokens());
+        problem.setProperty("actual", e.actualTokens());
         return problem;
     }
 

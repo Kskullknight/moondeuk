@@ -6,6 +6,7 @@ import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
+import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
 import kr.moondeuk.api.review.generation.application.dto.StartedJob;
@@ -17,6 +18,7 @@ import kr.moondeuk.api.review.generation.exception.QuizGenerationJobNotFoundExce
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -30,7 +32,10 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -41,6 +46,7 @@ class ReviewServiceTest {
     InMemoryJobRepository jobRepository;
     RecordingGenerationService generationService;
     GenerationBillingService billingService;
+    private LlmInputTokenPolicy tokenPolicy;
     ReviewService reviewService;
 
     Content file1;
@@ -52,8 +58,9 @@ class ReviewServiceTest {
         jobRepository = new InMemoryJobRepository();
         generationService = new RecordingGenerationService();
         billingService = mock(GenerationBillingService.class);
+        tokenPolicy = mock(LlmInputTokenPolicy.class);
         reviewService = new ReviewService(contentRepository, jobRepository, generationService,
-                new FolderNamingPolicy(255, "제목 없음"), billingService);
+                new FolderNamingPolicy(255, "제목 없음"), billingService, tokenPolicy);
 
         file1 = contentRepository.save(Content.create("file-1", "member-1", "1주차", FileType.MD, 10L, "https://s3/1.md"));
         file2 = contentRepository.save(Content.create("file-2", "member-1", "2주차", FileType.PDF, 20L, "https://s3/2.pdf"));
@@ -234,6 +241,49 @@ class ReviewServiceTest {
             // QUOTA는 선차감이 없으므로 cancelCharge는 여전히 호출되지만 내부는 no-op
             // 실제로 cancelCharge는 호출된다 (QUOTA 분기에서 no-op)
             verify(billingService).cancelCharge("member-1", ChargeMethod.QUOTA, 1);
+        }
+    }
+
+    @Nested
+    class 입력_토큰_정책 {
+
+        @Test
+        void 파일마다_한_번씩_요청_순서대로_검사한다() {
+            // when
+            reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId(), file2.getId()))));
+
+            // then
+            ArgumentCaptor<Content> checked = ArgumentCaptor.forClass(Content.class);
+            verify(tokenPolicy, times(2)).check(checked.capture());
+            assertThat(checked.getAllValues()).extracting(Content::getId)
+                    .containsExactly(file1.getId(), file2.getId());
+        }
+
+        @Test
+        void 하나라도_상한을_넘으면_과금도_잡도_없이_요청_전체를_거부한다() {
+            // given
+            doThrow(new LlmInputTokenLimitExceededException(file2.getId(), 100_001, 100_000))
+                    .when(tokenPolicy).check(argThat(c -> c != null && c.getId().equals(file2.getId())));
+
+            // when & then
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId(), file2.getId())))))
+                    .isInstanceOf(LlmInputTokenLimitExceededException.class);
+            assertThat(jobRepository.count()).isZero();
+            assertThat(generationService.firedJobIds).isEmpty();
+            verify(billingService, never()).charge(anyString(), anyInt());
+        }
+
+        @Test
+        void 같은_파일이_여러_폴더에_있어도_검사는_한_번이다() {
+            // when
+            reviewService.startGeneration("member-1", List.of(
+                    new FolderPlan("A", List.of(file1.getId())),
+                    new FolderPlan("B", List.of(file1.getId()))));
+
+            // then
+            verify(tokenPolicy, times(1)).check(any(Content.class));
         }
     }
 

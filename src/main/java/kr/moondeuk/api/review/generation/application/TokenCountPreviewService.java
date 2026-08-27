@@ -9,6 +9,7 @@ import kr.moondeuk.api.review.generation.application.dto.TokenCountPreview;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.token.ConverseTokenCounter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.token.TokenCountResult;
 import org.springframework.beans.factory.annotation.Value;
@@ -24,12 +25,14 @@ import software.amazon.awssdk.services.bedrockruntime.model.ImageBlock;
 import software.amazon.awssdk.services.bedrockruntime.model.ImageFormat;
 import software.amazon.awssdk.services.bedrockruntime.model.ImageSource;
 import software.amazon.awssdk.services.bedrockruntime.model.Message;
+import software.amazon.awssdk.services.bedrockruntime.model.SystemContentBlock;
 
 import java.util.ArrayList;
 import java.util.List;
 
 // 업로드 파일(MD·PDF)을 퀴즈 생성과 같은 document 블록으로 조립해 입력 토큰을 미리 계산하는
 // 조회 전용 서비스 — 품질·예산 확인 용도라 아무것도 저장하지 않는다 (DEV-438).
+// LLM 입력 토큰 정책(DEV-447)의 계산(countGenerationInput)도 담당한다.
 @Service
 public class TokenCountPreviewService {
 
@@ -38,6 +41,7 @@ public class TokenCountPreviewService {
     private final ConverseTokenCounter tokenCounter;
     private final NotionImageRepository notionImageRepository;
     private final ImageDeliveryLimits imageDeliveryLimits;
+    private final QuizPromptProvider promptProvider;
     private final String defaultModelId;
 
     // s3ContentReader 파라미터 이름은 빈 이름과 일치해야 한다 — S3ContentReader 구현 빈이 2개
@@ -47,12 +51,14 @@ public class TokenCountPreviewService {
                                     ConverseTokenCounter tokenCounter,
                                     NotionImageRepository notionImageRepository,
                                     ImageDeliveryLimits imageDeliveryLimits,
+                                    QuizPromptProvider promptProvider,
                                     @Value("${app.ai.bedrock.sdk.model-id}") String defaultModelId) {
         this.contentRepository = contentRepository;
         this.contentReader = s3ContentReader;
         this.tokenCounter = tokenCounter;
         this.notionImageRepository = notionImageRepository;
         this.imageDeliveryLimits = imageDeliveryLimits;
+        this.promptProvider = promptProvider;
         this.defaultModelId = defaultModelId;
     }
 
@@ -65,17 +71,9 @@ public class TokenCountPreviewService {
         if (!content.isOwnedBy(memberId)) {
             throw new ContentAccessDeniedException();
         }
-        byte[] documentBytes = contentReader.download(content.getUrl());
-
         // 퀴즈 생성 요청과 같은 블록 순서(문서 → 이미지들 → 지시문)로 조립한다 — 계산 대상이 실제 요청
         // 형태와 같도록. 본문 이미지 표식([이미지 N])은 생략한다 — 수 토큰 수준 근사.
-        List<ContentBlock> blocks = new ArrayList<>();
-        blocks.add(ContentBlock.fromDocument(DocumentBlock.builder()
-                .format(toDocumentFormat(content.getFileType()))
-                .name("study-material")
-                .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(documentBytes)))
-                .build()));
-        blocks.addAll(imageBlocks(content));
+        List<ContentBlock> blocks = sourceBlocks(content);
         if (userPrompt != null && !userPrompt.isBlank()) {
             blocks.add(ContentBlock.fromText(userPrompt));
         }
@@ -86,6 +84,30 @@ public class TokenCountPreviewService {
         String effectiveModelId = (modelId == null || modelId.isBlank()) ? defaultModelId : modelId;
         TokenCountResult result = tokenCounter.count(effectiveModelId, request);
         return new TokenCountPreview(effectiveModelId, result.textTokens(), result.imageTokens());
+    }
+
+    // LLM 입력 토큰 정책(DEV-447)용 — 실제 생성 요청(doGenerate)과 같은 system 프롬프트 + 문서 + 이미지를
+    // 프로덕션 모델로 센다. 지시문(userPrompt)은 결정에 따라 제외한다. 소유권 검증은 호출자 책임.
+    public TokenCountPreview countGenerationInput(Content content) {
+        ConverseTokensRequest request = ConverseTokensRequest.builder()
+                .system(SystemContentBlock.fromText(promptProvider.systemPrompt()))
+                .messages(Message.builder().role(ConversationRole.USER).content(sourceBlocks(content)).build())
+                .build();
+        TokenCountResult result = tokenCounter.count(defaultModelId, request);
+        return new TokenCountPreview(defaultModelId, result.textTokens(), result.imageTokens());
+    }
+
+    // 문서(S3 다운로드) → 노션 이미지들 순의 가변 블록 목록 — 미리보기·정책 공용 조립.
+    private List<ContentBlock> sourceBlocks(Content content) {
+        byte[] documentBytes = contentReader.download(content.getUrl());
+        List<ContentBlock> blocks = new ArrayList<>();
+        blocks.add(ContentBlock.fromDocument(DocumentBlock.builder()
+                .format(toDocumentFormat(content.getFileType()))
+                .name("study-material")
+                .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(documentBytes)))
+                .build()));
+        blocks.addAll(imageBlocks(content));
+        return blocks;
     }
 
     // 퀴즈 생성(doGenerate)과 같은 규칙: 노션 유래 콘텐츠의 이관 이미지를 등장 순서대로,

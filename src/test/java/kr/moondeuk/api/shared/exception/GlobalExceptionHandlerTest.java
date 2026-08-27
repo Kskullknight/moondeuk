@@ -2,6 +2,7 @@ package kr.moondeuk.api.shared.exception;
 
 import kr.moondeuk.api.content.exception.FileSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.NotionPageSizeLimitExceededException;
+import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import org.junit.jupiter.api.Nested;
@@ -100,6 +101,28 @@ class GlobalExceptionHandlerTest {
             // then
             assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
             assertThat(problem.getProperties()).containsEntry("code", "PDF_PROCESSING_FAILED");
+            assertThat(problem.getDetail()).isEqualTo(e.getMessage());
+        }
+    }
+
+    @Nested
+    class LLM_입력_토큰_상한 {
+
+        @Test
+        void 상한_초과는_전용_코드와_파일ID_기준값_초과값을_담아_400으로_응답한다() {
+            // given
+            LlmInputTokenLimitExceededException e =
+                    new LlmInputTokenLimitExceededException("file-1", 100_001, 100_000);
+
+            // when
+            ProblemDetail problem = sut.handleLlmInputTokenExceeded(e);
+
+            // then
+            assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+            assertThat(problem.getProperties()).containsEntry("code", "LLM_INPUT_TOKEN_EXCEEDED");
+            assertThat(problem.getProperties()).containsEntry("fileId", "file-1");
+            assertThat(problem.getProperties()).containsEntry("limit", 100_000);
+            assertThat(problem.getProperties()).containsEntry("actual", 100_001);
             assertThat(problem.getDetail()).isEqualTo(e.getMessage());
         }
     }

@@ -11,6 +11,7 @@ import kr.moondeuk.api.review.generation.application.dto.TokenCountPreview;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.token.ConverseTokenCounter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.token.TokenCountResult;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +22,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.ContentBlock;
 import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseTokensRequest;
 import software.amazon.awssdk.services.bedrockruntime.model.DocumentFormat;
+import software.amazon.awssdk.services.bedrockruntime.model.ImageFormat;
 import software.amazon.awssdk.services.bedrockruntime.model.Message;
 
 import java.nio.charset.StandardCharsets;
@@ -43,6 +45,7 @@ class TokenCountPreviewServiceTest {
     private static final String FILE = "file-1";
     private static final String URL = "https://bucket.s3.amazonaws.com/member/member-1/upload/doc.md";
     private static final String DEFAULT_MODEL = "default-model-id";
+    private static final String SYSTEM = "너는 출제자다";
     private static final byte[] BYTES = "# 제목\n본문".getBytes(StandardCharsets.UTF_8);
 
     // 상한 절단 검증을 위해 이미지 최대 2장으로 둔다
@@ -52,6 +55,7 @@ class TokenCountPreviewServiceTest {
     private S3ContentReader contentReader;
     private ConverseTokenCounter tokenCounter;
     private NotionImageRepository notionImageRepository;
+    private QuizPromptProvider promptProvider;
     private TokenCountPreviewService service;
     private Content content;
 
@@ -61,8 +65,10 @@ class TokenCountPreviewServiceTest {
         contentReader = mock(S3ContentReader.class);
         tokenCounter = mock(ConverseTokenCounter.class);
         notionImageRepository = mock(NotionImageRepository.class);
+        promptProvider = mock(QuizPromptProvider.class);
+        when(promptProvider.systemPrompt()).thenReturn(SYSTEM);
         service = new TokenCountPreviewService(contentRepository, contentReader, tokenCounter,
-                notionImageRepository, LIMITS, DEFAULT_MODEL);
+                notionImageRepository, LIMITS, promptProvider, DEFAULT_MODEL);
         content = mock(Content.class);
         when(contentRepository.findById(FILE)).thenReturn(Optional.of(content));
         when(content.getId()).thenReturn(FILE);
@@ -211,6 +217,58 @@ class TokenCountPreviewServiceTest {
 
             // then
             verifyNoInteractions(notionImageRepository);
+        }
+    }
+
+    @Nested
+    class 생성_입력_계산 {
+
+        @Test
+        void system_프롬프트와_문서를_함께_세고_지시문은_넣지_않는다() {
+            // when
+            TokenCountPreview preview = service.countGenerationInput(content);
+
+            // then
+            assertThat(preview.modelId()).isEqualTo(DEFAULT_MODEL);
+            assertThat(preview.totalTokens()).isEqualTo(42);
+            ConverseTokensRequest request = capturedRequest();
+            assertThat(request.system()).hasSize(1);
+            assertThat(request.system().getFirst().text()).isEqualTo(SYSTEM);
+            List<ContentBlock> blocks = request.messages().getFirst().content();
+            assertThat(blocks).hasSize(1);
+            assertThat(blocks.getFirst().document().format()).isEqualTo(DocumentFormat.MD);
+            assertThat(blocks).noneMatch(block -> block.text() != null);
+        }
+
+        @Test
+        void 노션_유래면_첨부_가능_이미지를_문서_뒤에_붙인다() {
+            // given
+            when(content.isFromNotion()).thenReturn(true);
+            when(notionImageRepository.findAllByFileIdOrderByImageOrderAsc(FILE))
+                    .thenReturn(List.of(notionImage(0, "https://s3/img-0.png", ImageType.PNG),
+                            notionImage(1, "https://s3/img-1.svg", ImageType.OTHER)));
+            when(contentReader.download("https://s3/img-0.png")).thenReturn(new byte[]{1, 2, 3});
+
+            // when
+            service.countGenerationInput(content);
+
+            // then — 문서 → 이미지(OTHER 제외) 순, 지시문 없음
+            List<ContentBlock> blocks = capturedRequest().messages().getFirst().content();
+            assertThat(blocks).hasSize(2);
+            assertThat(blocks.get(0).document()).isNotNull();
+            assertThat(blocks.get(1).image().format()).isEqualTo(ImageFormat.PNG);
+        }
+
+        @Test
+        void 미리보기는_여전히_지시문을_마지막_블록으로_붙이고_system은_비운다() {
+            // when
+            service.preview(MEMBER, FILE, null, "문제 내줘");
+
+            // then — 기존 계약 불변(회귀 방지)
+            ConverseTokensRequest request = capturedRequest();
+            assertThat(request.system()).isEmpty();
+            List<ContentBlock> blocks = request.messages().getFirst().content();
+            assertThat(blocks.getLast().text()).isEqualTo("문제 내줘");
         }
     }
 

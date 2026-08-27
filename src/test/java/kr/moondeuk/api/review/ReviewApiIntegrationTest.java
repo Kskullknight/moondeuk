@@ -20,9 +20,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import kr.moondeuk.api.support.AbstractApiIntegrationTest;
 import kr.moondeuk.api.support.FakeLlmClient;
+import kr.moondeuk.api.support.FakeS3ContentReader;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MvcResult;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -46,6 +48,9 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
 
     @Autowired
     ReviewCardRepository reviewCardRepository;
+
+    @Autowired
+    FakeS3ContentReader s3ContentReader;
 
     @Autowired
     @Qualifier("sdkBedrockLlmClient")
@@ -201,6 +206,29 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
                                     {"folders": []}
                                     """))
                     .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        void 입력_토큰_상한을_넘는_파일이_있으면_400과_에러_코드_파일ID_기준값_초과값을_반환한다() throws Exception {
+            // given — 테스트 프로파일은 local(JTokkit) 계산: 한글은 자당 1토큰 이상이라 상한 100,000을 확실히 넘긴다
+            String accessToken = login("sub-review-token-limit");
+            String memberId = subjectOf(accessToken);
+            String small = seedFile(memberId, "작은 노트");
+            String huge = seedFile(memberId, "거대 노트",
+                    "가나다라마바사 ".repeat(40_000).getBytes(StandardCharsets.UTF_8));
+
+            // when & then — 하나만 넘어도 요청 전체 거부, 잡 없음
+            mockMvc.perform(post("/api/reviews")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"folders": [{"fileIds": ["%s", "%s"]}]}
+                                    """.formatted(small, huge)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("LLM_INPUT_TOKEN_EXCEEDED"))
+                    .andExpect(jsonPath("$.fileId").value(huge))
+                    .andExpect(jsonPath("$.limit").value(100000))
+                    .andExpect(jsonPath("$.actual", org.hamcrest.Matchers.greaterThan(100000)));
         }
 
         @Test
@@ -682,9 +710,15 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     String seedFile(String memberId, String name) {
+        return seedFile(memberId, name, "# 노트\n\n내용".getBytes(StandardCharsets.UTF_8));
+    }
+
+    String seedFile(String memberId, String name, byte[] bytes) {
+        String url = "https://test-bucket.s3.us-east-1.amazonaws.com/notion/" + memberId + "/"
+                + UUID.randomUUID() + ".md";
+        s3ContentReader.register(url, bytes);
         Content content = contentRepository.save(Content.create(
-                UUID.randomUUID().toString(), memberId, name, FileType.MD, 42L,
-                "https://test-bucket.s3.us-east-1.amazonaws.com/notion/" + memberId + "/seed.md"));
+                UUID.randomUUID().toString(), memberId, name, FileType.MD, bytes.length, url));
         return content.getId();
     }
 
