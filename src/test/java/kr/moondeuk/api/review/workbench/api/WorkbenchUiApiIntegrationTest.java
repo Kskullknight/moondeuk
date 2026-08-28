@@ -33,7 +33,7 @@ class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
         void 구글_클라이언트_ID와_등록된_파이프라인을_인증_없이_반환한다() throws Exception {
             mockMvc.perform(get("/api/workbench/config"))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.googleClientId").value("test-client-id.apps.googleusercontent.com"))
+                    .andExpect(jsonPath("$.googleClientId").value("test-workbench-client-id.apps.googleusercontent.com"))
                     .andExpect(jsonPath("$.pipelines", hasItems("baseline", "refine", "semantic")))
                     .andExpect(jsonPath("$.summaryModels", hasItems("test.summary-model", "other.summary-model")))
                     .andExpect(jsonPath("$.generationModels", hasItems("test.generation-model")))
