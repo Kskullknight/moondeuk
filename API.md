@@ -1095,6 +1095,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | questions[].correct | boolean \| null | 정답 여부 — 답한 문항만, 미답이면 `null` |
 | questions[].correctChoice | string \| null | 정답 보기 — 답한 문항만 노출, 미답이면 `null`(정답 은닉) |
 | answeredCount | int | 현재까지 답한 문항 수 |
+| status | `IN_PROGRESS` \| `COMPLETED` | 시험 상태(서버 정본, 2026-08-28 추가) — 완료 여부는 이 값으로 판단하고 문항 답안 유무로 추론하지 않는다 |
 
 응답 예시 (201)
 ```json
@@ -1178,7 +1179,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|---|
 | quizId | string | 답을 기록한 문항(퀴즈) ID |
 | correct | boolean | 정답 여부 |
-| correctChoice | string | 정답 보기 텍스트 |
+| correctChoice | string \| null | 정답 보기 텍스트 |
 | examCompleted | boolean | 이 제출로 시험이 자동 완료됐는지 — `true` 면 결과 화면으로 전환 |
 
 응답 예시 (200)
