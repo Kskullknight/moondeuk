@@ -28,14 +28,36 @@ class GenerationBillingServiceTest {
             new GenerationBillingService(subscriptionService, quotaService, creditService);
 
     @Test
-    @DisplayName("구독 회원 과금 — 월쿼터 검사 후 QUOTA, 크레딧은 건드리지 않는다")
+    @DisplayName("구독 회원 과금 — 월쿼터가 감당하면 QUOTA, 크레딧은 건드리지 않는다")
     void charge_premium_usesQuota() {
         when(subscriptionService.isPremium("m")).thenReturn(true);
+        when(quotaService.hasCapacity("m", 3)).thenReturn(true);
 
         assertThat(service.charge("m", 3)).isEqualTo(ChargeMethod.QUOTA);
 
-        verify(quotaService).checkGenerationAllowed("m", 3);
         verifyNoInteractions(creditService);
+    }
+
+    @Test
+    @DisplayName("구독 회원 쿼터 소진 — 팩 크레딧 선차감으로 폴백(약관 제5조의2③)")
+    void charge_premium_quotaExhausted_fallsBackToCredit() {
+        when(subscriptionService.isPremium("m")).thenReturn(true);
+        when(quotaService.hasCapacity("m", 3)).thenReturn(false);
+
+        assertThat(service.charge("m", 3)).isEqualTo(ChargeMethod.CREDIT);
+
+        verify(creditService).spend("m", 3);
+    }
+
+    @Test
+    @DisplayName("구독 회원 쿼터 소진 + 크레딧 부족 — INSUFFICIENT_CREDIT 그대로 전파")
+    void charge_premium_quotaExhausted_insufficientCredit_propagates() {
+        when(subscriptionService.isPremium("m")).thenReturn(true);
+        when(quotaService.hasCapacity("m", 3)).thenReturn(false);
+        doThrow(new InsufficientCreditException(0, 3)).when(creditService).spend("m", 3);
+
+        assertThatThrownBy(() -> service.charge("m", 3))
+                .isInstanceOf(InsufficientCreditException.class);
     }
 
     @Test
@@ -46,7 +68,7 @@ class GenerationBillingServiceTest {
         assertThat(service.charge("m", 3)).isEqualTo(ChargeMethod.CREDIT);
 
         verify(creditService).spend("m", 3);
-        verify(quotaService, never()).checkGenerationAllowed(anyString(), anyInt());
+        verify(quotaService, never()).hasCapacity(anyString(), anyInt());
     }
 
     @Test

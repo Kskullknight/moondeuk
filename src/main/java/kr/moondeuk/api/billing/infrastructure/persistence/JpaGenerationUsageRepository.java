@@ -12,13 +12,13 @@ public class JpaGenerationUsageRepository implements GenerationUsageRepository {
     private final GenerationUsageJpaRepository jpa;
 
     @Override
-    public int findFileCount(String memberId, String usageMonth) {
-        return jpa.findFileCount(memberId, usageMonth).orElse(0);
+    public int findFileCount(String memberId, String periodKey) {
+        return jpa.findFileCount(memberId, periodKey).orElse(0);
     }
 
     @Override
     @Transactional
-    public void addFileCount(String memberId, String usageMonth, int fileCount) {
-        jpa.addFileCount(memberId, usageMonth, fileCount);
+    public void addFileCount(String memberId, String periodKey, int fileCount) {
+        jpa.addFileCount(memberId, periodKey, fileCount);
     }
 }

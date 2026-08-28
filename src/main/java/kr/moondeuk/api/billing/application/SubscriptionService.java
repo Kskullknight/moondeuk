@@ -26,6 +26,7 @@ public class SubscriptionService {
 
     private static final String DEFAULT_ENTITLEMENT = "premium";
     private static final String NON_RENEWING_PURCHASE = "NON_RENEWING_PURCHASE";
+    private static final String CANCELLATION = "CANCELLATION";
 
     private final RevenueCatEventRepository eventRepository;
     private final MemberSubscriptionRepository subscriptionRepository;
@@ -57,6 +58,12 @@ public class SubscriptionService {
             grantCreditPack(event);
             return;
         }
+        // 소모성 팩의 CANCELLATION은 환불에서만 발생한다(구독의 CANCELLATION은 상품이 달라 여기 안 걸린다).
+        // 만료 정보가 없는 이벤트라 반드시 expiration 검사보다 먼저 분기해야 한다.
+        if (CANCELLATION.equals(event.type()) && isCreditPack(event.productId())) {
+            revokeCreditPack(event);
+            return;
+        }
         // TRANSFER 등 만료 정보가 없는 이벤트는 구독 상태에 반영할 것이 없다
         if (event.expirationAtMs() == null) {
             log.info("구독 만료 정보가 없는 RevenueCat 이벤트 스킵: id={}, type={}", event.id(), event.type());
@@ -75,18 +82,32 @@ public class SubscriptionService {
         log.info("구독 상태 갱신: member={}, type={}, expiresAt={}", event.appUserId(), event.type(), expiresAt);
     }
 
-    // 크레딧 팩 — 소모성이라 구독 행은 건드리지 않는다. 환불(CANCELLATION)은 소모성에 대해
-    // 별도 회수하지 않는다(이미 쓴 크레딧은 회수 불가, 미사용분 회수는 정책 미확정).
+    // 크레딧 팩 — 소모성이라 구독 행은 건드리지 않는다.
     private void grantCreditPack(RevenueCatWebhookRequest.Event event) {
-        BillingProperties.CreditPackProperties pack = properties.creditPack();
-        if (pack == null || pack.productId() == null || !pack.productId().equals(event.productId())) {
+        if (!isCreditPack(event.productId())) {
             log.warn("알 수 없는 소모성 상품 RevenueCat 이벤트 스킵: id={}, product={}", event.id(), event.productId());
             return;
         }
+        BillingProperties.CreditPackProperties pack = properties.creditPack();
         boolean granted = creditService.grant(
                 event.appUserId(), CreditTransactionType.PURCHASE, "rc:" + event.id(), pack.credits());
         log.info("크레딧 팩 지급: member={}, product={}, credits={}, granted={}",
                 event.appUserId(), event.productId(), pack.credits(), granted);
+    }
+
+    // 팩 환불 회수(약관 제5조의4④ ⓑ, DEV-443) — 지급량 전량 회수. 이미 사용해 잔액이 부족하면
+    // 음수로 내려가고 부족분은 이후 지급분이 상쇄한다. 환불 금액 자체는 Google Play가 처리한다.
+    private void revokeCreditPack(RevenueCatWebhookRequest.Event event) {
+        BillingProperties.CreditPackProperties pack = properties.creditPack();
+        boolean revoked = creditService.revoke(
+                event.appUserId(), CreditTransactionType.PURCHASE_REVOKE, "rc:" + event.id(), pack.credits());
+        log.info("크레딧 팩 환불 회수: member={}, product={}, credits={}, revoked={}",
+                event.appUserId(), event.productId(), pack.credits(), revoked);
+    }
+
+    private boolean isCreditPack(String productId) {
+        BillingProperties.CreditPackProperties pack = properties.creditPack();
+        return pack != null && pack.productId() != null && pack.productId().equals(productId);
     }
 
     public boolean isPremium(String memberId) {

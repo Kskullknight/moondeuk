@@ -29,6 +29,18 @@ public class CreditService {
         return true;
     }
 
+    // 회수 — 환불 정산(약관 제5조의4④ ⓑ 확정): 지급 크레딧 전량을 회수한다. spend와 달리 잔액이
+    // 부족해도 음수로 내려간다 — 이미 사용한 크레딧의 부족분은 이후 지급(add)이 자연 상쇄한다.
+    // (type, refId)가 멱등 키라 웹훅 재전송에도 이중 회수되지 않는다.
+    @Transactional
+    public boolean revoke(String memberId, CreditTransactionType type, String refId, int amount) {
+        if (!transactionRepository.tryRecord(CreditTransaction.of(memberId, -amount, type, refId))) {
+            return false;
+        }
+        creditRepository.add(memberId, -amount);
+        return true;
+    }
+
     // 차감 — 조건부 UPDATE라 동시 요청에도 음수 잔액이 나지 않는다. 부족하면 403 사유 예외.
     @Transactional
     public void spend(String memberId, int amount) {
