@@ -47,6 +47,12 @@ class SubscriptionServiceTest {
                 List.of(), null, productId, "NORMAL", "GPA.2", "PLAY_STORE", "SANDBOX");
     }
 
+    private static RevenueCatWebhookRequest.Event cancellationEvent(String id, String memberId, String productId,
+                                                                    Long expirationAtMs) {
+        return new RevenueCatWebhookRequest.Event(id, "CANCELLATION", memberId,
+                List.of(), expirationAtMs, productId, "NORMAL", "GPA.2", "PLAY_STORE", "SANDBOX");
+    }
+
     @Test
     @DisplayName("신규 이벤트 — 구독 행이 없으면 새로 저장한다")
     void newEvent_createsSubscription() {
@@ -106,6 +112,35 @@ class SubscriptionServiceTest {
         verify(creditService).grant("m1", CreditTransactionType.PURCHASE, "rc:evt-3", 10);
         verify(subscriptionRepository, never()).save(any());
         verify(subscriptionRepository, never()).findById(any());
+    }
+
+    @Test
+    @DisplayName("크레딧 팩 CANCELLATION(환불) — PURCHASE_REVOKE 로 지급량 전량을 회수한다")
+    void creditPackRefund_revokesCredits() {
+        when(eventRepository.markProcessed("evt-r1")).thenReturn(true);
+        when(memberRepository.findById("m1")).thenReturn(Optional.of(member()));
+
+        service.handleWebhookEvent(cancellationEvent("evt-r1", "m1", "moondeuk_credit_10", null));
+
+        verify(creditService).revoke("m1", CreditTransactionType.PURCHASE_REVOKE, "rc:evt-r1", 10);
+        verify(subscriptionRepository, never()).save(any());
+        verify(subscriptionRepository, never()).findById(any());
+    }
+
+    @Test
+    @DisplayName("구독 상품 CANCELLATION — 크레딧 회수 없이 종전 만료 갱신 경로를 탄다")
+    void subscriptionCancellation_updatesExpiryOnly() {
+        MemberSubscription existing = MemberSubscription.of(
+                "m1", "premium", "PLAY_STORE", "SANDBOX", Instant.now().plusSeconds(3600));
+        when(eventRepository.markProcessed("evt-r2")).thenReturn(true);
+        when(memberRepository.findById("m1")).thenReturn(Optional.of(member()));
+        when(subscriptionRepository.findById("m1")).thenReturn(Optional.of(existing));
+
+        service.handleWebhookEvent(cancellationEvent(
+                "evt-r2", "m1", "moondeuk_basic:monthly", Instant.now().plusSeconds(3600).toEpochMilli()));
+
+        verify(creditService, never()).revoke(any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
+        verify(subscriptionRepository).findById("m1");
     }
 
     @Test

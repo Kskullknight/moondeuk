@@ -46,6 +46,32 @@ class CreditServiceTest {
     }
 
     @Test
+    @DisplayName("회수 — 환불 정산: 음수 원장을 남기고 잔액을 내린다(음수 허용)")
+    void revoke_recordsNegativeAndSubtracts() {
+        when(transactionRepository.tryRecord(any())).thenReturn(true);
+
+        boolean revoked = creditService.revoke("m1", CreditTransactionType.PURCHASE_REVOKE, "rc:evt-1", 10);
+
+        assertThat(revoked).isTrue();
+        ArgumentCaptor<CreditTransaction> captor = ArgumentCaptor.forClass(CreditTransaction.class);
+        verify(transactionRepository).tryRecord(captor.capture());
+        assertThat(captor.getValue().getAmount()).isEqualTo(-10);
+        assertThat(captor.getValue().getType()).isEqualTo(CreditTransactionType.PURCHASE_REVOKE);
+        verify(creditRepository).add("m1", -10);
+    }
+
+    @Test
+    @DisplayName("회수 — 이미 회수한 멱등 키면 잔액을 건드리지 않고 false")
+    void revoke_duplicate_skipsBalance() {
+        when(transactionRepository.tryRecord(any())).thenReturn(false);
+
+        boolean revoked = creditService.revoke("m1", CreditTransactionType.PURCHASE_REVOKE, "rc:evt-1", 10);
+
+        assertThat(revoked).isFalse();
+        verify(creditRepository, never()).add(any(), org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
     @DisplayName("차감 — 잔액 이내면 차감하고 음수 원장을 남긴다")
     void spend_recordsNegativeLedger() {
         when(creditRepository.trySpend("m1", 3)).thenReturn(true);
