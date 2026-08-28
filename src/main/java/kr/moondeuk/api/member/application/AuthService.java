@@ -25,23 +25,31 @@ public class AuthService {
     private final MemberRepository memberRepository;
     private final TokenService tokenService;
     private final ApplicationEventPublisher eventPublisher;
+    private final AppleAuthClient appleAuthClient;
     private final String currentTermsVersion;
 
     public AuthService(List<IdTokenVerifier> verifiers,
                        MemberRepository memberRepository,
                        TokenService tokenService,
                        ApplicationEventPublisher eventPublisher,
+                       AppleAuthClient appleAuthClient,
                        @Value("${app.terms.current-version}") String currentTermsVersion) {
         this.verifiers = verifiers.stream()
                 .collect(Collectors.toUnmodifiableMap(IdTokenVerifier::provider, Function.identity()));
         this.memberRepository = memberRepository;
         this.tokenService = tokenService;
         this.eventPublisher = eventPublisher;
+        this.appleAuthClient = appleAuthClient;
         this.currentTermsVersion = currentTermsVersion;
     }
 
     @Transactional
     public LoginResult login(LoginProvider provider, String idToken) {
+        return login(provider, idToken, null);
+    }
+
+    @Transactional
+    public LoginResult login(LoginProvider provider, String idToken, String appleAuthorizationCode) {
         IdTokenVerifier verifier = verifiers.get(provider);
         if (verifier == null) {
             throw new UnsupportedLoginProviderException(provider);
@@ -52,6 +60,10 @@ public class AuthService {
                 .findByProviderAndExternalSubject(provider, verified.subject())
                 .map(existing -> syncEmail(existing, verified))
                 .orElseGet(() -> registerNewMember(provider, verified));
+
+        if (provider == LoginProvider.APPLE && appleAuthorizationCode != null) {
+            archiveAppleRefreshToken(member, appleAuthorizationCode);
+        }
 
         return new LoginResult(
                 tokenService.issueAccessToken(member.getMemberId()),
@@ -68,6 +80,15 @@ public class AuthService {
                 Member.register(provider, verified.subject(), new Email(verified.email())));
         eventPublisher.publishEvent(new MemberRegisteredEvent(member.getMemberId()));
         return member;
+    }
+
+    // authorization code는 5분 만료라 로그인 시점에만 교환 가능 — 탈퇴 시 애플 연결 해제에 쓴다 (DEV-448)
+    private void archiveAppleRefreshToken(Member member, String authorizationCode) {
+        appleAuthClient.exchangeRefreshToken(authorizationCode)
+                .ifPresent(refreshToken -> {
+                    member.archiveAppleRefreshToken(refreshToken);
+                    memberRepository.save(member);
+                });
     }
 
     private Member syncEmail(Member member, VerifiedIdToken verified) {

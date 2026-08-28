@@ -23,12 +23,29 @@ public record AuthProperties(
         }
     }
 
-    public record AppleProperties(List<String> clientIds, String jwkSetUri) {
+    public record AppleProperties(List<String> clientIds, String jwkSetUri, AppleRevokeProperties revoke) {
 
         private static final String DEFAULT_JWK_SET_URI = "https://appleid.apple.com/auth/keys";
 
         public String jwkSetUriOrDefault() {
             return jwkSetUri != null ? jwkSetUri : DEFAULT_JWK_SET_URI;
+        }
+
+        // 앱의 client_id = 로그인에 쓰는 대표 번들 ID (clientIds 첫 항목)
+        public String primaryClientId() {
+            return clientIds.get(0);
+        }
+    }
+
+    // Sign in with Apple 서버 키 — 미설정이면 revoke 기능 전체가 비활성(로그인은 영향 없음)
+    public record AppleRevokeProperties(String teamId, String keyId, String privateKey) {
+
+        public boolean isConfigured() {
+            return notBlank(teamId) && notBlank(keyId) && notBlank(privateKey);
+        }
+
+        private static boolean notBlank(String value) {
+            return value != null && !value.isBlank();
         }
     }
 
