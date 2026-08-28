@@ -31,12 +31,15 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.slf4j.MDC;
 
 // 파일 여러 개 → 폴더 1개 파이프라인(DEV-248). 파일별로 독립 시도 — 부분 실패 정책.
 // 단계별 잡 저장은 각각 짧은 트랜잭션 — 내부 LLM 장시간 호출이 있으므로 전체를 한 트랜잭션으로 묶지 않는다.
 @Slf4j
 @Service
 public class QuizGenerationService {
+
+    static final String MDC_JOB_ID = "jobId";
 
     private final QuizGenerationJobRepository jobRepository;
     private final QuizFolderRepository folderRepository;
@@ -65,8 +68,19 @@ public class QuizGenerationService {
         this.generationBillingService = generationBillingService;
     }
 
+    // 잡 실행 동안 MDC에 jobId를 심는다 — 로그의 구조화 필드이자 Sentry 이벤트 태그(SentryMdcContextProcessor)가 된다.
+    // 비동기 스레드는 mdcTaskDecorator가 끝에서 MDC를 비우지만, 동기 호출(테스트 등)도 오염이 없도록 finally로 지운다.
     @Async
     public void generateAsync(String jobId) {
+        MDC.put(MDC_JOB_ID, jobId);
+        try {
+            generate(jobId);
+        } finally {
+            MDC.remove(MDC_JOB_ID);
+        }
+    }
+
+    private void generate(String jobId) {
         long startNanos = System.nanoTime();
         QuizGenerationJob job = jobRepository.findById(jobId).orElse(null);
         if (job == null) {

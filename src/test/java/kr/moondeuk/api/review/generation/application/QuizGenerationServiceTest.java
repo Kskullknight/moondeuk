@@ -26,6 +26,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import org.slf4j.MDC;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -77,6 +79,38 @@ class QuizGenerationServiceTest {
     private static QuizCommand mcq(String question, String answer) {
         return new QuizCommand(question, answer,
                 List.of(answer, answer + "-오답1", answer + "-오답2", answer + "-오답3"));
+    }
+
+    // 잡 실행 중 MDC에 jobId를 심어 로그(구조화 필드)와 Sentry 이벤트(태그)가 "어느 잡"인지 알 수 있게 한다.
+    // 워크벤치의 WorkbenchTraceContext와 같은 패턴 — 진입 시 put, 끝나면 반드시 remove(풀 스레드 오염 방지).
+    @Nested
+    class 잡_컨텍스트 {
+
+        @Test
+        void 실행_중엔_MDC에_jobId가_있고_끝나면_지워진다() {
+            // given
+            llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(llmClient.jobIdSeenInMdc).isEqualTo(job.getId());
+            assertThat(MDC.get("jobId")).isNull();
+        }
+
+        @Test
+        void 잡이_실패해도_MDC의_jobId는_지워진다() {
+            // given
+            llmClient.error = new RuntimeException("LLM 장애");
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(MDC.get("jobId")).isNull();
+        }
     }
 
     @Nested
@@ -638,6 +672,7 @@ class QuizGenerationServiceTest {
         RuntimeException error;
         QuizSourceDocument lastSource;
         String lastQuery;
+        String jobIdSeenInMdc;
 
         @Override
         public String summarize(String modelId, String systemPrompt, String userPrompt, int maxOutputTokens) {
@@ -670,6 +705,7 @@ class QuizGenerationServiceTest {
         public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
             lastSource = source;
             lastQuery = query;
+            jobIdSeenInMdc = MDC.get("jobId");
             if (error != null) {
                 throw error;
             }
