@@ -9,7 +9,8 @@ public record BillingProperties(
         CreditPackProperties creditPack
 ) {
 
-    public record RevenueCatProperties(String webhookAuthToken) {
+    // secretApiKey는 REST API(고객 삭제)용 — 웹훅 검증 토큰과 별개다. 미설정이면 삭제 클라이언트가 무동작.
+    public record RevenueCatProperties(String webhookAuthToken, String secretApiKey) {
     }
 
     // freeMonthlyFiles 제거 — 무료 회원은 크레딧(credit 모듈)으로 게이트된다(DEV-432).

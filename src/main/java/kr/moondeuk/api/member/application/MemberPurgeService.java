@@ -3,6 +3,7 @@ package kr.moondeuk.api.member.application;
 import kr.moondeuk.api.connection.repository.NotionConnectionJpaEntity;
 import kr.moondeuk.api.connection.repository.NotionConnectionJpaRepository;
 import kr.moondeuk.api.connection.repository.NotionPageJpaRepository;
+import kr.moondeuk.api.billing.infrastructure.RevenueCatCustomerDeleter;
 import kr.moondeuk.api.content.infrastructure.S3.S3FileDeleter;
 import kr.moondeuk.api.content.repository.FileJpaEntity;
 import kr.moondeuk.api.content.repository.FileJpaRepository;
@@ -58,6 +59,7 @@ public class MemberPurgeService {
     private final InviteRedemptionJpaRepository inviteRedemptionJpaRepository;
     private final MemberCreditJpaRepository memberCreditJpaRepository;
     private final CreditTransactionJpaRepository creditTransactionJpaRepository;
+    private final RevenueCatCustomerDeleter revenueCatCustomerDeleter;
 
     @Transactional(readOnly = true)
     public List<Member> findExpired(Instant threshold) {
@@ -134,6 +136,10 @@ public class MemberPurgeService {
         //       purge 후 재가입 시 가입 보너스 재지급은 허용 — 30일 유예가 필요해 어뷰징 비실용).
         memberCreditJpaRepository.deleteById(memberId);
         creditTransactionJpaRepository.deleteAllByMemberId(memberId);
+
+        // 5.7. RevenueCat 고객 데이터 (best-effort — 개인정보처리방침 §5-1 "회원 탈퇴 시 파기" 이행.
+        //      우리 쪽 웹훅 이벤트·구독 행은 거래 기록이라 보존, 원격 사본만 삭제한다)
+        revenueCatCustomerDeleter.deleteQuietly(memberId);
 
         // 6. 설정·토큰·회원 본체
         memberSettingJpaRepository.deleteById(memberId);

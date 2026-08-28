@@ -31,7 +31,7 @@ class SubscriptionServiceTest {
     private final MemberRepository memberRepository = mock(MemberRepository.class);
     private final CreditService creditService = mock(CreditService.class);
     private final BillingProperties properties = new BillingProperties(
-            new BillingProperties.RevenueCatProperties("token"),
+            new BillingProperties.RevenueCatProperties("token", null),
             new BillingProperties.QuotaProperties(10),
             new BillingProperties.CreditPackProperties("moondeuk_credit_10", 10));
     private final SubscriptionService service =
