@@ -1,6 +1,5 @@
 package kr.moondeuk.api.shared.exception;
 
-import kr.moondeuk.api.billing.exception.GenerationQuotaExceededException;
 import kr.moondeuk.api.credit.exception.InsufficientCreditException;
 import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
@@ -145,18 +144,6 @@ public class GlobalExceptionHandler {
         problem.setProperty("code", "INSUFFICIENT_CREDIT");
         problem.setProperty("balance", e.getBalance());
         problem.setProperty("requested", e.getRequested());
-        return problem;
-    }
-
-    // 월간 파일 생성 한도 초과 — 쿼터 초과는 구독 회원에게만 발생하므로 plan은 "premium" 고정(DEV-432).
-    @ExceptionHandler(GenerationQuotaExceededException.class)
-    public ProblemDetail handleGenerationQuotaExceeded(GenerationQuotaExceededException e) {
-        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
-        problem.setProperty("code", "GENERATION_QUOTA_EXCEEDED");
-        problem.setProperty("limit", e.getLimit());
-        problem.setProperty("used", e.getUsed());
-        problem.setProperty("requested", e.getRequested());
-        problem.setProperty("plan", "premium");
         return problem;
     }
 

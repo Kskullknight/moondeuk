@@ -1,13 +1,10 @@
 package kr.moondeuk.api.billing.application;
 
 import kr.moondeuk.api.billing.domain.repository.GenerationUsageRepository;
-import kr.moondeuk.api.billing.exception.GenerationQuotaExceededException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -24,20 +21,19 @@ class QuotaServiceTest {
     private final QuotaService quotaService = new QuotaService(usageRepository, properties);
 
     @Test
-    @DisplayName("사용+요청이 구독 한도 이내면 통과")
-    void withinLimit_allowed() {
+    @DisplayName("사용+요청이 구독 한도 이내면 쿼터로 감당 가능")
+    void withinLimit_hasCapacity() {
         when(usageRepository.findFileCount(anyString(), any())).thenReturn(13);
 
-        assertThatCode(() -> quotaService.checkGenerationAllowed("m", 2)).doesNotThrowAnyException();
+        assertThat(quotaService.hasCapacity("m", 2)).isTrue();
     }
 
     @Test
-    @DisplayName("요청 파일 수가 잔여 한도를 넘으면 시작 전에 차단")
-    void overLimit_blocked() {
+    @DisplayName("요청 파일 수가 잔여 한도를 넘으면 감당 불가 — 팩 크레딧 폴백 대상")
+    void overLimit_noCapacity() {
         when(usageRepository.findFileCount(anyString(), any())).thenReturn(13);
 
-        assertThatThrownBy(() -> quotaService.checkGenerationAllowed("m", 3))
-                .isInstanceOf(GenerationQuotaExceededException.class);
+        assertThat(quotaService.hasCapacity("m", 3)).isFalse();
     }
 
     @Test

@@ -15,11 +15,12 @@ public class GenerationBillingService {
     private final QuotaService quotaService;
     private final CreditService creditService;
 
-    // 시작 전 과금 — 구독: 한도 검사(초과 403 GENERATION_QUOTA_EXCEEDED),
-    // 무료: 원자적 선차감(부족 403 INSUFFICIENT_CREDIT). 선차감이라 동시 요청에도 잔액 초과 생성이 불가하다.
+    // 시작 전 과금 — 구독: 월쿼터가 요청 전체를 감당하면 QUOTA, 소진이면 팩 크레딧으로 폴백(약관 제5조의2③
+    // "구독 크레딧이 없을 때 팩 크레딧을 사용"). 폴백 단위는 요청 전체다 — 쿼터 잔여분과 크레딧을 한 요청에서
+    // 섞어 쓰지 않는다(과금 방식이 잡 단위 스냅샷이라 분할은 정산 모델 변경이 필요, 잔여 쿼터는 다음 요청에서 쓰인다).
+    // 무료: 원자적 선차감. 크레딧 부족은 양쪽 모두 403 INSUFFICIENT_CREDIT — 선차감이라 동시 요청에도 잔액 초과 생성이 불가하다.
     public ChargeMethod charge(String memberId, int fileCount) {
-        if (subscriptionService.isPremium(memberId)) {
-            quotaService.checkGenerationAllowed(memberId, fileCount);
+        if (subscriptionService.isPremium(memberId) && quotaService.hasCapacity(memberId, fileCount)) {
             return ChargeMethod.QUOTA;
         }
         creditService.spend(memberId, fileCount);

@@ -2,7 +2,6 @@ package kr.moondeuk.api.billing.application;
 
 import kr.moondeuk.api.billing.application.dto.QuotaStatus;
 import kr.moondeuk.api.billing.domain.repository.GenerationUsageRepository;
-import kr.moondeuk.api.billing.exception.GenerationQuotaExceededException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -20,11 +19,11 @@ public class QuotaService {
     private final GenerationUsageRepository usageRepository;
     private final BillingProperties properties;
 
-    public void checkGenerationAllowed(String memberId, int requestedFileCount) {
+    // 이번 요청 전체를 월쿼터로 감당할 수 있는지 — 소진 시 팩 크레딧 폴백(약관 제5조의2③) 분기용.
+    // 쿼터 초과가 403으로 끝나던 checkGenerationAllowed는 폴백 도입으로 도달 불가가 되어 제거했다.
+    public boolean hasCapacity(String memberId, int requestedFileCount) {
         QuotaStatus status = premiumStatus(memberId);
-        if (status.used() + requestedFileCount > status.limit()) {
-            throw new GenerationQuotaExceededException(status.used(), status.limit(), requestedFileCount);
-        }
+        return status.used() + requestedFileCount <= status.limit();
     }
 
     public void recordFilesProcessed(String memberId, int fileCount) {
