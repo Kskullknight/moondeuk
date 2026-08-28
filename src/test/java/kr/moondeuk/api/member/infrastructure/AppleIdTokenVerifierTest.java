@@ -50,7 +50,7 @@ class AppleIdTokenVerifierTest {
 
         String jwkSetUri = "http://localhost:" + jwksServer.getAddress().getPort() + "/jwks";
         verifier = new AppleIdTokenVerifier(new AuthProperties(
-                null, new AuthProperties.AppleProperties(List.of(BUNDLE_ID), jwkSetUri),
+                null, new AuthProperties.AppleProperties(List.of(BUNDLE_ID), jwkSetUri, null),
                 null, null, null));
     }
 

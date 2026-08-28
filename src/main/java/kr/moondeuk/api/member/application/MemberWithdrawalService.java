@@ -16,14 +16,26 @@ public class MemberWithdrawalService {
 
     private final MemberRepository memberRepository;
     private final RefreshTokenRepository refreshTokenRepository;
+    private final AppleAuthClient appleAuthClient;
 
     @Transactional
     public void withdraw(String memberId) {
         Member member = memberRepository.findById(memberId)
                 .orElseThrow(() -> new MemberNotFoundException(memberId));
         member.withdraw();
+        revokeAppleConnection(member);
         memberRepository.save(member);
         refreshTokenRepository.deleteAllByMemberId(memberId);
+    }
+
+    // 애플 정책: 계정 삭제 시 Sign in with Apple 연결도 해제 (DEV-448).
+    // 소프트 삭제 즉시 revoke — 유예 중 복구하면 애플 로그인만 재인증하면 된다.
+    private void revokeAppleConnection(Member member) {
+        if (member.getAppleRefreshToken() == null) {
+            return;
+        }
+        appleAuthClient.revoke(member.getAppleRefreshToken());
+        member.clearAppleRefreshToken();
     }
 
     public void restore(String memberId) {

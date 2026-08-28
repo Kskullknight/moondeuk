@@ -58,6 +58,10 @@ public class Member {
     @Column(name = "deleted_at")
     private Instant deletedAt;
 
+    // 탈퇴 시 애플 연결 해제(revoke)용 — 애플 로그인 때 authorization code를 교환해 보관 (DEV-448)
+    @Column(name = "apple_refresh_token", length = 1024)
+    private String appleRefreshToken;
+
     public static final Duration RESTORE_GRACE_PERIOD = Duration.ofDays(30);
 
     public static Member register(LoginProvider provider, String externalSubject, Email email) {
@@ -120,5 +124,13 @@ public class Member {
 
     public boolean isWithdrawn() {
         return deletedAt != null;
+    }
+
+    public void archiveAppleRefreshToken(String refreshToken) {
+        this.appleRefreshToken = refreshToken;
+    }
+
+    public void clearAppleRefreshToken() {
+        this.appleRefreshToken = null;
     }
 }
