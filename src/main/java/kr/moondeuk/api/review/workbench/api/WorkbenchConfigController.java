@@ -24,13 +24,13 @@ public class WorkbenchConfigController {
     private final String defaultGenerationModel;
 
     public WorkbenchConfigController(WorkbenchRunService workbenchRunService,
-                                     @Value("${app.auth.google.client-ids}") String googleClientIds,
+                                     @Value("${app.workbench.google-client-id}") String googleClientId,
                                      @Value("${app.workbench.summary-models}") String summaryModels,
                                      @Value("${app.workbench.generation-models}") String generationModels,
                                      @Value("${app.ai.bedrock.sdk.model-id}") String defaultGenerationModel) {
         this.workbenchRunService = workbenchRunService;
-        // 콤마 구분 목록일 수 있다 — 첫 번째가 웹 클라이언트
-        this.googleClientId = googleClientIds.split(",")[0].trim();
+        // 워크벤치는 로컬 오리진이 등록된 웹 클라이언트(kpscrj…)로 고정 — 인증 aud 목록 순서에 의존하지 않는다
+        this.googleClientId = googleClientId.trim();
         this.summaryModels = split(summaryModels);
         this.generationModels = split(generationModels);
         this.defaultGenerationModel = defaultGenerationModel;
