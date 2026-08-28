@@ -25,20 +25,20 @@ class BillingPersistenceTest extends AbstractPersistenceTest {
     RevenueCatEventRepository eventRepository;
 
     @Test
-    @DisplayName("생성 사용량 upsert — 같은 회원·월에 두 번 적립하면 합산된다")
+    @DisplayName("생성 사용량 upsert — 같은 회원·결제 기간에 두 번 적립하면 합산된다")
     void addFileCount_accumulates() {
-        usageRepository.addFileCount("member-1", "2026-08", 3);
-        usageRepository.addFileCount("member-1", "2026-08", 2);
+        usageRepository.addFileCount("member-1", "1790000000000", 3);
+        usageRepository.addFileCount("member-1", "1790000000000", 2);
 
-        assertThat(usageRepository.findFileCount("member-1", "2026-08")).isEqualTo(5);
+        assertThat(usageRepository.findFileCount("member-1", "1790000000000")).isEqualTo(5);
     }
 
     @Test
-    @DisplayName("생성 사용량 — 다른 월은 0부터 시작한다")
-    void addFileCount_isolatedByMonth() {
-        usageRepository.addFileCount("member-1", "2026-08", 3);
+    @DisplayName("생성 사용량 — 다른 결제 기간은 0부터 시작한다")
+    void addFileCount_isolatedByPeriod() {
+        usageRepository.addFileCount("member-1", "1790000000000", 3);
 
-        assertThat(usageRepository.findFileCount("member-1", "2026-09")).isZero();
+        assertThat(usageRepository.findFileCount("member-1", "1792600000000")).isZero();
     }
 
     @Test
