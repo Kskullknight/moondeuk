@@ -15,6 +15,7 @@ import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
@@ -111,14 +112,14 @@ public class QuizGenerationService {
                 job.fileSucceeded(file.getFileId());
             } catch (Exception e) {
                 log.error("파일 퀴즈 생성 실패: job={}, file={}", jobId, file.getFileId(), e);
-                job.fileFailed(file.getFileId(),
+                job.fileFailed(file.getFileId(), QuizGenerationFailureCode.from(e),
                         e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
             }
             jobRepository.save(job);
         }
 
         if (!job.hasAnySucceededFile()) {
-            job.fail(overallFailureMessage(job));
+            job.fail(job.overallFailureCode(), overallFailureMessage(job));
             jobRepository.save(job);
             analytics.quizGenerationFailed(job.getMemberId(), "no_content");
             generationBillingService.settle(job.getMemberId(), job.getChargeMethod(),
@@ -145,7 +146,8 @@ public class QuizGenerationService {
                     durationSeconds, anyNotion ? "notion" : "file");
         } catch (Exception e) {
             log.error("퀴즈 폴더 생성 실패: {}", jobId, e);
-            job.fail(e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
+            job.fail(QuizGenerationFailureCode.from(e),
+                    e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
             analytics.quizGenerationFailed(job.getMemberId(), generationFailureReason(e));
         }
         jobRepository.save(job);

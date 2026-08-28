@@ -1,6 +1,7 @@
 package kr.moondeuk.api.review.generation.api.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 
@@ -17,17 +18,20 @@ public record JobResponse(
         String folderName,
         @Schema(description = "생성 실패한 파일 이름 목록")
         List<String> failedFiles,
-        @Schema(description = "생성 실패한 파일별 상세(파일 이름·실패 사유)")
+        @Schema(description = "생성 실패한 파일별 상세(파일 이름·실패 사유 코드·실패 사유)")
         List<FailedFileDetail> failedFileDetails,
+        @Schema(description = "실패 시 사유 코드(클라이언트 분기용, 그 외 null). 파일 사유가 갈리면 UNKNOWN — failedFileDetails 참조")
+        QuizGenerationFailureCode failureCode,
         @Schema(description = "실패 시 오류 메시지(그 외 null). 전 파일이 같은 사유로 실패하면 그 사유가 담긴다")
         String errorMessage) {
 
     public record FailedFileDetail(
             @Schema(description = "실패한 파일 이름") String fileName,
+            @Schema(description = "실패 사유 코드(클라이언트 분기용)") QuizGenerationFailureCode failureCode,
             @Schema(description = "실패 사유") String errorMessage) {
 
         static FailedFileDetail from(QuizGenerationJob.FailedFile failed) {
-            return new FailedFileDetail(failed.fileName(), failed.errorMessage());
+            return new FailedFileDetail(failed.fileName(), failed.failureCode(), failed.errorMessage());
         }
     }
 
@@ -35,6 +39,6 @@ public record JobResponse(
         return new JobResponse(job.getStatus(), job.getProgress(), job.getFolderId(),
                 job.getFolderName(), job.failedFileNames(),
                 job.failedFileDetails().stream().map(FailedFileDetail::from).toList(),
-                job.getErrorMessage());
+                job.getFailureCode(), job.getErrorMessage());
     }
 }
