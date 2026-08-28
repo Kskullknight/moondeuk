@@ -1,5 +1,7 @@
 package kr.moondeuk.api.shared.exception;
 
+import io.sentry.IScopes;
+import io.sentry.ScopesAdapter;
 import kr.moondeuk.api.credit.exception.InsufficientCreditException;
 import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
@@ -46,9 +48,20 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import java.util.Arrays;
+import java.util.Optional;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    // 502(외부 장애)는 @ExceptionHandler가 처리하는 순간 Sentry 리졸버(체인 맨 뒤)까지 내려가지 않아
+    // 조용히 묻힌다. "우리 잘못이 아닌 외부 장애"라고 판정하는 이 자리에서 직접 보고한다.
+    // 4xx(사용자 입력 문제)는 보고하지 않는다.
+    // IScopes 빈은 sentry.dsn이 있을 때만 자동설정된다(테스트·로컬은 없음) — 없으면 no-op 어댑터로 폴백.
+    private final IScopes sentry;
+
+    public GlobalExceptionHandler(Optional<IScopes> sentry) {
+        this.sentry = sentry.orElseGet(ScopesAdapter::getInstance);
+    }
 
     @ExceptionHandler({InvalidIdTokenException.class, InvalidRefreshTokenException.class})
     public ProblemDetail handleUnauthorized(RuntimeException e) {
@@ -149,6 +162,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(NotionApiException.class)
     public ProblemDetail handleBadGateway(NotionApiException e) {
+        sentry.captureException(e);
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, e.getMessage());
     }
 
@@ -156,6 +170,7 @@ public class GlobalExceptionHandler {
     // 원본 서명 URL(1시간 만료)을 남긴 채 성공 처리하면 곧 깨질 문서가 저장되므로 업로드 전체가 실패한다.
     @ExceptionHandler(NotionImageRelocationException.class)
     public ProblemDetail handleNotionImageRelocationFailed(NotionImageRelocationException e) {
+        sentry.captureException(e);
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, e.getMessage());
         problem.setProperty("code", "NOTION_IMAGE_RELOCATION_FAILED");
         problem.setProperty("reason", e.getReason());
@@ -182,9 +197,11 @@ public class GlobalExceptionHandler {
     // 토큰 계산 실패(DEV-438) — 입력 문제(미지원·손상)는 400, provider 측 실패는 502로 구분한다.
     @ExceptionHandler(TokenCountException.class)
     public ProblemDetail handleTokenCountFailed(TokenCountException e) {
-        HttpStatus status = e.failureType() == TokenCountException.FailureType.PROVIDER_FAILURE
-                ? HttpStatus.BAD_GATEWAY
-                : HttpStatus.BAD_REQUEST;
+        boolean providerFailure = e.failureType() == TokenCountException.FailureType.PROVIDER_FAILURE;
+        if (providerFailure) {
+            sentry.captureException(e);
+        }
+        HttpStatus status = providerFailure ? HttpStatus.BAD_GATEWAY : HttpStatus.BAD_REQUEST;
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, e.getMessage());
         problem.setProperty("code", "TOKEN_COUNT_FAILED");
         problem.setProperty("failureType", e.failureType().name());

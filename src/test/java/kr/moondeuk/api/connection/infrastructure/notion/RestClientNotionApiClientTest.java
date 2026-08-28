@@ -1,5 +1,9 @@
 package kr.moondeuk.api.connection.infrastructure.notion;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.sun.net.httpserver.HttpServer;
 import kr.moondeuk.api.connection.exception.NotionApiException;
 import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
@@ -7,6 +11,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.web.client.RestClient;
 
 import java.io.IOException;
@@ -260,6 +265,35 @@ class RestClientNotionApiClientTest {
             assertThatThrownBy(() -> client.searchAllPages("token-1"))
                     .isInstanceOf(NotionApiException.class);
         }
+
+        // 노션 오류 본문은 원인 파악용으로 남기되, 이벤트(ERROR)가 아니라 브레드크럼(WARN)이어야 한다.
+        // ERROR로 남기면 Sentry 이벤트가 생기고, 예외를 보고하는 핸들러(동기)·수집 서비스(비동기)와 겹쳐 한 장애에 이벤트가 두 개 생긴다.
+        @Test
+        void 노션_오류_응답_본문은_ERROR가_아닌_WARN으로_남긴다() {
+            // given
+            server.enqueueError("/v1/search", 500, "{\"code\":\"internal_server_error\"}");
+            ListAppender<ILoggingEvent> logs = attachLogCapture();
+
+            // when
+            assertThatThrownBy(() -> client.searchAllPages("token-1"))
+                    .isInstanceOf(NotionApiException.class);
+
+            // then
+            assertThat(logs.list)
+                    .anySatisfy(event -> {
+                        assertThat(event.getLevel()).isEqualTo(Level.WARN);
+                        assertThat(event.getFormattedMessage()).contains("internal_server_error");
+                    })
+                    .noneMatch(event -> event.getLevel() == Level.ERROR);
+        }
+    }
+
+    private static ListAppender<ILoggingEvent> attachLogCapture() {
+        Logger logger = (Logger) LoggerFactory.getLogger(RestClientNotionApiClient.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        return appender;
     }
 
     @Nested

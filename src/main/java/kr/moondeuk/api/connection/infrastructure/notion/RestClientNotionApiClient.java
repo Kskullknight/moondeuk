@@ -453,8 +453,10 @@ public class RestClientNotionApiClient implements NotionApiClient {
 
     // 노션이 알려준 실패 사유(code·message)는 예외 메시지에 담기지 않고 버려진다.
     // 특히 비동기 수집은 status=FAILED 만 남아 원인을 알 수 없으므로 여기서 본문째 남긴다.
+    // WARN인 이유: ERROR는 그 자체로 Sentry 이벤트가 되어, 이어서 던지는 NotionApiException을 보고하는
+    // 핸들러(동기)·수집 서비스(비동기)와 겹쳐 한 장애에 이벤트가 두 개 생긴다. WARN은 브레드크럼으로 그 이벤트에 딸려간다.
     private void logNotionError(String operation, HttpRequest request, ClientHttpResponse response) throws IOException {
-        log.error("노션 {} 실패 — {} {} status={} body={}", operation,
+        log.warn("노션 {} 실패 — {} {} status={} body={}", operation,
                 request.getMethod(), request.getURI(), response.getStatusCode(),
                 new String(response.getBody().readAllBytes(), StandardCharsets.UTF_8));
     }
