@@ -440,11 +440,13 @@
 
 | 상태 | 상황 |
 |---|---|
-| 400 | 노션 페이지에 학습할 콘텐츠가 없음(본문 블록이 비어 있음) |
+| 400 | 노션 페이지에 학습할 콘텐츠가 없음(본문 블록이 비어 있음) — `code` 없음, `detail` "…콘텐츠가 없습니다" |
 | 400 | 페이지 마크다운이 크기 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함. 기존 콘텐츠는 보존됨 |
+| 400 | 연결이 접근하지 못한 블록이 남음 — `code=NOTION_PAGE_INCOMPLETE`, `inaccessibleUrls`(최대 10)·`unresolvedCount` 포함. 사용자가 노션에서 해당 페이지를 연결에 추가해야 하며 재시도로는 해결되지 않음 |
 | 403 | 남의 연동 접근 |
 | 404 | 연동 또는 노션 페이지를 찾을 수 없음 |
 | 409 | 연동이 폐기됨 |
+| 502 | 노션 API 호출 실패 / 이미지 이관 실패 — 후자는 `code=NOTION_IMAGE_RELOCATION_FAILED`, `reason`(`download_failed`·`upload_failed`·`timeout`)·`imageOrder` 포함 |
 
 ---
 
@@ -591,8 +593,11 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 상태 | 상황 |
 |---|---|
 | 400 | `folders` 누락 / 폴더의 `fileIds` 가 비어 있음 |
+| 400 | 콘텐츠의 LLM 입력 토큰 상한 초과(DEV-447) — `code=LLM_INPUT_TOKEN_EXCEEDED`, `fileId`·`limit`·`actual` 포함. 해당 파일만 빼고 재요청 가능 |
 | 403 | 콘텐츠 소유자가 아님 |
+| 403 | 크레딧 부족 — `code=INSUFFICIENT_CREDIT`(구독 월 쿼터 소진 시 팩 크레딧으로 폴백한 뒤에도 부족한 경우) |
 | 404 | 콘텐츠를 찾을 수 없음 |
+| 502 | 토큰 계산 provider 호출 실패 — `code=TOKEN_COUNT_FAILED` |
 
 ---
 
