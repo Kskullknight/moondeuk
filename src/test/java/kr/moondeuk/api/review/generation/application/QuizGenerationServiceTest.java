@@ -10,6 +10,7 @@ import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
@@ -341,7 +342,9 @@ class QuizGenerationServiceTest {
             assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
             assertThat(job.failedFileDetails())
                     .containsExactly(new QuizGenerationJob.FailedFile(
-                            "공부 노트", "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다."));
+                            "공부 노트", QuizGenerationFailureCode.EMPTY_CONTENT,
+                            "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다."));
+            assertThat(job.getFailureCode()).isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT);
         }
 
         @Test
@@ -362,6 +365,7 @@ class QuizGenerationServiceTest {
             // then
             assertThat(multiJob.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
             assertThat(multiJob.getErrorMessage()).isEqualTo("원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다.");
+            assertThat(multiJob.getFailureCode()).isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT);
         }
 
         @Test

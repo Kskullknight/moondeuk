@@ -621,18 +621,20 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | folderId | string \| null | 성공 시 생성된 퀴즈 폴더 id, 그 외 `null` |
 | folderName | string \| null | 확정된 폴더 이름 |
 | failedFiles | string[] | 생성에 실패한 파일 이름 목록(부분 실패 시 채워짐, 없으면 빈 배열) |
-| failedFileDetails | object[] | 실패 파일별 상세 — `{ fileName, errorMessage }`(없으면 빈 배열) |
+| failedFileDetails | object[] | 실패 파일별 상세 — `{ fileName, failureCode, errorMessage }`(없으면 빈 배열) |
+| failureCode | `QuizGenerationFailureCode` \| null | **실패 사유 코드(클라이언트 분기용)** — `EMPTY_CONTENT` / `PDF_PARSE_FAILED` / `PDF_PROCESSING_FAILED` / `SOURCE_UNAVAILABLE` / `AI_ERROR` / `INVALID_CHOICES` / `UNKNOWN`. 전 파일이 같은 코드로 실패하면 그 코드, 갈리면 `UNKNOWN`(→ `failedFileDetails` 참조). 성공·진행 중과 V28 이전 실패 잡은 `null`. `errorMessage` 는 표시용 문장이라 분기에 쓰지 말 것 |
 | errorMessage | string \| null | 실패 시 에러 메시지, 그 외 `null`. 전 파일이 같은 사유로 실패하면 그 사유가 그대로 담긴다 |
 
 응답 예시 — 성공 (200)
 ```json
-{ "status": "SUCCEEDED", "progress": 100, "folderId": "folder-1", "folderName": "스프링 노트", "failedFiles": [], "failedFileDetails": [], "errorMessage": null }
+{ "status": "SUCCEEDED", "progress": 100, "folderId": "folder-1", "folderName": "스프링 노트", "failedFiles": [], "failedFileDetails": [], "failureCode": null, "errorMessage": null }
 ```
 
 응답 예시 — 실패 (200)
 ```json
 { "status": "FAILED", "progress": 50, "folderId": null, "folderName": "스프링 노트", "failedFiles": ["broken.pdf"],
-  "failedFileDetails": [ { "fileName": "broken.pdf", "errorMessage": "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다." } ],
+  "failedFileDetails": [ { "fileName": "broken.pdf", "failureCode": "EMPTY_CONTENT", "errorMessage": "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다." } ],
+  "failureCode": "EMPTY_CONTENT",
   "errorMessage": "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다." }
 ```
 

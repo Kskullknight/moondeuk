@@ -166,4 +166,62 @@ class QuizGenerationJobTest {
             assertThat(job().isOwnedBy("member-2")).isFalse();
         }
     }
+
+    @Nested
+    class 실패_사유_코드 {
+
+        @Test
+        void 파일_실패는_코드와_문구를_함께_기록한다() {
+            QuizGenerationJob job = job();
+            job.run();
+
+            job.fileFailed("file-1", QuizGenerationFailureCode.EMPTY_CONTENT, "원본 자료에 콘텐츠가 없어");
+
+            assertThat(job.failedFileDetails()).containsExactly(
+                    new QuizGenerationJob.FailedFile("노트.pdf", QuizGenerationFailureCode.EMPTY_CONTENT,
+                            "원본 자료에 콘텐츠가 없어"));
+        }
+
+        @Test
+        void 코드_없는_구_시그니처는_UNKNOWN으로_기록한다() {
+            QuizGenerationJob job = job();
+            job.run();
+
+            job.fileFailed("file-1", "err");
+            job.fail("전체 실패");
+
+            assertThat(job.failedFileDetails().get(0).failureCode()).isEqualTo(QuizGenerationFailureCode.UNKNOWN);
+            assertThat(job.getFailureCode()).isEqualTo(QuizGenerationFailureCode.UNKNOWN);
+        }
+
+        @Test
+        void 전_파일_사유가_하나로_모이면_그_코드가_잡_전체_코드다() {
+            QuizGenerationJob job = QuizGenerationJob.start("member-1", "폴더",
+                    List.of(new QuizGenerationJob.JobFile("f1", "a"), new QuizGenerationJob.JobFile("f2", "b")), null);
+            job.fileFailed("f1", QuizGenerationFailureCode.EMPTY_CONTENT, "x");
+            job.fileFailed("f2", QuizGenerationFailureCode.EMPTY_CONTENT, "x");
+
+            assertThat(job.overallFailureCode()).isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT);
+        }
+
+        @Test
+        void 사유가_갈리면_UNKNOWN이다() {
+            QuizGenerationJob job = QuizGenerationJob.start("member-1", "폴더",
+                    List.of(new QuizGenerationJob.JobFile("f1", "a"), new QuizGenerationJob.JobFile("f2", "b")), null);
+            job.fileFailed("f1", QuizGenerationFailureCode.EMPTY_CONTENT, "x");
+            job.fileFailed("f2", QuizGenerationFailureCode.AI_ERROR, "y");
+
+            assertThat(job.overallFailureCode()).isEqualTo(QuizGenerationFailureCode.UNKNOWN);
+        }
+
+        @Test
+        void 예외_타입에서_코드를_고른다() {
+            assertThat(QuizGenerationFailureCode.from(new kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException()))
+                    .isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT);
+            assertThat(QuizGenerationFailureCode.from(new kr.moondeuk.api.review.generation.exception.InvalidQuizChoicesException()))
+                    .isEqualTo(QuizGenerationFailureCode.INVALID_CHOICES);
+            assertThat(QuizGenerationFailureCode.from(new RuntimeException("?")))
+                    .isEqualTo(QuizGenerationFailureCode.UNKNOWN);
+        }
+    }
 }
