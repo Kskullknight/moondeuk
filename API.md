@@ -10,14 +10,16 @@
 - **Base URL**: 환경별 호스트 (예: `http://localhost:8080`)
 - **공통 Content-Type**: `application/json` (요청/응답 모두). 에러는 `application/problem+json`
 - **인증**: 자체 발급 JWT를 `Authorization: Bearer <accessToken>` 헤더로 전달
-- **도메인 7개**
-  - **Auth** (`/api/auth/*`) — 구글 로그인, 토큰 재발급/로그아웃
-  - **Members** (`/api/members/*`) — 회원 설정(잠금화면·알림) 조회·수정
+- **도메인 9개**
+  - **Auth** (`/api/auth/*`) — 구글·애플 로그인, 토큰 재발급/로그아웃
+  - **Members** (`/api/members/*`) — 회원 설정(잠금화면·알림)·온보딩·약관 동의·탈퇴/복구
   - **Connections** (`/api/connections/*`, `/api/content/sources/notion/*`) — 노션 워크스페이스 연동·페이지 조회
   - **Content** (`/api/content/*`) — 노션 페이지·파일을 S3에 저장해 복습 생성에 쓸 **콘텐츠(파일)** 를 만든다
   - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점, 홈 복습 요약
   - **Quiz Folders** (`/api/quiz-folders/*`) — 생성된 퀴즈 폴더·퀴즈의 관리(조회·수동 추가·수정·삭제·활성/비활성)
   - **Exam** (`/api/exams/*`) — 폴더(복습 묶음)로 시험 세션을 만들어 풀이·채점
+  - **Billing·Credits** (`/api/members/me/entitlement`, `/api/members/me/credits`) — 플랜(무료/구독)과 생성 재화(크레딧 잔액·내역, 구독 쿼터) 조회
+  - **Invites** (`/api/invites/*`) — 친구 초대 코드 발급·공유 링크·귀속(크레딧 보상)
 
 > 퀴즈(복습) 생성은 **비동기 잡(job) 모델**입니다. 생성 요청은 `202 Accepted`로 즉시 **폴더별** `jobId`를 돌려주고, 클라이언트가 `GET /api/reviews/jobs/{jobId}`로 폴링해 완료를 확인합니다. 생성의 입력은 노션 페이지가 아니라 **업로드된 콘텐츠(파일) ID**(`Content` 도메인이 발급)입니다.
 
@@ -31,12 +33,12 @@
   - `accessToken` — JWT. `subject`가 `memberId`. 짧은 만료(TTL, 예: 15분)
   - `refreshToken` — 랜덤 문자열. 서버는 **원문을 저장하지 않고 SHA-256 해시만 저장**하며, 재발급 시 **회전(rotate)** 됩니다(이전 토큰 폐기)
 - **로그인 → 사용 → 갱신 → 로그아웃 흐름**
-  1. `POST /api/auth/google` 에 구글 `idToken` 전달 → `accessToken` + `refreshToken` 수령
+  1. `POST /api/auth/google`(구글 `idToken`) 또는 `POST /api/auth/apple`(애플 identity token) 전달 → `accessToken` + `refreshToken` 수령
   2. 보호된 API 호출 시 `accessToken`을 Bearer 헤더로 전달
   3. `accessToken` 만료 시 `POST /api/auth/refresh` 로 새 토큰쌍 발급(회전)
   4. `POST /api/auth/logout` 으로 `refreshToken` 폐기
 - **인증 불필요(permitAll) 경로**
-  - `/api/auth/**` (google, refresh, logout)
+  - `/api/auth/**` (google, apple, refresh, logout)
   - `/api/connections/notion/callback` (브라우저가 토큰 없이 도착하는 노션 OAuth 리다이렉트)
   - 인프라/문서 경로: `/actuator/health`, `/swagger-ui/**`·`/swagger-ui.html`, `/v3/api-docs/**`·`/v3/api-docs.yaml` (Swagger UI 자체는 `dev` 프로파일에서만 마운트)
 - 그 외 모든 경로는 유효한 `accessToken` 이 없으면 **Spring Security가 기본 401** 을 반환합니다.
@@ -93,6 +95,33 @@
 | 상태 | 상황                       |
 |------|----------------------------|
 | 401  | 위조/유효하지 않은 ID 토큰 |
+
+---
+
+#### POST /api/auth/apple
+애플 identity token으로 로그인/회원가입 후 서비스 토큰쌍을 발급한다. (신규 가입도 이 엔드포인트가 처리)
+- 인증: **불필요**
+- 성공 상태코드: **200**
+
+요청 필드
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| idToken | string | O | Sign in with Apple로 발급받은 identity token(JWT) |
+| authorizationCode | string | - | 애플 authorization code. 전달하면 서버가 **로그인 시점에 refresh token으로 교환해 보관**했다가 탈퇴 시 애플 연결 해제(revoke)에 사용한다(5분 내 만료라 로그인 직후 교환 필요) |
+
+요청 예시
+```json
+{ "idToken": "eyJraWQiOiJXNldjT0tC...", "authorizationCode": "c1a2b3..." }
+```
+
+응답: `LoginResponse` — `POST /api/auth/google` 응답과 **동일 구조** (`accessToken`·`refreshToken`·`onboardCompleted`·`deleted`·`termsAgreed`)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 401 | 위조/유효하지 않은 애플 identity token |
 
 ---
 
@@ -1301,7 +1330,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ### 3.7 회원 (Members)
 
-로그인한 회원 본인의 설정(잠금화면 위젯 사용 여부·알림 권한 상태)과 온보딩 완료 여부·약관 동의 상태를 서버에 저장·조회한다. 대상은 항상 **토큰의 회원 본인**(`me`)이다.
+로그인한 회원 본인의 설정(잠금화면 위젯 사용 여부·알림 권한 상태)과 온보딩 완료 여부·약관 동의 상태·탈퇴/복구를 다룬다. 대상은 항상 **토큰의 회원 본인**(`me`)이다.
 
 #### GET /api/members/me/settings
 내 설정을 조회한다. 저장된 설정이 없으면 **기본값(둘 다 `false`)** 을 반환한다(별도 행을 만들지 않음).
@@ -1456,9 +1485,165 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ---
 
+#### DELETE /api/members/me
+회원을 **탈퇴(소프트 삭제)** 처리한다. 모든 refresh token이 즉시 무효화되며, **30일 유예 후 영구 삭제**된다. 애플 로그인 회원은 보관해 둔 refresh token으로 Sign in with Apple 연결도 즉시 해제(revoke)한다 — 유예 중 복구하면 애플 로그인만 재인증하면 된다.
+- 인증: **필요** (약관 미동의 상태에서도 호출 가능 — 전역 차단 예외 경로)
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+탈퇴 후 잔여 액세스 토큰으로 일반 API에 접근하면 `401` + `{"code":"MEMBER_WITHDRAWN"}` 이 반환된다(§2 전역 차단). 유예 기간 중 재로그인하면 로그인 응답의 `deleted=true` 로 탈퇴 상태를 알 수 있고, 복구(`PATCH /api/members/me/restore`)로 되돌릴 수 있다.
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 401 | 미인증 또는 이미 탈퇴한 회원 |
+| 404 | 토큰이 가리키는 회원이 존재하지 않음 |
+
+---
+
+#### PATCH /api/members/me/restore
+**유예 기간(30일) 내의 탈퇴 회원**을 복구한다(요청 바디 없음). 탈퇴 상태가 해제되어 즉시 정상 이용이 가능해진다.
+- 인증: **필요** (탈퇴 회원의 전역 401 차단에서 **예외인 경로** — 잔여/재로그인 액세스 토큰으로 호출)
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 401 | 미인증 |
+| 404 | 토큰이 가리키는 회원이 존재하지 않음 |
+| 409 | 탈퇴 상태가 아닌 회원의 복구 요청 — `{"code":"MEMBER_NOT_WITHDRAWN"}` |
+| 409 | 유예 기간(30일) 경과 — `{"code":"RESTORE_GRACE_PERIOD_EXPIRED"}`. 복구 불가, 신규 가입으로 안내한다 |
+
+---
+
+### 3.8 구독·크레딧 (Billing·Credits)
+
+퀴즈 생성의 과금 재화를 조회한다. **무료 회원은 크레딧**(파일당 1 차감), **구독(premium) 회원은 결제 주기당 쿼터**(소진 시 크레딧으로 폴백)로 생성이 게이트되며, 부족하면 생성 요청(`POST /api/reviews`)이 `403` + `{"code":"INSUFFICIENT_CREDIT","balance":...,"requested":...}` 로 거부된다.
+
+#### GET /api/members/me/entitlement
+내 **플랜과 생성 재화 요약**을 조회한다. 사용량/구독 화면 상단 요약용.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드: `EntitlementResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| tier | string | `free` \| `premium` |
+| credit.balance | number | 크레딧 잔액 |
+| monthlyQuota | object \| null | 구독 회원의 결제 주기당 생성 쿼터(결제일 리셋). **무료 회원은 `null`** |
+| monthlyQuota.limit | number | 주기당 한도 |
+| monthlyQuota.used | number | 이번 주기 사용량 |
+| monthlyQuota.remaining | number | 잔여량 |
+
+응답 예시 (200)
+```json
+{
+  "tier": "premium",
+  "credit": { "balance": 7 },
+  "monthlyQuota": { "limit": 100, "used": 12, "remaining": 88 }
+}
+```
+
+---
+
+#### GET /api/members/me/credits
+내 **크레딧 잔액과 최근 적립·차감 내역**(최신순 50건, 페이지네이션 없음)을 조회한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드: `CreditHistoryResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| balance | number | 현재 잔액 |
+| transactions[] | array | 최근 내역(최신순, 최대 50건) |
+| transactions[].type | string | `SIGNUP`(가입 보너스) \| `INVITE_INVITEE`(초대 귀속 — 피초대자 보상) \| `INVITE_INVITER`(초대자 보상) \| `GENERATION_SPEND`(퀴즈 생성 차감) \| `GENERATION_REFUND`(생성 실패 환불) \| `PURCHASE`(크레딧 팩 구매) \| `PURCHASE_REVOKE`(환불 회수) |
+| transactions[].amount | number | 증감량(적립 양수, 차감 음수) |
+| transactions[].occurredAt | string | 발생 시각(ISO-8601) |
+
+응답 예시 (200)
+```json
+{
+  "balance": 9,
+  "transactions": [
+    { "type": "GENERATION_SPEND", "amount": -1, "occurredAt": "2026-08-30T02:11:00Z" },
+    { "type": "INVITE_INVITER", "amount": 5, "occurredAt": "2026-08-29T11:40:00Z" },
+    { "type": "SIGNUP", "amount": 5, "occurredAt": "2026-08-20T09:00:00Z" }
+  ]
+}
+```
+
+---
+
+### 3.9 친구 초대 (Invites)
+
+초대 코드를 발급·공유하고, 신규 가입자가 코드를 등록(귀속)하면 **양쪽에 크레딧 보상**이 지급된다(피초대자 +5, 초대자 +5 — 초대자 보상은 누적 10회 상한, 금액·상한은 서버 설정값).
+
+#### GET /api/invites/me
+내 **초대 코드·공유 링크·초대 성공 수**를 조회한다. 코드가 없으면 이 시점에 발급한다(**멱등** — 재호출해도 같은 코드).
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드: `MyInviteResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| code | string | 내 초대 코드 |
+| shareUrl | string | 공유 링크(`{초대 base URL}/{code}`, 예: `https://moondeuk.kr/invite/AB12CD`) |
+| invitedCount | number | 내 코드로 귀속된(초대 성공) 회원 수 |
+
+응답 예시 (200)
+```json
+{ "code": "AB12CD", "shareUrl": "https://moondeuk.kr/invite/AB12CD", "invitedCount": 3 }
+```
+
+---
+
+#### POST /api/invites/redeem
+**가입 후 24시간 이내**의 회원이 초대 코드를 등록해 초대 관계를 기록하고, 크레딧 보상을 지급한다(피초대자 즉시, 초대자는 상한 내에서). 계정당 1회만 가능하며, 같은 소셜 계정으로 탈퇴·재가입해도 재귀속은 막힌다.
+- 인증: **필요**
+- 성공 상태코드: **201 Created**
+
+요청 필드: `RedeemInviteRequest`
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| code | string | O | 등록할 초대 코드 |
+
+요청 예시
+```json
+{ "code": "AB12CD" }
+```
+
+응답 필드: `RedeemInviteResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| redeemed | boolean | 귀속 성공 여부(성공 시 항상 `true`) |
+
+응답 예시 (201)
+```json
+{ "redeemed": true }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | `code` 누락·공백 |
+| 403 | 가입 24시간 초과 — `{"code":"REDEEM_WINDOW_EXPIRED"}` |
+| 404 | 존재하지 않는 코드(초대자가 탈퇴한 코드 포함) — `{"code":"INVITE_CODE_NOT_FOUND"}` |
+| 409 | 자기 자신의 코드 — `{"code":"SELF_INVITE"}` |
+| 409 | 이미 귀속된 계정(동일 소셜 계정 재가입 포함) — `{"code":"ALREADY_REDEEMED"}` |
+
+---
+
 ## 4. 참고 · 문서 범위
 
 - 3장의 엔드포인트는 모두 **현재 호출 가능한 실제 구현**이며, 경로·상태코드·필드명은 컨트롤러/DTO(`record`) 정의를 근거로 한다. DTO에 `@JsonProperty` 가 없어 **JSON 필드명 = record 컴포넌트명** 이다.
+- 이 문서는 **앱 클라이언트용 API만** 다룬다. 다음 내부·실험용 엔드포인트는 범위에서 제외한다: 워크벤치(`/api/reviews/workbench/*`, `/api/workbench/config`), 생성 미리보기 실험 4종(`POST /api/reviews/split-preview`·`pdf-split-preview`·`stacked-generate-preview`·`token-count-preview`), RevenueCat 웹훅(`POST /api/webhooks/revenuecat` — 외부 결제 이벤트 수신 전용).
 - 수동 E2E 하네스(`src/test/resources/e2e/index.html`, `README.md`)는 3장의 실제 API와 정렬되어 있어, 브라우저에서 전체 흐름을 직접 호출·검증할 수 있다.
 - Swagger UI(springdoc)는 **dev 프로파일 한정**으로 노출된다(`--spring.profiles.active=dev`, `GET /v3/api-docs`, `/swagger-ui.html`). 모든 도메인(Exam 포함)이 OpenAPI 주석을 갖추고 있다.
 
