@@ -140,6 +140,43 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
+        void 수집_전이라_캐시에_없는_페이지도_노션_단건_조회_폴백으로_업로드된다() throws Exception {
+            // given - 온보딩 레이스 재현: sync가 캐시에 담은 적 없는 페이지 id로 바로 업로드한다
+            String accessToken = login("sub-notion-fallback");
+            String connectionId = connect(accessToken);
+            NOTION.enqueueError("/v1/pages/onboarding-1", 200, """
+                    {"object": "page", "id": "onboarding-1", "archived": false, "in_trash": false,
+                     "icon": {"type": "emoji", "emoji": "🚀"},
+                     "properties": {"Name": {"type": "title", "title": [{"plain_text": "온보딩 정리"}]}}}
+                    """);
+
+            // when & then
+            mockMvc.perform(post("/api/content/notion")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"connectionId\":\"" + connectionId + "\",\"notionPageId\":\"onboarding-1\"}"))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.fileId").isNotEmpty())
+                    .andExpect(jsonPath("$.fileType").value("MD"));
+            assertThat(fakeWriter.lastTextKey).endsWith("/notion/onboarding-1.md");
+        }
+
+        @Test
+        void 캐시에도_노션에도_없는_페이지는_404를_반환한다() throws Exception {
+            // given - FakeNotionServer는 모르는 경로에 404를 준다 = 노션에도 없는 페이지
+            String accessToken = login("sub-notion-fallback-miss");
+            String connectionId = connect(accessToken);
+
+            // when & then
+            mockMvc.perform(post("/api/content/notion")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"connectionId\":\"" + connectionId + "\",\"notionPageId\":\"ghost-1\"}"))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.detail").value("노션에서 찾을 수 없는 페이지입니다: ghost-1"));
+        }
+
+        @Test
         void 이미지가_있는_페이지는_이미지를_이관하고_본문_URL을_우리_S3로_치환한다() throws Exception {
             // given
             String accessToken = login("sub-notion-image");

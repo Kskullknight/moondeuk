@@ -255,10 +255,37 @@ class ContentServiceTest {
         }
 
         @Test
-        void 캐시에_없는_페이지면_NotionPageNotFoundException을_던진다() {
+        void 캐시에_없는_페이지는_노션_단건_조회로_폴백해_업로드한다() {
+            // given - sync가 끝나기 전이라 캐시에 없어도 노션에는 실재하는 페이지다
+            notionApiClient.fallbackPage = new NotionPageNode("ghost", "온보딩 노트", null);
+            notionApiClient.markdown = "# 내용";
+
+            // when
+            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "ghost");
+
+            // then - 제목은 폴백 조회 결과를 쓴다
+            assertThat(content.getName()).isEqualTo("온보딩 노트");
+            assertThat(content.getNotionPageId()).isEqualTo("ghost");
+        }
+
+        @Test
+        void 캐시에도_노션에도_없는_페이지면_NotionPageNotFoundException을_던진다() {
+            // given
+            notionApiClient.fallbackPage = null;
+
             // when & then
             assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "ghost"))
                     .isInstanceOf(NotionPageNotFoundException.class);
+        }
+
+        @Test
+        void 폴백_조회에서_노션이_401을_주면_ConnectionRevokedException을_던진다() {
+            // given
+            notionApiClient.fetchPageError = new NotionUnauthorizedException();
+
+            // when & then
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "ghost"))
+                    .isInstanceOf(ConnectionRevokedException.class);
         }
 
         @Test
@@ -998,6 +1025,8 @@ class ContentServiceTest {
         String markdown = "본문";
         RuntimeException error;
         List<NotionPageMarkdown.UnresolvedBlock> unresolvedBlocks = List.of();
+        NotionPageNode fallbackPage;
+        RuntimeException fetchPageError;
 
         @Override
         public NotionWorkspaceInfo exchangeCode(String code) {
@@ -1020,6 +1049,14 @@ class ContentServiceTest {
                 throw error;
             }
             return new NotionPageMarkdown(markdown, unresolvedBlocks);
+        }
+
+        @Override
+        public Optional<NotionPageNode> fetchPage(String accessToken, String notionPageId) {
+            if (fetchPageError != null) {
+                throw fetchPageError;
+            }
+            return Optional.ofNullable(fallbackPage);
         }
     }
 }
