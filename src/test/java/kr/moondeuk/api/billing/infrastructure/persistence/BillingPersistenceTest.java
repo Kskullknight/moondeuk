@@ -42,6 +42,23 @@ class BillingPersistenceTest extends AbstractPersistenceTest {
     }
 
     @Test
+    @DisplayName("예약 — 한도 이내면 원자적으로 증가하고 true, 초과면 그대로 두고 false")
+    void tryReserve_withinLimitThenRejectsOverflow() {
+        assertThat(usageRepository.tryReserve("m", "p", 8, 10)).isTrue();  // 0 -> 8
+        assertThat(usageRepository.tryReserve("m", "p", 2, 10)).isTrue();  // 8 -> 10
+        assertThat(usageRepository.tryReserve("m", "p", 1, 10)).isFalse(); // 10+1 > 10 거부
+        assertThat(usageRepository.findFileCount("m", "p")).isEqualTo(10);
+    }
+
+    @Test
+    @DisplayName("예약 해제 — 예약분을 되돌리고, 0 미만으로는 내려가지 않는다")
+    void releaseFileCount_floorsAtZero() {
+        usageRepository.tryReserve("m", "p", 3, 10);
+        usageRepository.releaseFileCount("m", "p", 5); // 3 - 5 → 0으로 바닥
+        assertThat(usageRepository.findFileCount("m", "p")).isZero();
+    }
+
+    @Test
     @DisplayName("웹훅 이벤트 멱등 게이트 — 첫 처리만 true")
     void markProcessed_onlyOnce() {
         assertThat(eventRepository.markProcessed("evt-1")).isTrue();

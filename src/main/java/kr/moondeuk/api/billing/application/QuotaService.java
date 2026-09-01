@@ -21,17 +21,26 @@ public class QuotaService {
     private final MemberSubscriptionRepository subscriptionRepository;
     private final BillingProperties properties;
 
-    // 이번 요청 전체를 결제 주기 한도로 감당할 수 있는지 — 소진 시 팩 크레딧 폴백(약관 제5조의2③) 분기용.
-    // 구독 행이 없으면(호출 전제인 isPremium과 어긋나는 비정상 상태) false — 크레딧 선차감이 안전망.
-    // 쿼터 초과가 403으로 끝나던 checkGenerationAllowed는 폴백 도입으로 도달 불가가 되어 제거했다.
-    public boolean hasCapacity(String memberId, int requestedFileCount) {
+    // 요청 전체를 결제 주기 한도 안에서 원자적으로 예약한다 — 한도 이내면 사용량을 미리 올리고 true.
+    // 검사-후-차감을 한 문장으로 합쳐, 동시 요청이 각자 잔여를 읽고 함께 통과해 한도를 넘기던 문제를 막는다(리뷰 F2).
+    // 소진(초과)이면 false — 팩 크레딧 폴백(약관 제5조의2③) 대상. 구독 행이 없으면(비정상) false.
+    public boolean tryReserve(String memberId, int requestedFileCount) {
         return currentPeriodKey(memberId)
-                .map(key -> usedIn(memberId, key) + requestedFileCount <= limit())
+                .map(key -> usageRepository.tryReserve(memberId, key, requestedFileCount, limit()))
                 .orElse(false);
     }
 
-    // 정산 시점에 구독이 이미 갱신됐으면 새 기간에 적립된다 — 드문 경계이고 회원에게 불리하지 않아 수용.
-    // 정산 전에 구독 행이 사라지는 경우는 없지만, 있어도 적립할 기간이 없으니 조용히 건너뛴다.
+    // 예약 해제 — 잡 취소·실패분을 되돌린다. 순소비 = 예약 - 해제 = 성공 파일 수.
+    // 정산 시점에 구독이 갱신돼 기간 키가 바뀌면 새 기간에서 해제된다 — 드문 경계이고 0 미만은 리포지토리가 막는다.
+    public void release(String memberId, int fileCount) {
+        if (fileCount <= 0) {
+            return;
+        }
+        currentPeriodKey(memberId)
+                .ifPresent(key -> usageRepository.releaseFileCount(memberId, key, fileCount));
+    }
+
+    // 배포 이전 잡(chargeMethod=null) 정산용 — 예약 없이 시작된 잡이라 성공 파일만 적립한다.
     public void recordFilesProcessed(String memberId, int fileCount) {
         currentPeriodKey(memberId)
                 .ifPresent(key -> usageRepository.addFileCount(memberId, key, fileCount));

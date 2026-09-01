@@ -20,34 +20,41 @@ public class GenerationBillingService {
     // 섞어 쓰지 않는다(과금 방식이 잡 단위 스냅샷이라 분할은 정산 모델 변경이 필요, 잔여 쿼터는 다음 요청에서 쓰인다).
     // 무료: 원자적 선차감. 크레딧 부족은 양쪽 모두 403 INSUFFICIENT_CREDIT — 선차감이라 동시 요청에도 잔액 초과 생성이 불가하다.
     public ChargeMethod charge(String memberId, int fileCount) {
-        if (subscriptionService.isPremium(memberId) && quotaService.hasCapacity(memberId, fileCount)) {
+        // 구독: 요청 전체를 원자적으로 예약(선차감). 동시 요청도 한도를 넘겨 예약할 수 없다.
+        if (subscriptionService.isPremium(memberId) && quotaService.tryReserve(memberId, fileCount)) {
             return ChargeMethod.QUOTA;
         }
         creditService.spend(memberId, fileCount);
         return ChargeMethod.CREDIT;
     }
 
-    // 잡 생성 실패 시 과금 취소 — CREDIT이면 선차감된 크레딧을 즉시 복구한다.
-    // QUOTA·null은 사전 차감이 없으므로 no-op.
+    // 잡 생성 실패 시 과금 취소 — 시작 전 선차감을 되돌린다. CREDIT은 크레딧 복구, QUOTA는 예약 해제.
     public void cancelCharge(String memberId, ChargeMethod chargeMethod, int fileCount) {
         if (chargeMethod == ChargeMethod.CREDIT) {
             creditService.refundCharge(memberId, fileCount);
+        } else if (chargeMethod == ChargeMethod.QUOTA) {
+            quotaService.release(memberId, fileCount);
         }
     }
 
-    // 잡 종료 시 정산 — 쿼터: 성공 파일만 적립(종전 동작), 크레딧: 실패 파일 환불(순비용 = 성공 파일).
-    // chargeMethod null은 이 배포 이전에 시작된 잡 — 종전 쿼터 동작으로 정산한다.
-    // 환불 멱등 키는 잡 ID — 재정산이 일어나도 이중 환불되지 않는다.
+    // 잡 종료 시 정산 — 시작 시 요청 전체를 선차감했으므로 실패 파일분을 되돌린다(순비용 = 성공 파일).
+    // QUOTA: 실패분 예약 해제, CREDIT: 실패분 환불(잡 ID 멱등 키 — 재정산에도 이중 환불 없음).
+    // chargeMethod null은 이 배포 이전에 시작된 잡 — 예약 없이 시작됐으므로 종전대로 성공 파일만 적립한다.
     public void settle(String memberId, ChargeMethod chargeMethod, String jobId,
                        int totalFiles, int succeededFiles) {
+        int failedFiles = totalFiles - succeededFiles;
         if (chargeMethod == ChargeMethod.CREDIT) {
-            int failedFiles = totalFiles - succeededFiles;
             if (failedFiles > 0) {
                 creditService.grant(memberId, CreditTransactionType.GENERATION_REFUND,
                         "job:" + jobId, failedFiles);
             }
             return;
         }
+        if (chargeMethod == ChargeMethod.QUOTA) {
+            quotaService.release(memberId, failedFiles);
+            return;
+        }
+        // 레거시(null) — 예약 없이 시작된 잡이라 성공 파일만 적립
         if (succeededFiles > 0) {
             quotaService.recordFilesProcessed(memberId, succeededFiles);
         }

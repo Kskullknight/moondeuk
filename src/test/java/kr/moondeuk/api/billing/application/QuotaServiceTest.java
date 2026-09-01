@@ -37,61 +37,70 @@ class QuotaServiceTest {
     }
 
     @Test
-    @DisplayName("사용+요청이 결제 주기 한도 이내면 쿼터로 감당 가능")
-    void withinLimit_hasCapacity() {
+    @DisplayName("예약 — 현재 결제 기간 키와 한도로 리포지토리에 위임하고 결과를 그대로 반환")
+    void tryReserve_delegatesWithPeriodKeyAndLimit() {
         subscribedUntil(EXPIRES_AT);
-        when(usageRepository.findFileCount("m", PERIOD_KEY)).thenReturn(13);
+        when(usageRepository.tryReserve("m", PERIOD_KEY, 2, 15)).thenReturn(true);
 
-        assertThat(quotaService.hasCapacity("m", 2)).isTrue();
+        assertThat(quotaService.tryReserve("m", 2)).isTrue();
     }
 
     @Test
-    @DisplayName("요청 파일 수가 잔여 한도를 넘으면 감당 불가 — 팩 크레딧 폴백 대상")
-    void overLimit_noCapacity() {
+    @DisplayName("예약 실패(한도 초과) — 리포지토리 false를 그대로 반환(팩 크레딧 폴백 대상)")
+    void tryReserve_overLimit_returnsFalse() {
         subscribedUntil(EXPIRES_AT);
-        when(usageRepository.findFileCount("m", PERIOD_KEY)).thenReturn(13);
+        when(usageRepository.tryReserve("m", PERIOD_KEY, 3, 15)).thenReturn(false);
 
-        assertThat(quotaService.hasCapacity("m", 3)).isFalse();
+        assertThat(quotaService.tryReserve("m", 3)).isFalse();
     }
 
     @Test
-    @DisplayName("갱신으로 만료 시각이 바뀌면 새 기간 키를 읽어 한도가 리셋된다(결제일 회수 후 갱신)")
-    void renewal_resetsUsageByPeriodKey() {
+    @DisplayName("갱신으로 만료 시각이 바뀌면 새 기간 키로 예약한다(결제일 회수 후 갱신)")
+    void tryReserve_afterRenewal_usesNewPeriodKey() {
         Instant renewedExpiresAt = Instant.parse("2026-10-25T03:00:00Z");
+        String renewedKey = String.valueOf(renewedExpiresAt.toEpochMilli());
         subscribedUntil(renewedExpiresAt);
-        when(usageRepository.findFileCount("m", PERIOD_KEY)).thenReturn(15);
-        when(usageRepository.findFileCount("m", String.valueOf(renewedExpiresAt.toEpochMilli()))).thenReturn(0);
+        when(usageRepository.tryReserve("m", renewedKey, 15, 15)).thenReturn(true);
 
-        assertThat(quotaService.hasCapacity("m", 15)).isTrue();
+        assertThat(quotaService.tryReserve("m", 15)).isTrue();
     }
 
     @Test
-    @DisplayName("구독 행이 없으면 쿼터 불가 — 크레딧 선차감이 안전망")
-    void noSubscriptionRow_noCapacity() {
+    @DisplayName("구독 행이 없으면 예약 불가 — 크레딧 선차감이 안전망")
+    void tryReserve_noSubscriptionRow_returnsFalse() {
         when(subscriptionRepository.findById("m")).thenReturn(Optional.empty());
 
-        assertThat(quotaService.hasCapacity("m", 1)).isFalse();
-        verify(usageRepository, never()).findFileCount(anyString(), anyString());
+        assertThat(quotaService.tryReserve("m", 1)).isFalse();
+        verify(usageRepository, never()).tryReserve(anyString(), anyString(), anyInt(), anyInt());
     }
 
     @Test
-    @DisplayName("적립은 현재 결제 기간 키로 기록된다")
+    @DisplayName("예약 해제 — 현재 결제 기간 키로 실패분을 되돌린다")
+    void release_usesCurrentPeriodKey() {
+        subscribedUntil(EXPIRES_AT);
+
+        quotaService.release("m", 2);
+
+        verify(usageRepository).releaseFileCount("m", PERIOD_KEY, 2);
+    }
+
+    @Test
+    @DisplayName("예약 해제 — 해제할 파일이 0이면 아무것도 하지 않는다")
+    void release_zero_noop() {
+        quotaService.release("m", 0);
+
+        verify(usageRepository, never()).releaseFileCount(anyString(), anyString(), anyInt());
+        verify(subscriptionRepository, never()).findById(anyString());
+    }
+
+    @Test
+    @DisplayName("레거시 적립은 현재 결제 기간 키로 기록된다")
     void recordFilesProcessed_usesCurrentPeriodKey() {
         subscribedUntil(EXPIRES_AT);
 
         quotaService.recordFilesProcessed("m", 2);
 
         verify(usageRepository).addFileCount("m", PERIOD_KEY, 2);
-    }
-
-    @Test
-    @DisplayName("구독 행이 없으면 적립을 건너뛴다")
-    void recordFilesProcessed_noSubscription_skips() {
-        when(subscriptionRepository.findById("m")).thenReturn(Optional.empty());
-
-        quotaService.recordFilesProcessed("m", 2);
-
-        verify(usageRepository, never()).addFileCount(anyString(), anyString(), anyInt());
     }
 
     @Test
