@@ -228,6 +228,23 @@ class ReviewServiceTest {
         }
 
         @Test
+        void 일부_폴더_커밋_후_실패_시_cancelCharge는_미커밋분만_환불한다() {
+            // given — 3파일 요청(폴더1=2파일 커밋, 폴더2=1파일 저장 실패)
+            when(billingService.charge("member-1", 3)).thenReturn(ChargeMethod.CREDIT);
+            jobRepository.failAfterSaves = 1; // 첫 폴더는 커밋, 둘째 폴더 저장에서 실패
+
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1", List.of(
+                    new FolderPlan(null, List.of(file1.getId(), file2.getId())),
+                    new FolderPlan(null, List.of(file1.getId())))))
+                    .isInstanceOf(RuntimeException.class);
+
+            // 커밋된 잡(2파일)은 복구 정산(job:{id} 멱등)이 환불하므로, 여기서는 미커밋분(1파일)만 환불해야 한다.
+            // 전체(3)를 환불하면 복구 정산과 겹쳐 이중 환불된다.
+            verify(billingService).cancelCharge("member-1", ChargeMethod.CREDIT, 1);
+            assertThat(jobRepository.count()).isEqualTo(1); // 커밋된 잡은 남아 복구 대상이 된다
+        }
+
+        @Test
         void QUOTA_과금_후_잡_저장_실패_시_cancelCharge는_호출되지_않는다() {
             // given — charge가 QUOTA를 반환하도록 설정
             when(billingService.charge("member-1", 1)).thenReturn(ChargeMethod.QUOTA);
@@ -373,12 +390,16 @@ class ReviewServiceTest {
         private final Map<String, QuizGenerationJob> store = new HashMap<>();
         // 잡 저장 실패 시뮬레이션용 — 잡 생성 실패 보상 테스트에서 사용
         boolean failOnSave = false;
+        // N건 커밋(성공) 후 다음 save에서 실패 — 부분 커밋 재현용(기본: 실패 없음)
+        int failAfterSaves = Integer.MAX_VALUE;
+        private int savedCount = 0;
 
         @Override
         public QuizGenerationJob save(QuizGenerationJob job) {
-            if (failOnSave) {
+            if (failOnSave || savedCount >= failAfterSaves) {
                 throw new RuntimeException("DB 저장 실패 시뮬레이션");
             }
+            savedCount++;
             store.put(job.getId(), job);
             return job;
         }

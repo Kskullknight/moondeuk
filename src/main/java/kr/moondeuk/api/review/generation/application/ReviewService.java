@@ -15,6 +15,7 @@ import kr.moondeuk.api.review.generation.exception.QuizGenerationJobNotFoundExce
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -65,23 +66,25 @@ public class ReviewService {
         int requestedFileCount = folders.stream().mapToInt(folder -> folder.fileIds().size()).sum();
         ChargeMethod chargeMethod = generationBillingService.charge(memberId, requestedFileCount);
 
-        // 잡 저장 실패 시 선차감 크레딧을 즉시 복구한다 — 정산할 잡이 없으므로 settle 경로 사용 불가.
+        // 잡 저장 실패 시 선차감 크레딧을 복구한다. 트랜잭션이 없어 앞선 폴더는 이미 커밋됐을 수 있는데,
+        // 커밋된 잡은 재기동 복구(SyncRecoveryRunner)가 job:{id} 멱등 키로 정산·환불한다. 따라서 여기서는
+        // 아직 커밋되지 않은 파일분만 환불해야 한다 — 전체를 환불하면 복구 정산과 겹쳐 이중 환불된다(리뷰 C1).
         // QUOTA·null은 cancelCharge가 no-op이므로 항상 안전하게 호출된다.
-        List<StartedJob> started;
+        List<StartedJob> started = new ArrayList<>();
+        int committedFileCount = 0;
         try {
-            started = folders.stream()
-                    .map(folder -> {
-                        String folderName = resolveName(folder, contents);
-                        List<QuizGenerationJob.JobFile> files = folder.fileIds().stream()
-                                .map(fileId -> new QuizGenerationJob.JobFile(fileId, contents.get(fileId).getName()))
-                                .toList();
-                        QuizGenerationJob job = jobRepository.save(
-                                QuizGenerationJob.start(memberId, folderName, files, chargeMethod));
-                        return new StartedJob(folderName, job.getId(), job.getStatus());
-                    })
-                    .toList();
+            for (FolderPlan folder : folders) {
+                String folderName = resolveName(folder, contents);
+                List<QuizGenerationJob.JobFile> files = folder.fileIds().stream()
+                        .map(fileId -> new QuizGenerationJob.JobFile(fileId, contents.get(fileId).getName()))
+                        .toList();
+                QuizGenerationJob job = jobRepository.save(
+                        QuizGenerationJob.start(memberId, folderName, files, chargeMethod));
+                started.add(new StartedJob(folderName, job.getId(), job.getStatus()));
+                committedFileCount += folder.fileIds().size();
+            }
         } catch (Exception e) {
-            generationBillingService.cancelCharge(memberId, chargeMethod, requestedFileCount);
+            generationBillingService.cancelCharge(memberId, chargeMethod, requestedFileCount - committedFileCount);
             throw e;
         }
 
