@@ -14,6 +14,7 @@ import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
 import kr.moondeuk.api.content.domain.ImageType;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage;
@@ -41,6 +42,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.TokenUsage;
 import software.amazon.awssdk.services.bedrockruntime.model.ValidationException;
 
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
@@ -55,6 +57,10 @@ import static org.mockito.Mockito.when;
 class SdkBedrockLlmClientTest {
 
     static final ImageDeliveryLimits LIMITS = new ImageDeliveryLimits(8000, 3_932_160L, 20);
+
+    // 기존 LangSmith 내보내기 계약 유지 검증용 — provider별 네임스페이스는 LlmSpanMetadata가 주입한다
+    static final LlmSpanMetadata LANGSMITH_METADATA =
+            new LlmSpanMetadata("langsmith.metadata.", Map.of("ls_provider", "amazon_bedrock"));
 
     private static QuizCommand quiz(String question, String answer, List<String> choices) {
         return new QuizCommand(question, answer, choices);
@@ -125,7 +131,8 @@ class SdkBedrockLlmClientTest {
                 .build()
                 .get("test");
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
-                bedrockClient, promptProvider, s3ContentReader, tracer, "test-model-id", 1024, 8192, false, LIMITS);
+                bedrockClient, promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA,
+                "test-model-id", 1024, 8192, false, LIMITS);
 
         @BeforeEach
         void setUp() {
@@ -387,7 +394,8 @@ class SdkBedrockLlmClientTest {
         void captureContent_활성_시_프롬프트와_응답_원문을_스팬에_기록한다() {
             // given
             SdkBedrockLlmClient capturingClient = new SdkBedrockLlmClient(
-                    bedrockClient, promptProvider, s3ContentReader, tracer, "test-model-id", 1024, 8192, true, LIMITS);
+                    bedrockClient, promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA,
+                    "test-model-id", 1024, 8192, true, LIMITS);
             String json = 퀴즈_JSON(1);
             converse가_응답하도록(정상_응답(json, 기본_사용량()));
 
@@ -434,6 +442,30 @@ class SdkBedrockLlmClientTest {
             assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.app_trace_id")))
                     .isEqualTo("0af7651916cd43dd");
         }
+
+        @Test
+        void 메타데이터_네임스페이스는_주입된_LlmSpanMetadata를_따른다() {
+            // given — Langfuse 접두사를 주입하면 langsmith 키가 아닌 langfuse 키로 내보낸다
+            LlmSpanMetadata langfuseMetadata =
+                    new LlmSpanMetadata("langfuse.observation.metadata.", Map.of());
+            SdkBedrockLlmClient langfuseClient = new SdkBedrockLlmClient(
+                    bedrockClient, promptProvider, s3ContentReader, tracer, langfuseMetadata,
+                    "test-model-id", 1024, 8192, false, LIMITS);
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
+
+            // when
+            langfuseClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+
+            // then
+            SpanData span = 유일한_스팬();
+            assertThat(span.getAttributes().get(
+                    AttributeKey.stringKey("langfuse.observation.metadata.document_name")))
+                    .isEqualTo("doc.pdf");
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.document_name")))
+                    .isNull();
+            assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.ls_provider")))
+                    .isNull();
+        }
     }
 
     @Nested
@@ -442,7 +474,8 @@ class SdkBedrockLlmClientTest {
         private final BedrockRuntimeClient bedrockClient = mock(BedrockRuntimeClient.class);
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, mock(QuizPromptProvider.class), mock(S3ContentReader.class),
-                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, 8192, false, LIMITS);
+                OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
+                "test-model-id", 1024, 8192, false, LIMITS);
 
         private static ConverseResponse 텍스트_없는_응답() {
             // 추론 모델이 생각 토큰으로 출력 상한을 전부 소모한 케이스 — 텍스트 블록이 비어 있다
@@ -534,7 +567,8 @@ class SdkBedrockLlmClientTest {
         private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader,
-                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, 8192, false, LIMITS);
+                OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
+                "test-model-id", 1024, 8192, false, LIMITS);
 
         @BeforeEach
         void setUp() {
@@ -606,7 +640,8 @@ class SdkBedrockLlmClientTest {
         private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader,
-                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, 8192, false, LIMITS);
+                OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
+                "test-model-id", 1024, 8192, false, LIMITS);
 
         @BeforeEach
         void setUp() {
@@ -647,7 +682,8 @@ class SdkBedrockLlmClientTest {
         private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader,
-                OpenTelemetry.noop().getTracer("test"), "test-model-id", 1024, 8192, false, LIMITS);
+                OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
+                "test-model-id", 1024, 8192, false, LIMITS);
 
         private static final String DOC_URL = "https://bucket/doc.md";
 

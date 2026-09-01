@@ -7,6 +7,7 @@ import kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext;
 import kr.moondeuk.api.review.workbench.domain.TracedLlmCall;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
@@ -19,6 +20,7 @@ import java.util.Map;
 // OTel 내보내기 지연(수 초)이 있어 완료 직후엔 비어 있을 수 있다 — 호출 측(UI)이 다시 불러온다.
 @Slf4j
 @Component
+@ConditionalOnProperty(name = "app.observability.provider", havingValue = "langsmith")
 public class LangSmithCostSource implements WorkbenchCostSource {
 
     private static final int PAGE = 100;

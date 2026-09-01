@@ -8,6 +8,7 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -21,6 +22,7 @@ import java.time.Duration;
  * 전용 TracerProvider에는 LLM 스팬만 흐르므로 HTTP 스팬이 LangSmith 프로젝트를 오염시키지 않는다.
  */
 @Configuration
+@ConditionalOnProperty(name = "app.observability.provider", havingValue = "langsmith")
 public class LangSmithTracingConfig implements DisposableBean {
 
     private final boolean enabled;
@@ -63,6 +65,13 @@ public class LangSmithTracingConfig implements DisposableBean {
                         .build())
                 .build();
         return tracerProvider.get("moondeuk-llm");
+    }
+
+    // LangSmith 가격표의 Bedrock 항목은 provider가 amazon_bedrock으로 등록되어 있어
+    // semconv 값(aws.bedrock) 그대로는 비용 계산에서 제외된다 — 매칭용 provider를 기본 태그로 명시한다.
+    @Bean
+    public LlmSpanMetadata llmSpanMetadata() {
+        return new LlmSpanMetadata("langsmith.metadata.", java.util.Map.of("ls_provider", "amazon_bedrock"));
     }
 
     // graceful shutdown 시 배치 버퍼에 남은 스팬을 flush 한다.

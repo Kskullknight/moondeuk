@@ -2,7 +2,6 @@ package kr.moondeuk.api.review.generation.infrastructure.ai.bedrock;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
@@ -18,6 +17,7 @@ import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.domain.McqPremisePolicy;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage;
@@ -116,6 +116,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     private final QuizPromptProvider promptProvider;
     private final S3ContentReader s3ContentReader;
     private final Tracer tracer;
+    private final LlmSpanMetadata metadata;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final String modelId;
     private final int maxTokens;
@@ -127,6 +128,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                QuizPromptProvider promptProvider,
                                S3ContentReader s3ContentReader,
                                Tracer tracer,
+                               LlmSpanMetadata metadata,
                                @Value("${app.ai.bedrock.sdk.model-id}") String modelId,
                                @Value("${app.ai.bedrock.sdk.max-tokens}") int maxTokens,
                                @Value("${app.ai.bedrock.stacked.summary-max-tokens:8192}") int summaryMaxTokens,
@@ -136,6 +138,7 @@ public class SdkBedrockLlmClient implements LlmClient {
         this.promptProvider = promptProvider;
         this.s3ContentReader = s3ContentReader;
         this.tracer = tracer;
+        this.metadata = metadata;
         this.modelId = modelId;
         this.maxTokens = maxTokens;
         this.summaryMaxTokens = summaryMaxTokens;
@@ -149,16 +152,14 @@ public class SdkBedrockLlmClient implements LlmClient {
         tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
-            // LangSmith 가격표의 Bedrock 항목은 provider가 amazon_bedrock으로 등록되어 있어
-            // semconv 값(aws.bedrock) 그대로는 비용 계산에서 제외된다 — 매칭용 provider를 명시한다.
-            span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
+            metadata.tagDefaults(span);
             span.setAttribute("gen_ai.operation.name", "chat");
             span.setAttribute("gen_ai.request.model", modelId);
             span.setAttribute("gen_ai.request.max_tokens", maxTokens);
             // Brave(MDC) traceId를 실어 Loki 로그와 LangSmith 런을 교차 추적한다.
             String appTraceId = MDC.get("traceId");
             if (appTraceId != null) {
-                span.setAttribute("langsmith.metadata.app_trace_id", appTraceId);
+                metadata.tag(span, "app_trace_id", appTraceId);
             }
             return doGenerate(source, query, span);
         } catch (RuntimeException e) {
@@ -166,8 +167,8 @@ public class SdkBedrockLlmClient implements LlmClient {
             span.setStatus(StatusCode.ERROR);
             span.setAttribute("error.type", e.getClass().getSimpleName());
             if (e.getCause() instanceof AwsServiceException aws) {
-                span.setAttribute("langsmith.metadata.aws_error_code", awsErrorCode(aws));
-                span.setAttribute("langsmith.metadata.http_status", aws.statusCode());
+                metadata.tag(span, "aws_error_code", awsErrorCode(aws));
+                metadata.tag(span, "http_status", aws.statusCode());
             }
             throw e;
         } finally {
@@ -205,7 +206,7 @@ public class SdkBedrockLlmClient implements LlmClient {
         tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
-            span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
+            metadata.tagDefaults(span);
             span.setAttribute("gen_ai.operation.name", "chat");
             span.setAttribute("gen_ai.request.model", summaryModelId);
             span.setAttribute("gen_ai.request.max_tokens", effectiveMaxTokens);
@@ -287,13 +288,13 @@ public class SdkBedrockLlmClient implements LlmClient {
         tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
-            span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
+            metadata.tagDefaults(span);
             span.setAttribute("gen_ai.operation.name", "chat");
             span.setAttribute("gen_ai.request.model", generationModelId);
             span.setAttribute("gen_ai.request.max_tokens", maxTokens);
             byte[] documentBytes = markdown.getBytes(StandardCharsets.UTF_8);
             requireNonEmptyDocument(documentBytes, DocumentFormat.MD);
-            span.setAttribute("langsmith.metadata.document_size_bytes", documentBytes.length);
+            metadata.tag(span, "document_size_bytes", documentBytes.length);
             // v4 doGenerate와 동일한 문서-먼저 블록 순서 — 이미지 없음
             List<ContentBlock> blocks = new ArrayList<>();
             blocks.add(ContentBlock.fromDocument(DocumentBlock.builder()
@@ -326,7 +327,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                 log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
                 throw new BedrockApiException(e);
             }
-            span.setAttribute("langsmith.metadata.bedrock_ms", elapsedMs(converseStart));
+            metadata.tag(span, "bedrock_ms", elapsedMs(converseStart));
             tagUsage(span, response, generationModelId);
             return extractQuizCommands(response, span);
         } catch (RuntimeException e) {
@@ -348,7 +349,7 @@ public class SdkBedrockLlmClient implements LlmClient {
         tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
-            span.setAttribute("langsmith.metadata.ls_provider", "amazon_bedrock");
+            metadata.tagDefaults(span);
             span.setAttribute("gen_ai.operation.name", "chat");
             span.setAttribute("gen_ai.request.model", generationModelId);
             span.setAttribute("gen_ai.request.max_tokens", maxTokens);
@@ -426,13 +427,13 @@ public class SdkBedrockLlmClient implements LlmClient {
     private List<QuizCommand> doGenerate(QuizSourceDocument source, String query, Span span) {
         String documentUrl = source.documentUrl();
         // 프리사인 URL 쿼리스트링에는 서명 자격증명이 있으므로 URL 전체가 아닌 파일 이름만 남긴다.
-        span.setAttribute("langsmith.metadata.document_name", extractFileName(documentUrl));
-        span.setAttribute("langsmith.metadata.document_format", inferFormat(documentUrl).toString());
+        metadata.tag(span, "document_name", extractFileName(documentUrl));
+        metadata.tag(span, "document_format", inferFormat(documentUrl).toString());
 
         long downloadStart = System.nanoTime();
         byte[] documentBytes = s3ContentReader.download(documentUrl);
-        span.setAttribute("langsmith.metadata.download_ms", elapsedMs(downloadStart));
-        span.setAttribute("langsmith.metadata.document_size_bytes", documentBytes.length);
+        metadata.tag(span, "download_ms", elapsedMs(downloadStart));
+        metadata.tag(span, "document_size_bytes", documentBytes.length);
         // 빈 문서를 그대로 보내면 Bedrock ValidationException(비실용적 메시지)으로 실패한다.
         // 업로드 시점 검증을 통과한 기존 0바이트 객체·S3 변조에 대한 최종 방어선.
         requireNonEmptyDocument(documentBytes, inferFormat(documentUrl));
@@ -450,15 +451,15 @@ public class SdkBedrockLlmClient implements LlmClient {
                     attachable.size(), attached.size(), extractFileName(documentUrl));
         }
         // 페이지의 이미지 부하 관측용 — OTHER(미첨부)도 개수·크기·축소 통계에는 포함한다.
-        span.setAttribute("langsmith.metadata.image_count", source.images().size());
+        metadata.tag(span, "image_count", source.images().size());
         if (!source.images().isEmpty()) {
-            span.setAttribute(AttributeKey.doubleArrayKey("langsmith.metadata.image_sizes_mb"),
+            metadata.tagDoubles(span, "image_sizes_mb",
                     source.images().stream().map(image -> toMegabytes(image.size())).toList());
-            span.setAttribute(AttributeKey.booleanArrayKey("langsmith.metadata.image_downscaled"),
+            metadata.tagBooleans(span, "image_downscaled",
                     source.images().stream().map(QuizSourceImage::downscaled).toList());
         }
-        span.setAttribute("langsmith.metadata.image_attached_count", attached.size());
-        span.setAttribute("langsmith.metadata.image_truncated_count", attachable.size() - attached.size());
+        metadata.tag(span, "image_attached_count", attached.size());
+        metadata.tag(span, "image_truncated_count", attachable.size() - attached.size());
 
         String systemPrompt = promptProvider.systemPrompt();
         String userPrompt = promptProvider.userPrompt(query);
@@ -515,21 +516,20 @@ public class SdkBedrockLlmClient implements LlmClient {
             throw new BedrockApiException(e);
         }
 
-        span.setAttribute("langsmith.metadata.bedrock_ms", elapsedMs(converseStart));
+        metadata.tag(span, "bedrock_ms", elapsedMs(converseStart));
         tagUsage(span, response);
         return extractQuizCommands(response, span);
     }
 
-    // 워크벤치 실행 중이면 스팬에 run·파이프라인을 남긴다 — LangSmith에서 실행별 비용을 골라내는 키 (DEV-442)
-    private static void tagWorkbench(Span span) {
+    // 워크벤치 실행 중이면 스팬에 run·파이프라인을 남긴다 — 관측 플랫폼에서 실행별 비용을 골라내는 키 (DEV-442)
+    private void tagWorkbench(Span span) {
         String runId = kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.runId();
         if (runId != null) {
-            span.setAttribute("langsmith.metadata." + kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.RUN_ID,
-                    runId);
+            metadata.tag(span, kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.RUN_ID, runId);
             String pipeline = kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.pipeline();
             if (pipeline != null) {
-                span.setAttribute("langsmith.metadata."
-                        + kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.PIPELINE, pipeline);
+                metadata.tag(span, kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.PIPELINE,
+                        pipeline);
             }
         }
     }
@@ -645,9 +645,9 @@ public class SdkBedrockLlmClient implements LlmClient {
             throw new QuizJsonParseException(stopReason, e);
         }
         List<QuizCommand> valid = sanitize(quizzes);
-        span.setAttribute("langsmith.metadata.quiz_count", valid.size());
-        span.setAttribute("langsmith.metadata.quiz_dropped_count", quizzes.size() - valid.size());
-        span.setAttribute("langsmith.metadata.quiz_premise_flagged_count", logPremisePhrasing(valid));
+        metadata.tag(span, "quiz_count", valid.size());
+        metadata.tag(span, "quiz_dropped_count", quizzes.size() - valid.size());
+        metadata.tag(span, "quiz_premise_flagged_count", logPremisePhrasing(valid));
         return valid;
     }
 
