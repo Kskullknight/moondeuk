@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
-public class NotionPageReader {
+public class NotionPageContentReader {
     private final NotionConnectionRepository notionConnectionRepository;
     private final NotionPageRepository notionPageRepository;
     private final NotionApiClient notionApiClient;

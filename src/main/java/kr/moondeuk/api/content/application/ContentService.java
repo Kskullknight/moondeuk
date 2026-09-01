@@ -1,6 +1,6 @@
 package kr.moondeuk.api.content.application;
 
-import kr.moondeuk.api.connection.application.NotionPageReader;
+import kr.moondeuk.api.connection.application.NotionPageContentReader;
 import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
 import kr.moondeuk.api.connection.exception.ConnectionRevokedException;
@@ -46,7 +46,7 @@ public class ContentService {
     private final ContentRepository contentRepository;
     private final S3ContentWriter s3ContentWriter;
     private final S3UploadUrlIssuer uploadUrlIssuer;
-    private final NotionPageReader notionPageReader;
+    private final NotionPageContentReader notionPageContentReader;
     private final PostHogAnalytics analytics;
     private final UploadLimitPolicy uploadLimitPolicy;
     private final NotionImageRelocator notionImageRelocator;
@@ -57,14 +57,14 @@ public class ContentService {
     public Content uploadNotionPage(String memberId, String connectionId, String notionPageId) {
         // TODO: 노션 페이지가 서버의 힙에 저장됨
         try {
-            NotionPageReader.NotionPageContent page = notionPageReader.fetchPageMarkdown(memberId, connectionId, notionPageId);
+            NotionPageContentReader.NotionPageContent page = notionPageContentReader.fetchPageMarkdown(memberId, connectionId, notionPageId);
 
             // 이미지 이관을 빈 문서·크기 검증보다 먼저 — 치환된 본문 기준으로 판정해야 한다.
             // 노션 이미지 URL은 1시간 만료라, 옮기지 못하면 업로드 전체가 실패한다(부분 성공 없음).
             NotionImageRelocator.RelocatedMarkdown relocated =
                     notionImageRelocator.relocate(memberId, notionPageId, page.markdown());
 
-            if (new NotionPageReader.NotionPageContent(page.title(), relocated.markdown()).hasNoContent()) {
+            if (new NotionPageContentReader.NotionPageContent(page.title(), relocated.markdown()).hasNoContent()) {
                 log.warn("노션 페이지 콘텐츠 없음: memberId={}, pageId={}", memberId, notionPageId);
                 throw new EmptyNotionPageException(notionPageId);
             }

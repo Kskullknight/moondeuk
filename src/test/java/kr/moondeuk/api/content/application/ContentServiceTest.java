@@ -1,6 +1,6 @@
 package kr.moondeuk.api.content.application;
 
-import kr.moondeuk.api.connection.application.NotionPageReader;
+import kr.moondeuk.api.connection.application.NotionPageContentReader;
 import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.NotionPage;
 import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
@@ -70,7 +70,7 @@ class ContentServiceTest {
     InMemoryPageRepository pageRepository;
     StubNotionApiClient notionApiClient;
     ContentService contentService;
-    NotionPageReader notionPageReader;
+    NotionPageContentReader notionPageContentReader;
     RecordingAnalytics analytics;
     InMemoryNotionImageRepository notionImageRepository;
     FakeImageDownloader imageDownloader;
@@ -88,11 +88,11 @@ class ContentServiceTest {
         analytics = new RecordingAnalytics();
         notionImageRepository = new InMemoryNotionImageRepository();
         imageDownloader = new FakeImageDownloader();
-        notionPageReader = new NotionPageReader(connectionRepository, pageRepository, notionApiClient);
+        notionPageContentReader = new NotionPageContentReader(connectionRepository, pageRepository, notionApiClient);
         NotionImageRelocator relocator = new NotionImageRelocator(imageDownloader, new PassThroughFitter(),
                 s3ContentWriter, new ImageDeliveryLimits(8000, 3_932_160L, 20));
         NotionUploadRecorder recorder = new NotionUploadRecorder(contentRepository, notionImageRepository);
-        contentService = new ContentService(contentRepository, s3ContentWriter, uploadUrlIssuer, notionPageReader,
+        contentService = new ContentService(contentRepository, s3ContentWriter, uploadUrlIssuer, notionPageContentReader,
                 analytics, new UploadLimitPolicy(SOURCE_SIZE_LIMIT), relocator, recorder);
 
         connection = connectionRepository.save(

@@ -31,14 +31,14 @@ class NotionPageSynchronizerTest {
 	InMemoryConnectionRepository connectionRepository;
 	InMemoryPageRepository pageRepository;
 	StubNotionApiClient notionApiClient;
-	NotionPageSyncService synchronizer;
+	NotionPageSynchronizer synchronizer;
 
 	@BeforeEach
 	void setUp() {
 		connectionRepository = new InMemoryConnectionRepository();
 		pageRepository = new InMemoryPageRepository();
 		notionApiClient = new StubNotionApiClient();
-		synchronizer = new NotionPageSyncService(connectionRepository, pageRepository, notionApiClient);
+		synchronizer = new NotionPageSynchronizer(connectionRepository, pageRepository, notionApiClient);
 	}
 
 	NotionConnection syncingConnection() {
@@ -120,7 +120,7 @@ class NotionPageSynchronizerTest {
 				return super.save(conn);
 			}
 		};
-		synchronizer = new NotionPageSyncService(connectionRepository, pageRepository, notionApiClient);
+		synchronizer = new NotionPageSynchronizer(connectionRepository, pageRepository, notionApiClient);
 
 		// when
 		synchronizer.syncAsync(connection.getId());

@@ -63,11 +63,8 @@ public class NotionOauthController {
             log.error("노션 콜백 처리에 실패했습니다.", e);
             return appReturnPage("status=error&reason=notion_error");
         }
-
-        // upsert 트랜잭션 커밋 후 비동기 수집 시작
-        if (syncService.tryMarkSyncing(connectionId)) {
-            syncService.syncAsync(connectionId);
-        }
+        // upsert 트랜잭션 커밋 후 비동기 수집 시작 — handleCallback 안으로 옮기면 커밋 전 조회로 깨진다
+        syncService.startAutoSync(connectionId);
         return appReturnPage("status=success&connectionId=" + connectionId);
     }
 

@@ -7,8 +7,10 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.SyncStatus;
 import lombok.AccessLevel;
+import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 import java.time.Instant;
@@ -20,6 +22,7 @@ import java.time.Instant;
 public class NotionConnectionJpaEntity {
 
     @Id
+    @Getter
     @Column(name = "id")
     String id;
 
@@ -48,10 +51,6 @@ public class NotionConnectionJpaEntity {
     @Column(name = "last_synced_at")
     Instant lastSyncedAt;
 
-    public String getId() {
-        return id;
-    }
-
     NotionConnectionJpaEntity(String id, String memberId, String workspaceId, String workspaceName,
                               String botId, String accessToken,
                               SyncStatus syncStatus, Instant lastSyncedAt, Instant createdAt) {
@@ -66,4 +65,23 @@ public class NotionConnectionJpaEntity {
         this.createdAt = createdAt;
     }
 
+    static NotionConnectionJpaEntity from(NotionConnection connection) {
+        return new NotionConnectionJpaEntity(
+                connection.getId(),
+                connection.getMemberId(),
+                connection.getWorkspaceId(),
+                connection.getWorkspaceName(),
+                connection.getBotId(),
+                connection.getAccessToken(),
+                connection.getSyncStatus(),
+                connection.getLastSyncedAt(),
+                connection.getCreatedAt()
+        );
+    }
+
+    NotionConnection toNotionConnection() {
+        return NotionConnection.reconstitute(id, memberId, workspaceId, workspaceName, botId, accessToken,
+                syncStatus, lastSyncedAt, createdAt
+        );
+    }
 }
