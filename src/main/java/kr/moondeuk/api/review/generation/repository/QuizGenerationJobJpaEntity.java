@@ -12,6 +12,8 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
+import kr.moondeuk.api.billing.domain.ChargeMethod;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFileStatus;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
@@ -45,6 +47,11 @@ class QuizGenerationJobJpaEntity {
     @Column(name = "folder_id")
     String folderId;
 
+    // V28 — 클라이언트 분기용 실패 사유 코드. 이전 실패 잡은 null.
+    @Enumerated(EnumType.STRING)
+    @Column(name = "failure_code", length = 40)
+    QuizGenerationFailureCode failureCode;
+
     @Column(name = "error_message", length = 1024)
     String errorMessage;
 
@@ -53,6 +60,11 @@ class QuizGenerationJobJpaEntity {
 
     @Column(name = "updated_at")
     Instant updatedAt;
+
+    // V25 마이그레이션으로 추가된 컬럼 — 이 배포 이전 잡은 null(레거시 쿼터 정산).
+    @Enumerated(EnumType.STRING)
+    @Column(name = "charge_method", length = 10)
+    ChargeMethod chargeMethod;
 
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "quiz_generation_job_file", joinColumns = @JoinColumn(name = "job_id"))
@@ -64,17 +76,20 @@ class QuizGenerationJobJpaEntity {
 
     QuizGenerationJobJpaEntity(String id, String memberId, String folderName,
                                QuizGenerationStatus status, int progress, String folderId,
-                               String errorMessage, Instant createdAt, List<JobFileEmbeddable> files) {
+                               QuizGenerationFailureCode failureCode, String errorMessage, Instant createdAt,
+                               List<JobFileEmbeddable> files, ChargeMethod chargeMethod) {
         this.id = id;
         this.memberId = memberId;
         this.folderName = folderName;
         this.status = status;
         this.progress = progress;
         this.folderId = folderId;
+        this.failureCode = failureCode;
         this.errorMessage = errorMessage;
         this.createdAt = createdAt;
         this.updatedAt = createdAt;
         this.files = files != null ? files : new ArrayList<>();
+        this.chargeMethod = chargeMethod;
     }
 
     static QuizGenerationJobJpaEntity from(QuizGenerationJob job) {
@@ -82,8 +97,8 @@ class QuizGenerationJobJpaEntity {
                 .map(JobFileEmbeddable::from)
                 .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
         return new QuizGenerationJobJpaEntity(job.getId(), job.getMemberId(), job.getFolderName(),
-                job.getStatus(), job.getProgress(), job.getFolderId(),
-                job.getErrorMessage(), job.getCreatedAt(), files);
+                job.getStatus(), job.getProgress(), job.getFolderId(), job.getFailureCode(),
+                job.getErrorMessage(), job.getCreatedAt(), files, job.getChargeMethod());
     }
 
     QuizGenerationJob toQuizGenerationJob() {
@@ -91,7 +106,7 @@ class QuizGenerationJobJpaEntity {
                 .map(JobFileEmbeddable::toDomain)
                 .toList();
         return QuizGenerationJob.reconstitute(id, memberId, folderName,
-                status, progress, folderId, errorMessage, createdAt, domainFiles);
+                status, progress, folderId, failureCode, errorMessage, createdAt, domainFiles, chargeMethod);
     }
 
     /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. */
@@ -99,6 +114,7 @@ class QuizGenerationJobJpaEntity {
         this.status = job.getStatus();
         this.progress = job.getProgress();
         this.folderId = job.getFolderId();
+        this.failureCode = job.getFailureCode();
         this.errorMessage = job.getErrorMessage();
         // Hibernate가 @OrderColumn ElementCollection을 관리하므로 in-place 교체: clear + addAll
         this.files.clear();
@@ -119,25 +135,32 @@ class QuizGenerationJobJpaEntity {
         @Column(nullable = false, length = 20)
         private QuizGenerationFileStatus status;
 
+        @Enumerated(EnumType.STRING)
+        @Column(name = "failure_code", length = 40)
+        private QuizGenerationFailureCode failureCode;
+
         @Column(name = "error_message", length = 1024)
         private String errorMessage;
 
         protected JobFileEmbeddable() {
         }
 
-        JobFileEmbeddable(String fileId, String fileName, QuizGenerationFileStatus status, String errorMessage) {
+        JobFileEmbeddable(String fileId, String fileName, QuizGenerationFileStatus status,
+                          QuizGenerationFailureCode failureCode, String errorMessage) {
             this.fileId = fileId;
             this.fileName = fileName;
             this.status = status;
+            this.failureCode = failureCode;
             this.errorMessage = errorMessage;
         }
 
         static JobFileEmbeddable from(QuizGenerationJob.JobFile f) {
-            return new JobFileEmbeddable(f.getFileId(), f.getFileName(), f.getStatus(), f.getErrorMessage());
+            return new JobFileEmbeddable(f.getFileId(), f.getFileName(), f.getStatus(),
+                    f.getFailureCode(), f.getErrorMessage());
         }
 
         QuizGenerationJob.JobFile toDomain() {
-            return new QuizGenerationJob.JobFile(fileId, fileName, status, errorMessage);
+            return new QuizGenerationJob.JobFile(fileId, fileName, status, failureCode, errorMessage);
         }
 
         @Override

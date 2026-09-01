@@ -10,14 +10,16 @@
 - **Base URL**: 환경별 호스트 (예: `http://localhost:8080`)
 - **공통 Content-Type**: `application/json` (요청/응답 모두). 에러는 `application/problem+json`
 - **인증**: 자체 발급 JWT를 `Authorization: Bearer <accessToken>` 헤더로 전달
-- **도메인 7개**
-  - **Auth** (`/api/auth/*`) — 구글 로그인, 토큰 재발급/로그아웃
-  - **Members** (`/api/members/*`) — 회원 설정(잠금화면·알림) 조회·수정
+- **도메인 9개**
+  - **Auth** (`/api/auth/*`) — 구글·애플 로그인, 토큰 재발급/로그아웃
+  - **Members** (`/api/members/*`) — 회원 설정(잠금화면·알림)·온보딩·약관 동의·탈퇴/복구
   - **Connections** (`/api/connections/*`, `/api/content/sources/notion/*`) — 노션 워크스페이스 연동·페이지 조회
   - **Content** (`/api/content/*`) — 노션 페이지·파일을 S3에 저장해 복습 생성에 쓸 **콘텐츠(파일)** 를 만든다
-  - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점
+  - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점, 홈 복습 요약
   - **Quiz Folders** (`/api/quiz-folders/*`) — 생성된 퀴즈 폴더·퀴즈의 관리(조회·수동 추가·수정·삭제·활성/비활성)
   - **Exam** (`/api/exams/*`) — 폴더(복습 묶음)로 시험 세션을 만들어 풀이·채점
+  - **Billing·Credits** (`/api/members/me/entitlement`, `/api/members/me/credits`) — 플랜(무료/구독)과 생성 재화(크레딧 잔액·내역, 구독 쿼터) 조회
+  - **Invites** (`/api/invites/*`) — 친구 초대 코드 발급·공유 링크·귀속(크레딧 보상)
 
 > 퀴즈(복습) 생성은 **비동기 잡(job) 모델**입니다. 생성 요청은 `202 Accepted`로 즉시 **폴더별** `jobId`를 돌려주고, 클라이언트가 `GET /api/reviews/jobs/{jobId}`로 폴링해 완료를 확인합니다. 생성의 입력은 노션 페이지가 아니라 **업로드된 콘텐츠(파일) ID**(`Content` 도메인이 발급)입니다.
 
@@ -31,15 +33,19 @@
   - `accessToken` — JWT. `subject`가 `memberId`. 짧은 만료(TTL, 예: 15분)
   - `refreshToken` — 랜덤 문자열. 서버는 **원문을 저장하지 않고 SHA-256 해시만 저장**하며, 재발급 시 **회전(rotate)** 됩니다(이전 토큰 폐기)
 - **로그인 → 사용 → 갱신 → 로그아웃 흐름**
-  1. `POST /api/auth/google` 에 구글 `idToken` 전달 → `accessToken` + `refreshToken` 수령
+  1. `POST /api/auth/google`(구글 `idToken`) 또는 `POST /api/auth/apple`(애플 identity token) 전달 → `accessToken` + `refreshToken` 수령
   2. 보호된 API 호출 시 `accessToken`을 Bearer 헤더로 전달
   3. `accessToken` 만료 시 `POST /api/auth/refresh` 로 새 토큰쌍 발급(회전)
   4. `POST /api/auth/logout` 으로 `refreshToken` 폐기
 - **인증 불필요(permitAll) 경로**
-  - `/api/auth/**` (google, refresh, logout)
+  - `/api/auth/**` (google, apple, refresh, logout)
   - `/api/connections/notion/callback` (브라우저가 토큰 없이 도착하는 노션 OAuth 리다이렉트)
   - 인프라/문서 경로: `/actuator/health`, `/swagger-ui/**`·`/swagger-ui.html`, `/v3/api-docs/**`·`/v3/api-docs.yaml` (Swagger UI 자체는 `dev` 프로파일에서만 마운트)
 - 그 외 모든 경로는 유효한 `accessToken` 이 없으면 **Spring Security가 기본 401** 을 반환합니다.
+- **회원 상태에 따른 전역 차단** (인증을 통과해도 회원 상태를 검사해 차단합니다)
+  - **탈퇴 회원**: 잔여 액세스 토큰으로 접근하면 `401` + `{"code":"MEMBER_WITHDRAWN"}`. 예외: `/api/auth/**`, `PATCH /api/members/me/restore`(복구 흐름)
+  - **약관 미동의 회원**: 일반 API 접근 시 `403` + `{"code":"TERMS_NOT_AGREED"}`. 클라이언트는 이 코드를 받으면 약관 동의 화면으로 보냅니다. 예외(미동의 상태에서도 허용): `/api/auth/**`, `/api/members/me/terms/**`(동의 경로), `DELETE /api/members/me`(탈퇴), `PATCH /api/members/me/restore`(복구)
+  - 차단 기준은 **동의 여부(불리언)** 입니다. 약관 개정(버전 상향) 시 재동의 유도는 로그인 응답의 `termsAgreed=false` 분기로 이루어지며, 재로그인 없이 오래 유지되는 세션을 위해 **앱 시작 시 `GET /api/members/me/terms` 호출을 권장**합니다.
 
 ---
 
@@ -70,13 +76,17 @@
 | accessToken      | string  | 서비스 액세스 토큰(JWT)                 |
 | refreshToken     | string  | 서비스 리프레시 토큰                    |
 | onboardCompleted | boolean | 온보딩 완료 여부(신규 가입자는 `false`) |
+| deleted          | boolean | 탈퇴(soft delete) 상태 여부. `true`면 복구(`PATCH /api/members/me/restore`) 또는 안내 화면으로 분기한다 |
+| termsAgreed      | boolean | **현재 버전** 약관 동의 여부. `false`(미동의 또는 약관 개정)면 약관 동의 화면을 노출한다(→ `GET /api/members/me/terms`) |
 
 응답 예시 (200)
 ```json
 {
   "accessToken": "eyJ...",
   "refreshToken": "b1f3...e9",
-  "onboardCompleted": false
+  "onboardCompleted": false,
+  "deleted": false,
+  "termsAgreed": false
 }
 ```
 
@@ -85,6 +95,33 @@
 | 상태 | 상황                       |
 |------|----------------------------|
 | 401  | 위조/유효하지 않은 ID 토큰 |
+
+---
+
+#### POST /api/auth/apple
+애플 identity token으로 로그인/회원가입 후 서비스 토큰쌍을 발급한다. (신규 가입도 이 엔드포인트가 처리)
+- 인증: **불필요**
+- 성공 상태코드: **200**
+
+요청 필드
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| idToken | string | O | Sign in with Apple로 발급받은 identity token(JWT) |
+| authorizationCode | string | - | 애플 authorization code. 전달하면 서버가 **로그인 시점에 refresh token으로 교환해 보관**했다가 탈퇴 시 애플 연결 해제(revoke)에 사용한다(5분 내 만료라 로그인 직후 교환 필요) |
+
+요청 예시
+```json
+{ "idToken": "eyJraWQiOiJXNldjT0tC...", "authorizationCode": "c1a2b3..." }
+```
+
+응답: `LoginResponse` — `POST /api/auth/google` 응답과 **동일 구조** (`accessToken`·`refreshToken`·`onboardCompleted`·`deleted`·`termsAgreed`)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 401 | 위조/유효하지 않은 애플 identity token |
 
 ---
 
@@ -432,11 +469,13 @@
 
 | 상태 | 상황 |
 |---|---|
-| 400 | 노션 페이지에 학습할 콘텐츠가 없음(본문 블록이 비어 있음) |
+| 400 | 노션 페이지에 학습할 콘텐츠가 없음(본문 블록이 비어 있음) — `code` 없음, `detail` "…콘텐츠가 없습니다" |
 | 400 | 페이지 마크다운이 크기 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함. 기존 콘텐츠는 보존됨 |
+| 400 | 연결이 접근하지 못한 블록이 남음 — `code=NOTION_PAGE_INCOMPLETE`, `inaccessibleUrls`(최대 10)·`unresolvedCount` 포함. 사용자가 노션에서 해당 페이지를 연결에 추가해야 하며 재시도로는 해결되지 않음 |
 | 403 | 남의 연동 접근 |
 | 404 | 연동 또는 노션 페이지를 찾을 수 없음 |
 | 409 | 연동이 폐기됨 |
+| 502 | 노션 API 호출 실패 / 이미지 이관 실패 — 후자는 `code=NOTION_IMAGE_RELOCATION_FAILED`, `reason`(`download_failed`·`upload_failed`·`timeout`)·`imageOrder` 포함 |
 
 ---
 
@@ -583,8 +622,11 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 상태 | 상황 |
 |---|---|
 | 400 | `folders` 누락 / 폴더의 `fileIds` 가 비어 있음 |
+| 400 | 콘텐츠의 LLM 입력 토큰 상한 초과(DEV-447) — `code=LLM_INPUT_TOKEN_EXCEEDED`, `fileId`·`limit`·`actual` 포함. 해당 파일만 빼고 재요청 가능 |
 | 403 | 콘텐츠 소유자가 아님 |
+| 403 | 크레딧 부족 — `code=INSUFFICIENT_CREDIT`(구독 월 쿼터 소진 시 팩 크레딧으로 폴백한 뒤에도 부족한 경우) |
 | 404 | 콘텐츠를 찾을 수 없음 |
+| 502 | 토큰 계산 provider 호출 실패 — `code=TOKEN_COUNT_FAILED` |
 
 ---
 
@@ -608,18 +650,20 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | folderId | string \| null | 성공 시 생성된 퀴즈 폴더 id, 그 외 `null` |
 | folderName | string \| null | 확정된 폴더 이름 |
 | failedFiles | string[] | 생성에 실패한 파일 이름 목록(부분 실패 시 채워짐, 없으면 빈 배열) |
-| failedFileDetails | object[] | 실패 파일별 상세 — `{ fileName, errorMessage }`(없으면 빈 배열) |
+| failedFileDetails | object[] | 실패 파일별 상세 — `{ fileName, failureCode, errorMessage }`(없으면 빈 배열) |
+| failureCode | `QuizGenerationFailureCode` \| null | **실패 사유 코드(클라이언트 분기용)** — `EMPTY_CONTENT` / `PDF_PARSE_FAILED` / `PDF_PROCESSING_FAILED` / `SOURCE_UNAVAILABLE` / `AI_ERROR` / `INVALID_CHOICES` / `UNKNOWN`. 전 파일이 같은 코드로 실패하면 그 코드, 갈리면 `UNKNOWN`(→ `failedFileDetails` 참조). 성공·진행 중과 V28 이전 실패 잡은 `null`. `errorMessage` 는 표시용 문장이라 분기에 쓰지 말 것 |
 | errorMessage | string \| null | 실패 시 에러 메시지, 그 외 `null`. 전 파일이 같은 사유로 실패하면 그 사유가 그대로 담긴다 |
 
 응답 예시 — 성공 (200)
 ```json
-{ "status": "SUCCEEDED", "progress": 100, "folderId": "folder-1", "folderName": "스프링 노트", "failedFiles": [], "failedFileDetails": [], "errorMessage": null }
+{ "status": "SUCCEEDED", "progress": 100, "folderId": "folder-1", "folderName": "스프링 노트", "failedFiles": [], "failedFileDetails": [], "failureCode": null, "errorMessage": null }
 ```
 
 응답 예시 — 실패 (200)
 ```json
 { "status": "FAILED", "progress": 50, "folderId": null, "folderName": "스프링 노트", "failedFiles": ["broken.pdf"],
-  "failedFileDetails": [ { "fileName": "broken.pdf", "errorMessage": "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다." } ],
+  "failedFileDetails": [ { "fileName": "broken.pdf", "failureCode": "EMPTY_CONTENT", "errorMessage": "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다." } ],
+  "failureCode": "EMPTY_CONTENT",
   "errorMessage": "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다." }
 ```
 
@@ -656,12 +700,15 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].dueAt | string(ISO-8601) | 다음 복습 예정 시각(Instant, UTC) |
 | quizzes[].sourceName | string \| null | 생성 원본 소스 이름(노션 페이지 제목/파일명, 생성 시점 스냅샷 — DEV-373). 출처 미기록 퀴즈(V18 이전 복수 소스 폴더)는 null |
 | quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 null |
+| quizzes[].example | boolean | 가입 시 시드된 예시 폴더의 카드 여부(DEV-394). 클라이언트는 **잠금화면 큐에서만 제외**한다(홈·복습·모의고사는 일반과 동일 — DEV-379) |
+| quizzes[].choices | string[] | **객관식 보기(생성 시 저장된 `quiz_choices`, 저장 순서 그대로 — DEV-412)**. 정답 위치는 내려주지 않는다 — 클라이언트가 `answer` 문자열을 보기와 대조해 판정한다. 표시 셔플은 클라이언트 몫(quizId 기반 결정적 셔플) |
+| quizzes[].gradedCount | int | **누적 채점 횟수**(`review_log` 행 수 — DEV-412). 클라이언트는 2 미만이면 객관식, 이상이면 회상 카드로 낸다(복습 2단계 전환) |
 
 응답 예시 (200)
 ```json
 {
   "quizzes": [
-    { "quizId": "quiz-1", "question": "FSRS의 R은?", "answer": "Retrievability", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "운영체제 3장", "sourceType": "NOTION" }
+    { "quizId": "quiz-1", "question": "FSRS의 R은?", "answer": "Retrievability", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "운영체제 3장", "sourceType": "NOTION", "example": false, "choices": ["Retrievability", "Stability", "Difficulty", "Interval"], "gradedCount": 1 }
   ]
 }
 ```
@@ -689,12 +736,15 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].dueAt | string(ISO-8601) | 다음 복습 예정 시각(Instant, UTC) |
 | quizzes[].sourceName | string \| null | 생성 원본 소스 이름(스냅샷 — DEV-373). 출처 미기록 퀴즈는 null |
 | quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 null |
+| quizzes[].example | boolean | 예시 폴더의 카드 여부(DEV-394) — `GET /api/reviews/today` 와 동일 |
+| quizzes[].choices | string[] | 객관식 보기(DEV-412) — `GET /api/reviews/today` 와 동일 |
+| quizzes[].gradedCount | int | 누적 채점 횟수(DEV-412) — `GET /api/reviews/today` 와 동일 |
 
 응답 예시 (200)
 ```json
 {
   "quizzes": [
-    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "스프링 정리.md", "sourceType": "FILE" }
+    { "quizId": "quiz-1", "question": "DDD란?", "answer": "도메인 주도 설계", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "스프링 정리.md", "sourceType": "FILE", "example": false, "choices": ["도메인 주도 설계", "데이터 주도 설계", "문서 주도 설계", "디자인 주도 개발"], "gradedCount": 0 }
   ]
 }
 ```
@@ -747,6 +797,33 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ---
 
+#### GET /api/reviews/summary
+홈 화면용 **복습 요약**(DEV-421): 오늘(KST) 복습 완료/전체 카운트, 이번 주(월~일) 일별 수행 여부, 연속 복습 일수를 한 번에 반환한다. 홈 진입마다 폴더 목록과 병렬 호출을 전제로 한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드 (`ReviewSummaryResponse`)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| today.completed | int | 오늘(KST) 채점 완료한 카드 수(distinct 퀴즈 기준) |
+| today.total | int | 오늘 풀어야 할 카드 수 — **오늘 자정(KST) 전 due 카드(연체 포함)와 오늘 채점한 카드의 합집합**. 채점하면 due가 미래로 밀려 due 집합에서 빠지므로, 합집합으로 채점 전 상태를 되살려 센다. 채점은 due가 지난 카드만 가능(409 — DEV-253)하므로 오늘 채점분은 항상 오늘 due였던 카드이고 `completed ≤ total`이 항상 성립한다 |
+| week | boolean[7] | 이번 주 **월~일**(KST) 일별 복습 수행 여부 — 그날 채점 1건 이상이면 `true`. 미래 요일은 `false` |
+| streakDays | int | 연속 복습 일수 — 오늘 포함 소급, 하루라도 비면 리셋. **오늘 미복습이어도 어제까지의 연속은 유지**한다(오늘이 아직 끝나지 않았으므로). due 0개였던 날의 스트릭 유지는 과거 due를 복원할 수 없어 미지원(일별 스냅샷 도입 시 후속) |
+
+> `GET /api/reviews/today` 는 오프라인 프리페치를 위해 **모레 0시(KST)** 상한으로 내일 카드까지 내려주지만(내일 카드는 표시용일 뿐 due 전엔 채점 불가 — 409), 이 요약의 "오늘"은 문구 그대로 **내일 0시(KST)** 상한이다. 따라서 `today.total`은 today 큐의 카드 수보다 작을 수 있다.
+
+응답 예시 (200)
+```json
+{
+  "today": { "completed": 14, "total": 20 },
+  "week": [true, true, false, true, true, false, false],
+  "streakDays": 12
+}
+```
+
+---
+
 ### 3.5 퀴즈·폴더 관리 (Quiz Folders)
 
 퀴즈 생성(3.4)이 만든 **폴더와 퀴즈를 관리**한다. 모든 엔드포인트는 인증(Bearer JWT)이 필요하고, 폴더 소유자가 아니면 **403**, 폴더가 없거나 삭제되었으면 **404** 를 반환한다.
@@ -766,19 +843,37 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | folders[].name | string | 폴더 이름 |
 | folders[].active | boolean | 활성 여부 |
 | folders[].quizCount | int | 폴더 내 퀴즈 수(삭제된 퀴즈 제외) |
-| folders[].progress | int | **진척도(0~100)** — 마지막 채점이 `EASY`(쉬움)인 퀴즈의 비율. 채점 이력 없는 퀴즈는 분자에서 제외 |
+| folders[].progress | int | **진척도(0~100, DEV-412)** — `Σ min(max_stability / 7, 1) / quizCount × 100`. "일주일 뒤에도 90% 이상 확률로 기억나는 상태(S ≥ 7)에 도달한 적 있는 퀴즈"의 부분 점수 평균. `max_stability` 는 카드의 역대 최고 stability 라 `AGAIN` 을 받아도 **내려가지 않는다**(단조 증가 — 학습 진도 달성 지표). 미복습 퀴즈는 분자 0, 분모에는 포함. 목표값 7은 서버 상수(`FolderProgress.TARGET_STABILITY_DAYS`) |
+| folders[].example | boolean | **가입 시 시드된 예시 폴더 여부(DEV-394)** — 신규 회원 첫 로그인 때 "문득 사용법" 폴더(5문항, 즉시 due 카드 포함)가 자동 생성된다. 삭제·비활성화는 일반 폴더와 동일하고 재로그인·복구 시 재시드되지 않는다. 클라이언트는 이 플래그의 카드를 **잠금화면 큐에서만 제외**한다(DEV-379) |
 | folders[].updatedAt | string(ISO-8601) | 마지막 수정 시각 |
 
 응답 예시 (200)
 ```json
 {
   "folders": [
-    { "folderId": "folder-1", "name": "스프링 노트", "active": true, "quizCount": 12, "progress": 42, "updatedAt": "2026-07-23T09:00:00Z" }
+    { "folderId": "folder-1", "name": "스프링 노트", "active": true, "quizCount": 12, "progress": 42, "example": false, "updatedAt": "2026-07-23T09:00:00Z" }
   ]
 }
 ```
 
 ---
+
+#### GET /api/quiz-folders/{folderId}
+퀴즈 폴더 **하나의 요약**을 반환한다 — 목록 항목과 동일 스키마(folderId·name·active·quizCount·progress·example·updatedAt). 진척도 집계를 해당 폴더 범위로만 수행해 목록 조회보다 가볍다. 폴더 1개의 이름·진척도만 필요한 화면(폴더 상세·퀴즈 상세·복습 세션)용. (DEV-401)
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 예시 (200)
+```json
+{ "folderId": "folder-1", "name": "스프링 노트", "active": true, "quizCount": 12, "progress": 42, "example": false, "updatedAt": "2026-07-23T09:00:00Z" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 본인 소유가 아닌 폴더 |
+| 404 | 폴더 없음(삭제 포함) |
 
 #### PATCH /api/quiz-folders/{folderId}
 폴더를 **부분 수정**한다 — 포함된 필드만 변경되고, 생략(null)한 필드는 유지된다.
@@ -1029,6 +1124,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | questions[].correct | boolean \| null | 정답 여부 — 답한 문항만, 미답이면 `null` |
 | questions[].correctChoice | string \| null | 정답 보기 — 답한 문항만 노출, 미답이면 `null`(정답 은닉) |
 | answeredCount | int | 현재까지 답한 문항 수 |
+| status | `IN_PROGRESS` \| `COMPLETED` | 시험 상태(서버 정본, 2026-08-28 추가) — 완료 여부는 이 값으로 판단하고 문항 답안 유무로 추론하지 않는다 |
 
 응답 예시 (201)
 ```json
@@ -1052,6 +1148,8 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 #### GET /api/exams
 로그인한 회원의 시험 세션 목록(요약)을 반환한다.
+
+> 신규 회원은 가입 시드로 예시 폴더 기반 **"문득 사용법 모의고사"**(5문항, 미응시)가 함께 생성돼 첫 조회부터 1건이 온다(DEV-397). 일반 시험과 동일하게 응시·삭제할 수 있고, 예시 폴더를 지워도 시험은 스냅샷이라 남는다.
 - 인증: **필요**
 - 성공 상태코드: **200**
 
@@ -1110,7 +1208,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|---|
 | quizId | string | 답을 기록한 문항(퀴즈) ID |
 | correct | boolean | 정답 여부 |
-| correctChoice | string | 정답 보기 텍스트 |
+| correctChoice | string \| null | 정답 보기 텍스트 |
 | examCompleted | boolean | 이 제출로 시험이 자동 완료됐는지 — `true` 면 결과 화면으로 전환 |
 
 응답 예시 (200)
@@ -1232,7 +1330,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ### 3.7 회원 (Members)
 
-로그인한 회원 본인의 설정(잠금화면 위젯 사용 여부·알림 권한 상태)과 온보딩 완료 여부를 서버에 저장·조회한다. 대상은 항상 **토큰의 회원 본인**(`me`)이다.
+로그인한 회원 본인의 설정(잠금화면 위젯 사용 여부·알림 권한 상태)과 온보딩 완료 여부·약관 동의 상태·탈퇴/복구를 다룬다. 대상은 항상 **토큰의 회원 본인**(`me`)이다.
 
 #### GET /api/members/me/settings
 내 설정을 조회한다. 저장된 설정이 없으면 **기본값(둘 다 `false`)** 을 반환한다(별도 행을 만들지 않음).
@@ -1329,9 +1427,223 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ---
 
+#### GET /api/members/me/terms
+내 계정의 **약관 동의 상태**를 조회한다. `termsAgreed`는 저장된 동의 버전과 **서버의 현재 약관 버전이 완전 일치**할 때만 `true`다(구버전에만 동의한 계정은 `false` — 약관 개정 시 자동으로 재동의 대상이 된다). 로그인 응답의 `termsAgreed` 필드(→ `POST /api/auth/google`)와 같은 값이며, 재로그인 없이 오래 유지되는 세션을 위해 **앱 시작 시 호출을 권장**한다.
+- 인증: **필요** (약관 미동의 상태에서도 호출 가능 — 전역 차단 예외 경로)
+- 성공 상태코드: **200**
+
+응답 필드: `TermsStatusResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| termsAgreed | boolean | 현재 버전 약관 동의 여부 |
+| currentVersion | string | 현재 약관 버전(약관 시행일, 예: `2026-08-05`). 동의 요청 시 이 값을 그대로 `termsVersion`으로 보낸다 |
+
+응답 예시 (200)
+```json
+{ "termsAgreed": false, "currentVersion": "2026-08-05" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 404 | 토큰이 가리키는 회원이 존재하지 않음 |
+
+---
+
+#### POST /api/members/me/terms/agree
+내 계정의 **약관 동의를 기록**한다. 클라이언트는 사용자가 실제로 본 약관의 버전을 `termsVersion`으로 보내야 하며, **서버가 내려준 `currentVersion`을 그대로 에코**한다(클라이언트에 버전 하드코딩 금지). 서버 현재 버전과 다르면 409를 반환한다 — 구버전 앱이 보지 않은 신판 약관에 동의 처리되는 것을 막는 계약이다. 같은 버전 재요청은 **멱등**이며 최초 동의 시각을 보존한다.
+- 인증: **필요** (약관 미동의 상태에서도 호출 가능 — 전역 차단 예외 경로)
+- 성공 상태코드: **200**
+
+요청 필드: `AgreeTermsRequest`
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| termsVersion | string | O | 사용자가 본 약관 버전(`GET /api/members/me/terms`의 `currentVersion` 값) |
+
+요청 예시
+```json
+{ "termsVersion": "2026-08-05" }
+```
+
+응답: `TermsStatusResponse` (위와 동일 구조)
+
+응답 예시 (200)
+```json
+{ "termsAgreed": true, "currentVersion": "2026-08-05" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | `termsVersion` 누락·공백 |
+| 404 | 토큰이 가리키는 회원이 존재하지 않음 |
+| 409 | 약관 버전 불일치 — `{"code":"TERMS_VERSION_MISMATCH","currentVersion":"..."}`. 클라이언트는 `currentVersion`으로 최신 약관을 다시 표시한 뒤 재요청한다 |
+
+---
+
+#### DELETE /api/members/me
+회원을 **탈퇴(소프트 삭제)** 처리한다. 모든 refresh token이 즉시 무효화되며, **30일 유예 후 영구 삭제**된다. 애플 로그인 회원은 보관해 둔 refresh token으로 Sign in with Apple 연결도 즉시 해제(revoke)한다 — 유예 중 복구하면 애플 로그인만 재인증하면 된다.
+- 인증: **필요** (약관 미동의 상태에서도 호출 가능 — 전역 차단 예외 경로)
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+탈퇴 후 잔여 액세스 토큰으로 일반 API에 접근하면 `401` + `{"code":"MEMBER_WITHDRAWN"}` 이 반환된다(§2 전역 차단). 유예 기간 중 재로그인하면 로그인 응답의 `deleted=true` 로 탈퇴 상태를 알 수 있고, 복구(`PATCH /api/members/me/restore`)로 되돌릴 수 있다.
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 401 | 미인증 또는 이미 탈퇴한 회원 |
+| 404 | 토큰이 가리키는 회원이 존재하지 않음 |
+
+---
+
+#### PATCH /api/members/me/restore
+**유예 기간(30일) 내의 탈퇴 회원**을 복구한다(요청 바디 없음). 탈퇴 상태가 해제되어 즉시 정상 이용이 가능해진다.
+- 인증: **필요** (탈퇴 회원의 전역 401 차단에서 **예외인 경로** — 잔여/재로그인 액세스 토큰으로 호출)
+- 성공 상태코드: **204 No Content** (응답 body 없음)
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 401 | 미인증 |
+| 404 | 토큰이 가리키는 회원이 존재하지 않음 |
+| 409 | 탈퇴 상태가 아닌 회원의 복구 요청 — `{"code":"MEMBER_NOT_WITHDRAWN"}` |
+| 409 | 유예 기간(30일) 경과 — `{"code":"RESTORE_GRACE_PERIOD_EXPIRED"}`. 복구 불가, 신규 가입으로 안내한다 |
+
+---
+
+### 3.8 구독·크레딧 (Billing·Credits)
+
+퀴즈 생성의 과금 재화를 조회한다. **무료 회원은 크레딧**(파일당 1 차감), **구독(premium) 회원은 결제 주기당 쿼터**(소진 시 크레딧으로 폴백)로 생성이 게이트되며, 부족하면 생성 요청(`POST /api/reviews`)이 `403` + `{"code":"INSUFFICIENT_CREDIT","balance":...,"requested":...}` 로 거부된다.
+
+#### GET /api/members/me/entitlement
+내 **플랜과 생성 재화 요약**을 조회한다. 사용량/구독 화면 상단 요약용.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드: `EntitlementResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| tier | string | `free` \| `premium` |
+| credit.balance | number | 크레딧 잔액 |
+| monthlyQuota | object \| null | 구독 회원의 결제 주기당 생성 쿼터(결제일 리셋). **무료 회원은 `null`** |
+| monthlyQuota.limit | number | 주기당 한도 |
+| monthlyQuota.used | number | 이번 주기 사용량 |
+| monthlyQuota.remaining | number | 잔여량 |
+
+응답 예시 (200)
+```json
+{
+  "tier": "premium",
+  "credit": { "balance": 7 },
+  "monthlyQuota": { "limit": 100, "used": 12, "remaining": 88 }
+}
+```
+
+---
+
+#### GET /api/members/me/credits
+내 **크레딧 잔액과 최근 적립·차감 내역**(최신순 50건, 페이지네이션 없음)을 조회한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드: `CreditHistoryResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| balance | number | 현재 잔액 |
+| transactions[] | array | 최근 내역(최신순, 최대 50건) |
+| transactions[].type | string | `SIGNUP`(가입 보너스) \| `INVITE_INVITEE`(초대 귀속 — 피초대자 보상) \| `INVITE_INVITER`(초대자 보상) \| `GENERATION_SPEND`(퀴즈 생성 차감) \| `GENERATION_REFUND`(생성 실패 환불) \| `PURCHASE`(크레딧 팩 구매) \| `PURCHASE_REVOKE`(환불 회수) |
+| transactions[].amount | number | 증감량(적립 양수, 차감 음수) |
+| transactions[].occurredAt | string | 발생 시각(ISO-8601) |
+
+응답 예시 (200)
+```json
+{
+  "balance": 9,
+  "transactions": [
+    { "type": "GENERATION_SPEND", "amount": -1, "occurredAt": "2026-08-30T02:11:00Z" },
+    { "type": "INVITE_INVITER", "amount": 5, "occurredAt": "2026-08-29T11:40:00Z" },
+    { "type": "SIGNUP", "amount": 5, "occurredAt": "2026-08-20T09:00:00Z" }
+  ]
+}
+```
+
+---
+
+### 3.9 친구 초대 (Invites)
+
+초대 코드를 발급·공유하고, 신규 가입자가 코드를 등록(귀속)하면 **양쪽에 크레딧 보상**이 지급된다(피초대자 +5, 초대자 +5 — 초대자 보상은 누적 10회 상한, 금액·상한은 서버 설정값).
+
+#### GET /api/invites/me
+내 **초대 코드·공유 링크·초대 성공 수**를 조회한다. 코드가 없으면 이 시점에 발급한다(**멱등** — 재호출해도 같은 코드).
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+응답 필드: `MyInviteResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| code | string | 내 초대 코드 |
+| shareUrl | string | 공유 링크(`{초대 base URL}/{code}`, 예: `https://moondeuk.kr/invite/AB12CD`) |
+| invitedCount | number | 내 코드로 귀속된(초대 성공) 회원 수 |
+
+응답 예시 (200)
+```json
+{ "code": "AB12CD", "shareUrl": "https://moondeuk.kr/invite/AB12CD", "invitedCount": 3 }
+```
+
+---
+
+#### POST /api/invites/redeem
+**가입 후 24시간 이내**의 회원이 초대 코드를 등록해 초대 관계를 기록하고, 크레딧 보상을 지급한다(피초대자 즉시, 초대자는 상한 내에서). 계정당 1회만 가능하며, 같은 소셜 계정으로 탈퇴·재가입해도 재귀속은 막힌다.
+- 인증: **필요**
+- 성공 상태코드: **201 Created**
+
+요청 필드: `RedeemInviteRequest`
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| code | string | O | 등록할 초대 코드 |
+
+요청 예시
+```json
+{ "code": "AB12CD" }
+```
+
+응답 필드: `RedeemInviteResponse`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| redeemed | boolean | 귀속 성공 여부(성공 시 항상 `true`) |
+
+응답 예시 (201)
+```json
+{ "redeemed": true }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 400 | `code` 누락·공백 |
+| 403 | 가입 24시간 초과 — `{"code":"REDEEM_WINDOW_EXPIRED"}` |
+| 404 | 존재하지 않는 코드(초대자가 탈퇴한 코드 포함) — `{"code":"INVITE_CODE_NOT_FOUND"}` |
+| 409 | 자기 자신의 코드 — `{"code":"SELF_INVITE"}` |
+| 409 | 이미 귀속된 계정(동일 소셜 계정 재가입 포함) — `{"code":"ALREADY_REDEEMED"}` |
+
+---
+
 ## 4. 참고 · 문서 범위
 
 - 3장의 엔드포인트는 모두 **현재 호출 가능한 실제 구현**이며, 경로·상태코드·필드명은 컨트롤러/DTO(`record`) 정의를 근거로 한다. DTO에 `@JsonProperty` 가 없어 **JSON 필드명 = record 컴포넌트명** 이다.
+- 이 문서는 **앱 클라이언트용 API만** 다룬다. 다음 내부·실험용 엔드포인트는 범위에서 제외한다: 워크벤치(`/api/reviews/workbench/*`, `/api/workbench/config`), 생성 미리보기 실험 4종(`POST /api/reviews/split-preview`·`pdf-split-preview`·`stacked-generate-preview`·`token-count-preview`), RevenueCat 웹훅(`POST /api/webhooks/revenuecat` — 외부 결제 이벤트 수신 전용).
 - 수동 E2E 하네스(`src/test/resources/e2e/index.html`, `README.md`)는 3장의 실제 API와 정렬되어 있어, 브라우저에서 전체 흐름을 직접 호출·검증할 수 있다.
 - Swagger UI(springdoc)는 **dev 프로파일 한정**으로 노출된다(`--spring.profiles.active=dev`, `GET /v3/api-docs`, `/swagger-ui.html`). 모든 도메인(Exam 포함)이 OpenAPI 주석을 갖추고 있다.
 

@@ -76,6 +76,43 @@ class MemberPersistenceTest extends AbstractPersistenceTest {
     }
 
     @Nested
+    class 약관_동의_저장 {
+
+        @Test
+        void 약관동의_상태가_저장되고_조회된다() {
+            // given
+            Member member = Member.register(LoginProvider.GOOGLE, "google-sub-terms", new Email("terms@example.com"));
+            member.agreeToTerms("2026-08-05");
+            memberRepository.save(member);
+
+            // when
+            Optional<Member> found = memberRepository.findById(member.getMemberId());
+
+            // then
+            assertThat(found).isPresent();
+            assertThat(found.get().isTermsAgreed()).isTrue();
+            assertThat(found.get().getTermsVersion()).isEqualTo("2026-08-05");
+            assertThat(found.get().getTermsAgreedAt()).isNotNull();
+        }
+
+        @Test
+        void 미동의_회원은_동의_정보가_비어_있다() {
+            // given
+            Member member = Member.register(LoginProvider.GOOGLE, "google-sub-noterm", new Email("noterm@example.com"));
+            memberRepository.save(member);
+
+            // when
+            Optional<Member> found = memberRepository.findById(member.getMemberId());
+
+            // then
+            assertThat(found).isPresent();
+            assertThat(found.get().isTermsAgreed()).isFalse();
+            assertThat(found.get().getTermsVersion()).isNull();
+            assertThat(found.get().getTermsAgreedAt()).isNull();
+        }
+    }
+
+    @Nested
     class 리프레시_토큰_저장과_조회 {
 
         @Test

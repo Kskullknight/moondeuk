@@ -1,0 +1,111 @@
+package kr.moondeuk.api.invite.application;
+
+import kr.moondeuk.api.invite.api.dto.MyInviteResponse;
+import kr.moondeuk.api.invite.domain.InviteCode;
+import kr.moondeuk.api.invite.domain.InviteCodeGenerator;
+import kr.moondeuk.api.invite.domain.InviteRedemption;
+import kr.moondeuk.api.invite.domain.repository.InviteCodeRepository;
+import kr.moondeuk.api.invite.domain.repository.InviteRedemptionRepository;
+import kr.moondeuk.api.invite.exception.AlreadyRedeemedException;
+import kr.moondeuk.api.invite.exception.InviteCodeNotFoundException;
+import kr.moondeuk.api.invite.exception.RedeemWindowExpiredException;
+import kr.moondeuk.api.invite.exception.SelfInviteException;
+import kr.moondeuk.api.member.domain.Member;
+import kr.moondeuk.api.member.domain.repository.MemberRepository;
+import kr.moondeuk.api.member.exception.MemberNotFoundException;
+import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
+import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Duration;
+import java.time.Instant;
+
+@Service
+@RequiredArgsConstructor
+public class InviteService {
+
+    private static final int MAX_CODE_GENERATION_ATTEMPTS = 5;
+    private static final Duration REDEEM_WINDOW = Duration.ofHours(24);
+
+    private final InviteCodeRepository inviteCodeRepository;
+    private final InviteRedemptionRepository inviteRedemptionRepository;
+    private final InviteCodeGenerator inviteCodeGenerator;
+    private final InviteProperties inviteProperties;
+    private final MemberRepository memberRepository;
+    private final PostHogAnalytics postHogAnalytics;
+    private final ApplicationEventPublisher eventPublisher;
+
+    @Transactional
+    public MyInviteResponse getMyInvite(String memberId) {
+        InviteCode inviteCode = inviteCodeRepository.findByMemberId(memberId)
+                .orElseGet(() -> issueCodeSafely(memberId));
+        long invitedCount = inviteRedemptionRepository.countByInviterMemberId(memberId);
+        return new MyInviteResponse(
+                inviteCode.getCode(),
+                inviteProperties.shareUrlOf(inviteCode.getCode()),
+                invitedCount);
+    }
+
+    private InviteCode issueCodeSafely(String memberId) {
+        try {
+            return inviteCodeRepository.save(InviteCode.issue(memberId, generateUniqueCode()));
+        } catch (DataIntegrityViolationException e) {
+            // 동시 최초 조회 race — 먼저 발급된 코드를 재조회
+            return inviteCodeRepository.findByMemberId(memberId)
+                    .orElseThrow(() -> e);
+        }
+    }
+
+    @Transactional
+    public void redeem(String memberId, String code) {
+        if (code == null || code.isBlank()) {
+            throw new IllegalArgumentException("초대 코드가 비어 있습니다.");
+        }
+        InviteCode inviteCode = inviteCodeRepository.findByCode(code)
+                .orElseThrow(() -> new InviteCodeNotFoundException(code));
+        Member inviter = memberRepository.findById(inviteCode.getMemberId())
+                .filter(member -> !member.isWithdrawn())
+                .orElseThrow(() -> new InviteCodeNotFoundException(code));
+
+        if (inviter.getMemberId().equals(memberId)) {
+            throw new SelfInviteException();
+        }
+
+        Member invitee = memberRepository.findById(memberId)
+                .orElseThrow(() -> new MemberNotFoundException(memberId));
+
+        if (Instant.now().isAfter(invitee.getCreatedAt().plus(REDEEM_WINDOW))) {
+            throw new RedeemWindowExpiredException();
+        }
+
+        String subjectHash = InviteRedemption.subjectHashOf(invitee.getProvider(), invitee.getExternalSubject());
+        if (inviteRedemptionRepository.existsByInviteeMemberId(memberId)
+                || inviteRedemptionRepository.existsByInviteeSubjectHash(subjectHash)) {
+            throw new AlreadyRedeemedException();
+        }
+
+        try {
+            InviteRedemption redemption = inviteRedemptionRepository.save(
+                    InviteRedemption.record(inviter.getMemberId(), memberId, subjectHash, code));
+            postHogAnalytics.inviteRedeemed(inviter.getMemberId(), memberId);
+            eventPublisher.publishEvent(new InviteRedeemedEvent(
+                    inviter.getMemberId(), memberId, redemption.getId()));
+        } catch (DataIntegrityViolationException e) {
+            // 동시 요청 race — UNIQUE 제약이 최종 방어선
+            throw new AlreadyRedeemedException();
+        }
+    }
+
+    private String generateUniqueCode() {
+        for (int attempt = 0; attempt < MAX_CODE_GENERATION_ATTEMPTS; attempt++) {
+            String code = inviteCodeGenerator.generate();
+            if (!inviteCodeRepository.existsByCode(code)) {
+                return code;
+            }
+        }
+        throw new IllegalStateException("초대 코드 생성 충돌이 반복됩니다. 코드 길이 확장을 검토하세요.");
+    }
+}

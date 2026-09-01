@@ -10,11 +10,13 @@ import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
+import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.content.domain.ImageType;
 import kr.moondeuk.api.content.domain.NotionImage;
 import kr.moondeuk.api.content.repository.NotionImageRepository;
@@ -25,6 +27,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import org.slf4j.MDC;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -32,6 +36,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 import static org.assertj.core.groups.Tuple.tuple;
 
 class QuizGenerationServiceTest {
@@ -62,19 +67,51 @@ class QuizGenerationServiceTest {
                 "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/uuid.md"));
         job = jobRepository.save(
                 QuizGenerationJob.start("member-1", "공부 노트",
-                        List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()))));
+                        List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName())), null));
     }
 
     QuizGenerationService serviceWith(PostHogAnalytics analytics) {
         return new QuizGenerationService(
                 jobRepository, folderRepository, contentRepository, notionImageRepository, llmClient,
-                new ReviewCardService(reviewCardRepository), analytics);
+                new ReviewCardService(reviewCardRepository), analytics, mock(GenerationBillingService.class));
     }
 
     // 유효한 객관식 퀴즈 커맨드(정답 포함 보기 4개)
     private static QuizCommand mcq(String question, String answer) {
         return new QuizCommand(question, answer,
                 List.of(answer, answer + "-오답1", answer + "-오답2", answer + "-오답3"));
+    }
+
+    // 잡 실행 중 MDC에 jobId를 심어 로그(구조화 필드)와 Sentry 이벤트(태그)가 "어느 잡"인지 알 수 있게 한다.
+    // 워크벤치의 WorkbenchTraceContext와 같은 패턴 — 진입 시 put, 끝나면 반드시 remove(풀 스레드 오염 방지).
+    @Nested
+    class 잡_컨텍스트 {
+
+        @Test
+        void 실행_중엔_MDC에_jobId가_있고_끝나면_지워진다() {
+            // given
+            llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(llmClient.jobIdSeenInMdc).isEqualTo(job.getId());
+            assertThat(MDC.get("jobId")).isNull();
+        }
+
+        @Test
+        void 잡이_실패해도_MDC의_jobId는_지워진다() {
+            // given
+            llmClient.error = new RuntimeException("LLM 장애");
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(MDC.get("jobId")).isNull();
+        }
     }
 
     @Nested
@@ -127,7 +164,7 @@ class QuizGenerationServiceTest {
                     NotionImage.create("img-0", notionContent.getId(), 0, "k/0.png", "https://s3/0.png", ImageType.PNG, 10L, false),
                     NotionImage.create("img-1", notionContent.getId(), 1, "k/1.svg", "https://s3/1.svg", ImageType.OTHER, 20L, false)));
             QuizGenerationJob notionJob = jobRepository.save(QuizGenerationJob.start("member-1", "노션 노트",
-                    List.of(new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName()))));
+                    List.of(new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName())), null));
             llmClient.commands = List.of(mcq("q", "a"));
 
             // when
@@ -162,7 +199,7 @@ class QuizGenerationServiceTest {
         @Test
         void 파일을_처리할_때마다_progress가_파일_비율로_오른다() {
             QuizGenerationJob multiJob = QuizGenerationJob.start("m", "폴더",
-                    List.of(new QuizGenerationJob.JobFile("f1", "a"), new QuizGenerationJob.JobFile("f2", "b")));
+                    List.of(new QuizGenerationJob.JobFile("f1", "a"), new QuizGenerationJob.JobFile("f2", "b")), null);
             multiJob.fileSucceeded("f1");
             assertThat(multiJob.getProgress()).isEqualTo(50);
             multiJob.fileFailed("f2", "err");
@@ -180,7 +217,7 @@ class QuizGenerationServiceTest {
                     "https://test-bucket.s3.us-east-1.amazonaws.com/m/notion/page-1.md", "page-1"));
             QuizGenerationJob mixedJob = jobRepository.save(QuizGenerationJob.start("member-1", "혼합 폴더",
                     List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
-                            new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName()))));
+                            new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName())), null));
             llmClient.commands = List.of(mcq("q", "a"));
 
             // when
@@ -215,7 +252,7 @@ class QuizGenerationServiceTest {
                     QuizGenerationJob.start("member-1", "반쪽 폴더",
                             List.of(
                                     new QuizGenerationJob.JobFile(failContent.getId(), failContent.getName()),
-                                    new QuizGenerationJob.JobFile(okContent.getId(), okContent.getName()))));
+                                    new QuizGenerationJob.JobFile(okContent.getId(), okContent.getName())), null));
             llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
             llmClient.failOnce = true;  // 첫 번째 LLM 호출만 실패
 
@@ -242,7 +279,7 @@ class QuizGenerationServiceTest {
             // given
             QuizGenerationJob orphan = jobRepository.save(
                     QuizGenerationJob.start("member-1", "고아 폴더",
-                            List.of(new QuizGenerationJob.JobFile("unknown-file", "unknown"))));
+                            List.of(new QuizGenerationJob.JobFile("unknown-file", "unknown")), null));
 
             // when
             generationService.generateAsync(orphan.getId());
@@ -305,7 +342,9 @@ class QuizGenerationServiceTest {
             assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
             assertThat(job.failedFileDetails())
                     .containsExactly(new QuizGenerationJob.FailedFile(
-                            "공부 노트", "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다."));
+                            "공부 노트", QuizGenerationFailureCode.EMPTY_CONTENT,
+                            "원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다."));
+            assertThat(job.getFailureCode()).isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT);
         }
 
         @Test
@@ -317,7 +356,7 @@ class QuizGenerationServiceTest {
             QuizGenerationJob multiJob = jobRepository.save(
                     QuizGenerationJob.start("member-1", "빈 폴더",
                             List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
-                                    new QuizGenerationJob.JobFile(second.getId(), second.getName()))));
+                                    new QuizGenerationJob.JobFile(second.getId(), second.getName())), null));
             llmClient.error = new EmptyQuizSourceException();
 
             // when
@@ -326,6 +365,7 @@ class QuizGenerationServiceTest {
             // then
             assertThat(multiJob.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
             assertThat(multiJob.getErrorMessage()).isEqualTo("원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다.");
+            assertThat(multiJob.getFailureCode()).isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT);
         }
 
         @Test
@@ -334,7 +374,7 @@ class QuizGenerationServiceTest {
             QuizGenerationJob multiJob = jobRepository.save(
                     QuizGenerationJob.start("member-1", "빈 폴더",
                             List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
-                                    new QuizGenerationJob.JobFile("unknown-file", "유령 노트"))));
+                                    new QuizGenerationJob.JobFile("unknown-file", "유령 노트")), null));
             llmClient.error = new EmptyQuizSourceException();
 
             // when
@@ -353,7 +393,7 @@ class QuizGenerationServiceTest {
                     "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/other.md"));
             QuizGenerationJob failing = jobRepository.save(
                     QuizGenerationJob.start("member-1", "두번째 폴더",
-                            List.of(new QuizGenerationJob.JobFile(other.getId(), other.getName()))));
+                            List.of(new QuizGenerationJob.JobFile(other.getId(), other.getName())), null));
             llmClient.commands = List.of(mcq("q", "a"));
             llmClient.failOnce = true;
 
@@ -379,7 +419,7 @@ class QuizGenerationServiceTest {
                     "https://test-bucket.s3.us-east-1.amazonaws.com/file/member-1/note.md"));
             QuizGenerationJob fileJob = jobRepository.save(
                     QuizGenerationJob.start("member-1", "파일 노트",
-                            List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()))));
+                            List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName())), null));
             llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
 
             generationService.generateAsync(fileJob.getId());
@@ -399,7 +439,7 @@ class QuizGenerationServiceTest {
                     "notion-page-123"));
             QuizGenerationJob notionJob = jobRepository.save(
                     QuizGenerationJob.start("member-1", "노션 노트",
-                            List.of(new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName()))));
+                            List.of(new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName())), null));
             llmClient.commands = List.of(mcq("개념이란?", "추상화"));
 
             generationService.generateAsync(notionJob.getId());
@@ -502,6 +542,13 @@ class QuizGenerationServiceTest {
         }
 
         @Override
+        public List<QuizGenerationJob> findAllUnfinished() {
+            return store.values().stream()
+                    .filter(QuizGenerationJob::isUnfinished)
+                    .toList();
+        }
+
+        @Override
         public int markAllUnfinishedAsFailed() {
             return 0;
         }
@@ -566,6 +613,13 @@ class QuizGenerationServiceTest {
                     .filter(c -> memberId.equals(c.getMemberId()) && notionPageId.equals(c.getNotionPageId()))
                     .findFirst();
         }
+
+        @Override
+        public List<Content> findAllByMemberIdAndFileType(String memberId, FileType fileType) {
+            return store.values().stream()
+                    .filter(c -> memberId.equals(c.getMemberId()) && fileType == c.getFileType())
+                    .toList();
+        }
     }
 
     static class InMemoryReviewCardRepository implements kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepository {
@@ -622,11 +676,40 @@ class QuizGenerationServiceTest {
         RuntimeException error;
         QuizSourceDocument lastSource;
         String lastQuery;
+        String jobIdSeenInMdc;
+
+        @Override
+        public String summarize(String modelId, String systemPrompt, String userPrompt, int maxOutputTokens) {
+            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
+
+        @Override
+        public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown) {
+            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
+
+        @Override
+        public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown, String keywordInstruction) {
+            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
+
+        @Override
+        public List<QuizCommand> generateQuizCommandsFromMarkdown(String generationModelId, String markdown,
+                                                                  String keywordInstruction) {
+            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
+
+        @Override
+        public List<kr.moondeuk.api.review.generation.application.dto.SegmentImportance> rateSegments(
+                String generationModelId, String systemPrompt, String userPrompt, int segmentCount) {
+            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
 
         @Override
         public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
             lastSource = source;
             lastQuery = query;
+            jobIdSeenInMdc = MDC.get("jobId");
             if (error != null) {
                 throw error;
             }

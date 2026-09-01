@@ -47,20 +47,20 @@ class QuizFolderServiceTest {
         }
 
         @Test
-        void 폴더별_완전_기억_퀴즈_수를_함께_반환한다() {
+        void 폴더별_진척도_분자를_함께_반환한다() {
             // given
             QuizFolder folder = savedFolder("member-1");
-            progressReader.rows.add(new kr.moondeuk.api.review.quiz.repository.FolderMasteredRow(folder.getId(), 1L));
+            progressReader.rows.add(new kr.moondeuk.api.review.quiz.repository.FolderProgressRow(folder.getId(), 0.5));
 
             // when
             var folders = folderService.list("member-1");
 
             // then
-            assertThat(folders.get(0).masteredCount()).isEqualTo(1L);
+            assertThat(folders.get(0).progressSum()).isEqualTo(0.5);
         }
 
         @Test
-        void 채점_이력이_없는_폴더는_masteredCount가_0이다() {
+        void 채점_이력이_없는_폴더는_진척도_분자가_0이다() {
             // given
             savedFolder("member-1");
 
@@ -68,7 +68,7 @@ class QuizFolderServiceTest {
             var folders = folderService.list("member-1");
 
             // then
-            assertThat(folders.get(0).masteredCount()).isZero();
+            assertThat(folders.get(0).progressSum()).isZero();
         }
 
         @Test
@@ -208,13 +208,53 @@ class QuizFolderServiceTest {
         }
     }
 
+    @Nested
+    class 폴더_단건_조회 {
+
+        @Test
+        void 목록_항목과_동일한_요약을_반환한다() {
+            // given
+            QuizFolder folder = savedFolder("member-1");
+            progressReader.rows.add(new kr.moondeuk.api.review.quiz.repository.FolderProgressRow(folder.getId(), 1.0));
+
+            // when
+            var summary = folderService.summary("member-1", folder.getId());
+
+            // then — 목록 조회와 같은 값(DEV-401 완료 조건)
+            var listed = folderService.list("member-1").get(0);
+            assertThat(summary.folder().getId()).isEqualTo(listed.folder().getId());
+            assertThat(summary.progressSum()).isEqualTo(listed.progressSum());
+        }
+
+        @Test
+        void 남의_폴더면_접근_거부다() {
+            QuizFolder folder = savedFolder("member-1");
+            assertThatThrownBy(() -> folderService.summary("member-2", folder.getId()))
+                    .isInstanceOf(QuizFolderAccessDeniedException.class);
+        }
+
+        @Test
+        void 없는_폴더면_찾을_수_없음이다() {
+            assertThatThrownBy(() -> folderService.summary("member-1", "nope"))
+                    .isInstanceOf(QuizFolderNotFoundException.class);
+        }
+    }
+
     static class FakeFolderProgressReader implements kr.moondeuk.api.review.quiz.repository.FolderProgressReader {
 
-        final List<kr.moondeuk.api.review.quiz.repository.FolderMasteredRow> rows = new java.util.ArrayList<>();
+        final List<kr.moondeuk.api.review.quiz.repository.FolderProgressRow> rows = new java.util.ArrayList<>();
 
         @Override
-        public List<kr.moondeuk.api.review.quiz.repository.FolderMasteredRow> masteredCountsByMember(String memberId) {
+        public List<kr.moondeuk.api.review.quiz.repository.FolderProgressRow> progressSumsByMember(String memberId) {
             return rows;
+        }
+
+        @Override
+        public double progressSum(String folderId) {
+            return rows.stream()
+                    .filter(row -> row.folderId().equals(folderId))
+                    .mapToDouble(kr.moondeuk.api.review.quiz.repository.FolderProgressRow::progressSum)
+                    .sum();
         }
     }
 

@@ -58,7 +58,10 @@ jobs:
       - name: Build & Test
         run: ./gradlew --no-daemon build
 
+      # jar는 push(develop/main)의 deploy 잡만 소비한다 — PR·dispatch 빌드의 업로드는
+      # 소비처 없이 스토리지 예산만 태운다 (DEV-458: 8월 무료 quota 372 GB·h 소진 사고).
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
         with:
           name: bootjar
           path: build/libs/*.jar
@@ -70,6 +73,12 @@ jobs:
     if: github.event_name == 'push' && (github.ref_name == 'develop' || github.ref_name == 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # 아티팩트 즉시 삭제용 actions:write는 이 잡에만 부여.
+    # 잡 레벨 permissions는 워크플로 레벨을 대체하므로 기존 권한도 재명시한다.
+    permissions:
+      id-token: write
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
 
@@ -193,3 +202,18 @@ jobs:
             [ "$i" -lt 3 ] && sleep 2
           done
           echo "::error::Smoke test FAILED"; exit 1
+
+      # --- 아티팩트 정리 --------------------------------------------------------
+      # jar는 이 잡이 받으면 소비 완료 — 이후 24h 보관은 스토리지 예산만 태운다 (DEV-458).
+      # 배포 실패 시엔 남겨서 "Re-run failed jobs"가 download부터 재개할 수 있게 한다 (1일 만료가 캡).
+      - name: Delete bootjar artifact
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" \
+                  --jq '.artifacts[] | select(.name=="bootjar") | .id')
+          for id in $ids; do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id"
+            echo "deleted artifact $id"
+          done

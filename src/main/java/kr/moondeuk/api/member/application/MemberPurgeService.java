@@ -3,12 +3,18 @@ package kr.moondeuk.api.member.application;
 import kr.moondeuk.api.connection.repository.NotionConnectionJpaEntity;
 import kr.moondeuk.api.connection.repository.NotionConnectionJpaRepository;
 import kr.moondeuk.api.connection.repository.NotionPageJpaRepository;
+import kr.moondeuk.api.billing.infrastructure.RevenueCatCustomerDeleter;
 import kr.moondeuk.api.content.infrastructure.S3.S3FileDeleter;
 import kr.moondeuk.api.content.repository.FileJpaEntity;
 import kr.moondeuk.api.content.repository.FileJpaRepository;
 import kr.moondeuk.api.content.repository.NotionImageJpaEntity;
 import kr.moondeuk.api.content.repository.NotionImageJpaRepository;
 import kr.moondeuk.api.exam.repository.ExamJpaRepository;
+import kr.moondeuk.api.credit.infrastructure.persistence.CreditTransactionJpaRepository;
+import kr.moondeuk.api.credit.infrastructure.persistence.MemberCreditJpaRepository;
+import kr.moondeuk.api.invite.domain.InviteRedemption;
+import kr.moondeuk.api.invite.infrastructure.persistence.InviteCodeJpaRepository;
+import kr.moondeuk.api.invite.infrastructure.persistence.InviteRedemptionJpaRepository;
 import kr.moondeuk.api.member.domain.Member;
 import kr.moondeuk.api.member.domain.repository.RefreshTokenRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.MemberJpaRepository;
@@ -49,6 +55,11 @@ public class MemberPurgeService {
     private final NotionImageJpaRepository notionImageJpaRepository;
     private final ExamJpaRepository examJpaRepository;
     private final S3FileDeleter s3FileDeleter;
+    private final InviteCodeJpaRepository inviteCodeJpaRepository;
+    private final InviteRedemptionJpaRepository inviteRedemptionJpaRepository;
+    private final MemberCreditJpaRepository memberCreditJpaRepository;
+    private final CreditTransactionJpaRepository creditTransactionJpaRepository;
+    private final RevenueCatCustomerDeleter revenueCatCustomerDeleter;
 
     @Transactional(readOnly = true)
     public List<Member> findExpired(Instant threshold) {
@@ -109,6 +120,26 @@ public class MemberPurgeService {
 
         // 5. 시험 (문항·선지는 cascade)
         examJpaRepository.deleteAll(examJpaRepository.findByOwnerId(memberId));
+
+        // 5.5. 초대 — 코드는 삭제, 귀속 기록은 남기되 member id만 익명화
+        //      (invitee_subject_hash는 보존: 재가입 중복 보상 차단 근거. 단방향 해시라 개인 식별 불가)
+        inviteCodeJpaRepository.deleteById(memberId);
+        List<InviteRedemption> redemptions =
+                inviteRedemptionJpaRepository.findAllByInviterMemberIdOrInviteeMemberId(memberId, memberId);
+        for (InviteRedemption redemption : redemptions) {
+            redemption.anonymizeMember(memberId);
+        }
+        inviteRedemptionJpaRepository.saveAll(redemptions);
+
+        // 5.6. 크레딧 — 지급형 재화라 법적 보관 의무 없음. 잔액·원장 모두 삭제한다
+        //      (재가입 중복 보상 방어는 invite_redemption.invitee_subject_hash가 담당.
+        //       purge 후 재가입 시 가입 보너스 재지급은 허용 — 30일 유예가 필요해 어뷰징 비실용).
+        memberCreditJpaRepository.deleteById(memberId);
+        creditTransactionJpaRepository.deleteAllByMemberId(memberId);
+
+        // 5.7. RevenueCat 고객 데이터 (best-effort — 개인정보처리방침 §5-1 "회원 탈퇴 시 파기" 이행.
+        //      우리 쪽 웹훅 이벤트·구독 행은 거래 기록이라 보존, 원격 사본만 삭제한다)
+        revenueCatCustomerDeleter.deleteQuietly(memberId);
 
         // 6. 설정·토큰·회원 본체
         memberSettingJpaRepository.deleteById(memberId);

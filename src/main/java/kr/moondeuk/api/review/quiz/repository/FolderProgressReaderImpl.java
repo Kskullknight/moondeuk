@@ -14,7 +14,12 @@ public class FolderProgressReaderImpl implements FolderProgressReader {
     }
 
     @Override
-    public List<FolderMasteredRow> masteredCountsByMember(String memberId) {
-        return jpa.countMasteredByMember(memberId);
+    public List<FolderProgressRow> progressSumsByMember(String memberId) {
+        return jpa.sumProgressByMember(memberId);
+    }
+
+    @Override
+    public double progressSum(String folderId) {
+        return jpa.sumProgressInFolder(folderId);
     }
 }

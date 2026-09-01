@@ -6,6 +6,9 @@ import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCardState;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.reviewlog.domain.Grade;
+import kr.moondeuk.api.review.reviewlog.domain.ReviewLog;
+import kr.moondeuk.api.review.reviewlog.repository.ReviewLogRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import kr.moondeuk.api.support.AbstractPersistenceTest;
@@ -29,6 +32,9 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
 
     @Autowired
     ReviewCardRepository cardRepository;
+
+    @Autowired
+    ReviewLogRepository logRepository;
 
     @Autowired
     TestEntityManager em;
@@ -116,6 +122,36 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
 
         // then — 삭제된 퀴즈의 카드는 대기열에서 빠진다
         assertThat(rows).extracting(TodayReviewRow::quizId).containsExactly(keptId);
+    }
+
+    @Test
+    void 보기_목록을_저장_순서대로_싣고_누적_채점_횟수를_집계한다() {
+        // given — 퀴즈 2개: q0 는 채점 2회, q1 은 미채점
+        QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-6", "폴더",
+                List.of(new QuizCommand("q0", "a0", java.util.List.of("a0", "b0", "c0", "d0")),
+                        new QuizCommand("q1", "a1", java.util.List.of("a1", "b1", "c1", "d1")))).folder();
+        folderRepository.save(folder);
+        String graded = folder.getQuizzes().get(0).getId();
+        String fresh = folder.getQuizzes().get(1).getId();
+        saveCard(graded, Instant.parse("2026-07-23T09:00:00Z"));
+        saveCard(fresh, Instant.parse("2026-07-23T10:00:00Z"));
+        Instant at = Instant.parse("2026-07-22T09:00:00Z");
+        logRepository.save(ReviewLog.of(graded, Grade.GOOD, at, at));
+        logRepository.save(ReviewLog.of(graded, Grade.AGAIN, at, at.plusSeconds(60)));
+        em.flush();
+
+        // when
+        List<TodayReviewRow> rows = reader.findDueBefore("member-1", END);
+
+        // then — 보기는 저장 순서 그대로(DEV-412 — 저장 순서는 생성 시 셔플됨, DEV-420),
+        // 채점 수는 group-by 집계
+        assertThat(rows).extracting(TodayReviewRow::quizId).containsExactly(graded, fresh);
+        assertThat(rows.get(0).choices())
+                .containsExactlyElementsOf(folder.getQuizzes().get(0).getChoices());
+        assertThat(rows.get(0).gradedCount()).isEqualTo(2L);
+        assertThat(rows.get(1).choices())
+                .containsExactlyElementsOf(folder.getQuizzes().get(1).getChoices());
+        assertThat(rows.get(1).gradedCount()).isZero();
     }
 
     private void saveCard(String quizId, Instant dueAt) {

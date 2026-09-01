@@ -1,0 +1,299 @@
+package kr.moondeuk.api.review.workbench.application;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import kr.moondeuk.api.review.generation.application.SplitPreviewService;
+import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
+import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
+import kr.moondeuk.api.review.workbench.application.pipeline.PipelineContext;
+import kr.moondeuk.api.review.workbench.application.pipeline.QuizPipeline;
+import kr.moondeuk.api.review.workbench.domain.PipelineMetrics;
+import kr.moondeuk.api.review.workbench.domain.PipelineResult;
+import kr.moondeuk.api.review.workbench.domain.PipelineStatus;
+import kr.moondeuk.api.review.workbench.domain.RunStatus;
+import kr.moondeuk.api.review.workbench.domain.WorkbenchRun;
+import kr.moondeuk.api.review.workbench.exception.WorkbenchRunAccessDeniedException;
+import kr.moondeuk.api.review.workbench.exception.WorkbenchRunNotFoundException;
+import kr.moondeuk.api.review.workbench.infrastructure.WorkbenchRunFileStore;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.core.task.SyncTaskExecutor;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+class WorkbenchRunServiceTest {
+
+    private static final String MEMBER = "member-1";
+    private static final String FILE = "file-1";
+    private static final List<Chunk> CHUNKS = List.of(Chunk.of("청크0"), Chunk.of("청크1"));
+    private static final PipelineResult EMPTY = new PipelineResult(List.of(), List.of(), List.of(), Map.of());
+
+    private SplitPreviewService splitPreviewService;
+    private EmbeddingClient embeddingClient;
+    private WorkbenchMetricsService metricsService;
+    private WorkbenchRunFileStore fileStore;
+    private WorkbenchCostSource costSource;
+    private WorkbenchRunRegistry registry;
+    private QuizPipeline okPipeline;
+    private QuizPipeline failingPipeline;
+
+    @BeforeEach
+    void setUp() {
+        splitPreviewService = mock(SplitPreviewService.class);
+        when(splitPreviewService.preview(MEMBER, FILE, null, null, null)).thenReturn(CHUNKS);
+        embeddingClient = mock(EmbeddingClient.class);
+        when(embeddingClient.embedAll(anyList())).thenReturn(List.of(new float[]{1f}, new float[]{1f}));
+        metricsService = mock(WorkbenchMetricsService.class);
+        when(metricsService.compute(any())).thenReturn(Map.of("ok", new PipelineMetrics(0, null, 0, 0, 0, 0L)));
+        fileStore = mock(WorkbenchRunFileStore.class);
+        costSource = mock(WorkbenchCostSource.class);
+        registry = new WorkbenchRunRegistry();
+        okPipeline = pipeline("ok", ctx -> EMPTY);
+        failingPipeline = pipeline("boom", ctx -> {
+            throw new IllegalStateException("마진 초과");
+        });
+    }
+
+    private static QuizPipeline pipeline(String id, java.util.function.Function<PipelineContext, PipelineResult> body) {
+        return new QuizPipeline() {
+            @Override
+            public String id() {
+                return id;
+            }
+
+            @Override
+            public PipelineResult run(List<Chunk> chunks, PipelineContext context) {
+                return body.apply(context);
+            }
+        };
+    }
+
+    private WorkbenchRunService service(QuizPipeline... pipelines) {
+        return new WorkbenchRunService(splitPreviewService, List.of(pipelines), embeddingClient, registry,
+                metricsService, fileStore, costSource, new SyncTaskExecutor(),
+                Clock.fixed(Instant.parse("2026-08-25T00:00:00Z"), ZoneOffset.UTC), 25);
+    }
+
+    @Test
+    void 분할_예외는_요청_스레드에서_그대로_전파되고_실행이_등록되지_않는다() {
+        // given
+        when(splitPreviewService.preview(MEMBER, "없음", null, null, null)).thenThrow(new ContentNotFoundException("없음"));
+
+        // when & then
+        assertThatThrownBy(() -> service(okPipeline).start(MEMBER, "없음", List.of("ok"), "model", Map.of()))
+                .isInstanceOf(ContentNotFoundException.class);
+        verify(fileStore, never()).save(any());
+    }
+
+    @Test
+    void 알_수_없는_파이프라인이나_빈_모델_ID는_400_예외다() {
+        assertThatThrownBy(() -> service(okPipeline).start(MEMBER, FILE, List.of("ghost"), "model", Map.of()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("ghost");
+        assertThatThrownBy(() -> service(okPipeline).start(MEMBER, FILE, List.of(), "model", Map.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service(okPipeline).start(MEMBER, FILE, List.of("ok"), " ", Map.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void 한_파이프라인_실패가_다른_파이프라인을_막지_않고_실행은_완료된다() {
+        // when — SyncTaskExecutor라 start가 돌아오면 오케스트레이션까지 끝나 있다
+        WorkbenchRun started = service(okPipeline, failingPipeline)
+                .start(MEMBER, FILE, List.of("ok", "boom"), "model", Map.of());
+        WorkbenchRun run = registry.find(started.runId()).orElseThrow();
+
+        // then
+        assertThat(run.status()).isEqualTo(RunStatus.COMPLETED);
+        assertThat(run.outcomes().get("ok").status()).isEqualTo(PipelineStatus.SUCCEEDED);
+        assertThat(run.outcomes().get("boom").status()).isEqualTo(PipelineStatus.FAILED);
+        assertThat(run.outcomes().get("boom").error()).contains("마진 초과");
+        assertThat(run.chunkCount()).isEqualTo(2);
+        assertThat(run.finishedAt()).isNotNull();
+    }
+
+    @Test
+    void 공유_임베딩은_여러_파이프라인이_요청해도_한_번만_계산된다() {
+        // given
+        AtomicInteger calls = new AtomicInteger();
+        QuizPipeline a = pipeline("a", ctx -> {
+            ctx.chunkEmbeddings().get();
+            ctx.chunkEmbeddings().get();
+            calls.incrementAndGet();
+            return EMPTY;
+        });
+        QuizPipeline b = pipeline("b", ctx -> {
+            ctx.chunkEmbeddings().get();
+            calls.incrementAndGet();
+            return EMPTY;
+        });
+
+        // when
+        service(a, b).start(MEMBER, FILE, List.of("a", "b"), "model", Map.of());
+
+        // then
+        assertThat(calls.get()).isEqualTo(2);
+        verify(embeddingClient, times(1)).embedAll(anyList());
+    }
+
+    @Test
+    void 임베딩을_안_쓰는_파이프라인만_있으면_임베딩을_계산하지_않는다() {
+        // when
+        service(okPipeline).start(MEMBER, FILE, List.of("ok"), "model", Map.of());
+
+        // then
+        verify(embeddingClient, never()).embedAll(anyList());
+    }
+
+    @Test
+    void 파이프라인별_옵션과_예산이_컨텍스트로_전달된다() {
+        // given
+        QuizPipeline probe = pipeline("probe", ctx -> {
+            assertThat(ctx.intOption("targetChars", 0)).isEqualTo(5000);
+            assertThat(ctx.totalBudget()).isEqualTo(25);
+            assertThat(ctx.summaryModelId()).isEqualTo("model");
+            return EMPTY;
+        });
+
+        // when
+        WorkbenchRun run = service(probe).start(MEMBER, FILE, List.of("probe"), "model",
+                Map.of("probe", Map.of("targetChars", 5000), "other", Map.of("x", 1)));
+
+        // then
+        assertThat(registry.find(run.runId()).orElseThrow().outcomes().get("probe").status())
+                .isEqualTo(PipelineStatus.SUCCEEDED);
+    }
+
+    @Test
+    void 생성_모델은_컨텍스트로_전달되고_공백이면_null이다() {
+        // given
+        java.util.List<String> seen = new java.util.ArrayList<>();
+        QuizPipeline probe = pipeline("probe", ctx -> {
+            seen.add(ctx.generationModelId());
+            return EMPTY;
+        });
+        WorkbenchRunService service = service(probe);
+
+        // when
+        service.start(MEMBER, FILE, List.of("probe"), "model", "gen-model", null, Map.of());
+        service.start(MEMBER, FILE, List.of("probe"), "model", " ", null, Map.of());
+
+        // then
+        assertThat(seen).containsExactly("gen-model", null);
+    }
+
+    @Test
+    void 완료_시_메트릭을_계산하고_파일로_저장한다() {
+        // when
+        WorkbenchRun started = service(okPipeline).start(MEMBER, FILE, List.of("ok"), "model", Map.of());
+        WorkbenchRun run = registry.find(started.runId()).orElseThrow();
+
+        // then
+        assertThat(run.metrics()).containsKey("ok");
+        verify(fileStore).save(any());
+        assertThat(run.persistError()).isNull();
+    }
+
+    @Test
+    void 파일_저장_실패는_persistError로_남고_상태는_COMPLETED다() {
+        // given
+        doThrow(new java.io.UncheckedIOException(new java.io.IOException("디스크 없음"))).when(fileStore).save(any());
+
+        // when
+        WorkbenchRun started = service(okPipeline).start(MEMBER, FILE, List.of("ok"), "model", Map.of());
+        WorkbenchRun run = registry.find(started.runId()).orElseThrow();
+
+        // then
+        assertThat(run.status()).isEqualTo(RunStatus.COMPLETED);
+        assertThat(run.persistError()).contains("디스크 없음");
+    }
+
+    @Test
+    void 메트릭_계산_실패는_실행을_FAILED로_만들되_파이프라인_결과는_보존한다() {
+        // given
+        when(metricsService.compute(any())).thenThrow(new IllegalStateException("임베딩 장애"));
+
+        // when
+        WorkbenchRun started = service(okPipeline).start(MEMBER, FILE, List.of("ok"), "model", Map.of());
+        WorkbenchRun run = registry.find(started.runId()).orElseThrow();
+
+        // then
+        assertThat(run.status()).isEqualTo(RunStatus.FAILED);
+        assertThat(run.error()).contains("임베딩 장애");
+        assertThat(run.outcomes().get("ok").status()).isEqualTo(PipelineStatus.SUCCEEDED);
+    }
+
+    @Test
+    void 비용_불러오기는_파이프라인별로_합산해_저장하고_파일도_갱신한다() {
+        // given
+        WorkbenchRunService service = service(okPipeline);
+        WorkbenchRun run = service.start(MEMBER, FILE, List.of("ok"), "model", Map.of());
+        when(costSource.fetch(run.runId())).thenReturn(List.of(
+                new kr.moondeuk.api.review.workbench.domain.TracedLlmCall("ok", "m", 100, 10, 0.5),
+                new kr.moondeuk.api.review.workbench.domain.TracedLlmCall("ok", "m", 200, 20, 0.25)));
+
+        // when
+        WorkbenchRun updated = service.loadCosts(MEMBER, run.runId());
+
+        // then
+        assertThat(updated.costs().get("ok").llmCalls()).isEqualTo(2);
+        assertThat(updated.costs().get("ok").promptTokens()).isEqualTo(300);
+        assertThat(updated.costs().get("ok").costUsd()).isEqualTo(0.75);
+        verify(fileStore, times(2)).save(any());
+    }
+
+    @Test
+    void 비용_출처가_설정_문제로_실패하면_400_예외로_바꾼다() {
+        WorkbenchRunService service = service(okPipeline);
+        WorkbenchRun run = service.start(MEMBER, FILE, List.of("ok"), "model", Map.of());
+        when(costSource.fetch(run.runId())).thenThrow(new IllegalStateException("트레이싱 꺼짐"));
+
+        assertThatThrownBy(() -> service.loadCosts(MEMBER, run.runId()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("트레이싱");
+    }
+
+    @Test
+    void 파이프라인_실행_중에는_스레드에_run과_파이프라인이_심기고_끝나면_지워진다() {
+        // given
+        java.util.List<String> seen = new java.util.ArrayList<>();
+        QuizPipeline probe = pipeline("probe", ctx -> {
+            seen.add(WorkbenchTraceContext.runId() + "/" + WorkbenchTraceContext.pipeline());
+            return EMPTY;
+        });
+
+        // when
+        WorkbenchRun run = service(probe).start(MEMBER, FILE, List.of("probe"), "model", Map.of());
+
+        // then
+        assertThat(seen).containsExactly(run.runId() + "/probe");
+        assertThat(WorkbenchTraceContext.runId()).isNull();
+    }
+
+    @Test
+    void 조회는_소유자만_가능하고_없는_실행은_404_예외다() {
+        // given
+        WorkbenchRunService service = service(okPipeline);
+        WorkbenchRun run = service.start(MEMBER, FILE, List.of("ok"), "model", Map.of());
+
+        // when & then
+        assertThat(service.get(MEMBER, run.runId()).runId()).isEqualTo(run.runId());
+        assertThatThrownBy(() -> service.get("other", run.runId()))
+                .isInstanceOf(WorkbenchRunAccessDeniedException.class);
+        assertThatThrownBy(() -> service.get(MEMBER, "ghost"))
+                .isInstanceOf(WorkbenchRunNotFoundException.class);
+    }
+}

@@ -31,6 +31,14 @@ public class QuizFolderController implements QuizFolderApi {
     }
 
     @Override
+    @GetMapping("/{folderId}")
+    public QuizFoldersResponse.QuizFolderSummaryResponse get(@AuthenticationPrincipal Jwt jwt,
+                                                             @PathVariable String folderId) {
+        return QuizFoldersResponse.QuizFolderSummaryResponse.from(
+                folderService.summary(jwt.getSubject(), folderId));
+    }
+
+    @Override
     @PatchMapping("/{folderId}")
     public QuizFolderResponse update(@AuthenticationPrincipal Jwt jwt,
                                      @PathVariable String folderId,

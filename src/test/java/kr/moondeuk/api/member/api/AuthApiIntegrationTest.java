@@ -30,7 +30,8 @@ class AuthApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.accessToken").isNotEmpty())
                     .andExpect(jsonPath("$.refreshToken").isNotEmpty())
-                    .andExpect(jsonPath("$.onboardCompleted").value(false));
+                    .andExpect(jsonPath("$.onboardCompleted").value(false))
+                    .andExpect(jsonPath("$.termsAgreed").value(false));
         }
 
         @Test
@@ -40,6 +41,74 @@ class AuthApiIntegrationTest extends AbstractApiIntegrationTest {
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"idToken\":\"forged-token\"}"))
                     .andExpect(status().isUnauthorized());
+        }
+    }
+
+    @Nested
+    class 애플_로그인 {
+
+        @Test
+        void 유효한_ID_토큰이면_토큰_쌍과_온보딩_상태를_반환한다() throws Exception {
+            // given
+            String idToken = appleIdToken("apple-login-1", "login1@privaterelay.appleid.com");
+
+            // when & then — authorizationCode는 탈퇴 시 애플 토큰 revoke 대비 계약(현재 미사용)
+            mockMvc.perform(post("/api/auth/apple")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\"" + idToken + "\",\"authorizationCode\":\"auth-code\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                    .andExpect(jsonPath("$.refreshToken").isNotEmpty())
+                    .andExpect(jsonPath("$.onboardCompleted").value(false))
+                    .andExpect(jsonPath("$.termsAgreed").value(false));
+        }
+
+        @Test
+        void authorizationCode_없이도_로그인된다() throws Exception {
+            // given
+            String idToken = appleIdToken("apple-login-2", "login2@example.com");
+
+            // when & then
+            mockMvc.perform(post("/api/auth/apple")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\"" + idToken + "\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.accessToken").isNotEmpty());
+        }
+
+        @Test
+        void 위조된_ID_토큰이면_401을_반환한다() throws Exception {
+            // when & then
+            mockMvc.perform(post("/api/auth/apple")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\"forged-token\"}"))
+                    .andExpect(status().isUnauthorized());
+        }
+
+        @Test
+        void 같은_이메일이라도_구글과_애플은_별도_회원이다() throws Exception {
+            // 회원 식별 키는 (provider, external_subject) — 이메일 병합 정책은 미결(추후 결정)
+            // given
+            String email = "same@example.com";
+
+            // when
+            MvcResult google = mockMvc.perform(post("/api/auth/google")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\"" + googleIdToken("cross-sub", email) + "\"}"))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            MvcResult apple = mockMvc.perform(post("/api/auth/apple")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\"" + appleIdToken("cross-sub", email) + "\"}"))
+                    .andExpect(status().isOk())
+                    .andReturn();
+
+            // then
+            String googleMemberId = subjectOf(JsonPath.read(
+                    google.getResponse().getContentAsString(), "$.accessToken"));
+            String appleMemberId = subjectOf(JsonPath.read(
+                    apple.getResponse().getContentAsString(), "$.accessToken"));
+            assertThat(appleMemberId).isNotEqualTo(googleMemberId);
         }
     }
 
@@ -55,8 +124,9 @@ class AuthApiIntegrationTest extends AbstractApiIntegrationTest {
 
         @Test
         void 발급받은_액세스_토큰으로는_인증을_통과한다() throws Exception {
-            // given
+            // given — 미동의면 MemberAccessFilter가 403으로 막으므로 동의까지 마친다
             LoginTokens tokens = loginTokens("sub-access-1", "access1@example.com");
+            agreeToCurrentTerms(tokens.accessToken());
 
             // when & then - 핸들러가 없는 경로라 404지만, 인증 자체는 통과(401 아님)
             mockMvc.perform(get("/api/some-protected-resource")

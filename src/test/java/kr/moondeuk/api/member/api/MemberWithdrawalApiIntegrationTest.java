@@ -8,12 +8,14 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MvcResult;
 
+import java.time.Duration;
+import java.time.Instant;
+
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -59,6 +61,8 @@ class MemberWithdrawalApiIntegrationTest extends AbstractApiIntegrationTest {
         @Test
         void 탈퇴_후_리프레시_토큰이_무효화된다() throws Exception {
             // given — need both access token and refresh token
+            // 먼저 login()으로 가입+시드 정리를 끝내고, 아래 재로그인으로 토큰 쌍만 받는다
+            login("withdraw-refresh-invalidate");
             MvcResult loginResult = mockMvc.perform(post("/api/auth/google")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"idToken\":\"" + googleIdToken("withdraw-refresh-invalidate") + "\"}"))
@@ -78,6 +82,24 @@ class MemberWithdrawalApiIntegrationTest extends AbstractApiIntegrationTest {
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
                     .andExpect(status().isUnauthorized());
+        }
+
+        @Test
+        void 유예_기간_중_재로그인하면_삭제된_유저임을_확인할_수_있다() throws Exception {
+            // given
+            String token = login("withdraw-deleted-user");
+
+            // when
+            mockMvc.perform(delete("/api/members/me")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isNoContent());
+
+            // then
+            mockMvc.perform(post("/api/auth/google")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\"" + googleIdToken("withdraw-deleted-user") + "\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.deleted").value(true));
         }
     }
 
@@ -112,25 +134,71 @@ class MemberWithdrawalApiIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     @Nested
-    class 재로그인_자동_복구 {
+    class 유저_복구 {
 
         @Test
-        void 유예_기간_중_재로그인하면_계정이_복구되고_기존_데이터에_접근할_수_있다() throws Exception {
-            String token = login("restore-user-1");
+        void 유예기간중_탈퇴한_회원이면_계정을_복구할_수_있다()  throws Exception {
+            // given
+            String token = login("restore-user-ok");
+            mockMvc.perform(delete("/api/members/me")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isNoContent());
+            MvcResult reloginResult = mockMvc.perform(post("/api/auth/google")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\"" + googleIdToken("restore-user-ok") + "\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.deleted").value(true))   // 전제조건 가드
+                    .andReturn();
+
+
+            // when
+            String relogin = JsonPath.read(reloginResult.getResponse().getContentAsString(), "$.accessToken");
+            mockMvc.perform(patch("/api/members/me/restore")
+                            .header("Authorization", "Bearer " + relogin))
+                    .andExpect(status().isNoContent());
+
+            // then
+            mockMvc.perform(get("/api/members/me/settings")
+                    .header("Authorization", "Bearer " + relogin))
+                    .andExpect(status().isOk());
+        }
+
+        @Test
+        void 유예기간이_지난_사용자는_계정을_복구할_수_없다() throws Exception {
+            // given — 탈퇴 후 유예 기간(30일)이 지난 회원 (배치 하드 삭제 전 상태)
+            String token = login("restore-expired-user");
+            String memberId = subjectOf(token);
             mockMvc.perform(delete("/api/members/me")
                             .header("Authorization", "Bearer " + token))
                     .andExpect(status().isNoContent());
 
-            String newToken = login("restore-user-1");
-
-            mockMvc.perform(get("/api/members/me/settings")
-                            .header("Authorization", "Bearer " + newToken))
-                    .andExpect(status().isOk());
-
-            // verify deleted_at is cleared
-            String memberId = subjectOf(newToken);
             Member member = memberRepository.findById(memberId).orElseThrow();
-            assertThat(member.isWithdrawn()).isFalse();
+            ReflectionTestUtils.setField(member, "deletedAt",
+                    Instant.now().minus(Duration.ofDays(31)));
+            memberRepository.save(member);
+
+            // 탈퇴 상태 재로그인은 가입 시드가 생기지 않고, login()의 시드 정리는
+            // 탈퇴 회원 차단(401)에 걸리므로 시드 정리 없는 로그인을 쓴다
+            String relogin = loginKeepingSeed("restore-expired-user");
+
+            // when & then
+            mockMvc.perform(patch("/api/members/me/restore")
+                            .header("Authorization", "Bearer " + relogin))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("RESTORE_GRACE_PERIOD_EXPIRED"));
         }
+
+        @Test
+        void 탈퇴한_회원이_아닌_경우_복구_요청시_409_RESTORE_GRACE_PERIOD_EXPIRED를_반환한다()  throws Exception {
+            // given — 탈퇴하지 않은 활성 회원
+            String token = login("restore-active-user");
+
+            // when & then
+            mockMvc.perform(patch("/api/members/me/restore")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("MEMBER_NOT_WITHDRAWN"));
+        }
+
     }
 }

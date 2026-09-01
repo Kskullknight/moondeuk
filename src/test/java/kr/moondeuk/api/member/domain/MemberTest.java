@@ -92,6 +92,78 @@ class MemberTest {
     }
 
     @Nested
+    class 약관_동의 {
+
+        @Test
+        void 신규_회원은_약관_미동의_상태다() {
+            // when
+            Member member = Member.register(LoginProvider.GOOGLE, "sub-1", new Email("user@example.com"));
+
+            // then
+            assertThat(member.isTermsAgreed()).isFalse();
+            assertThat(member.getTermsAgreedAt()).isNull();
+            assertThat(member.getTermsVersion()).isNull();
+            assertThat(member.hasAgreedTo("2026-08-05")).isFalse();
+        }
+
+        @Test
+        void 약관에_동의하면_동의_상태와_버전_시각이_기록된다() {
+            // given
+            Member member = Member.register(LoginProvider.GOOGLE, "sub-1", new Email("user@example.com"));
+
+            // when
+            member.agreeToTerms("2026-08-05");
+
+            // then
+            assertThat(member.isTermsAgreed()).isTrue();
+            assertThat(member.getTermsVersion()).isEqualTo("2026-08-05");
+            assertThat(member.getTermsAgreedAt()).isNotNull();
+            assertThat(member.hasAgreedTo("2026-08-05")).isTrue();
+        }
+
+        @Test
+        void 같은_버전에_다시_동의해도_최초_동의_시각이_유지된다() {
+            // given
+            Member member = Member.register(LoginProvider.GOOGLE, "sub-1", new Email("user@example.com"));
+            member.agreeToTerms("2026-08-05");
+            var firstAgreedAt = member.getTermsAgreedAt();
+
+            // when
+            member.agreeToTerms("2026-08-05");
+
+            // then
+            assertThat(member.getTermsAgreedAt()).isEqualTo(firstAgreedAt);
+            assertThat(member.getTermsVersion()).isEqualTo("2026-08-05");
+        }
+
+        @Test
+        void 새_버전에_동의하면_버전과_시각이_갱신된다() {
+            // given
+            Member member = Member.register(LoginProvider.GOOGLE, "sub-1", new Email("user@example.com"));
+            member.agreeToTerms("2026-08-05");
+            var firstAgreedAt = member.getTermsAgreedAt();
+
+            // when
+            member.agreeToTerms("2026-09-01");
+
+            // then
+            assertThat(member.getTermsVersion()).isEqualTo("2026-09-01");
+            assertThat(member.getTermsAgreedAt()).isAfterOrEqualTo(firstAgreedAt);
+            assertThat(member.hasAgreedTo("2026-09-01")).isTrue();
+        }
+
+        @Test
+        void 동의한_버전이_현재_버전과_다르면_hasAgreedTo가_거짓이다() {
+            // given
+            Member member = Member.register(LoginProvider.GOOGLE, "sub-1", new Email("user@example.com"));
+            member.agreeToTerms("2026-08-05");
+
+            // when & then
+            assertThat(member.hasAgreedTo("2026-09-01")).isFalse();
+        }
+    }
+
+    @Nested
     class 탈퇴_및_복구 {
 
         @Test

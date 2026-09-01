@@ -43,6 +43,10 @@ public class QuizFolderJpaEntity {
     @Column(name = "is_deleted", nullable = false)
     boolean deleted;
 
+    // 가입 시 시드되는 예시 폴더 여부(DEV-394)
+    @Column(name = "is_example", nullable = false)
+    boolean example;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
 
@@ -87,13 +91,15 @@ public class QuizFolderJpaEntity {
     }
 
     QuizFolderJpaEntity(String id, String memberId, List<QuizFolderSourceEmbeddable> sources,
-                        String name, boolean active, Instant createdAt, Instant updatedAt,
+                        String name, boolean active, boolean example,
+                        Instant createdAt, Instant updatedAt,
                         List<QuizJpaEntity> quizEntities) {
         this.id = id;
         this.memberId = memberId;
         this.sources = sources;
         this.name = name;
         this.active = active;
+        this.example = example;
         this.deleted = false;
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
@@ -108,7 +114,7 @@ public class QuizFolderJpaEntity {
                 .map(QuizFolderSourceEmbeddable::from)
                 .collect(Collectors.toCollection(ArrayList::new));
         return new QuizFolderJpaEntity(folder.getId(), folder.getMemberId(), sourceEntities,
-                folder.getName(), folder.isActive(),
+                folder.getName(), folder.isActive(), folder.isExample(),
                 folder.getCreatedAt(), folder.getUpdatedAt(), quizEntities);
     }
 
@@ -120,7 +126,7 @@ public class QuizFolderJpaEntity {
         List<QuizFolderSource> domainSources = sources.stream()
                 .map(QuizFolderSourceEmbeddable::toDomain)
                 .toList();
-        return QuizFolder.reconstitute(id, memberId, domainSources, name, active,
+        return QuizFolder.reconstitute(id, memberId, domainSources, name, active, example,
                 createdAt, updatedAt, activeQuizzes);
     }
 

@@ -9,6 +9,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.task.SyncTaskExecutor;
+import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.annotation.AsyncConfigurer;
 
 import java.util.concurrent.Executor;
@@ -34,16 +35,56 @@ public class ApiTestConfig {
         };
     }
 
+    // 청킹 실험 팬아웃(임베딩 배치·세그먼트 요약·워크벤치 파이프라인)을 요청 스레드에서 실행한다 —
+    // @Async가 아니라 직접 제출이라 AsyncConfigurer가 안 먹으므로 빈 이름으로 덮어쓴다 (allow-bean-definition-overriding=true)
+    @Bean("virtualTaskExecutor")
+    public TaskExecutor syncVirtualTaskExecutor() {
+        return new SyncTaskExecutor();
+    }
+
+    // 워크벤치 비용 조회 — 실 LangSmith 호출 금지. 파이프라인 baseline 호출 1건(가격 있음)·semantic 호출 1건(가격 없음)을 돌려준다
+    @Bean
+    @Primary
+    public kr.moondeuk.api.review.workbench.application.WorkbenchCostSource fakeWorkbenchCostSource() {
+        return runId -> java.util.List.of(
+                new kr.moondeuk.api.review.workbench.domain.TracedLlmCall("baseline", "test.generation-model", 1000, 100, 0.0123),
+                new kr.moondeuk.api.review.workbench.domain.TracedLlmCall("semantic", "unpriced-model", 500, 50, null));
+    }
+
     // 운영 빈 이름을 그대로 덮어쓴다 — allow-bean-definition-overriding=true 필요
     @Bean("sdkBedrockLlmClient")
     public LlmClient sdkBedrockLlmClient() {
         return new FakeLlmClient();
     }
 
+    // 적층 실험(DEV-415)의 경계 판정용 임베딩 — 실 Titan 호출 금지, 항상 같은 벡터를 반환해
+    // 유사도 1(경계 없음)로 고정한다. 경계 시나리오는 서비스 단위 테스트에서 목으로 다룬다.
+    @Bean
+    @Primary
+    public kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient fakeEmbeddingClient() {
+        return text -> new float[]{1f, 0f};
+    }
+
+    // 운영 빈(PrivateS3ContentReader)의 실 S3 호출을 막는다 — URL별 등록 바이트 반환.
+    // 같은 이름 @Bean은 main @Configuration이 이겨 덮어쓸 수 없으므로 @Primary로 우선시킨다
+    // (운영에선 primary가 없어 주입 지점의 파라미터 이름 s3ContentReader로 BedrockConfig 빈이 선택된다).
+    @Bean
+    @Primary
+    public FakeS3ContentReader fakeS3ContentReader() {
+        return new FakeS3ContentReader();
+    }
+
     @Bean
     @Primary
     public S3ContentWriter fakeS3ContentWriter() {
         return new FakeS3ContentWriter();
+    }
+
+    // PAGE_PDF 파생물 저장(S3PdfSliceStore)의 실 S3 호출을 막는다 — 키 규칙 동일, 바이트 보관
+    @Bean
+    @Primary
+    public FakePdfSliceStore fakePdfSliceStore() {
+        return new FakePdfSliceStore();
     }
 
     @Bean

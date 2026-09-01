@@ -50,7 +50,8 @@ class GoogleIdTokenVerifierTest {
 
         String jwkSetUri = "http://localhost:" + jwksServer.getAddress().getPort() + "/jwks";
         verifier = new GoogleIdTokenVerifier(new AuthProperties(
-                new AuthProperties.GoogleProperties(List.of(CLIENT_ID), jwkSetUri), null, null, null));
+                new AuthProperties.GoogleProperties(List.of(CLIENT_ID), jwkSetUri),
+                null, null, null, null));
     }
 
     @AfterAll

@@ -137,7 +137,14 @@ class MemberSettingApiIntegrationTest extends AbstractIntegrationTest {
                         .content("{\"idToken\":\"" + googleIdToken(subject) + "\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
-        return JsonPath.read(result.getResponse().getContentAsString(), "$.accessToken");
+        String accessToken = JsonPath.read(result.getResponse().getContentAsString(), "$.accessToken");
+        // 설정 API는 MemberAccessFilter의 약관 검사 대상이라 동의까지 마친다(DEV-383)
+        mockMvc.perform(post("/api/members/me/terms/agree")
+                        .header("Authorization", "Bearer " + accessToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"termsVersion\":\"2026-08-05\"}"))
+                .andExpect(status().isOk());
+        return accessToken;
     }
 
     static String googleIdToken(String subject) {

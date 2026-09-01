@@ -52,7 +52,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         resp_headers = {}
         try:
             # /api/reviews calls Notion + the LLM; allow a long read.
-            with urllib.request.urlopen(req, timeout=180) as resp:
+            # stacked-generate-preview(DEV-415)는 청크 수에 비례해 순차 요약이 돌아
+            # 대형 문서에서 10분을 훌쩍 넘길 수 있다 — 30분까지 허용.
+            with urllib.request.urlopen(req, timeout=1800) as resp:
                 status, body, resp_headers = resp.status, resp.read(), resp.headers
         except urllib.error.HTTPError as e:
             status, body, resp_headers = e.code, e.read(), e.headers

@@ -1,6 +1,7 @@
 package kr.moondeuk.api.connection.repository;
 
 import jakarta.persistence.*;
+import kr.moondeuk.api.connection.domain.NotionPage;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
 
@@ -36,5 +37,19 @@ class NotionPageJpaEntity {
         this.notionPageId = notionPageId;
         this.title = title;
         this.createdAt = createdAt;
+    }
+
+    static NotionPageJpaEntity from(NotionPage page) {
+        return new NotionPageJpaEntity(
+                page.getId(),
+                page.getConnectionId(),
+                page.getNotionPageId(),
+                page.getTitle(),
+                page.getCreatedAt()
+        );
+    }
+
+    NotionPage toNotionPage() {
+        return NotionPage.reconstitute(id, connectionId, notionPageId, title, createdAt);
     }
 }

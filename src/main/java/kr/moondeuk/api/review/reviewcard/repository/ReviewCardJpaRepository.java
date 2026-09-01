@@ -26,7 +26,7 @@ public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEnti
     // 연체(과거 due) 포함 — 하한을 두면 연체 카드가 잠금화면에서 영영 빠진다(DEV-254).
     // 정답 텍스트는 보기 번호(q.answerNumber)에 해당하는 보기(INDEX(ch) = answerNumber)를 조인해 투영한다.
     @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow("
-            + "c.quizId, q.question, ch, c.dueAt, q.sourceName, q.sourceType) "
+            + "c.quizId, q.question, ch, c.dueAt, q.sourceName, q.sourceType, f.example) "
             + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q JOIN q.choices ch "
             + "WHERE c.quizId = q.id "
             + "AND INDEX(ch) = q.answerNumber "
@@ -40,7 +40,7 @@ public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEnti
 
     // 폴더 복습: 지정 폴더들에서 due가 지난 카드만 due 오름차순 투영. 소유자·활성/삭제 필터는 동일.
     @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow("
-            + "c.quizId, q.question, ch, c.dueAt, q.sourceName, q.sourceType) "
+            + "c.quizId, q.question, ch, c.dueAt, q.sourceName, q.sourceType, f.example) "
             + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q JOIN q.choices ch "
             + "WHERE c.quizId = q.id "
             + "AND INDEX(ch) = q.answerNumber "
@@ -53,4 +53,31 @@ public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEnti
     List<TodayReviewRow> findDueInFolders(@Param("memberId") String memberId,
                                           @Param("folderIds") List<String> folderIds,
                                           @Param("now") Instant now);
+
+    // 홈 요약(DEV-421)의 오늘 전체 카운트용 — findDueBefore와 같은 활성·소유 필터로 id만 투영한다.
+    @Query("SELECT c.quizId "
+            + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q "
+            + "WHERE c.quizId = q.id "
+            + "AND f.memberId = :memberId "
+            + "AND q.active = true AND q.deleted = false "
+            + "AND f.active = true AND f.deleted = false "
+            + "AND c.dueAt < :end")
+    List<String> findDueQuizIds(@Param("memberId") String memberId,
+                                @Param("end") Instant end);
+
+    // 큐 카드들의 객관식 보기 배치 조회(DEV-412) — 카드당 조회(N+1)를 피하고 한 번에 읽는다.
+    // choice_order(@OrderColumn) 오름차순으로 정렬해 저장 순서를 보존한다.
+    @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.QuizChoiceRow("
+            + "q.id, INDEX(ch), ch) "
+            + "FROM QuizFolderJpaEntity f JOIN f.quizzes q JOIN q.choices ch "
+            + "WHERE q.id IN :quizIds "
+            + "ORDER BY q.id ASC, INDEX(ch) ASC")
+    List<QuizChoiceRow> findChoicesByQuizIds(@Param("quizIds") Collection<String> quizIds);
+
+    // 큐 카드들의 누적 채점 횟수(DEV-412) — 퀴즈별 상관 서브쿼리 대신 한 번의 group-by 집계.
+    @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.QuizGradedCountRow("
+            + "l.quizId, COUNT(l)) "
+            + "FROM ReviewLogJpaEntity l WHERE l.quizId IN :quizIds "
+            + "GROUP BY l.quizId")
+    List<QuizGradedCountRow> countGradedByQuizIds(@Param("quizIds") Collection<String> quizIds);
 }

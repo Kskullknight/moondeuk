@@ -12,6 +12,7 @@ import kr.moondeuk.api.member.domain.RefreshToken;
 import kr.moondeuk.api.member.domain.repository.MemberRepository;
 import kr.moondeuk.api.member.domain.repository.RefreshTokenRepository;
 import kr.moondeuk.api.member.exception.UnsupportedLoginProviderException;
+import org.springframework.context.ApplicationEventPublisher;
 import kr.moondeuk.api.shared.auth.AuthProperties;
 import kr.moondeuk.api.shared.auth.TokenService;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,6 +40,9 @@ class AuthServiceTest {
     InMemoryMemberRepository memberRepository;
     NimbusJwtDecoder jwtDecoder;
     AuthService authService;
+    List<Object> publishedEvents;
+    TokenService tokenService;
+    FakeAppleAuthClient appleAuthClient;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -52,14 +56,18 @@ class AuthServiceTest {
 
         memberRepository = new InMemoryMemberRepository();
         jwtDecoder = NimbusJwtDecoder.withPublicKey((RSAPublicKey) keyPair.getPublic()).build();
-        TokenService tokenService = new TokenService(
+        tokenService = new TokenService(
                 new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(rsaKey))),
                 new InMemoryRefreshTokenRepository(),
-                new AuthProperties(null, Duration.ofMinutes(15), Duration.ofDays(14), null));
+                new AuthProperties(null, null, Duration.ofMinutes(15), Duration.ofDays(14), null));
 
         StubGoogleVerifier googleVerifier = new StubGoogleVerifier(
                 new VerifiedIdToken("google-sub-1", "user@example.com"));
-        authService = new AuthService(List.of(googleVerifier), memberRepository, tokenService);
+        publishedEvents = new ArrayList<>();
+        ApplicationEventPublisher eventPublisher = publishedEvents::add;
+        appleAuthClient = new FakeAppleAuthClient();
+        authService = new AuthService(List.of(googleVerifier), memberRepository, tokenService,
+                eventPublisher, appleAuthClient, "2026-08-05");
     }
 
     @Nested
@@ -79,6 +87,62 @@ class AuthServiceTest {
             assertThat(jwtDecoder.decode(result.accessToken()).getSubject())
                     .isEqualTo(member.getMemberId());
             assertThat(result.refreshToken()).isNotBlank();
+            assertThat(result.deleted()).isFalse();
+            assertThat(result.termsAgreed()).isFalse();
+        }
+
+        @Test
+        void 약관에_동의한_회원이_재로그인하면_termsAgreed가_참이다() {
+            // given
+            Member member = memberRepository.save(
+                    Member.register(LoginProvider.GOOGLE, "google-sub-1", new Email("user@example.com")));
+            member.agreeToTerms("2026-08-05");
+
+            // when
+            LoginResult result = authService.login(LoginProvider.GOOGLE, "valid-id-token");
+
+            // then
+            assertThat(result.termsAgreed()).isTrue();
+        }
+
+        @Test
+        void 구버전_약관에만_동의한_회원은_termsAgreed가_거짓이다() {
+            // given
+            Member member = memberRepository.save(
+                    Member.register(LoginProvider.GOOGLE, "google-sub-1", new Email("user@example.com")));
+            member.agreeToTerms("2025-12-01");
+
+            // when
+            LoginResult result = authService.login(LoginProvider.GOOGLE, "valid-id-token");
+
+            // then — 버전 개정 시 재동의를 유도한다
+            assertThat(result.termsAgreed()).isFalse();
+        }
+
+        @Test
+        void 처음_로그인하면_가입_이벤트가_발행된다() {
+            // when — 예시 폴더 시드(DEV-394) 등 가입 1회성 초기화가 이 이벤트를 구독한다
+            authService.login(LoginProvider.GOOGLE, "valid-id-token");
+
+            // then
+            Member member = memberRepository
+                    .findByProviderAndExternalSubject(LoginProvider.GOOGLE, "google-sub-1")
+                    .orElseThrow();
+            assertThat(publishedEvents)
+                    .containsExactly(new MemberRegisteredEvent(member.getMemberId()));
+        }
+
+        @Test
+        void 재로그인에서는_가입_이벤트가_발행되지_않는다() {
+            // given
+            authService.login(LoginProvider.GOOGLE, "valid-id-token");
+            publishedEvents.clear();
+
+            // when
+            authService.login(LoginProvider.GOOGLE, "valid-id-token");
+
+            // then — 재시드 방지(DEV-394): 이벤트는 신규 가입에서만
+            assertThat(publishedEvents).isEmpty();
         }
 
         @Test
@@ -113,6 +177,93 @@ class AuthServiceTest {
             // when & then
             assertThatThrownBy(() -> authService.login(LoginProvider.APPLE, "apple-id-token"))
                     .isInstanceOf(UnsupportedLoginProviderException.class);
+        }
+    }
+
+    @Nested
+    class 애플_토큰_보관 {
+
+        AuthService appleAuthService() {
+            return new AuthService(
+                    List.of(new StubAppleVerifier(new VerifiedIdToken("apple-sub-1", "user@example.com"))),
+                    memberRepository, tokenService, publishedEvents::add, appleAuthClient, "2026-08-05");
+        }
+
+        @Test
+        void 애플_로그인에_authorizationCode가_오면_refresh_token을_교환해_회원에_저장한다() {
+            appleAuthClient.refreshTokenToReturn = "apple-refresh-token";
+
+            appleAuthService().login(LoginProvider.APPLE, "apple-id-token", "auth-code-123");
+
+            Member member = memberRepository
+                    .findByProviderAndExternalSubject(LoginProvider.APPLE, "apple-sub-1")
+                    .orElseThrow();
+            assertThat(member.getAppleRefreshToken()).isEqualTo("apple-refresh-token");
+            assertThat(appleAuthClient.exchangedCodes).containsExactly("auth-code-123");
+        }
+
+        @Test
+        void 교환이_실패해도_로그인은_성공한다() {
+            appleAuthClient.refreshTokenToReturn = null;
+
+            LoginResult result = appleAuthService().login(LoginProvider.APPLE, "apple-id-token", "auth-code-123");
+
+            assertThat(result.accessToken()).isNotBlank();
+            Member member = memberRepository
+                    .findByProviderAndExternalSubject(LoginProvider.APPLE, "apple-sub-1")
+                    .orElseThrow();
+            assertThat(member.getAppleRefreshToken()).isNull();
+        }
+
+        @Test
+        void authorizationCode가_없으면_교환을_시도하지_않는다() {
+            appleAuthService().login(LoginProvider.APPLE, "apple-id-token", null);
+
+            assertThat(appleAuthClient.exchangedCodes).isEmpty();
+        }
+
+        @Test
+        void 구글_로그인은_교환을_시도하지_않는다() {
+            authService.login(LoginProvider.GOOGLE, "valid-id-token");
+
+            assertThat(appleAuthClient.exchangedCodes).isEmpty();
+        }
+    }
+
+    static class FakeAppleAuthClient implements AppleAuthClient {
+
+        String refreshTokenToReturn;
+        List<String> exchangedCodes = new ArrayList<>();
+        List<String> revokedTokens = new ArrayList<>();
+
+        @Override
+        public Optional<String> exchangeRefreshToken(String authorizationCode) {
+            exchangedCodes.add(authorizationCode);
+            return Optional.ofNullable(refreshTokenToReturn);
+        }
+
+        @Override
+        public void revoke(String refreshToken) {
+            revokedTokens.add(refreshToken);
+        }
+    }
+
+    static class StubAppleVerifier implements IdTokenVerifier {
+
+        private final VerifiedIdToken result;
+
+        StubAppleVerifier(VerifiedIdToken result) {
+            this.result = result;
+        }
+
+        @Override
+        public LoginProvider provider() {
+            return LoginProvider.APPLE;
+        }
+
+        @Override
+        public VerifiedIdToken verify(String idToken) {
+            return result;
         }
     }
 

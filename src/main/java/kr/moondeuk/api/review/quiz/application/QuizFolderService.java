@@ -4,7 +4,7 @@ import kr.moondeuk.api.review.quiz.application.dto.FolderSummary;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.exception.QuizFolderAccessDeniedException;
 import kr.moondeuk.api.review.quiz.exception.QuizFolderNotFoundException;
-import kr.moondeuk.api.review.quiz.repository.FolderMasteredRow;
+import kr.moondeuk.api.review.quiz.repository.FolderProgressRow;
 import kr.moondeuk.api.review.quiz.repository.FolderProgressReader;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import lombok.RequiredArgsConstructor;
@@ -23,12 +23,18 @@ public class QuizFolderService {
     private final FolderProgressReader progressReader;
 
     public List<FolderSummary> list(String memberId) {
-        Map<String, Long> masteredByFolder = progressReader.masteredCountsByMember(memberId).stream()
-                .collect(Collectors.toMap(FolderMasteredRow::folderId, FolderMasteredRow::masteredCount));
+        Map<String, Double> progressByFolder = progressReader.progressSumsByMember(memberId).stream()
+                .collect(Collectors.toMap(FolderProgressRow::folderId, FolderProgressRow::progressSum));
         return folderRepository.findAllByMemberId(memberId).stream()
                 .map(folder -> new FolderSummary(folder,
-                        masteredByFolder.getOrDefault(folder.getId(), 0L)))
+                        progressByFolder.getOrDefault(folder.getId(), 0.0)))
                 .toList();
+    }
+
+    // 단건 조회(DEV-401) — 목록과 같은 요약 스키마, 진척도 집계는 이 폴더 범위로만.
+    public FolderSummary summary(String memberId, String folderId) {
+        QuizFolder folder = loadOwnedFolder(memberId, folderId);
+        return new FolderSummary(folder, progressReader.progressSum(folderId));
     }
 
     // 부분 수정: 포함된 필드만 반영한다. name·active 둘 다 없으면 400

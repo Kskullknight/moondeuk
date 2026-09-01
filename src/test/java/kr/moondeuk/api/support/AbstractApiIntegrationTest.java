@@ -24,7 +24,10 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Date;
+import java.util.List;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -45,29 +48,102 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest {
 
     protected static final String CLIENT_ID = "test-client-id.apps.googleusercontent.com";
-    protected static final RSAKey GOOGLE_KEY = generateGoogleKey();
+    protected static final String APPLE_BUNDLE_ID = "com.moondeuk.app";
+    protected static final RSAKey GOOGLE_KEY = generateKey("google-kid");
+    protected static final RSAKey APPLE_KEY = generateKey("apple-kid");
     protected static final HttpServer JWKS_SERVER = startJwksServer();
     protected static final FakeNotionServer NOTION = new FakeNotionServer();
 
     @DynamicPropertySource
     static void apiProperties(DynamicPropertyRegistry registry) {
-        registry.add("app.auth.google.jwk-set-uri",
-                () -> "http://localhost:" + JWKS_SERVER.getAddress().getPort() + "/jwks");
+        String jwksUri = "http://localhost:" + JWKS_SERVER.getAddress().getPort() + "/jwks";
+        registry.add("app.auth.google.jwk-set-uri", () -> jwksUri);
+        registry.add("app.auth.apple.jwk-set-uri", () -> jwksUri);
         registry.add("app.connection.notion.base-url", NOTION::baseUrl);
     }
 
     @Autowired
     protected MockMvc mockMvc;
 
+    @org.springframework.beans.factory.annotation.Value("${app.terms.current-version}")
+    protected String currentTermsVersion;
+
     // --- 공용 헬퍼 ---
 
     protected String login(String subject) throws Exception {
+        String token = loginKeepingSeed(subject);
+        deleteSeededExampleData(token);
+        return token;
+    }
+
+    /**
+     * 가입 시드(DEV-394 예시 폴더)를 유지한 채 로그인한다 — 시드 자체를 검증하는 테스트 전용.
+     * 나머지 테스트는 클린 슬레이트 가정이라 [login]이 시드 폴더를 지우고 시작한다.
+     *
+     * <p>미동의·미탈퇴 회원이면 약관 동의까지 마친다(DEV-383) — 미동의 상태로는 MemberAccessFilter가
+     * 일반 API를 403으로 막는다. 탈퇴 회원 재로그인(deleted=true)은 동의 API도 401이라 건너뛴다.
+     */
+    protected String loginKeepingSeed(String subject) throws Exception {
+        String body = rawLogin(subject);
+        String token = JsonPath.read(body, "$.accessToken");
+        boolean termsAgreed = JsonPath.read(body, "$.termsAgreed");
+        boolean deleted = JsonPath.read(body, "$.deleted");
+        if (!termsAgreed && !deleted) {
+            agreeToCurrentTerms(token);
+        }
+        return token;
+    }
+
+    /**
+     * 약관 미동의 상태가 필요한 테스트 전용(약관 API·차단 필터·로그인 분기 검증).
+     * 미동의 상태로는 폴더 API가 403이므로 시드 정리도 하지 않는다.
+     */
+    protected String loginWithoutTermsAgreement(String subject) throws Exception {
+        return JsonPath.read(rawLogin(subject), "$.accessToken");
+    }
+
+    protected void agreeToCurrentTerms(String accessToken) throws Exception {
+        mockMvc.perform(post("/api/members/me/terms/agree")
+                        .header("Authorization", "Bearer " + accessToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"termsVersion\":\"" + currentTermsVersion + "\"}"))
+                .andExpect(status().isOk());
+    }
+
+    private String rawLogin(String subject) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/google")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"idToken\":\"" + googleIdToken(subject) + "\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
-        return JsonPath.read(result.getResponse().getContentAsString(), "$.accessToken");
+        return result.getResponse().getContentAsString();
+    }
+
+    // 가입 시드(예시 폴더 DEV-394 + 예시 모의고사 DEV-397)를 지운다 — login() 의 클린 슬레이트 계약.
+    // 시험은 이 시점(로그인 직후)에 시드분만 존재하므로 전량 삭제해도 안전하다.
+    private void deleteSeededExampleData(String token) throws Exception {
+        MvcResult folders = mockMvc.perform(get("/api/quiz-folders")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn();
+        List<String> exampleIds = JsonPath.read(folders.getResponse().getContentAsString(),
+                "$.folders[?(@.example == true)].folderId");
+        for (String folderId : exampleIds) {
+            mockMvc.perform(delete("/api/quiz-folders/" + folderId)
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isNoContent());
+        }
+
+        MvcResult exams = mockMvc.perform(get("/api/exams")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn();
+        List<String> examIds = JsonPath.read(exams.getResponse().getContentAsString(), "$[*].id");
+        for (String examId : examIds) {
+            mockMvc.perform(delete("/api/exams/" + examId)
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isNoContent());
+        }
     }
 
     protected static String subjectOf(String accessToken) {
@@ -83,29 +159,38 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
     }
 
     protected static String googleIdToken(String subject, String email) {
+        return signedIdToken(GOOGLE_KEY, "https://accounts.google.com", CLIENT_ID, subject, email);
+    }
+
+    protected static String appleIdToken(String subject, String email) {
+        return signedIdToken(APPLE_KEY, "https://appleid.apple.com", APPLE_BUNDLE_ID, subject, email);
+    }
+
+    private static String signedIdToken(RSAKey key, String issuer, String audience,
+                                        String subject, String email) {
         try {
             Instant now = Instant.now();
             SignedJWT jwt = new SignedJWT(
-                    new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(GOOGLE_KEY.getKeyID()).build(),
+                    new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID()).build(),
                     new JWTClaimsSet.Builder()
-                            .issuer("https://accounts.google.com")
-                            .audience(CLIENT_ID)
+                            .issuer(issuer)
+                            .audience(audience)
                             .subject(subject)
                             .claim("email", email)
                             .claim("email_verified", true)
                             .issueTime(Date.from(now))
                             .expirationTime(Date.from(now.plusSeconds(3600)))
                             .build());
-            jwt.sign(new RSASSASigner(GOOGLE_KEY));
+            jwt.sign(new RSASSASigner(key));
             return jwt.serialize();
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
     }
 
-    static RSAKey generateGoogleKey() {
+    static RSAKey generateKey(String keyId) {
         try {
-            return new RSAKeyGenerator(2048).keyID("google-kid").generate();
+            return new RSAKeyGenerator(2048).keyID(keyId).generate();
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
@@ -113,7 +198,8 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
 
     static HttpServer startJwksServer() {
         try {
-            byte[] jwks = new JWKSet(GOOGLE_KEY.toPublicJWK()).toString().getBytes(StandardCharsets.UTF_8);
+            byte[] jwks = new JWKSet(List.of(GOOGLE_KEY.toPublicJWK(), APPLE_KEY.toPublicJWK()))
+                    .toString().getBytes(StandardCharsets.UTF_8);
             HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
             server.createContext("/jwks", exchange -> {
                 exchange.getResponseHeaders().add("Content-Type", "application/json");

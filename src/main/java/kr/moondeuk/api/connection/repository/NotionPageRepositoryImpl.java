@@ -24,29 +24,19 @@ public class NotionPageRepositoryImpl implements NotionPageRepository {
     @Transactional
     public void replaceAllForConnection(String connectionId, List<NotionPage> pages) {
         jpaRepository.deleteAllByConnectionId(connectionId);
-        jpaRepository.saveAll(pages.stream().map(NotionPageRepositoryImpl::toEntity).toList());
+        jpaRepository.saveAll(pages.stream().map(NotionPageJpaEntity::from).toList());
     }
 
     @Override
     public Page<NotionPage> findByConnectionId(String connectionId, int page, int size) {
         return jpaRepository.findAllByConnectionId(connectionId, PageRequest.of(page, size, LIST_ORDER))
-                .map(NotionPageRepositoryImpl::toDomain);
+                .map(NotionPageJpaEntity::toNotionPage);
     }
 
     @Override
     public Optional<NotionPage> findByConnectionIdAndNotionPageId(String connectionId, String notionPageId) {
         return jpaRepository.findByConnectionIdAndNotionPageId(connectionId, notionPageId)
-                .map(NotionPageRepositoryImpl::toDomain);
-    }
-
-    private static NotionPageJpaEntity toEntity(NotionPage p) {
-        return new NotionPageJpaEntity(p.getId(), p.getConnectionId(), p.getNotionPageId(),
-                p.getTitle(), p.getCreatedAt());
-    }
-
-    private static NotionPage toDomain(NotionPageJpaEntity e) {
-        return NotionPage.reconstitute(e.id, e.connectionId, e.notionPageId,
-                e.title, e.createdAt);
+                .map(NotionPageJpaEntity::toNotionPage);
     }
 
     @Override

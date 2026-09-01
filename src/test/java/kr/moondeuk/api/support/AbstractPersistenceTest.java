@@ -1,10 +1,17 @@
 package kr.moondeuk.api.support;
 
+import kr.moondeuk.api.billing.infrastructure.persistence.JpaGenerationUsageRepository;
+import kr.moondeuk.api.billing.infrastructure.persistence.JpaMemberSubscriptionRepository;
+import kr.moondeuk.api.billing.infrastructure.persistence.JpaRevenueCatEventRepository;
+import kr.moondeuk.api.credit.infrastructure.persistence.JpaCreditTransactionRepository;
+import kr.moondeuk.api.credit.infrastructure.persistence.JpaMemberCreditRepository;
 import kr.moondeuk.api.connection.repository.NotionConnectionRepositoryImpl;
 import kr.moondeuk.api.connection.repository.NotionPageRepositoryImpl;
 import kr.moondeuk.api.content.repository.ContentRepositoryImpl;
 import kr.moondeuk.api.content.repository.NotionImageRepositoryImpl;
 import kr.moondeuk.api.exam.repository.ExamRepositoryImpl;
+import kr.moondeuk.api.invite.infrastructure.persistence.JpaInviteCodeRepository;
+import kr.moondeuk.api.invite.infrastructure.persistence.JpaInviteRedemptionRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.JpaMemberRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.JpaRefreshTokenRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepositoryImpl;
@@ -14,6 +21,7 @@ import kr.moondeuk.api.review.reviewcard.repository.QuizReviewAccessReaderImpl;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepositoryImpl;
 import kr.moondeuk.api.review.reviewcard.repository.TodayReviewReaderImpl;
 import kr.moondeuk.api.review.reviewlog.repository.ReviewLogRepositoryImpl;
+import kr.moondeuk.api.review.summary.repository.ReviewSummaryReaderImpl;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
@@ -35,6 +43,8 @@ import org.springframework.context.annotation.Import;
         NotionPageRepositoryImpl.class,
         ContentRepositoryImpl.class,
         NotionImageRepositoryImpl.class,
+        JpaInviteCodeRepository.class,
+        JpaInviteRedemptionRepository.class,
         JpaMemberRepository.class,
         JpaRefreshTokenRepository.class,
         QuizReviewAccessReaderImpl.class,
@@ -43,8 +53,14 @@ import org.springframework.context.annotation.Import;
         TodayReviewReaderImpl.class,
         FolderProgressReaderImpl.class,
         ReviewLogRepositoryImpl.class,
+        ReviewSummaryReaderImpl.class,
         QuizGenerationJobRepositoryImpl.class,
-        ExamRepositoryImpl.class
+        ExamRepositoryImpl.class,
+        JpaMemberSubscriptionRepository.class,
+        JpaGenerationUsageRepository.class,
+        JpaRevenueCatEventRepository.class,
+        JpaMemberCreditRepository.class,
+        JpaCreditTransactionRepository.class
 })
 public abstract class AbstractPersistenceTest extends AbstractIntegrationTest {
 }

@@ -48,7 +48,8 @@ class QuizSourceQuizProviderTest {
         assertThat(src.sourceQuizzes()).hasSize(2);
         SourceQuiz first = src.sourceQuizzes().get(0);
         assertThat(first.choices()).hasSize(4);
-        assertThat(first.answerNumber()).isZero(); // mcq 는 정답을 첫 보기로 둔다
+        // 저장 순서는 생성 시 셔플되므로(DEV-420) 정답 번호가 정답 텍스트를 가리키는지로 검증한다
+        assertThat(first.choices().get(first.answerNumber())).isEqualTo("a1");
         assertThat(first.sourceRef()).isEqualTo("CS");
     }
 

@@ -1,5 +1,8 @@
 package kr.moondeuk.api.shared.exception;
 
+import io.sentry.IScopes;
+import io.sentry.ScopesAdapter;
+import kr.moondeuk.api.credit.exception.InsufficientCreditException;
 import kr.moondeuk.api.connection.exception.ConnectionAccessDeniedException;
 import kr.moondeuk.api.connection.exception.ConnectionNotFoundException;
 import kr.moondeuk.api.connection.exception.ConnectionRequiredException;
@@ -8,8 +11,17 @@ import kr.moondeuk.api.connection.exception.ConnectionSyncInProgressException;
 import kr.moondeuk.api.connection.exception.NotionApiException;
 import kr.moondeuk.api.connection.exception.NotionPageIncompleteException;
 import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
+import kr.moondeuk.api.member.exception.*;
+import kr.moondeuk.api.invite.exception.AlreadyRedeemedException;
+import kr.moondeuk.api.invite.exception.InviteCodeNotFoundException;
+import kr.moondeuk.api.invite.exception.RedeemWindowExpiredException;
+import kr.moondeuk.api.invite.exception.SelfInviteException;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
+import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
+import kr.moondeuk.api.review.generation.exception.PdfParseException;
+import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
+import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
@@ -17,8 +29,6 @@ import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import kr.moondeuk.api.content.exception.NotionImageRelocationException;
 import kr.moondeuk.api.content.exception.SourceSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
-import kr.moondeuk.api.member.exception.InvalidIdTokenException;
-import kr.moondeuk.api.member.exception.MemberNotFoundException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizAnswerException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizChoicesException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizQuestionException;
@@ -30,16 +40,28 @@ import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAccessDeniedExcepti
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAlreadyReviewedException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotActiveException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotFoundException;
-import kr.moondeuk.api.member.exception.InvalidRefreshTokenException;
+import kr.moondeuk.api.review.workbench.exception.WorkbenchRunAccessDeniedException;
+import kr.moondeuk.api.review.workbench.exception.WorkbenchRunNotFoundException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import java.util.Arrays;
+import java.util.Optional;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    // 502(외부 장애)는 @ExceptionHandler가 처리하는 순간 Sentry 리졸버(체인 맨 뒤)까지 내려가지 않아
+    // 조용히 묻힌다. "우리 잘못이 아닌 외부 장애"라고 판정하는 이 자리에서 직접 보고한다.
+    // 4xx(사용자 입력 문제)는 보고하지 않는다.
+    // IScopes 빈은 sentry.dsn이 있을 때만 자동설정된다(테스트·로컬은 없음) — 없으면 no-op 어댑터로 폴백.
+    private final IScopes sentry;
+
+    public GlobalExceptionHandler(Optional<IScopes> sentry) {
+        this.sentry = sentry.orElseGet(ScopesAdapter::getInstance);
+    }
 
     @ExceptionHandler({InvalidIdTokenException.class, InvalidRefreshTokenException.class})
     public ProblemDetail handleUnauthorized(RuntimeException e) {
@@ -65,6 +87,18 @@ public class GlobalExceptionHandler {
         return problem;
     }
 
+    // LLM 입력 토큰 상한 초과(DEV-447) — 업로드 바이트 상한(SOURCE_SIZE_EXCEEDED)과 별개 계약.
+    // 클라이언트가 "문서 분량" 안내와 해당 파일만 뺀 재요청을 조립할 수 있게 fileId·limit·actual을 내린다.
+    @ExceptionHandler(LlmInputTokenLimitExceededException.class)
+    public ProblemDetail handleLlmInputTokenExceeded(LlmInputTokenLimitExceededException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
+        problem.setProperty("code", "LLM_INPUT_TOKEN_EXCEEDED");
+        problem.setProperty("fileId", e.fileId());
+        problem.setProperty("limit", e.limitTokens());
+        problem.setProperty("actual", e.actualTokens());
+        return problem;
+    }
+
     // 읽지 못한 블록이 남은 페이지. 블록 ID만 주면 사용자가 손을 쓸 수 없으므로
     // 노션 주소를 함께 내려 "이 링크를 연결에 추가하세요"까지 안내할 수 있게 한다.
     @ExceptionHandler(NotionPageIncompleteException.class)
@@ -87,7 +121,8 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler({ConnectionAccessDeniedException.class, QuizFolderAccessDeniedException.class,
-            ContentAccessDeniedException.class, ReviewCardAccessDeniedException.class})
+            ContentAccessDeniedException.class, ReviewCardAccessDeniedException.class,
+            WorkbenchRunAccessDeniedException.class})
     public ProblemDetail handleForbidden(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
     }
@@ -95,9 +130,17 @@ public class GlobalExceptionHandler {
     @ExceptionHandler({ConnectionNotFoundException.class, NotionPageNotFoundException.class,
             QuizGenerationJobNotFoundException.class, QuizFolderNotFoundException.class,
             QuizNotFoundException.class, ContentNotFoundException.class,
-            ReviewCardNotFoundException.class, MemberNotFoundException.class})
+            ReviewCardNotFoundException.class, MemberNotFoundException.class,
+            WorkbenchRunNotFoundException.class})
     public ProblemDetail handleNotFound(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
+    }
+
+    @ExceptionHandler(InviteCodeNotFoundException.class)
+    public ProblemDetail handleInviteCodeNotFound(InviteCodeNotFoundException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
+        problem.setProperty("code", "INVITE_CODE_NOT_FOUND");
+        return problem;
     }
 
     @ExceptionHandler({ConnectionSyncInProgressException.class, ConnectionRevokedException.class,
@@ -107,8 +150,19 @@ public class GlobalExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }
 
+    // 크레딧 부족 — 클라이언트 부족 시트(초대 유도 CTA)가 수치를 쓸 수 있게 잔액을 함께 내린다.
+    @ExceptionHandler(InsufficientCreditException.class)
+    public ProblemDetail handleInsufficientCredit(InsufficientCreditException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
+        problem.setProperty("code", "INSUFFICIENT_CREDIT");
+        problem.setProperty("balance", e.getBalance());
+        problem.setProperty("requested", e.getRequested());
+        return problem;
+    }
+
     @ExceptionHandler(NotionApiException.class)
     public ProblemDetail handleBadGateway(NotionApiException e) {
+        sentry.captureException(e);
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, e.getMessage());
     }
 
@@ -116,10 +170,85 @@ public class GlobalExceptionHandler {
     // 원본 서명 URL(1시간 만료)을 남긴 채 성공 처리하면 곧 깨질 문서가 저장되므로 업로드 전체가 실패한다.
     @ExceptionHandler(NotionImageRelocationException.class)
     public ProblemDetail handleNotionImageRelocationFailed(NotionImageRelocationException e) {
+        sentry.captureException(e);
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, e.getMessage());
         problem.setProperty("code", "NOTION_IMAGE_RELOCATION_FAILED");
         problem.setProperty("reason", e.getReason());
         problem.setProperty("imageOrder", e.getImageOrder());
+        return problem;
+    }
+
+    // PDF 예외는 원인 단계별 코드로 구분한다 — 파일 자체가 문제(교체 필요)인지, 처리 과정 문제인지
+    // 클라이언트가 안내를 나눌 수 있게 한다.
+    @ExceptionHandler(PdfParseException.class)
+    public ProblemDetail handlePdfParseFailed(PdfParseException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
+        problem.setProperty("code", "PDF_PARSE_FAILED");
+        return problem;
+    }
+
+    @ExceptionHandler(PdfProcessingException.class)
+    public ProblemDetail handlePdfProcessingFailed(PdfProcessingException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
+        problem.setProperty("code", "PDF_PROCESSING_FAILED");
+        return problem;
+    }
+
+    // 토큰 계산 실패(DEV-438) — 입력 문제(미지원·손상)는 400, provider 측 실패는 502로 구분한다.
+    @ExceptionHandler(TokenCountException.class)
+    public ProblemDetail handleTokenCountFailed(TokenCountException e) {
+        boolean providerFailure = e.failureType() == TokenCountException.FailureType.PROVIDER_FAILURE;
+        if (providerFailure) {
+            sentry.captureException(e);
+        }
+        HttpStatus status = providerFailure ? HttpStatus.BAD_GATEWAY : HttpStatus.BAD_REQUEST;
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, e.getMessage());
+        problem.setProperty("code", "TOKEN_COUNT_FAILED");
+        problem.setProperty("failureType", e.failureType().name());
+        return problem;
+    }
+
+    @ExceptionHandler(RestoreGracePeriodExpiredException.class)
+    public ProblemDetail handleRestoreGracePeriodExpired(RestoreGracePeriodExpiredException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "RESTORE_GRACE_PERIOD_EXPIRED");
+        return problem;
+    }
+
+    @ExceptionHandler(MemberNotWithdrawnException.class)
+    public ProblemDetail handleMemberNotWithdrawn(MemberNotWithdrawnException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "MEMBER_NOT_WITHDRAWN");
+        return problem;
+    }
+
+    // 구버전 앱이 보지 않은 약관에 동의 처리되는 것을 막는 계약 — 클라이언트는 currentVersion으로 최신 약관을 다시 표시한다.
+    @ExceptionHandler(TermsVersionMismatchException.class)
+    public ProblemDetail handleTermsVersionMismatch(TermsVersionMismatchException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "TERMS_VERSION_MISMATCH");
+        problem.setProperty("currentVersion", e.getCurrentVersion());
+        return problem;
+    }
+
+    @ExceptionHandler(SelfInviteException.class)
+    public ProblemDetail handleSelfInvite(SelfInviteException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "SELF_INVITE");
+        return problem;
+    }
+
+    @ExceptionHandler(AlreadyRedeemedException.class)
+    public ProblemDetail handleAlreadyRedeemed(AlreadyRedeemedException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "ALREADY_REDEEMED");
+        return problem;
+    }
+
+    @ExceptionHandler(RedeemWindowExpiredException.class)
+    public ProblemDetail handleRedeemWindowExpired(RedeemWindowExpiredException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
+        problem.setProperty("code", "REDEEM_WINDOW_EXPIRED");
         return problem;
     }
 }

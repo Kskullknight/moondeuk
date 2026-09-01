@@ -40,6 +40,10 @@ public class PostHogAnalytics {
         capture(memberId, "notion_import_failed", Map.of("reason", reason));
     }
 
+    public void inviteRedeemed(String inviterMemberId, String inviteeMemberId) {
+        capture(inviteeMemberId, "invite_redeemed", Map.of("inviter_member_id", inviterMemberId));
+    }
+
     private void capture(String memberId, String event, Map<String, Object> properties) {
         if (postHog == null) {
             return;

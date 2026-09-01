@@ -80,6 +80,15 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
   <pre id="tokenInfo">로그인 전</pre>
 </div>
 
+<!-- STEP 1.5 -->
+<div class="card">
+  <h2>1.5단계 · 약관 동의(자동 스킵) <span id="s15" class="badge">대기</span></h2>
+  <p class="muted">약관 미동의 회원은 일반 API가 전부 403(<code>TERMS_NOT_AGREED</code>)으로 차단됩니다
+  (DEV-383 <code>MemberAccessFilter</code>). 하네스에는 회원가입(약관) UI가 없으므로
+  로그인 직후 <code>GET /api/members/me/terms</code> → 미동의면 현재 버전으로
+  <code>POST /api/members/me/terms/agree</code>를 자동 호출해 이 단계를 건너뜁니다. 버튼 없음.</p>
+</div>
+
 <!-- STEP 2 -->
 <div class="card">
   <h2>2단계 · 노션 워크스페이스 연결 <span id="s2" class="badge">미확인</span></h2>
@@ -166,6 +175,102 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
   <code>PUT</code>·오리진 <code>http://localhost:8765</code>를 허용</strong>해야 합니다. 지원 형식: md · pdf.</p>
 
   <div id="contentList"><p class="muted">아직 확보된 콘텐츠 없음</p></div>
+</div>
+
+<!-- SPLIT PREVIEW -->
+<div class="card">
+  <h2>4.5단계 · 분할(청킹) 미리보기 <span id="sSplit" class="badge">대기</span></h2>
+  <div class="row">
+    <select id="splitFileSelect"><option value="">파일 선택 (4단계에서 자동 채움)</option></select>
+    <input id="splitFileIdInput" type="text" placeholder="또는 fileId 직접 입력" style="width:20rem">
+    <input id="splitMinInput" type="number" min="1" placeholder="min 문자 수 (기본 300)" style="width:10rem">
+    <input id="splitMaxInput" type="number" min="1" placeholder="max 문자 수 (기본 3000)" style="width:10.5rem">
+    <input id="splitForceInput" type="number" min="0" placeholder="강제 병합 (기본 100)" style="width:10rem">
+    <button id="btnSplitPreview" class="primary" disabled>미리보기 (POST /api/reviews/split-preview)</button>
+  </div>
+  <p class="muted">마크다운 콘텐츠를 <strong>헤더 기준</strong>으로 절단한 뒤 자잘한 섹션(min 미만)을
+  헤더 계층대로 병합한 결과를 저장 없이 보여줍니다 (마크다운만 지원, PDF는 400). 세 값은 문자 수 기준
+  <code>minChars</code>/<code>maxChars</code>/<code>forceMergeChars</code>로 전송되며 비우면 서버
+  기본값(300/3000/100)을 씁니다. max를 넘는 단일 섹션은 쪼개지 않고 그대로 통과하고, 강제 병합 임계값
+  미만 파편은 max를 넘어도 이웃에 흡수됩니다(0이면 끔). 제약: max ≥ min, 0 ≤ 강제 병합 ≤ min —
+  위반 시 400 (min을 100 아래로 낮출 땐 강제 병합 값도 함께 낮추세요).</p>
+  <div id="splitResult"></div>
+</div>
+
+<!-- STACKED GENERATE PREVIEW (DEV-415) -->
+<div class="card">
+  <h2>4.6단계 · 적층(롤링 요약) 생성 실험 <span class="badge">DEV-415</span> <span id="sStacked" class="badge">대기</span></h2>
+  <div class="row">
+    <select id="stackedFileSelect"><option value="">파일 선택 (4단계에서 자동 채움)</option></select>
+    <input id="stackedFileIdInput" type="text" placeholder="또는 fileId 직접 입력" style="width:18rem">
+  </div>
+  <div class="row">
+    <select id="stackedModelSelect">
+      <option value="us.amazon.nova-micro-v1:0" selected>Nova Micro — us.amazon.nova-micro-v1:0</option>
+      <option value="us.amazon.nova-lite-v1:0">Nova Lite — us.amazon.nova-lite-v1:0</option>
+      <option value="openai.gpt-oss-120b-1:0">gpt-oss-120b — openai.gpt-oss-120b-1:0</option>
+      <option value="qwen.qwen3-next-80b-a3b">Qwen3 Next 80B — qwen.qwen3-next-80b-a3b</option>
+      <option value="google.gemma-3-27b-it">Gemma 3 27B — google.gemma-3-27b-it</option>
+      <option value="deepseek.v3.2">DeepSeek V3.2 — deepseek.v3.2</option>
+      <option value="">직접 입력…</option>
+    </select>
+    <input id="stackedModelInput" type="text" placeholder="요약 모델 ID 직접 입력" style="width:18rem;display:none">
+    <button id="btnStacked" class="primary" disabled>실행 (POST /api/reviews/stacked-generate-preview)</button>
+    <span id="stackedTimer" class="muted"></span>
+  </div>
+  <p class="muted">청크 병합 크기는 위 <strong>분할 미리보기 카드의 minChars/maxChars/forceMergeChars 값을 그대로 사용</strong>합니다
+  (비어 있으면 서버 기본값) — 미리보기에서 확인한 분할과 동일하게 적층됩니다.</p>
+  <p class="muted">청크를 <strong>롤링 요약으로 적층</strong>한 뒤 최종 요약에서 퀴즈를 1회 생성합니다
+  (요약 모델만 선택 모델, 생성은 프로덕션 모델 고정). <strong>실제 Bedrock 과금</strong>이 발생하고,
+  요약이 순차라 <strong>큰 문서는 수 분</strong> 걸립니다. 청크 1개짜리 문서는 요약 없이 바로 생성됩니다(steps 비어 있음).</p>
+  <div id="stackedResult"></div>
+</div>
+
+<!-- PDF SPLIT PREVIEW (DEV-423) -->
+<div class="card">
+  <h2>4.7단계 · PDF 분할(청킹) 미리보기 <span class="badge">DEV-423</span> <span id="sPdfSplit" class="badge">대기</span></h2>
+  <div class="row">
+    <select id="pdfSplitFileSelect"><option value="">파일 선택 (4단계에서 자동 채움)</option></select>
+    <input id="pdfSplitFileIdInput" type="text" placeholder="또는 fileId 직접 입력" style="width:18rem">
+    <input id="pdfSplitBudgetInput" type="number" min="1" placeholder="maxSliceBytes (기본 4718592)" style="width:12rem">
+    <input id="pdfSplitPagesInput" type="number" min="1" placeholder="pagesPerSlice (예산 대신)" style="width:12rem">
+    <button id="btnPdfSplitPreview" class="primary" disabled>미리보기 (POST /api/reviews/pdf-split-preview)</button>
+  </div>
+  <p class="muted">PDF 페이지를 <strong>바이트 예산</strong>(기본 4.5MB) 그리디로 묶은 부분 PDF 슬라이스를
+  만듭니다 (PDF만 지원, MD는 400). <code>pagesPerSlice</code>를 주면 고정 페이지 수 모드 —
+  <code>maxSliceBytes</code>와 <strong>동시 지정은 400</strong>(모드 충돌). 파생 슬라이스 PDF와 manifest는
+  S3 <code>member/{id}/chunkingfile/{previewId}/</code>에 저장되고(TTL 태그) 응답에 <code>previewId</code>·
+  <code>s3Key</code>·<code>pdfByteSize</code>가 실립니다. previewText는 표시용 추출 텍스트라
+  이미지 기반 PDF(스캔·PPT 내보내기)에선 비어 있을 수 있습니다 — 내용은 부분 PDF를 모델이 직접 파싱하는
+  후속 단계에서 접근합니다. 예산 초과 단일 페이지도 에러 없이 단독 슬라이스로 통과(관대 정책), 암호화·손상 PDF는 400.</p>
+  <div id="pdfSplitResult"></div>
+</div>
+
+<!-- TOKEN COUNT PREVIEW (DEV-438) -->
+<div class="card">
+  <h2>4.8단계 · 입력 토큰 계산 미리보기 <span class="badge">DEV-438</span> <span id="sTokenCount" class="badge">대기</span></h2>
+  <div class="row">
+    <select id="tokenCountFileSelect"><option value="">파일 선택 (4단계에서 자동 채움)</option></select>
+    <input id="tokenCountFileIdInput" type="text" placeholder="또는 fileId 직접 입력" style="width:18rem">
+    <input id="tokenCountModelInput" type="text" placeholder="모델 ID (비우면 서버 기본)" style="width:18rem">
+    <input id="tokenCountPromptInput" type="text" placeholder="userPrompt (선택)" style="width:16rem">
+    <button id="btnTokenCount" class="primary" disabled>계산 (POST /api/reviews/token-count-preview)</button>
+  </div>
+  <p class="muted">업로드 파일(MD·PDF)을 퀴즈 생성과 같은 <strong>document 블록</strong>으로 조립해
+  LLM 입력 토큰 수를 미리 계산합니다 (저장 없음). 결과는 서버의
+  <code>app.ai.token-counter.provider</code> 설정을 따릅니다 — <strong>bedrock</strong>이면 CountTokens API
+  (<code>bedrock:CountTokens</code> IAM 권한 필요. CountTokens가 document·image 블록과 프로필 ID를 받지
+  못해, 문서는 텍스트로 펼쳐 실제 토크나이저로 계산하고 이미지·PDF 페이지는 로컬 추정치를 합산하는
+  <strong>하이브리드</strong>로 동작), <strong>local</strong>이면 JTokkit(cl100k_base) 근사값.
+  결과는 <strong>텍스트/이미지 토큰으로 구분</strong>해 표시됩니다. 노션 유래 콘텐츠는 퀴즈 생성과 같은
+  규칙(첨부 가능 형식만, 등장 순서, 상한 20장)으로 <strong>이관 이미지를 함께 계산</strong>하며,
+  직접 업로드한 MD는 연결 이미지가 없어 이미지 토큰이 0입니다(본문 이미지 표식은 생략 — 수 토큰 근사).
+  이미지 토큰은 비전 규격대로 <strong>28px 패치 수(⌈w/28⌉×⌈h/28⌉)</strong>에 모델 티어 상한 축소를 적용한 추정치입니다.
+  <strong>PDF는 페이지마다 이미지 토큰이 항상 붙습니다</strong> — Bedrock Converse는 옵션과 무관하게 각 페이지를
+  추출 텍스트+이미지로 처리·과금합니다(2026-08-27 Sonnet 4.6 실측 페이지당 ≈1,568). 서버 래스터 크기를 알 수
+  없어 페이지당 모델 티어 상한(표준 1,568 / Claude 4.7+ 4,784)을 보수 추정치로 합산합니다.
+  미지원 입력·손상 미디어는 400, provider 호출 실패는 502로 구분됩니다.</p>
+  <div id="tokenCountResult"></div>
 </div>
 
 <!-- STEP 5 -->
@@ -311,21 +416,32 @@ function renderTokens() {
    "connId", "searchQuery", "btnSearch", "btnToday", "btnExamList"].forEach(id => $(id).disabled = !loggedIn);
   updateContentButtons();
   updateReviewButton();
+  updateStackedButton();
   updateExamButtons();
-  if (!loggedIn) { $("tokenInfo").textContent = "로그인 전"; setBadge("s1", "미완료"); return; }
+  if (!loggedIn) { $("tokenInfo").textContent = "로그인 전"; setBadge("s1", "미완료"); setBadge("s15", "대기"); return; }
   const p = decodeJwt(tokens.accessToken) || {};
   const expLeft = p.exp ? Math.round(p.exp - Date.now() / 1000) : "?";
   $("tokenInfo").textContent =
-    `accessToken(앞 40자): ${tokens.accessToken.slice(0, 40)}…\n` +
+    `accessToken: ${tokens.accessToken}\n` +
     `  · 회원 ID(sub): ${p.sub}\n  · 만료까지: ${expLeft}초\n` +
-    `refreshToken: ${tokens.refreshToken?.slice(0, 12)}… (회전형 1회용)`;
+    `refreshToken: ${tokens.refreshToken} (회전형 1회용)`;
   setBadge("s1", "로그인됨", "ok");
 }
 function saveTokens(t) { tokens = t; localStorage.setItem("moondeuk_tokens", JSON.stringify(t)); renderTokens(); }
 
+async function ensureTermsAgreed() {
+  if (!tokens?.accessToken) { setBadge("s15", "대기"); return; }
+  const st = await call("GET", "/api/members/me/terms");
+  if (st.status !== 200) { setBadge("s15", "조회 실패 " + st.status, "err"); return; }
+  if (st.json?.termsAgreed) { setBadge("s15", `동의됨 · v${st.json?.currentVersion}`, "ok"); return; }
+  const ag = await call("POST", "/api/members/me/terms/agree", { termsVersion: st.json?.currentVersion });
+  if (ag.status === 200) setBadge("s15", `자동 동의 완료 · v${ag.json?.currentVersion}`, "ok");
+  else setBadge("s15", "동의 실패 " + ag.status, "err");
+}
+
 async function onCredential(resp) {
   const r = await call("POST", "/api/auth/google", { idToken: resp.credential }, { auth: false });
-  if (r.status === 200 && r.json?.accessToken) { saveTokens(r.json); refreshConnections(); }
+  if (r.status === 200 && r.json?.accessToken) { saveTokens(r.json); await ensureTermsAgreed(); refreshConnections(); }
   else setBadge("s1", "로그인 실패 " + r.status, "err");
 }
 $("btnRefresh").onclick = async () => {
@@ -606,6 +722,10 @@ $("fileInput").onchange = updateContentButtons;
 function addContent(c) {
   contents.push(c);
   renderContents();
+  refreshSplitFileSelect();
+  refreshStackedFileSelect();
+  refreshPdfSplitFileSelect();
+  refreshTokenCountFileSelect();
   // 5단계 입력에 fileId 자동 축적
   $("fileIdsInput").value = contents.map(x => x.fileId).join(", ");
   updateReviewButton();
@@ -673,6 +793,231 @@ $("btnUpload").onclick = async () => {
   } else {
     setBadge("uploadBadge", "complete 실패 " + c.status, "err");
   }
+};
+
+/* ---------- 4.5단계: 분할(청킹) 미리보기 ---------- */
+function refreshSplitFileSelect() {
+  const sel = $("splitFileSelect");
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">파일 선택 (4단계에서 자동 채움)</option>' + contents.map(c =>
+    `<option value="${esc(c.fileId)}">${esc(c.name)} (${esc(c.fileType)})</option>`).join("");
+  // 새 콘텐츠가 추가되면 마지막 것을 자동 선택해 바로 미리보기할 수 있게 한다
+  sel.value = contents.some(c => c.fileId === prev) ? prev : (contents.at(-1)?.fileId ?? "");
+  if (sel.value) $("splitFileIdInput").value = sel.value;
+  updateSplitButton();
+}
+function updateSplitButton() {
+  $("btnSplitPreview").disabled = !$("splitFileIdInput").value.trim();
+}
+$("splitFileSelect").onchange = () => {
+  if ($("splitFileSelect").value) $("splitFileIdInput").value = $("splitFileSelect").value;
+  updateSplitButton();
+};
+$("splitFileIdInput").oninput = updateSplitButton;
+$("btnSplitPreview").onclick = async () => {
+  const fileId = $("splitFileIdInput").value.trim();
+  if (!fileId) { setBadge("sSplit", "fileId를 입력하세요", "err"); return; }
+  setBadge("sSplit", "분할 중…", "wait");
+  const body = { fileId };
+  const minChars = $("splitMinInput").value.trim();
+  const maxChars = $("splitMaxInput").value.trim();
+  const forceMergeChars = $("splitForceInput").value.trim();
+  if (minChars) body.minChars = Number(minChars);
+  if (maxChars) body.maxChars = Number(maxChars);
+  if (forceMergeChars) body.forceMergeChars = Number(forceMergeChars);
+  const r = await call("POST", "/api/reviews/split-preview", body);
+  if (r.status !== 200 || !Array.isArray(r.json?.chunks)) {
+    setBadge("sSplit", "실패 " + r.status, "err");
+    $("splitResult").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+    return;
+  }
+  const chunks = r.json.chunks;
+  setBadge("sSplit", `${chunks.length}개 chunk`, "ok");
+  $("splitResult").innerHTML = chunks.map((c, i) => `
+    <div class="q">
+      <span class="qtype">#${i + 1}</span>
+      <span class="muted">${c.text.length}자</span>
+      <pre style="white-space:pre-wrap;margin:.35rem 0 0">${esc(c.text)}</pre>
+    </div>`).join("") || '<p class="muted">chunk 없음</p>';
+};
+
+/* ---------- 4.7단계: PDF 분할(청킹) 미리보기 (DEV-423) ---------- */
+function refreshPdfSplitFileSelect() {
+  const sel = $("pdfSplitFileSelect");
+  const prev = sel.value;
+  const pdfs = contents.filter(c => (c.fileType || "").toUpperCase() === "PDF");
+  sel.innerHTML = '<option value="">파일 선택 (4단계에서 자동 채움)</option>' + pdfs.map(c =>
+    `<option value="${esc(c.fileId)}">${esc(c.name)} (${esc(c.fileType)})</option>`).join("");
+  sel.value = pdfs.some(c => c.fileId === prev) ? prev : (pdfs.at(-1)?.fileId ?? "");
+  if (sel.value) $("pdfSplitFileIdInput").value = sel.value;
+  updatePdfSplitButton();
+}
+function updatePdfSplitButton() {
+  $("btnPdfSplitPreview").disabled = !$("pdfSplitFileIdInput").value.trim();
+}
+$("pdfSplitFileSelect").onchange = () => {
+  if ($("pdfSplitFileSelect").value) $("pdfSplitFileIdInput").value = $("pdfSplitFileSelect").value;
+  updatePdfSplitButton();
+};
+$("pdfSplitFileIdInput").oninput = updatePdfSplitButton;
+$("btnPdfSplitPreview").onclick = async () => {
+  const fileId = $("pdfSplitFileIdInput").value.trim();
+  if (!fileId) { setBadge("sPdfSplit", "fileId를 입력하세요", "err"); return; }
+  setBadge("sPdfSplit", "분할 중…", "wait");
+  const body = { fileId };
+  const maxSliceBytes = $("pdfSplitBudgetInput").value.trim();
+  const pagesPerSlice = $("pdfSplitPagesInput").value.trim();
+  if (maxSliceBytes) body.maxSliceBytes = Number(maxSliceBytes);
+  if (pagesPerSlice) body.pagesPerSlice = Number(pagesPerSlice);
+  const r = await call("POST", "/api/reviews/pdf-split-preview", body);
+  if (r.status !== 200 || !Array.isArray(r.json?.slices)) {
+    setBadge("sPdfSplit", "실패 " + r.status, "err");
+    $("pdfSplitResult").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+    return;
+  }
+  const slices = r.json.slices;
+  setBadge("sPdfSplit", `${slices.length}개 slice`, "ok");
+  const head = `<p class="muted">previewId: <code>${esc(r.json.previewId)}</code> —
+    파생 PDF·manifest가 S3 chunkingfile 프리픽스에 저장됨</p>`;
+  const allEmpty = slices.every(c => !c.previewText);
+  const scanHint = allEmpty ? `<p class="muted">⚠ 추출된 텍스트가 없습니다 — 이미지 기반 PDF(스캔·PPT
+    내보내기)로 보입니다. 내용은 부분 PDF를 모델이 직접 파싱하는 후속 단계에서 접근합니다.</p>` : "";
+  $("pdfSplitResult").innerHTML = head + scanHint + (slices.map((c, i) => {
+    const meta = [
+      `p.${c.pageStart}–${c.pageEnd}`,
+      `PDF ${c.pdfByteSize.toLocaleString()}B`,
+      `텍스트 ${c.textByteSize}B`,
+    ].join(" · ");
+    return `
+    <div class="q">
+      <span class="qtype">#${i + 1}</span>
+      <span class="muted">${meta}</span>
+      <div class="muted">└ <code>${esc(c.s3Key)}</code></div>
+      <pre style="white-space:pre-wrap;margin:.35rem 0 0">${esc(c.previewText)}</pre>
+    </div>`;
+  }).join("") || '<p class="muted">slice 없음</p>');
+};
+
+/* ---------- 4.8단계: 입력 토큰 계산 미리보기 (DEV-438) ---------- */
+function refreshTokenCountFileSelect() {
+  const sel = $("tokenCountFileSelect");
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">파일 선택 (4단계에서 자동 채움)</option>' + contents.map(c =>
+    `<option value="${esc(c.fileId)}">${esc(c.name)} (${esc(c.fileType)})</option>`).join("");
+  sel.value = contents.some(c => c.fileId === prev) ? prev : (contents.at(-1)?.fileId ?? "");
+  if (sel.value) $("tokenCountFileIdInput").value = sel.value;
+  updateTokenCountButton();
+}
+function updateTokenCountButton() {
+  $("btnTokenCount").disabled = !$("tokenCountFileIdInput").value.trim();
+}
+$("tokenCountFileSelect").onchange = () => {
+  if ($("tokenCountFileSelect").value) $("tokenCountFileIdInput").value = $("tokenCountFileSelect").value;
+  updateTokenCountButton();
+};
+$("tokenCountFileIdInput").oninput = updateTokenCountButton;
+$("btnTokenCount").onclick = async () => {
+  const fileId = $("tokenCountFileIdInput").value.trim();
+  if (!fileId) { setBadge("sTokenCount", "fileId를 입력하세요", "err"); return; }
+  setBadge("sTokenCount", "계산 중…", "wait");
+  const body = { fileId };
+  const modelId = $("tokenCountModelInput").value.trim();
+  const userPrompt = $("tokenCountPromptInput").value.trim();
+  if (modelId) body.modelId = modelId;
+  if (userPrompt) body.userPrompt = userPrompt;
+  const r = await call("POST", "/api/reviews/token-count-preview", body);
+  if (r.status !== 200 || typeof r.json?.inputTokens !== "number") {
+    setBadge("sTokenCount", "실패 " + r.status, "err");
+    $("tokenCountResult").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+    return;
+  }
+  setBadge("sTokenCount", `${r.json.inputTokens.toLocaleString()} 토큰`, "ok");
+  $("tokenCountResult").innerHTML = `
+    <div class="q">
+      <span class="qtype">입력 토큰</span>
+      <strong>총 ${r.json.inputTokens.toLocaleString()}</strong>
+      <span class="muted"> · 텍스트 ${r.json.textTokens.toLocaleString()}
+      · 이미지 ${r.json.imageTokens.toLocaleString()}
+      · 모델: <code>${esc(r.json.modelId)}</code></span>
+    </div>`;
+};
+
+/* ---------- 4.6단계: 적층(롤링 요약) 생성 실험 (DEV-415) ---------- */
+function refreshStackedFileSelect() {
+  const sel = $("stackedFileSelect");
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">파일 선택 (4단계에서 자동 채움)</option>' + contents.map(c =>
+    `<option value="${esc(c.fileId)}">${esc(c.name)} (${esc(c.fileType)})</option>`).join("");
+  sel.value = contents.some(c => c.fileId === prev) ? prev : (contents.at(-1)?.fileId ?? "");
+  if (sel.value) $("stackedFileIdInput").value = sel.value;
+  updateStackedButton();
+}
+function stackedModelId() {
+  return $("stackedModelSelect").value || $("stackedModelInput").value.trim();
+}
+function updateStackedButton() {
+  $("btnStacked").disabled = !(tokens?.accessToken && $("stackedFileIdInput").value.trim() && stackedModelId());
+}
+$("stackedFileSelect").onchange = () => {
+  if ($("stackedFileSelect").value) $("stackedFileIdInput").value = $("stackedFileSelect").value;
+  updateStackedButton();
+};
+$("stackedFileIdInput").oninput = updateStackedButton;
+$("stackedModelSelect").onchange = () => {
+  $("stackedModelInput").style.display = $("stackedModelSelect").value ? "none" : "";
+  updateStackedButton();
+};
+$("stackedModelInput").oninput = updateStackedButton;
+$("btnStacked").onclick = async () => {
+  const fileId = $("stackedFileIdInput").value.trim();
+  const summaryModelId = stackedModelId();
+  if (!fileId || !summaryModelId) { setBadge("sStacked", "fileId·모델을 입력하세요", "err"); return; }
+  setBadge("sStacked", "적층 생성 중… (수 분 걸릴 수 있음)", "wait");
+  $("stackedResult").innerHTML = "";
+  const startedAt = Date.now();
+  const timer = setInterval(() => {
+    $("stackedTimer").textContent = `${Math.round((Date.now() - startedAt) / 1000)}초 경과`;
+  }, 1000);
+  // 분할 미리보기 카드의 병합 크기 값을 그대로 사용 — 미리보기에서 본 분할과 동일하게 적층
+  const splitNum = id => { const v = $(id).value.trim(); return v ? Number(v) : undefined; };
+  const r = await call("POST", "/api/reviews/stacked-generate-preview", { fileId, summaryModelId,
+    minChars: splitNum("splitMinInput"), maxChars: splitNum("splitMaxInput"),
+    forceMergeChars: splitNum("splitForceInput") });
+  clearInterval(timer);
+  const elapsed = Math.round((Date.now() - startedAt) / 1000);
+  $("stackedTimer").textContent = `${elapsed}초 소요`;
+  if (r.status !== 200 || !Array.isArray(r.json?.quizzes)) {
+    setBadge("sStacked", "실패 " + r.status, "err");
+    $("stackedResult").innerHTML = `<pre>${pretty(r.text)}</pre>`;
+    return;
+  }
+  const { chunkCount, segmentCount, quizzes, steps, boundaries } = r.json;
+  setBadge("sStacked",
+    `청크 ${chunkCount} · 세그먼트 ${segmentCount} · 요약 ${steps.length}단계 · 문항 ${quizzes.length}`, "ok");
+  const boundariesHtml = (boundaries ?? []).length ? `
+    <details>
+      <summary>경계 판정 기록 (${boundaries.filter(b => b.boundary).length}개 경계 / ${boundaries.length}회 판정)</summary>
+      <pre>${boundaries.map(b =>
+        `청크#${b.chunkIndex + 1}  sim=${b.similarity.toFixed(4)}` +
+        (b.baselineMean != null
+          ? `  기준선=${b.baselineMean.toFixed(4)}  임계=${b.threshold.toFixed(4)}  → ${b.boundary ? "✂ 경계" : "계속"}`
+          : `  (기준선 미형성 — 편입만)`)).join("\n")}</pre>
+    </details>` : "";
+  const stepsHtml = steps.map(s => `
+    <details>
+      <summary>[seg ${s.segment}] 요약 ${s.step}단계 — ${esc(s.modelId)} · in≈${s.inputTokens}tok · out≈${s.outputTokens}tok · ${s.durationMs}ms</summary>
+      <pre style="white-space:pre-wrap">${esc(s.summary)}</pre>
+    </details>`).join("");
+  const quizHtml = quizzes.map((q, i) => `
+    <div class="q">
+      <span class="qtype">Q${i + 1}</span> ${esc(q.question)}
+      <ul>${q.choices.map(c => `<li${c === q.answer ? ' class="answer"' : ""}>${esc(c)}</li>`).join("")}</ul>
+    </div>`).join("");
+  $("stackedResult").innerHTML =
+    boundariesHtml
+    + (steps.length ? `<h3 style="font-size:.95rem;margin:.6rem 0 .2rem">단계별 요약</h3>${stepsHtml}` :
+      '<p class="muted">청크 1개 — 요약 생략, 원문으로 바로 생성됨</p>')
+    + `<h3 style="font-size:.95rem;margin:.8rem 0 .2rem">생성 문항 (세그먼트 합집합)</h3>${quizHtml || '<p class="muted">문항 없음</p>'}`;
 };
 
 /* ---------- 5단계: 리뷰(퀴즈) 생성 (비동기 잡 + 폴링) ---------- */
@@ -911,7 +1256,7 @@ $("btnRaw").onclick = async () => {
   else if (r.json?.proxyError) setBadge("health", "API 서버 응답 없음", "err");
   else setBadge("health", "응답 " + r.status, r.status < 500 ? "ok" : "err");
   renderTokens();
-  if (tokens?.accessToken) refreshConnections(true).then(() => {});
+  if (tokens?.accessToken) ensureTermsAgreed().then(() => refreshConnections(true)).catch(e => setBadge("s15", "오류 " + e, "err"));
 })();
 </script>
 </body>

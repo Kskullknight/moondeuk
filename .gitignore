@@ -43,6 +43,7 @@ out/
 docker/.env
 
 ### Local tooling ###
+/workbench/
 .claude/
 .serena/
 .remember/

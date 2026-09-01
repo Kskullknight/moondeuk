@@ -16,25 +16,25 @@ public class NotionConnectionRepositoryImpl implements NotionConnectionRepositor
 
     @Override
     public NotionConnection save(NotionConnection connection) {
-        jpaRepository.save(toEntity(connection));
+        jpaRepository.save(NotionConnectionJpaEntity.from(connection));
         return connection;
     }
 
     @Override
     public Optional<NotionConnection> findById(String connectionId) {
-        return jpaRepository.findById(connectionId).map(NotionConnectionRepositoryImpl::toDomain);
+        return jpaRepository.findById(connectionId).map(NotionConnectionJpaEntity::toNotionConnection);
     }
 
     @Override
     public Optional<NotionConnection> findByMemberIdAndWorkspaceId(String memberId, String workspaceId) {
         return jpaRepository.findByMemberIdAndWorkspaceId(memberId, workspaceId)
-                .map(NotionConnectionRepositoryImpl::toDomain);
+                .map(NotionConnectionJpaEntity::toNotionConnection);
     }
 
     @Override
     public List<NotionConnection> findAllByMemberId(String memberId) {
         return jpaRepository.findAllByMemberId(memberId).stream()
-                .map(NotionConnectionRepositoryImpl::toDomain)
+                .map(NotionConnectionJpaEntity::toNotionConnection)
                 .toList();
     }
 
@@ -53,16 +53,5 @@ public class NotionConnectionRepositoryImpl implements NotionConnectionRepositor
     @Override
     public void delete(NotionConnection connection) {
         jpaRepository.deleteById(connection.getId());
-    }
-
-    private static NotionConnectionJpaEntity toEntity(NotionConnection c) {
-        return new NotionConnectionJpaEntity(c.getId(), c.getMemberId(), c.getWorkspaceId(),
-                c.getWorkspaceName(), c.getBotId(), c.getAccessToken(),
-                c.getSyncStatus(), c.getLastSyncedAt(), c.getCreatedAt());
-    }
-
-    private static NotionConnection toDomain(NotionConnectionJpaEntity e) {
-        return NotionConnection.reconstitute(e.id, e.memberId, e.workspaceId, e.workspaceName,
-                e.botId, e.accessToken, e.syncStatus, e.lastSyncedAt, e.createdAt);
     }
 }

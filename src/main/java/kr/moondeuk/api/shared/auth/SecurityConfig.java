@@ -3,6 +3,7 @@ package kr.moondeuk.api.shared.auth;
 import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -34,7 +35,10 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http,
-                                           MemberRepository memberRepository) throws Exception {
+                                           MemberRepository memberRepository,
+                                           @Value("${app.terms.current-version}") String currentTermsVersion,
+                                           @Value("${app.terms.enforce-current-version}") boolean enforceCurrentTermsVersion)
+            throws Exception {
         http
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(session ->
@@ -46,14 +50,19 @@ public class SecurityConfig {
                         // 공개 차단은 ALB 리스너 규칙(/actuator/* → 404)이 담당.
                         .requestMatchers("/actuator/prometheus").permitAll()
                         .requestMatchers("/api/auth/**").permitAll()
+                        // 청킹 실험 워크벤치 UI(정적 페이지)와 그 부트스트랩 설정 — 페이지 안에서 구글 로그인 후 API를 호출한다 (DEV-442)
+                        .requestMatchers("/workbench/**", "/api/workbench/config").permitAll()
                         // 노션 OAuth redirect는 브라우저가 토큰 없이 도착한다
                         .requestMatchers("/api/connections/notion/callback").permitAll()
+                        // RevenueCat 웹훅 — 자체 Authorization 헤더 대조로 인증한다(컨트롤러에서 검증)
+                        .requestMatchers("/api/webhooks/revenuecat").permitAll()
                         // Swagger UI/OpenAPI 문서 - 실제 노출은 springdoc enabled 플래그(dev 프로파일)로만 제어된다
                         .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**", "/v3/api-docs.yaml").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
                 .addFilterAfter(new MdcMemberIdFilter(), AuthorizationFilter.class)
-                .addFilterAfter(new WithdrawnMemberFilter(memberRepository), MdcMemberIdFilter.class);
+                .addFilterAfter(new MemberAccessFilter(memberRepository, currentTermsVersion,
+                        enforceCurrentTermsVersion), MdcMemberIdFilter.class);
         return http.build();
     }
 

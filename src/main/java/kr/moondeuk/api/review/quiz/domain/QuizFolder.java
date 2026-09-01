@@ -9,6 +9,7 @@ import lombok.Getter;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -25,6 +26,8 @@ public class QuizFolder {
     Instant createdAt;
     Instant updatedAt;
     List<Quiz> quizzes;
+    // 가입 시 시드되는 예시 폴더 여부(DEV-394) — 클라이언트가 잠금화면 큐에서만 제외한다.
+    boolean example;
 
     QuizFolder(String id, String memberId, List<QuizFolderSource> sources,
                String name, boolean active, Instant createdAt, Instant updatedAt,
@@ -64,6 +67,13 @@ public class QuizFolder {
         return new QuizFolderCreation(folder, skippedCount);
     }
 
+    // 예시 폴더(DEV-394) — 원천 소스 없이 앱이 정의한 콘텐츠로 만든다. 그 외 동작은 일반 폴더와 동일.
+    public static QuizFolder createExample(String memberId, String name, List<QuizCommand> commands) {
+        QuizFolder folder = create(memberId, name, List.of(), commands).folder();
+        folder.example = true;
+        return folder;
+    }
+
     // 단일 소스 폴더 — 기존 호출부 호환용 위임
     public static QuizFolderCreation create(String memberId, SourceType sourceType, String fileId,
                                             String name, List<QuizCommand> commands) {
@@ -71,17 +81,23 @@ public class QuizFolder {
     }
 
     public static QuizFolder reconstitute(String id, String memberId, List<QuizFolderSource> sources,
-                                          String name, boolean active,
+                                          String name, boolean active, boolean example,
                                           Instant createdAt, Instant updatedAt, List<Quiz> quizzes) {
-        return new QuizFolder(id, memberId, new ArrayList<>(sources), name, active,
+        QuizFolder folder = new QuizFolder(id, memberId, new ArrayList<>(sources), name, active,
                 createdAt, updatedAt, new ArrayList<>(quizzes));
+        folder.example = example;
+        return folder;
     }
 
     public static Quiz draftToQuiz(QuizCommand command, String folderId, Instant now) {
+        // 보기 순서는 저장 전에 셔플한다(DEV-420) — LLM·시드 커맨드 모두 정답을 첫 보기로 내는
+        // 경향이 있고, 모의고사가 저장 순서를 그대로 복사해 정답이 1번에 몰린다.
+        List<String> choices = new ArrayList<>(command.choices());
+        Collections.shuffle(choices);
         // 정답 텍스트를 보기 번호로 환산해 저장한다(정답 검증은 생성/추가 시점에 선행).
-        int answerNumber = command.choices().indexOf(command.answer());
+        int answerNumber = choices.indexOf(command.answer());
         return new Quiz(UUID.randomUUID().toString(), folderId,
-                command.question(), command.choices(), answerNumber, true,
+                command.question(), choices, answerNumber, true,
                 command.sourceFileId(), command.sourceName(), command.sourceType(), now, now);
     }
 

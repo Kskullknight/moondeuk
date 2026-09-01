@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>문득 생성 워크벤치</title>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e6e8ee; --muted: #8b93a7;
+    --accent: #6ea8fe; --ok: #4cd08a; --warn: #f5c451; --bad: #ff6b6b;
+    --p-v4: #8b93a7; --p-structural: #f5c451; --p-refine: #ff8fab; --p-semantic: #6ea8fe; --p-other: #b48cff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, "Pretendard", "Noto Sans KR", sans-serif; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 16px; margin: 0; }
+  main { max-width: 1400px; margin: 0 auto; padding: 16px 20px 60px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  section h2 { font-size: 14px; margin: 0 0 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  input, select, button { font: inherit; color: var(--text); background: #0f1115; border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; }
+  input[type=number] { width: 110px; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); color: #0b1020; border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  .checks { display: flex; gap: 10px; flex-wrap: wrap; }
+  .checks label { flex-direction: row; align-items: center; gap: 6px; color: var(--text); padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .chip { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); }
+  .chip.RUNNING { color: var(--warn); border-color: var(--warn); }
+  .chip.SUCCEEDED, .chip.COMPLETED { color: var(--ok); border-color: var(--ok); }
+  .chip.FAILED { color: var(--bad); border-color: var(--bad); }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  .spark { display: inline-flex; gap: 2px; align-items: flex-end; height: 22px; }
+  .spark i { display: block; width: 8px; background: var(--accent); border-radius: 2px 2px 0 0; min-height: 2px; }
+  .timeline { display: grid; grid-template-columns: 110px 1fr; gap: 6px 10px; align-items: center; }
+  .track { display: flex; height: 22px; gap: 2px; }
+  .track span { display: block; border-radius: 4px; font-size: 11px; line-height: 22px; text-align: center; color: #0b1020; overflow: hidden; white-space: nowrap; }
+  .axis { display: flex; font-size: 11px; color: var(--muted); }
+  .axis span { flex: 1; text-align: center; }
+  .cols { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  details { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+  summary { cursor: pointer; }
+  .quiz { padding: 8px 0; border-top: 1px dashed var(--line); }
+  .quiz .q { font-weight: 600; }
+  .quiz ol { margin: 4px 0 0 18px; padding: 0; color: var(--muted); }
+  .quiz ol li.ans { color: var(--ok); }
+  .badge { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; margin-left: 6px; }
+  .bars { display: flex; align-items: flex-end; gap: 3px; height: 90px; border-bottom: 1px solid var(--line); padding-bottom: 2px; }
+  .bars i { display: block; flex: 1; background: var(--muted); min-height: 1px; border-radius: 2px 2px 0 0; position: relative; }
+  .bars i.cut { background: var(--accent); }
+  .bars i.cut::after { content: "✂"; position: absolute; top: -16px; left: 0; right: 0; text-align: center; font-size: 10px; color: var(--accent); }
+  pre { background: #0b0d12; border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow: auto; max-height: 320px; font-size: 12px; }
+  .err { color: var(--bad); white-space: pre-wrap; }
+  .hidden { display: none !important; }
+  .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 6px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>문득 생성 워크벤치 <span class="muted">청킹 파이프라인 비교 (DEV-442)</span></h1>
+  <div id="auth">
+    <div id="gsi-button"></div>
+    <span id="who" class="hidden"><span class="muted" id="who-text"></span> <button id="logout">로그아웃</button></span>
+  </div>
+</header>
+<main>
+  <section id="login-note">
+    <h2>로그인</h2>
+    <p class="muted">구글 계정으로 로그인하면 본인 파일로 실행할 수 있습니다. Google 콘솔의 웹 클라이언트에 이 페이지의 오리진(<code id="origin"></code>)이 "승인된 JavaScript 원본"으로 등록돼 있어야 합니다.</p>
+    <p class="err hidden" id="login-err"></p>
+  </section>
+
+  <section id="form" class="hidden">
+    <h2>실행</h2>
+    <div class="row">
+      <label>파일 (마크다운) <select id="file" style="min-width:320px"></select></label>
+      <button id="reload-files">새로고침</button>
+      <label>요약 모델 <select id="model" style="min-width:260px"></select></label>
+      <label>생성 모델 <select id="gen-model" style="min-width:260px"></select></label>
+      <label>총 문항 예산 <input id="budget" type="number" min="1" max="60" placeholder="25"></label>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label>파이프라인 <div class="checks" id="pipelines"></div></label>
+    </div>
+    <div class="row" style="margin-top:10px" id="semantic-opts">
+      <label>semantic target(자) <input id="s-target" type="number" placeholder="10000"></label>
+      <label>max(자) <input id="s-max" type="number" placeholder="20000"></label>
+      <label>min(자) <input id="s-min" type="number" placeholder="2000"></label>
+      <button class="primary" id="run">실행</button>
+    </div>
+    <p class="err hidden" id="form-err"></p>
+  </section>
+
+  <section id="status" class="hidden">
+    <h2>진행 <span class="muted" id="run-id"></span></h2>
+    <div id="status-chips"></div>
+    <p class="err hidden" id="run-err"></p>
+  </section>
+
+  <section id="compare" class="hidden">
+    <h2>비교</h2>
+    <h3>지표 <button id="load-costs" style="margin-left:8px">LangSmith 비용 불러오기</button> <span class="muted" id="costs-note"></span></h3>
+    <div style="overflow-x:auto"><table id="metrics"></table></div>
+
+    <h3>세그먼트 구성 <span class="muted">청크 축 위 그룹 경계 — 색 블록 하나가 생성 단위, 숫자 = 생성 문항 수. 마우스를 올리면 배분 근거</span></h3>
+    <div class="timeline" id="timeline"></div>
+
+    <h3>배분 근거</h3>
+    <div class="cols" id="allocation"></div>
+
+    <h3>문항</h3>
+    <div class="cols" id="quizzes"></div>
+
+    <h3>메타</h3>
+    <div class="cols" id="meta"></div>
+
+    <div class="row" style="margin-top:12px">
+      <button id="download">원본 JSON 다운로드</button>
+      <button id="toggle-raw">원본 JSON 보기</button>
+    </div>
+    <pre id="raw" class="hidden"></pre>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const state = { token: localStorage.getItem('wb.token'), config: null, run: null, timer: null };
+  const colorOf = (id) => ({ baseline: 'var(--p-v4)', refine: 'var(--p-refine)', semantic: 'var(--p-semantic)' })[id] || 'var(--p-other)';
+  $('origin').textContent = location.origin;
+
+  // ---------- API ----------
+  async function api(path, opts = {}) {
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+    if (state.token) headers.Authorization = 'Bearer ' + state.token;
+    const res = await fetch(path, Object.assign({}, opts, { headers }));
+    if (res.status === 401 && state.token) { logout(); throw new Error('세션이 만료됐습니다. 다시 로그인하세요.'); }
+    const text = await res.text();
+    let body = null; try { body = text ? JSON.parse(text) : null; } catch { body = { detail: text }; }
+    if (!res.ok) {
+      // 약관 미동의 → 현재 버전에 동의하고 1회 재시도 (실험 도구 — 사용자는 본인 계정)
+      if (res.status === 403 && body && body.code === 'TERMS_NOT_AGREED' && !opts._retried) {
+        await agreeTerms();
+        return api(path, Object.assign({}, opts, { _retried: true }));
+      }
+      throw new Error((body && (body.detail || body.title || body.code)) || (res.status + ' ' + res.statusText));
+    }
+    return body;
+  }
+  async function agreeTerms() {
+    const terms = await api('/api/members/me/terms');
+    await api('/api/members/me/terms/agree', { method: 'POST', body: JSON.stringify({ termsVersion: terms.currentVersion }), _retried: true });
+  }
+
+  // ---------- 로그인 ----------
+  async function boot() {
+    state.config = await api('/api/workbench/config');
+    renderPipelines(state.config.pipelines);
+    renderModels();
+    if (state.token) { onLoggedIn(); return; }
+    const init = () => {
+      if (!window.google) { setTimeout(init, 200); return; }
+      google.accounts.id.initialize({ client_id: state.config.googleClientId, callback: onGoogleCredential });
+      google.accounts.id.renderButton($('gsi-button'), { theme: 'filled_black', size: 'medium', text: 'signin_with' });
+    };
+    init();
+  }
+  async function onGoogleCredential(resp) {
+    try {
+      const login = await api('/api/auth/google', { method: 'POST', body: JSON.stringify({ idToken: resp.credential }) });
+      state.token = login.accessToken; localStorage.setItem('wb.token', state.token);
+      if (!login.termsAgreed) await agreeTerms();
+      onLoggedIn();
+    } catch (e) { show('login-err', e.message); }
+  }
+  function onLoggedIn() {
+    const sub = (() => { try { return JSON.parse(atob(state.token.split('.')[1])).sub; } catch { return '?'; } })();
+    $('who-text').textContent = 'memberId ' + sub;
+    $('who').classList.remove('hidden'); $('gsi-button').classList.add('hidden');
+    $('login-note').classList.add('hidden'); $('form').classList.remove('hidden');
+    loadFiles();
+  }
+  function logout() {
+    state.token = null; localStorage.removeItem('wb.token');
+    location.reload();
+  }
+  $('logout').onclick = logout;
+
+  // ---------- 폼 ----------
+  function renderPipelines(ids) {
+    $('pipelines').innerHTML = ids.map(id =>
+      `<label><input type="checkbox" value="${id}" checked><span class="dot" style="background:${colorOf(id)}"></span>${id}</label>`).join('');
+  }
+  function renderModels() {
+    const c = state.config;
+    const opt = (v, selected) => `<option value="${esc(v)}"${selected ? ' selected' : ''}>${esc(v)}</option>`;
+    const savedSummary = localStorage.getItem('wb.model') || c.summaryModels[0];
+    $('model').innerHTML = c.summaryModels.map(v => opt(v, v === savedSummary)).join('');
+    const gens = c.generationModels.includes(c.defaultGenerationModel) ? c.generationModels : [c.defaultGenerationModel, ...c.generationModels];
+    const savedGen = localStorage.getItem('wb.genModel') || c.defaultGenerationModel;
+    $('gen-model').innerHTML = gens.map(v => opt(v, v === savedGen) ).join('');
+  }
+  async function loadFiles() {
+    try {
+      const { files } = await api('/api/reviews/workbench/files');
+      $('file').innerHTML = files.length
+        ? files.map(f => `<option value="${f.fileId}">${esc(f.name)} · ${(f.fileSize / 1024).toFixed(1)}KB · ${(f.createdAt || '').slice(0, 10)}</option>`).join('')
+        : '<option value="">(마크다운 파일 없음 — 앱에서 업로드/노션 연동 후 새로고침)</option>';
+    } catch (e) { show('form-err', e.message); }
+  }
+  $('reload-files').onclick = loadFiles;
+
+  $('run').onclick = async () => {
+    hide('form-err');
+    const pipelines = [...document.querySelectorAll('#pipelines input:checked')].map(i => i.value);
+    const fileId = $('file').value;
+    const summaryModelId = $('model').value;
+    const generationModelId = $('gen-model').value;
+    if (!fileId) return show('form-err', '파일을 선택하세요');
+    if (!pipelines.length) return show('form-err', '파이프라인을 하나 이상 선택하세요');
+    if (!summaryModelId) return show('form-err', '요약 모델을 선택하세요');
+    localStorage.setItem('wb.model', summaryModelId);
+    localStorage.setItem('wb.genModel', generationModelId);
+    const options = {};
+    const sem = {};
+    if ($('s-target').value) sem.targetChars = +$('s-target').value;
+    if ($('s-max').value) sem.maxChars = +$('s-max').value;
+    if ($('s-min').value) sem.minChars = +$('s-min').value;
+    if (Object.keys(sem).length) options.semantic = sem;
+    const body = { fileId, pipelines, summaryModelId, generationModelId, options };
+    if ($('budget').value) body.totalBudget = +$('budget').value;
+    try {
+      $('run').disabled = true;
+      const started = await api('/api/reviews/workbench/runs', { method: 'POST', body: JSON.stringify(body) });
+      $('compare').classList.add('hidden'); $('status').classList.remove('hidden');
+      $('run-id').textContent = started.runId;
+      poll(started.runId);
+    } catch (e) { show('form-err', e.message); $('run').disabled = false; }
+  };
+
+  // ---------- 폴링 ----------
+  async function poll(runId) {
+    clearTimeout(state.timer);
+    try {
+      const run = await api('/api/reviews/workbench/runs/' + runId);
+      state.run = run;
+      renderStatus(run);
+      if (run.status === 'RUNNING') { state.timer = setTimeout(() => poll(runId), 2000); return; }
+      $('run').disabled = false;
+      if (run.status === 'FAILED') show('run-err', '실행 실패: ' + run.error);
+      renderCompare(run);
+    } catch (e) { show('run-err', e.message); $('run').disabled = false; }
+  }
+  function renderStatus(run) {
+    hide('run-err');
+    $('status-chips').innerHTML = `<span class="chip ${run.status}">${run.status}</span> ` +
+      Object.entries(run.pipelines).map(([id, p]) =>
+        `<span class="chip ${p.status}"><span class="dot" style="background:${colorOf(id)}"></span>${id} ${p.status}${p.durationMs ? ' · ' + (p.durationMs / 1000).toFixed(1) + 's' : ''}</span>`).join(' ') +
+      (run.persistError ? ` <span class="err">파일 저장 실패: ${esc(run.persistError)}</span>` : '');
+  }
+
+  // ---------- 비교 ----------
+  function renderCompare(run) {
+    $('compare').classList.remove('hidden');
+    const ids = Object.keys(run.pipelines);
+    const ok = ids.filter(id => run.pipelines[id].status === 'SUCCEEDED');
+
+    // 지표
+    const m = run.metrics || {};
+    const rows = [
+      ['상태', id => `<span class="chip ${run.pipelines[id].status}">${run.pipelines[id].status}</span>${run.pipelines[id].error ? `<div class="err">${esc(run.pipelines[id].error)}</div>` : ''}`],
+      ['문항 수', id => m[id] ? m[id].quizCount : '–'],
+      ['위치 십분위', id => m[id] && m[id].positionDeciles ? spark(m[id].positionDeciles) : '<span class="muted">출처 없음</span>'],
+      ['중복 쌍 / 률', id => m[id] ? `${m[id].duplicatePairs} / ${(m[id].duplicateRate * 100).toFixed(0)}%` : '–'],
+      ['토큰(추정)', id => m[id] ? m[id].estimatedTokens.toLocaleString() : '–'],
+      ['지연', id => run.pipelines[id].durationMs ? (run.pipelines[id].durationMs / 1000).toFixed(1) + 's' : '–'],
+      ['그룹 수', id => run.pipelines[id].groups.length || '–'],
+      ['LLM 호출', id => callSummary(run.pipelines[id].steps)],
+      ['실사용 토큰 (LangSmith)', id => cost(run, id) ? `${cost(run, id).promptTokens.toLocaleString()} / ${cost(run, id).completionTokens.toLocaleString()} · ${cost(run, id).llmCalls}건` : '<span class="muted">미조회</span>'],
+      ['비용 $ (LangSmith)', id => cost(run, id) ? `${cost(run, id).costUsd.toFixed(4)}${cost(run, id).unpricedModels.length ? ` <span class="err" title="가격표 미등록: ${esc(cost(run, id).unpricedModels.join(', '))}">⚠ 일부 미산정</span>` : ''}` : '<span class="muted">미조회</span>'],
+      ['문항당 $', id => cost(run, id) && cost(run, id).costPerQuizUsd != null ? cost(run, id).costPerQuizUsd.toFixed(4) : '–'],
+    ];
+    $('metrics').innerHTML = `<tr><th></th>${ids.map(id => `<th><span class="dot" style="background:${colorOf(id)}"></span>${id}</th>`).join('')}</tr>` +
+      rows.map(([name, f]) => `<tr><th>${name}</th>${ids.map(id => `<td>${f(id)}</td>`).join('')}</tr>`).join('');
+
+    // 타임라인
+    const n = run.chunkCount;
+    $('timeline').innerHTML = `<div class="muted">청크</div><div class="axis">${Array.from({ length: n }, (_, i) => `<span>${i}</span>`).join('')}</div>` +
+      ok.map(id => `<div><span class="dot" style="background:${colorOf(id)}"></span>${id}</div><div class="track">` +
+        run.pipelines[id].groups.map(g => `<span style="flex:${g.chunkEnd - g.chunkStart};background:${colorOf(id)};opacity:${g.quizCount ? 1 : .35}" title="그룹 ${g.index} [${g.chunkStart},${g.chunkEnd}) 중요도 ${g.weight} · 배분 ${g.allocated} · 생성 ${g.quizCount}${g.reason ? '\n' + g.reason : ''}">${g.quizCount}</span>`).join('') + '</div>').join('');
+
+    // 배분 근거 — 세그먼트별 중요도·배분·생성
+    $('allocation').innerHTML = ok.filter(id => run.pipelines[id].groups.some(g => g.reason)).map(id =>
+      `<div><div><span class="dot" style="background:${colorOf(id)}"></span><b>${id}</b></div><table><tr><th>#</th><th>청크</th><th>w</th><th>배분</th><th>생성</th><th>근거</th></tr>` +
+      run.pipelines[id].groups.map(g => `<tr><td>${g.index}</td><td>${g.chunkStart}–${g.chunkEnd - 1}</td><td>${g.weight}</td><td>${g.allocated}</td><td>${g.quizCount}</td><td class="muted">${esc(g.reason || '')}</td></tr>`).join('') + '</table></div>').join('');
+
+    // 문항
+    $('quizzes').innerHTML = ok.map(id => `<details open><summary><span class="dot" style="background:${colorOf(id)}"></span>${id} · ${run.pipelines[id].quizzes.length}문항</summary>` +
+      run.pipelines[id].quizzes.map(q => `<div class="quiz"><div class="q">${esc(q.question)}${q.provenance ? `<span class="badge">청크 ${q.provenance.chunkStart}–${q.provenance.chunkEnd - 1}</span>` : '<span class="badge">출처 없음</span>'}</div><ol>${q.choices.map(c => `<li class="${c === q.answer ? 'ans' : ''}">${esc(c)}</li>`).join('')}</ol></div>`).join('') + '</details>').join('');
+
+    // 메타
+    $('meta').innerHTML = ok.map(id => {
+      const meta = run.pipelines[id].meta || {};
+      let html = '';
+      if (meta.distances) {
+        const cuts = new Set(meta.finalCuts || []);
+        const max = Math.max(...meta.distances, 1e-9);
+        html += `<div class="muted">인접 거리 (1−cos) · median ${num(meta.median)} · MAD ${num(meta.mad)} · target/max/min ${meta.targetChars}/${meta.maxChars}/${meta.minChars}${meta.oversizedSegments && meta.oversizedSegments.length ? ' · 과대 세그먼트 ' + meta.oversizedSegments.join(',') : ''}</div>` +
+          `<div class="bars">${meta.distances.map((d, i) => `<i class="${cuts.has(i) ? 'cut' : ''}" style="height:${(d / max * 100).toFixed(0)}%" title="청크 ${i}|${i + 1}: ${num(d)}"></i>`).join('')}</div>`;
+      }
+      if (meta.boundaries) {
+        html += `<div class="muted">경계 판정 (sim < α×baseline)${meta.budgetSource ? ' · 예산: ' + meta.budgetSource : ''}</div><table><tr><th>청크</th><th>sim</th><th>baseline</th><th>threshold</th><th>경계</th></tr>` +
+          meta.boundaries.map(b => `<tr><td>${b.chunkIndex}</td><td>${num(b.similarity)}</td><td>${b.baselineMean == null ? '–' : num(b.baselineMean)}</td><td>${b.threshold == null ? '–' : num(b.threshold)}</td><td>${b.boundary ? '✂' : ''}</td></tr>`).join('') + '</table>';
+      }
+      const steps = run.pipelines[id].steps || [];
+      if (steps.length) {
+        html += `<details><summary class="muted">LLM 호출 ${steps.length}건</summary><table><tr><th>kind</th><th>seg</th><th>model</th><th>in</th><th>out</th><th>ms</th></tr>` +
+          steps.map(s => `<tr><td>${s.kind}</td><td>${s.segment == null ? '–' : s.segment}</td><td>${s.modelId || '–'}</td><td>${s.inputTokens}</td><td>${s.outputTokens}</td><td>${s.durationMs}</td></tr>`).join('') + '</table></details>';
+      }
+      return `<div><div><span class="dot" style="background:${colorOf(id)}"></span><b>${id}</b></div>${html || '<span class="muted">메타 없음</span>'}</div>`;
+    }).join('');
+
+    $('raw').textContent = JSON.stringify(run, null, 2);
+  }
+  function cost(run, id) { return run.costs && run.costs[id]; }
+  $('load-costs').onclick = async () => {
+    if (!state.run) return;
+    $('load-costs').disabled = true; $('costs-note').textContent = '조회 중…';
+    try {
+      const run = await api('/api/reviews/workbench/runs/' + state.run.runId + '/costs', { method: 'POST' });
+      state.run = run; renderCompare(run);
+      const n = Object.values(run.costs || {}).reduce((a, c) => a + c.llmCalls, 0);
+      $('costs-note').textContent = n ? `LLM 호출 ${n}건 반영` : '아직 트레이스가 없습니다 — 몇 초 뒤 다시 눌러주세요';
+    } catch (e) { $('costs-note').textContent = e.message; }
+    $('load-costs').disabled = false;
+  };
+  function callSummary(steps) {
+    const c = {}; (steps || []).forEach(s => { c[s.kind] = (c[s.kind] || 0) + 1; });
+    return Object.entries(c).map(([k, v]) => `${k}×${v}`).join(' ') || '–';
+  }
+  function spark(deciles) {
+    const max = Math.max(...deciles, 1);
+    return `<span class="spark" title="${deciles.join(', ')}">${deciles.map(v => `<i style="height:${Math.max(2, v / max * 22)}px" title="${v}"></i>`).join('')}</span>`;
+  }
+  $('download').onclick = () => {
+    const blob = new Blob([JSON.stringify(state.run, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = state.run.runId + '.json'; a.click();
+  };
+  $('toggle-raw').onclick = () => $('raw').classList.toggle('hidden');
+
+  // ---------- util ----------
+  function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
+  function num(v) { return v == null ? '–' : Number(v).toFixed(3); }
+  function show(id, msg) { const el = $(id); el.textContent = msg; el.classList.remove('hidden'); }
+  function hide(id) { $(id).classList.add('hidden'); }
+
+  boot().catch(e => show('login-err', '설정을 불러오지 못했습니다: ' + e.message));
+})();
+</script>
+</body>
+</html>

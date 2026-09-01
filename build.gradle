@@ -27,6 +27,8 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
 	implementation 'org.springframework.boot:spring-boot-starter-security-oauth2-resource-server'
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	// @Valid 요청 검증 - springdoc 전이 의존성에 기대지 않도록 직접 선언
+	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.ai:spring-ai-starter-model-bedrock-converse'
 	implementation 'software.amazon.awssdk:s3'
 	implementation 'software.amazon.awssdk:bedrockruntime'
@@ -38,6 +40,10 @@ dependencies {
 	implementation 'net.logstash.logback:logstash-logback-encoder:8.1'
 	// JDK 기본 ImageIO는 WebP를 못 읽는다 — 노션 이미지 축소(ImageFitter)에 필요. 순수 자바 SPI 자동 등록.
 	implementation 'com.twelvemonkeys.imageio:imageio-webp:3.12.0'
+	// PDF 분할 실험(DEV-423) — 페이지 텍스트 추출·페이지 단위 부분 PDF 생성. 재현성 위해 버전 고정.
+	implementation 'org.apache.pdfbox:pdfbox:3.0.8'
+	// LLM 입력 토큰 로컬 근사(cl100k_base 토크나이저, DEV-438) — 전이 의존성에 기대지 않도록 직접 선언·버전 고정.
+	implementation 'com.knuddels:jtokkit:1.1.0'
 	implementation 'org.springframework.boot:spring-boot-micrometer-tracing-brave'
 	implementation 'io.micrometer:micrometer-tracing-bridge-brave'
 	implementation 'io.opentelemetry:opentelemetry-sdk'

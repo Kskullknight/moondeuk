@@ -109,11 +109,13 @@ class QuizFolderPersistenceTest extends AbstractPersistenceTest {
             // when
             QuizFolder found = folderRepository.findById(folder.getId()).orElseThrow();
 
-            // then — 보기가 생성 순서 그대로 보존되고, 정답(answer)이 보기 중 하나와 일치한다
+            // then — 저장 시점 순서(생성 시 셔플됨, DEV-420) 그대로 복원되고, 정답이 보기 중 하나와 일치한다
             Quiz quiz = found.getQuizzes().get(0);
-            assertThat(quiz.getChoices()).containsExactly(
+            assertThat(quiz.getChoices()).containsExactlyElementsOf(
+                    folder.getQuizzes().get(0).getChoices());
+            assertThat(quiz.getChoices()).containsExactlyInAnyOrder(
                     "READ UNCOMMITTED", "READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE");
-            assertThat(quiz.getChoices()).contains(quiz.getAnswer());
+            assertThat(quiz.getAnswer()).isEqualTo("READ UNCOMMITTED");
         }
 
         @Test

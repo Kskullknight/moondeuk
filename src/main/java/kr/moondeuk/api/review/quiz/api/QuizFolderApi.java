@@ -21,6 +21,17 @@ public interface QuizFolderApi {
     })
     QuizFoldersResponse list(Jwt jwt);
 
+    @Operation(summary = "폴더 단건 조회",
+            description = "퀴즈 폴더 하나의 요약(목록 항목과 동일 스키마)을 반환한다. "
+                    + "진척도 집계를 해당 폴더 범위로만 수행해 목록 조회보다 가볍다. (DEV-401)")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "폴더 요약 반환", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "403", description = "본인 소유가 아닌 폴더"),
+            @ApiResponse(responseCode = "404", description = "폴더를 찾을 수 없음")
+    })
+    QuizFoldersResponse.QuizFolderSummaryResponse get(Jwt jwt,
+            @Parameter(description = "퀴즈 폴더 ID", required = true) String folderId);
+
     @Operation(summary = "폴더 수정 (이름·활성 상태)",
             description = "퀴즈 폴더를 부분 수정한다. 포함된 필드만 변경되며, "
                     + "active 변경은 하위 퀴즈 전체에 전파되어 복습 대기열 포함/제외를 일괄 처리한다.")

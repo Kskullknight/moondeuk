@@ -2,6 +2,7 @@ package kr.moondeuk.api.review.generation.application;
 
 import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
 
+import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.InvalidQuizChoicesException;
@@ -14,7 +15,9 @@ import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
@@ -29,12 +32,15 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.slf4j.MDC;
 
 // 파일 여러 개 → 폴더 1개 파이프라인(DEV-248). 파일별로 독립 시도 — 부분 실패 정책.
 // 단계별 잡 저장은 각각 짧은 트랜잭션 — 내부 LLM 장시간 호출이 있으므로 전체를 한 트랜잭션으로 묶지 않는다.
 @Slf4j
 @Service
 public class QuizGenerationService {
+
+    static final String MDC_JOB_ID = "jobId";
 
     private final QuizGenerationJobRepository jobRepository;
     private final QuizFolderRepository folderRepository;
@@ -43,6 +49,7 @@ public class QuizGenerationService {
     private final LlmClient llmClient;
     private final ReviewCardService reviewCardService;
     private final PostHogAnalytics analytics;
+    private final GenerationBillingService generationBillingService;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
@@ -50,7 +57,8 @@ public class QuizGenerationService {
                                  NotionImageRepository notionImageRepository,
                                  @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
                                  ReviewCardService reviewCardService,
-                                 PostHogAnalytics analytics) {
+                                 PostHogAnalytics analytics,
+                                 GenerationBillingService generationBillingService) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
         this.contentRepository = contentRepository;
@@ -58,10 +66,22 @@ public class QuizGenerationService {
         this.llmClient = llmClient;
         this.reviewCardService = reviewCardService;
         this.analytics = analytics;
+        this.generationBillingService = generationBillingService;
     }
 
+    // 잡 실행 동안 MDC에 jobId를 심는다 — 로그의 구조화 필드이자 Sentry 이벤트 태그(SentryMdcContextProcessor)가 된다.
+    // 비동기 스레드는 mdcTaskDecorator가 끝에서 MDC를 비우지만, 동기 호출(테스트 등)도 오염이 없도록 finally로 지운다.
     @Async
     public void generateAsync(String jobId) {
+        MDC.put(MDC_JOB_ID, jobId);
+        try {
+            generate(jobId);
+        } finally {
+            MDC.remove(MDC_JOB_ID);
+        }
+    }
+
+    private void generate(String jobId) {
         long startNanos = System.nanoTime();
         QuizGenerationJob job = jobRepository.findById(jobId).orElse(null);
         if (job == null) {
@@ -92,16 +112,18 @@ public class QuizGenerationService {
                 job.fileSucceeded(file.getFileId());
             } catch (Exception e) {
                 log.error("파일 퀴즈 생성 실패: job={}, file={}", jobId, file.getFileId(), e);
-                job.fileFailed(file.getFileId(),
+                job.fileFailed(file.getFileId(), QuizGenerationFailureCode.from(e),
                         e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
             }
             jobRepository.save(job);
         }
 
         if (!job.hasAnySucceededFile()) {
-            job.fail(overallFailureMessage(job));
+            job.fail(job.overallFailureCode(), overallFailureMessage(job));
             jobRepository.save(job);
             analytics.quizGenerationFailed(job.getMemberId(), "no_content");
+            generationBillingService.settle(job.getMemberId(), job.getChargeMethod(),
+                    job.getId(), job.getFiles().size(), 0);
             return;
         }
 
@@ -124,10 +146,16 @@ public class QuizGenerationService {
                     durationSeconds, anyNotion ? "notion" : "file");
         } catch (Exception e) {
             log.error("퀴즈 폴더 생성 실패: {}", jobId, e);
-            job.fail(e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
+            job.fail(QuizGenerationFailureCode.from(e),
+                    e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
             analytics.quizGenerationFailed(job.getMemberId(), generationFailureReason(e));
         }
         jobRepository.save(job);
+        // 정산 — 쿼터: 성공 파일 적립 / 크레딧: 실패 파일 환불. 잡 상태 저장 후 수행해
+        // 정산 실패가 잡 결과를 깨지 않게 한다.
+        generationBillingService.settle(job.getMemberId(), job.getChargeMethod(), job.getId(),
+                job.getFiles().size(),
+                job.getStatus() == QuizGenerationStatus.SUCCEEDED ? job.succeededFileIds().size() : 0);
     }
 
     // 폴더 생성 단계 실패를 PostHog reason 값으로 축약한다 (DEV-278).
