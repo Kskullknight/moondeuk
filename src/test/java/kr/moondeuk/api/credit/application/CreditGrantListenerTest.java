@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -30,24 +29,13 @@ class CreditGrantListenerTest {
     }
 
     @Test
-    @DisplayName("초대 귀속 — 피초대자·초대자 모두 redemption 멱등 키로 지급")
-    void redeem_grantsBoth() {
-        when(creditService.grantCount("inviter", CreditTransactionType.INVITE_INVITER)).thenReturn(0L);
-
+    @DisplayName("초대 귀속 — 피초대자는 즉시 지급, 초대자는 상한 이내 원자 적립에 위임")
+    void redeem_grantsInviteeAndDelegatesInviterWithinCap() {
         listener.onInviteRedeemed(new InviteRedeemedEvent("inviter", "invitee", 42L));
 
         verify(creditService).grant("invitee", CreditTransactionType.INVITE_INVITEE, "redemption:42", 5);
-        verify(creditService).grant("inviter", CreditTransactionType.INVITE_INVITER, "redemption:42", 5);
-    }
-
-    @Test
-    @DisplayName("초대자 보상 상한(10명) 도달 — 피초대자만 지급")
-    void redeem_inviterCapReached_inviteeOnly() {
-        when(creditService.grantCount("inviter", CreditTransactionType.INVITE_INVITER)).thenReturn(10L);
-
-        listener.onInviteRedeemed(new InviteRedeemedEvent("inviter", "invitee", 43L));
-
-        verify(creditService).grant("invitee", CreditTransactionType.INVITE_INVITEE, "redemption:43", 5);
+        // 상한 검사-후-지급 race를 막으려 리스너는 직접 count/grant 하지 않고 상한을 서비스에 넘긴다.
+        verify(creditService).grantWithinCap("inviter", CreditTransactionType.INVITE_INVITER, "redemption:42", 5, 10);
         verify(creditService, never()).grant(eq("inviter"), eq(CreditTransactionType.INVITE_INVITER), anyString(), anyInt());
     }
 }

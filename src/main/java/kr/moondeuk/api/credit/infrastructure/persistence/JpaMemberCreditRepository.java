@@ -27,4 +27,10 @@ public class JpaMemberCreditRepository implements MemberCreditRepository {
     public boolean trySpend(String memberId, int amount) {
         return jpa.trySpend(memberId, amount) > 0;
     }
+
+    @Override
+    @Transactional
+    public void lockRow(String memberId) {
+        jpa.lockRow(memberId);
+    }
 }

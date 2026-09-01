@@ -72,6 +72,39 @@ class CreditServiceTest {
     }
 
     @Test
+    @DisplayName("상한 이내 적립 — 행 잠금 후 count가 상한 미만이면 지급")
+    void grantWithinCap_belowCap_grants() {
+        when(transactionRepository.countByMemberIdAndTypeForUpdate("inviter", CreditTransactionType.INVITE_INVITER))
+                .thenReturn(9L);
+        when(transactionRepository.tryRecord(any())).thenReturn(true);
+
+        boolean granted = creditService.grantWithinCap(
+                "inviter", CreditTransactionType.INVITE_INVITER, "redemption:1", 5, 10);
+
+        assertThat(granted).isTrue();
+        // count 검사 전에 반드시 행을 잠근다 — 검사-후-지급 race 차단
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(creditRepository, transactionRepository);
+        order.verify(creditRepository).lockRow("inviter");
+        order.verify(transactionRepository).countByMemberIdAndTypeForUpdate("inviter", CreditTransactionType.INVITE_INVITER);
+        verify(creditRepository).add("inviter", 5);
+    }
+
+    @Test
+    @DisplayName("상한 이내 적립 — 상한 도달이면 잠금만 하고 지급하지 않는다")
+    void grantWithinCap_atCap_skips() {
+        when(transactionRepository.countByMemberIdAndTypeForUpdate("inviter", CreditTransactionType.INVITE_INVITER))
+                .thenReturn(10L);
+
+        boolean granted = creditService.grantWithinCap(
+                "inviter", CreditTransactionType.INVITE_INVITER, "redemption:1", 5, 10);
+
+        assertThat(granted).isFalse();
+        verify(creditRepository).lockRow("inviter");
+        verify(transactionRepository, never()).tryRecord(any());
+        verify(creditRepository, never()).add(any(), org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
     @DisplayName("차감 — 잔액 이내면 차감하고 음수 원장을 남긴다")
     void spend_recordsNegativeLedger() {
         when(creditRepository.trySpend("m1", 3)).thenReturn(true);

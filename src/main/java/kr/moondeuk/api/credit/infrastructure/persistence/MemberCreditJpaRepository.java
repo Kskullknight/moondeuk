@@ -29,4 +29,15 @@ public interface MemberCreditJpaRepository extends JpaRepository<MemberCredit, S
             WHERE member_id = :memberId AND balance >= :amount
             """, nativeQuery = true)
     int trySpend(@Param("memberId") String memberId, @Param("amount") int amount);
+
+    // 회원 행에 배타 잠금 — 잔액은 그대로 두고(+0) 행 X-lock 만 획득한다. 행이 없으면 0으로 생성.
+    // ON DUPLICATE KEY UPDATE 는 매칭된 행을 배타 잠금하고 트랜잭션 종료까지 유지하므로,
+    // 이후 상한 count 는 앞선 트랜잭션의 커밋 결과를 반영한다(검사-후-지급 race 차단).
+    @Modifying
+    @Query(value = """
+            INSERT INTO member_credit (member_id, balance, updated_at)
+            VALUES (:memberId, 0, NOW(6))
+            ON DUPLICATE KEY UPDATE updated_at = NOW(6)
+            """, nativeQuery = true)
+    void lockRow(@Param("memberId") String memberId);
 }

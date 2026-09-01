@@ -195,6 +195,11 @@ class SyncRecoveryRunnerTest {
             balances.put(memberId, balance - amount);
             return true;
         }
+
+        @Override
+        public void lockRow(String memberId) {
+            // 단일 스레드 인메모리 페이크 — 잠금 불필요
+        }
     }
 
     static class InMemoryTransactionRepository implements CreditTransactionRepository {
@@ -215,6 +220,11 @@ class SyncRecoveryRunnerTest {
         @Override
         public long countByMemberIdAndType(String memberId, CreditTransactionType type) {
             return records.stream().filter(t -> memberId.equals(t.getMemberId()) && type == t.getType()).count();
+        }
+
+        @Override
+        public long countByMemberIdAndTypeForUpdate(String memberId, CreditTransactionType type) {
+            return countByMemberIdAndType(memberId, type);
         }
 
         @Override

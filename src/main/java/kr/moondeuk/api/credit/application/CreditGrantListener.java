@@ -27,11 +27,8 @@ public class CreditGrantListener {
         String refId = "redemption:" + event.redemptionId();
         creditService.grant(event.inviteeMemberId(), CreditTransactionType.INVITE_INVITEE,
                 refId, properties.inviteReward());
-        // 초대자 보상 상한 — 이미 지급된 건수 기준(소급분 포함)
-        if (creditService.grantCount(event.inviterMemberId(), CreditTransactionType.INVITE_INVITER)
-                < properties.inviterRewardCap()) {
-            creditService.grant(event.inviterMemberId(), CreditTransactionType.INVITE_INVITER,
-                    refId, properties.inviteReward());
-        }
+        // 초대자 보상 상한(소급분 포함) — 동시 귀속에도 상한을 넘기지 않도록 원자적으로 지급한다.
+        creditService.grantWithinCap(event.inviterMemberId(), CreditTransactionType.INVITE_INVITER,
+                refId, properties.inviteReward(), properties.inviterRewardCap());
     }
 }

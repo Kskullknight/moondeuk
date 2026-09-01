@@ -43,6 +43,11 @@ public class JpaCreditTransactionRepository implements CreditTransactionReposito
     }
 
     @Override
+    public long countByMemberIdAndTypeForUpdate(String memberId, CreditTransactionType type) {
+        return jpa.countByMemberIdAndTypeForUpdate(memberId, type.name());
+    }
+
+    @Override
     public List<CreditTransaction> findRecent(String memberId, int limit) {
         return jpa.findRecent(memberId, PageRequest.of(0, limit));
     }

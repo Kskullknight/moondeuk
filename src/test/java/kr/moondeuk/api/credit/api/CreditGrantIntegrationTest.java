@@ -82,6 +82,43 @@ class CreditGrantIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     @Test
+    void 초대자_상한은_동시_귀속에도_초과되지_않는다() throws Exception {
+        String inviter = login(uniqueSubject());
+        String code = myCode(inviter);
+
+        // 상한(10) 직전인 9명까지 순차 귀속
+        for (int i = 0; i < 9; i++) {
+            redeem(login(uniqueSubject()), code);
+        }
+
+        // 상한 경계에서 2건을 동시에 귀속 — 락이 없으면 둘 다 count=9<10 을 읽어 11명분이 지급된다
+        String a = login(uniqueSubject());
+        String b = login(uniqueSubject());
+        var latch = new java.util.concurrent.CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var f1 = pool.submit(() -> {
+                latch.await();
+                redeem(a, code);
+                return null;
+            });
+            var f2 = pool.submit(() -> {
+                latch.await();
+                redeem(b, code);
+                return null;
+            });
+            latch.countDown();
+            f1.get();
+            f2.get();
+        } finally {
+            pool.shutdownNow();
+        }
+
+        // 상한 10명 정확히 — 동시 귀속에도 초과 지급이 없어야 한다
+        assertThat(balanceOf(inviter)).isEqualTo(5 + 10 * 5); // 가입 5 + 상한 10명 × 5
+    }
+
+    @Test
     void purge되면_크레딧_잔액과_원장이_삭제된다() throws Exception {
         String subject = uniqueSubject();
         String token = login(subject);

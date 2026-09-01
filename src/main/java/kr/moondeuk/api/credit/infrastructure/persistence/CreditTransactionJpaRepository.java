@@ -15,6 +15,12 @@ public interface CreditTransactionJpaRepository extends JpaRepository<CreditTran
 
     long countByMemberIdAndType(String memberId, CreditTransactionType type);
 
+    // 잠금 count — FOR UPDATE 로 최신 커밋값을 읽어 REPEATABLE READ 스냅샷의 낡은 값을 우회한다.
+    // type 은 VARCHAR 저장이라 name() 문자열을 넘긴다.
+    @Query(value = "SELECT COUNT(*) FROM credit_transaction WHERE member_id = :memberId AND type = :type FOR UPDATE",
+            nativeQuery = true)
+    long countByMemberIdAndTypeForUpdate(@Param("memberId") String memberId, @Param("type") String type);
+
     @Query("select t from CreditTransaction t where t.memberId = :memberId order by t.id desc")
     List<CreditTransaction> findRecent(@Param("memberId") String memberId, Pageable pageable);
 

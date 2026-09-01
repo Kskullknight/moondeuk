@@ -41,6 +41,18 @@ public class CreditService {
         return true;
     }
 
+    // 상한 이내 적립 — 동시 적립이 상한을 넘기지 않게 원자적으로 지급한다(리뷰 I5: 초대자 보상 상한 race).
+    // 회원 행을 먼저 X-lock 해 같은 회원의 동시 호출을 직렬화하므로, count 는 앞선 지급의 커밋을 반영한다.
+    // 재발행·백필 중복은 grant 의 (type, refId) UNIQUE 가 여전히 막는다. 상한 도달·중복이면 false.
+    @Transactional
+    public boolean grantWithinCap(String memberId, CreditTransactionType type, String refId, int amount, int cap) {
+        creditRepository.lockRow(memberId);
+        if (transactionRepository.countByMemberIdAndTypeForUpdate(memberId, type) >= cap) {
+            return false;
+        }
+        return grant(memberId, type, refId, amount);
+    }
+
     // 차감 — 조건부 UPDATE라 동시 요청에도 음수 잔액이 나지 않는다. 부족하면 403 사유 예외.
     @Transactional
     public void spend(String memberId, int amount) {

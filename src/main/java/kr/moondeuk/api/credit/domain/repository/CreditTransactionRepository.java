@@ -15,6 +15,10 @@ public interface CreditTransactionRepository {
 
     long countByMemberIdAndType(String memberId, CreditTransactionType type);
 
+    // 상한 검사용 — 최신 커밋값을 읽는 잠금 count. REPEATABLE READ 스냅샷을 우회해
+    // 앞선 트랜잭션이 방금 커밋한 적립까지 반영한다(리뷰 I5).
+    long countByMemberIdAndTypeForUpdate(String memberId, CreditTransactionType type);
+
     // 최신순 limit건
     List<CreditTransaction> findRecent(String memberId, int limit);
 }
