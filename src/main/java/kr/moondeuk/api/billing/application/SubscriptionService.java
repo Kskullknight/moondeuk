@@ -27,6 +27,9 @@ public class SubscriptionService {
     private static final String DEFAULT_ENTITLEMENT = "premium";
     private static final String NON_RENEWING_PURCHASE = "NON_RENEWING_PURCHASE";
     private static final String CANCELLATION = "CANCELLATION";
+    // 환불은 CANCELLATION + cancel_reason=CUSTOMER_SUPPORT로 도착한다. 자동갱신 해지(UNSUBSCRIBE)와 달리
+    // 미래 만료값을 그대로 실어 보내므로, 만료를 그대로 반영하면 환불 후에도 기간말까지 프리미엄이 유지된다.
+    private static final String REFUND_CANCEL_REASON = "CUSTOMER_SUPPORT";
 
     private final RevenueCatEventRepository eventRepository;
     private final MemberSubscriptionRepository subscriptionRepository;
@@ -73,7 +76,10 @@ public class SubscriptionService {
         String entitlement = (event.entitlementIds() == null || event.entitlementIds().isEmpty())
                 ? DEFAULT_ENTITLEMENT
                 : event.entitlementIds().getFirst();
-        Instant expiresAt = Instant.ofEpochMilli(event.expirationAtMs());
+        // 구독 환불은 즉시 회수한다 — 페이로드의 미래 만료값을 무시하고 현재 시각으로 만료시킨다(DEV-443, 리뷰 F1).
+        Instant expiresAt = isSubscriptionRefund(event)
+                ? Instant.now()
+                : Instant.ofEpochMilli(event.expirationAtMs());
 
         subscriptionRepository.findById(event.appUserId()).ifPresentOrElse(
                 subscription -> subscription.update(entitlement, event.store(), event.environment(), expiresAt),
@@ -103,6 +109,10 @@ public class SubscriptionService {
                 event.appUserId(), CreditTransactionType.PURCHASE_REVOKE, "rc:" + event.id(), pack.credits());
         log.info("크레딧 팩 환불 회수: member={}, product={}, credits={}, revoked={}",
                 event.appUserId(), event.productId(), pack.credits(), revoked);
+    }
+
+    private boolean isSubscriptionRefund(RevenueCatWebhookRequest.Event event) {
+        return CANCELLATION.equals(event.type()) && REFUND_CANCEL_REASON.equals(event.cancelReason());
     }
 
     private boolean isCreditPack(String productId) {

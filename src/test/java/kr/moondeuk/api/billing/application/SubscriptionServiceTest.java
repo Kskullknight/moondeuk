@@ -39,18 +39,18 @@ class SubscriptionServiceTest {
 
     private static RevenueCatWebhookRequest.Event event(String id, String memberId, Long expirationAtMs) {
         return new RevenueCatWebhookRequest.Event(id, "INITIAL_PURCHASE", memberId,
-                List.of("premium"), expirationAtMs, "moondeuk_basic:monthly", "NORMAL", "GPA.1", "PLAY_STORE", "SANDBOX");
+                List.of("premium"), expirationAtMs, "moondeuk_basic:monthly", "NORMAL", "GPA.1", "PLAY_STORE", "SANDBOX", null);
     }
 
     private static RevenueCatWebhookRequest.Event packEvent(String id, String memberId, String productId) {
         return new RevenueCatWebhookRequest.Event(id, "NON_RENEWING_PURCHASE", memberId,
-                List.of(), null, productId, "NORMAL", "GPA.2", "PLAY_STORE", "SANDBOX");
+                List.of(), null, productId, "NORMAL", "GPA.2", "PLAY_STORE", "SANDBOX", null);
     }
 
     private static RevenueCatWebhookRequest.Event cancellationEvent(String id, String memberId, String productId,
-                                                                    Long expirationAtMs) {
+                                                                    String cancelReason, Long expirationAtMs) {
         return new RevenueCatWebhookRequest.Event(id, "CANCELLATION", memberId,
-                List.of(), expirationAtMs, productId, "NORMAL", "GPA.2", "PLAY_STORE", "SANDBOX");
+                List.of(), expirationAtMs, productId, "NORMAL", "GPA.2", "PLAY_STORE", "SANDBOX", cancelReason);
     }
 
     @Test
@@ -120,7 +120,7 @@ class SubscriptionServiceTest {
         when(eventRepository.markProcessed("evt-r1")).thenReturn(true);
         when(memberRepository.findById("m1")).thenReturn(Optional.of(member()));
 
-        service.handleWebhookEvent(cancellationEvent("evt-r1", "m1", "moondeuk_credit_10", null));
+        service.handleWebhookEvent(cancellationEvent("evt-r1", "m1", "moondeuk_credit_10", "CUSTOMER_SUPPORT", null));
 
         verify(creditService).revoke("m1", CreditTransactionType.PURCHASE_REVOKE, "rc:evt-r1", 10);
         verify(subscriptionRepository, never()).save(any());
@@ -128,19 +128,37 @@ class SubscriptionServiceTest {
     }
 
     @Test
-    @DisplayName("구독 상품 CANCELLATION — 크레딧 회수 없이 종전 만료 갱신 경로를 탄다")
-    void subscriptionCancellation_updatesExpiryOnly() {
+    @DisplayName("구독 자동갱신 해지(CANCELLATION cancel_reason=UNSUBSCRIBE) — 기간말까지 접근 유지, 만료 갱신 경로를 탄다")
+    void subscriptionUnsubscribe_keepsAccessUntilPeriodEnd() {
+        Instant periodEnd = Instant.now().plusSeconds(3600);
         MemberSubscription existing = MemberSubscription.of(
-                "m1", "premium", "PLAY_STORE", "SANDBOX", Instant.now().plusSeconds(3600));
+                "m1", "premium", "PLAY_STORE", "SANDBOX", periodEnd);
         when(eventRepository.markProcessed("evt-r2")).thenReturn(true);
         when(memberRepository.findById("m1")).thenReturn(Optional.of(member()));
         when(subscriptionRepository.findById("m1")).thenReturn(Optional.of(existing));
 
         service.handleWebhookEvent(cancellationEvent(
-                "evt-r2", "m1", "moondeuk_basic:monthly", Instant.now().plusSeconds(3600).toEpochMilli()));
+                "evt-r2", "m1", "moondeuk_basic:monthly", "UNSUBSCRIBE", periodEnd.toEpochMilli()));
 
         verify(creditService, never()).revoke(any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
-        verify(subscriptionRepository).findById("m1");
+        assertThat(existing.isActiveAt(Instant.now())).isTrue();
+    }
+
+    @Test
+    @DisplayName("구독 환불(CANCELLATION cancel_reason=CUSTOMER_SUPPORT) — 미래 만료를 무시하고 즉시 비활성화한다")
+    void subscriptionRefund_revokesImmediately() {
+        MemberSubscription existing = MemberSubscription.of(
+                "m1", "premium", "PLAY_STORE", "SANDBOX", Instant.now().plusSeconds(3600));
+        when(eventRepository.markProcessed("evt-r3")).thenReturn(true);
+        when(memberRepository.findById("m1")).thenReturn(Optional.of(member()));
+        when(subscriptionRepository.findById("m1")).thenReturn(Optional.of(existing));
+
+        service.handleWebhookEvent(cancellationEvent(
+                "evt-r3", "m1", "moondeuk_basic:monthly", "CUSTOMER_SUPPORT",
+                Instant.now().plusSeconds(3600).toEpochMilli()));
+
+        verify(creditService, never()).revoke(any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
+        assertThat(existing.isActiveAt(Instant.now())).isFalse();
     }
 
     @Test

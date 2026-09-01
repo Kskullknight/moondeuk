@@ -22,7 +22,10 @@ public record RevenueCatWebhookRequest(Event event) {
             @JsonProperty("period_type") String periodType,
             @JsonProperty("transaction_id") String transactionId,
             String store,
-            String environment
+            String environment,
+            // CANCELLATION 이벤트에서만 채워진다. CUSTOMER_SUPPORT = 환불(즉시 회수 대상),
+            // UNSUBSCRIBE = 자동갱신 해지(기간말까지 접근 유지). https://www.revenuecat.com/docs/integrations/webhooks/event-types-and-fields
+            @JsonProperty("cancel_reason") String cancelReason
     ) {
     }
 }
