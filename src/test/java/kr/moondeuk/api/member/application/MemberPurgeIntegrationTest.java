@@ -57,6 +57,11 @@ class MemberPurgeIntegrationTest extends AbstractApiIntegrationTest {
         // 유예 기간(30일)이 지난 것처럼 백데이트
         backdateDeletedAt(memberId, 31);
 
+        // 탈퇴 시 revoke가 실패해 잔존한 애플 credential 시드 — purge가 마저 지워야 한다
+        jdbcTemplate.update(
+                "INSERT INTO apple_credential (member_id, refresh_token, created_at) VALUES (?, ?, NOW(6))",
+                memberId, "leftover-apple-refresh-token");
+
         // quiz folder 시드 (ReviewApiIntegrationTest 패턴과 동일)
         QuizFolder folder = QuizFolder.create(
                 memberId, SourceType.FILE, "seed-file-1", "테스트 폴더",
@@ -72,6 +77,11 @@ class MemberPurgeIntegrationTest extends AbstractApiIntegrationTest {
 
         // then — 퀴즈 폴더 삭제
         assertThat(quizFolderJpaRepository.findAllByMemberId(memberId)).isEmpty();
+
+        // then — 애플 credential 삭제
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM apple_credential WHERE member_id = ?", Integer.class, memberId))
+                .isZero();
     }
 
     @Test

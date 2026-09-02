@@ -1,5 +1,6 @@
 package kr.moondeuk.api.member.application;
 
+import kr.moondeuk.api.member.domain.AppleCredential;
 import kr.moondeuk.api.member.domain.Email;
 import kr.moondeuk.api.member.domain.LoginProvider;
 import kr.moondeuk.api.member.domain.Member;
@@ -21,26 +22,30 @@ class MemberWithdrawalServiceTest {
 
     InMemoryMemberRepository memberRepository;
     AuthServiceTest.FakeAppleAuthClient appleAuthClient;
+    AuthServiceTest.InMemoryAppleCredentialRepository appleCredentialRepository;
     MemberWithdrawalService withdrawalService;
 
     @BeforeEach
     void setUp() {
         memberRepository = new InMemoryMemberRepository();
         appleAuthClient = new AuthServiceTest.FakeAppleAuthClient();
+        appleCredentialRepository = new AuthServiceTest.InMemoryAppleCredentialRepository();
         withdrawalService = new MemberWithdrawalService(
-                memberRepository, new InMemoryRefreshTokenRepository(), appleAuthClient);
+                memberRepository, new InMemoryRefreshTokenRepository(),
+                appleCredentialRepository, appleAuthClient);
     }
 
     @Test
     void 애플_refresh_token이_보관된_회원이_탈퇴하면_revoke하고_토큰을_지운다() {
         Member member = memberRepository.save(
                 Member.register(LoginProvider.APPLE, "apple-sub-1", new Email("user@example.com")));
-        member.archiveAppleRefreshToken("apple-refresh-token");
+        appleCredentialRepository.save(
+                AppleCredential.archive(member.getMemberId(), "apple-refresh-token"));
 
         withdrawalService.withdraw(member.getMemberId());
 
         assertThat(appleAuthClient.revokedTokens).containsExactly("apple-refresh-token");
-        assertThat(member.getAppleRefreshToken()).isNull();
+        assertThat(appleCredentialRepository.findByMemberId(member.getMemberId())).isEmpty();
         assertThat(member.isWithdrawn()).isTrue();
     }
 

@@ -2,9 +2,11 @@ package kr.moondeuk.api.member.application;
 
 import kr.moondeuk.api.member.application.dto.LoginResult;
 import kr.moondeuk.api.member.application.dto.VerifiedIdToken;
+import kr.moondeuk.api.member.domain.AppleCredential;
 import kr.moondeuk.api.member.domain.Email;
 import kr.moondeuk.api.member.domain.LoginProvider;
 import kr.moondeuk.api.member.domain.Member;
+import kr.moondeuk.api.member.domain.repository.AppleCredentialRepository;
 import kr.moondeuk.api.member.domain.repository.MemberRepository;
 import kr.moondeuk.api.member.exception.UnsupportedLoginProviderException;
 import kr.moondeuk.api.shared.auth.TokenService;
@@ -26,6 +28,7 @@ public class AuthService {
     private final TokenService tokenService;
     private final ApplicationEventPublisher eventPublisher;
     private final AppleAuthClient appleAuthClient;
+    private final AppleCredentialRepository appleCredentialRepository;
     private final String currentTermsVersion;
 
     public AuthService(List<IdTokenVerifier> verifiers,
@@ -33,6 +36,7 @@ public class AuthService {
                        TokenService tokenService,
                        ApplicationEventPublisher eventPublisher,
                        AppleAuthClient appleAuthClient,
+                       AppleCredentialRepository appleCredentialRepository,
                        @Value("${app.terms.current-version}") String currentTermsVersion) {
         this.verifiers = verifiers.stream()
                 .collect(Collectors.toUnmodifiableMap(IdTokenVerifier::provider, Function.identity()));
@@ -40,6 +44,7 @@ public class AuthService {
         this.tokenService = tokenService;
         this.eventPublisher = eventPublisher;
         this.appleAuthClient = appleAuthClient;
+        this.appleCredentialRepository = appleCredentialRepository;
         this.currentTermsVersion = currentTermsVersion;
     }
 
@@ -85,10 +90,8 @@ public class AuthService {
     // authorization code는 5분 만료라 로그인 시점에만 교환 가능 — 탈퇴 시 애플 연결 해제에 쓴다 (DEV-448)
     private void archiveAppleRefreshToken(Member member, String authorizationCode) {
         appleAuthClient.exchangeRefreshToken(authorizationCode)
-                .ifPresent(refreshToken -> {
-                    member.archiveAppleRefreshToken(refreshToken);
-                    memberRepository.save(member);
-                });
+                .ifPresent(refreshToken -> appleCredentialRepository.save(
+                        AppleCredential.archive(member.getMemberId(), refreshToken)));
     }
 
     private Member syncEmail(Member member, VerifiedIdToken verified) {
