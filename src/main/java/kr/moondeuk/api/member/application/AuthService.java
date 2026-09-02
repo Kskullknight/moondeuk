@@ -2,10 +2,13 @@ package kr.moondeuk.api.member.application;
 
 import kr.moondeuk.api.member.application.dto.LoginResult;
 import kr.moondeuk.api.member.application.dto.VerifiedIdToken;
+import kr.moondeuk.api.member.domain.AppleCredential;
 import kr.moondeuk.api.member.domain.Email;
 import kr.moondeuk.api.member.domain.LoginProvider;
 import kr.moondeuk.api.member.domain.Member;
+import kr.moondeuk.api.member.domain.repository.AppleCredentialRepository;
 import kr.moondeuk.api.member.domain.repository.MemberRepository;
+import kr.moondeuk.api.member.exception.TermsAgreementRequiredException;
 import kr.moondeuk.api.member.exception.UnsupportedLoginProviderException;
 import kr.moondeuk.api.shared.auth.TokenService;
 import org.springframework.beans.factory.annotation.Value;
@@ -26,6 +29,7 @@ public class AuthService {
     private final TokenService tokenService;
     private final ApplicationEventPublisher eventPublisher;
     private final AppleAuthClient appleAuthClient;
+    private final AppleCredentialRepository appleCredentialRepository;
     private final String currentTermsVersion;
 
     public AuthService(List<IdTokenVerifier> verifiers,
@@ -33,6 +37,7 @@ public class AuthService {
                        TokenService tokenService,
                        ApplicationEventPublisher eventPublisher,
                        AppleAuthClient appleAuthClient,
+                       AppleCredentialRepository appleCredentialRepository,
                        @Value("${app.terms.current-version}") String currentTermsVersion) {
         this.verifiers = verifiers.stream()
                 .collect(Collectors.toUnmodifiableMap(IdTokenVerifier::provider, Function.identity()));
@@ -40,16 +45,18 @@ public class AuthService {
         this.tokenService = tokenService;
         this.eventPublisher = eventPublisher;
         this.appleAuthClient = appleAuthClient;
+        this.appleCredentialRepository = appleCredentialRepository;
         this.currentTermsVersion = currentTermsVersion;
     }
 
     @Transactional
-    public LoginResult login(LoginProvider provider, String idToken) {
-        return login(provider, idToken, null);
+    public LoginResult login(LoginProvider provider, String idToken, String agreedTermsVersion) {
+        return login(provider, idToken, agreedTermsVersion, null);
     }
 
     @Transactional
-    public LoginResult login(LoginProvider provider, String idToken, String appleAuthorizationCode) {
+    public LoginResult login(LoginProvider provider, String idToken, String agreedTermsVersion,
+                             String appleAuthorizationCode) {
         IdTokenVerifier verifier = verifiers.get(provider);
         if (verifier == null) {
             throw new UnsupportedLoginProviderException(provider);
@@ -59,7 +66,7 @@ public class AuthService {
         Member member = memberRepository
                 .findByProviderAndExternalSubject(provider, verified.subject())
                 .map(existing -> syncEmail(existing, verified))
-                .orElseGet(() -> registerNewMember(provider, verified));
+                .orElseGet(() -> registerNewMember(provider, verified, agreedTermsVersion));
 
         if (provider == LoginProvider.APPLE && appleAuthorizationCode != null) {
             archiveAppleRefreshToken(member, appleAuthorizationCode);
@@ -73,22 +80,26 @@ public class AuthService {
                 member.hasAgreedTo(currentTermsVersion));
     }
 
-    // 신규 가입 — 가입 1회성 초기화(예시 폴더 시드 DEV-394)가 구독하는 이벤트를 여기서만 발행한다.
-    // 동기 리스너가 같은 트랜잭션에서 실행되므로 회원 생성과 초기화는 원자적이다.
-    private Member registerNewMember(LoginProvider provider, VerifiedIdToken verified) {
-        Member member = memberRepository.save(
-                Member.register(provider, verified.subject(), new Email(verified.email())));
-        eventPublisher.publishEvent(new MemberRegisteredEvent(member.getMemberId()));
-        return member;
+    // 신규 가입 — 현재 약관에 동의한 경우에만 회원을 만든다(QA 2026-09-02).
+    // 가입 1회성 초기화(예시 폴더 시드 DEV-394)가 구독하는 이벤트를 여기서만 발행한다.
+    // 동기 리스너가 같은 트랜잭션에서 실행되므로 회원 생성·약관 동의·초기화는 원자적이다.
+    private Member registerNewMember(LoginProvider provider, VerifiedIdToken verified,
+                                     String agreedTermsVersion) {
+        if (!currentTermsVersion.equals(agreedTermsVersion)) {
+            throw new TermsAgreementRequiredException(currentTermsVersion);
+        }
+        Member member = Member.register(provider, verified.subject(), new Email(verified.email()));
+        member.agreeToTerms(currentTermsVersion);
+        Member saved = memberRepository.save(member);
+        eventPublisher.publishEvent(new MemberRegisteredEvent(saved.getMemberId()));
+        return saved;
     }
 
     // authorization code는 5분 만료라 로그인 시점에만 교환 가능 — 탈퇴 시 애플 연결 해제에 쓴다 (DEV-448)
     private void archiveAppleRefreshToken(Member member, String authorizationCode) {
         appleAuthClient.exchangeRefreshToken(authorizationCode)
-                .ifPresent(refreshToken -> {
-                    member.archiveAppleRefreshToken(refreshToken);
-                    memberRepository.save(member);
-                });
+                .ifPresent(refreshToken -> appleCredentialRepository.save(
+                        AppleCredential.archive(member.getMemberId(), refreshToken)));
     }
 
     private Member syncEmail(Member member, VerifiedIdToken verified) {

@@ -13,10 +13,12 @@ import kr.moondeuk.api.connection.exception.NotionUnauthorizedException;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionPageMarkdown;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.util.regex.Pattern;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class NotionPageContentReader {
@@ -31,7 +33,7 @@ public class NotionPageContentReader {
         if (!connection.isOwnedBy(memberId)) throw new ConnectionAccessDeniedException();
 
         NotionPage page = notionPageRepository.findByConnectionIdAndNotionPageId(connectionId, notionPageId)
-                .orElseThrow(() -> new NotionPageNotFoundException(notionPageId));
+                .orElseGet(() -> fetchPageFromNotion(connection, notionPageId, memberId));
 
         try {
             NotionPageMarkdown result = notionApiClient.fetchPageMarkdown(connection.getAccessToken(), notionPageId);
@@ -42,6 +44,20 @@ public class NotionPageContentReader {
                         .toList());
             }
             return new NotionPageContent(page.getTitle(), result.markdown());
+        } catch (NotionUnauthorizedException e) {
+            throw new ConnectionRevokedException();
+        }
+    }
+
+    // 온보딩 직후처럼 비동기 수집(sync)이 끝나기 전엔 캐시가 비어 있다 — 캐시 미스를 실패로 확정하지 않고
+    // 노션 단건 조회로 존재와 제목을 확인한다. 캐시에 되쓰지 않는다(수집의 전체 교체와 경합하지 않기 위해).
+    private NotionPage fetchPageFromNotion(NotionConnection connection, String notionPageId, String memberId) {
+        log.warn("노션 페이지 캐시 미스 — 노션 단건 조회로 폴백합니다: memberId={}, connectionId={}, pageId={}, syncStatus={}",
+                memberId, connection.getId(), notionPageId, connection.getSyncStatus());
+        try {
+            return notionApiClient.fetchPage(connection.getAccessToken(), notionPageId)
+                    .map(node -> NotionPage.of(connection.getId(), notionPageId, node.title()))
+                    .orElseThrow(() -> new NotionPageNotFoundException(notionPageId));
         } catch (NotionUnauthorizedException e) {
             throw new ConnectionRevokedException();
         }

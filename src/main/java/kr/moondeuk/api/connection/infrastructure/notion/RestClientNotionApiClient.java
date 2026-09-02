@@ -230,6 +230,39 @@ public class RestClientNotionApiClient implements NotionApiClient {
         return new NotionPageMarkdown(markdown, List.copyOf(unresolved));
     }
 
+    @Override
+    public Optional<NotionPageNode> fetchPage(String accessToken, String notionPageId) {
+        JsonNode page;
+        try {
+            page = call(() -> restClient.get()
+                    .uri("/v1/pages/" + notionPageId)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                    .retrieve()
+                    .onStatus(status -> status.value() == 401, (req, res) -> {
+                        logNotionError("페이지 조회", req, res);
+                        throw new NotionUnauthorizedException();
+                    })
+                    .onStatus(status -> status.value() == 404, (req, res) -> {
+                        logNotionError("페이지 조회", req, res);
+                        throw new BlockUnavailableException();
+                    })
+                    .onStatus(HttpStatusCode::isError, (req, res) -> {
+                        logNotionError("페이지 조회", req, res);
+                        throw new NotionApiException("노션 페이지 조회에 실패했습니다: " + res.getStatusCode());
+                    })
+                    .body(JsonNode.class));
+        } catch (BlockUnavailableException e) {
+            // 404는 실패가 아니라 "없다"는 정상 답이다 — 판단은 호출자(폴백)가 한다
+            return Optional.empty();
+        }
+        // 휴지통·아카이브 페이지는 목록 수집(toNodes)에서도 제외된다 — 단건 조회도 같은 기준으로 "없다"고 답한다
+        if (page.path("in_trash").asBoolean(false) || page.path("archived").asBoolean(false)) {
+            return Optional.empty();
+        }
+        return Optional.of(new NotionPageNode(
+                page.path("id").asText(), pageTitle(page), emojiIcon(page.path("icon"))));
+    }
+
     // 잘린 블록은 응답당 최대 100개까지 실려 오고 후속 응답이 또 잘릴 수 있다.
     // 한 페이지 때문에 노션 API를 무한정 두드리지 않도록 깊이와 총 호출 수를 함께 묶는다.
     private record PendingBlock(String blockId, int depth) {

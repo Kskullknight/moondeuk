@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.slf4j.MDC;
 
@@ -121,7 +122,7 @@ public class QuizGenerationService {
         if (!job.hasAnySucceededFile()) {
             job.fail(job.overallFailureCode(), overallFailureMessage(job));
             jobRepository.save(job);
-            analytics.quizGenerationFailed(job.getMemberId(), "no_content");
+            analytics.quizGenerationFailed(job.getMemberId(), reasonOf(job.getFailureCode()));
             generationBillingService.settle(job.getMemberId(), job.getChargeMethod(),
                     job.getId(), job.getFiles().size(), 0);
             return;
@@ -148,7 +149,7 @@ public class QuizGenerationService {
             log.error("퀴즈 폴더 생성 실패: {}", jobId, e);
             job.fail(QuizGenerationFailureCode.from(e),
                     e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
-            analytics.quizGenerationFailed(job.getMemberId(), generationFailureReason(e));
+            analytics.quizGenerationFailed(job.getMemberId(), reasonOf(job.getFailureCode()));
         }
         jobRepository.save(job);
         // 정산 — 쿼터: 성공 파일 적립 / 크레딧: 실패 파일 환불. 잡 상태 저장 후 수행해
@@ -158,12 +159,10 @@ public class QuizGenerationService {
                 job.getStatus() == QuizGenerationStatus.SUCCEEDED ? job.succeededFileIds().size() : 0);
     }
 
-    // 폴더 생성 단계 실패를 PostHog reason 값으로 축약한다 (DEV-278).
-    private static String generationFailureReason(Exception e) {
-        if (e instanceof InvalidQuizChoicesException) {
-            return "invalid_choices";
-        }
-        return "generation_error";
+    // PostHog reason은 잡 failureCode의 소문자 — API 응답과 같은 사실을 같은 값으로 말한다 (DEV-470).
+    // 파일 단계(전 파일 실패)·폴더 단계 모두 이 한 규칙이며, job.fail(...) 이후에 호출해야 한다.
+    private static String reasonOf(QuizGenerationFailureCode code) {
+        return code.name().toLowerCase(Locale.ROOT);
     }
 
     private static SourceType sourceTypeOf(Content content) {

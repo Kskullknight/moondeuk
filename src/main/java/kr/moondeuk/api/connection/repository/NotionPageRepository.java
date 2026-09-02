@@ -3,7 +3,9 @@ package kr.moondeuk.api.connection.repository;
 import kr.moondeuk.api.connection.domain.NotionPage;
 import org.springframework.data.domain.Page;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 public interface NotionPageRepository {
@@ -18,4 +20,7 @@ public interface NotionPageRepository {
 
     // 연동 해제 시 캐시 페이지 전체 삭제
     void deleteAllForConnection(String connectionId);
+
+    // 연동별 캐시 페이지 수 — 목록 응답용 집계 1회(연동 N개에 N번 세지 않는다). 캐시가 없는 연동은 키 자체가 없다
+    Map<String, Long> countByConnectionIds(Collection<String> connectionIds);
 }

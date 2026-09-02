@@ -449,16 +449,39 @@ class QuizGenerationServiceTest {
         }
 
         @Test
-        void 전_파일_실패_시_quiz_generation_failed_no_content_발신() {
+        void 전_파일_실패_시_reason은_잡_failureCode_소문자다() {
+            // given — 파일 1개가 빈 소스로 실패 → 잡 failureCode EMPTY_CONTENT
             RecordingAnalytics analytics = new RecordingAnalytics();
             generationService = serviceWith(analytics);
-            llmClient.failOnce = true;
-            llmClient.commands = List.of();
+            llmClient.error = new EmptyQuizSourceException();
 
+            // when
             generationService.generateAsync(job.getId());
 
+            // then — API 응답 failureCode와 같은 사실을 같은 값으로 말한다
+            assertThat(job.getFailureCode()).isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT);
             assertThat(analytics.events).containsExactly("quiz_generation_failed");
-            assertThat(analytics.lastReason).isEqualTo("no_content");
+            assertThat(analytics.lastReason).isEqualTo("empty_content");
+        }
+
+        @Test
+        void 전_파일이_서로_다른_사유로_실패하면_reason은_unknown이다() {
+            // given — 첫 파일은 빈 소스(EMPTY_CONTENT), 두 번째는 존재하지 않는 콘텐츠(SOURCE_UNAVAILABLE)
+            RecordingAnalytics analytics = new RecordingAnalytics();
+            generationService = serviceWith(analytics);
+            QuizGenerationJob multiJob = jobRepository.save(
+                    QuizGenerationJob.start("member-1", "빈 폴더",
+                            List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
+                                    new QuizGenerationJob.JobFile("unknown-file", "유령 노트")), null));
+            llmClient.error = new EmptyQuizSourceException();
+
+            // when
+            generationService.generateAsync(multiJob.getId());
+
+            // then — 마지막 예외가 아니라 잡 레벨 합산값(UNKNOWN)이 그대로 흐른다
+            assertThat(multiJob.getFailureCode()).isEqualTo(QuizGenerationFailureCode.UNKNOWN);
+            assertThat(analytics.events).containsExactly("quiz_generation_failed");
+            assertThat(analytics.lastReason).isEqualTo("unknown");
         }
 
         @Test
@@ -474,7 +497,7 @@ class QuizGenerationServiceTest {
         }
 
         @Test
-        void 폴더_생성_단계의_기타_예외는_generation_error_사유로_발신() {
+        void 폴더_생성_단계의_기타_예외는_unknown_사유로_발신() {
             // given
             RecordingAnalytics analytics = new RecordingAnalytics();
             generationService = serviceWith(analytics);
@@ -486,7 +509,7 @@ class QuizGenerationServiceTest {
 
             // then
             assertThat(analytics.events).containsExactly("quiz_generation_failed");
-            assertThat(analytics.lastReason).isEqualTo("generation_error");
+            assertThat(analytics.lastReason).isEqualTo("unknown");
         }
     }
 

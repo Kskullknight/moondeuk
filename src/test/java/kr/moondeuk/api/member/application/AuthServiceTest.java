@@ -5,12 +5,15 @@ import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import kr.moondeuk.api.member.application.dto.LoginResult;
 import kr.moondeuk.api.member.application.dto.VerifiedIdToken;
+import kr.moondeuk.api.member.domain.AppleCredential;
 import kr.moondeuk.api.member.domain.Email;
 import kr.moondeuk.api.member.domain.LoginProvider;
 import kr.moondeuk.api.member.domain.Member;
 import kr.moondeuk.api.member.domain.RefreshToken;
+import kr.moondeuk.api.member.domain.repository.AppleCredentialRepository;
 import kr.moondeuk.api.member.domain.repository.MemberRepository;
 import kr.moondeuk.api.member.domain.repository.RefreshTokenRepository;
+import kr.moondeuk.api.member.exception.TermsAgreementRequiredException;
 import kr.moondeuk.api.member.exception.UnsupportedLoginProviderException;
 import org.springframework.context.ApplicationEventPublisher;
 import kr.moondeuk.api.shared.auth.AuthProperties;
@@ -43,6 +46,7 @@ class AuthServiceTest {
     List<Object> publishedEvents;
     TokenService tokenService;
     FakeAppleAuthClient appleAuthClient;
+    InMemoryAppleCredentialRepository appleCredentialRepository;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -66,17 +70,18 @@ class AuthServiceTest {
         publishedEvents = new ArrayList<>();
         ApplicationEventPublisher eventPublisher = publishedEvents::add;
         appleAuthClient = new FakeAppleAuthClient();
+        appleCredentialRepository = new InMemoryAppleCredentialRepository();
         authService = new AuthService(List.of(googleVerifier), memberRepository, tokenService,
-                eventPublisher, appleAuthClient, "2026-08-05");
+                eventPublisher, appleAuthClient, appleCredentialRepository, "2026-08-05");
     }
 
     @Nested
     class 로그인 {
 
         @Test
-        void 처음_로그인하면_회원이_자동_가입되고_토큰_쌍이_발급된다() {
+        void 현재_약관에_동의한_신규_사용자는_가입되고_토큰_쌍이_발급된다() {
             // when
-            LoginResult result = authService.login(LoginProvider.GOOGLE, "valid-id-token");
+            LoginResult result = authService.login(LoginProvider.GOOGLE, "valid-id-token", "2026-08-05");
 
             // then
             Member member = memberRepository
@@ -88,7 +93,52 @@ class AuthServiceTest {
                     .isEqualTo(member.getMemberId());
             assertThat(result.refreshToken()).isNotBlank();
             assertThat(result.deleted()).isFalse();
+            assertThat(result.termsAgreed()).isTrue();
+        }
+
+        @Test
+        void 가입과_동시에_약관_동의가_기록된다() {
+            // when
+            authService.login(LoginProvider.GOOGLE, "valid-id-token", "2026-08-05");
+
+            // then
+            Member member = memberRepository
+                    .findByProviderAndExternalSubject(LoginProvider.GOOGLE, "google-sub-1")
+                    .orElseThrow();
+            assertThat(member.hasAgreedTo("2026-08-05")).isTrue();
+            assertThat(member.getTermsAgreedAt()).isNotNull();
+        }
+
+        @Test
+        void 신규_사용자가_약관_버전_없이_로그인하면_회원을_만들지_않는다() {
+            // when & then
+            assertThatThrownBy(() -> authService.login(LoginProvider.GOOGLE, "valid-id-token", null))
+                    .isInstanceOf(TermsAgreementRequiredException.class);
+            assertThat(memberRepository.count()).isZero();
+            assertThat(publishedEvents).isEmpty();
+        }
+
+        @Test
+        void 신규_사용자가_구버전_약관으로_로그인하면_현재_버전을_담아_거부한다() {
+            // when & then
+            assertThatThrownBy(() -> authService.login(LoginProvider.GOOGLE, "valid-id-token", "2025-12-01"))
+                    .isInstanceOf(TermsAgreementRequiredException.class)
+                    .extracting("currentVersion").isEqualTo("2026-08-05");
+            assertThat(memberRepository.count()).isZero();
+        }
+
+        @Test
+        void 기존_회원_로그인은_agreedTermsVersion을_무시한다() {
+            // given — 정책 이전 가입자(미동의 회원)
+            memberRepository.save(
+                    Member.register(LoginProvider.GOOGLE, "google-sub-1", new Email("user@example.com")));
+
+            // when — 엉뚱한 버전을 보내도 로그인되고 동의로 처리되지 않는다
+            LoginResult result = authService.login(LoginProvider.GOOGLE, "valid-id-token", "2025-12-01");
+
+            // then
             assertThat(result.termsAgreed()).isFalse();
+            assertThat(memberRepository.count()).isEqualTo(1);
         }
 
         @Test
@@ -99,7 +149,7 @@ class AuthServiceTest {
             member.agreeToTerms("2026-08-05");
 
             // when
-            LoginResult result = authService.login(LoginProvider.GOOGLE, "valid-id-token");
+            LoginResult result = authService.login(LoginProvider.GOOGLE, "valid-id-token", null);
 
             // then
             assertThat(result.termsAgreed()).isTrue();
@@ -113,7 +163,7 @@ class AuthServiceTest {
             member.agreeToTerms("2025-12-01");
 
             // when
-            LoginResult result = authService.login(LoginProvider.GOOGLE, "valid-id-token");
+            LoginResult result = authService.login(LoginProvider.GOOGLE, "valid-id-token", null);
 
             // then — 버전 개정 시 재동의를 유도한다
             assertThat(result.termsAgreed()).isFalse();
@@ -122,7 +172,7 @@ class AuthServiceTest {
         @Test
         void 처음_로그인하면_가입_이벤트가_발행된다() {
             // when — 예시 폴더 시드(DEV-394) 등 가입 1회성 초기화가 이 이벤트를 구독한다
-            authService.login(LoginProvider.GOOGLE, "valid-id-token");
+            authService.login(LoginProvider.GOOGLE, "valid-id-token", "2026-08-05");
 
             // then
             Member member = memberRepository
@@ -135,11 +185,11 @@ class AuthServiceTest {
         @Test
         void 재로그인에서는_가입_이벤트가_발행되지_않는다() {
             // given
-            authService.login(LoginProvider.GOOGLE, "valid-id-token");
+            authService.login(LoginProvider.GOOGLE, "valid-id-token", "2026-08-05");
             publishedEvents.clear();
 
             // when
-            authService.login(LoginProvider.GOOGLE, "valid-id-token");
+            authService.login(LoginProvider.GOOGLE, "valid-id-token", null);
 
             // then — 재시드 방지(DEV-394): 이벤트는 신규 가입에서만
             assertThat(publishedEvents).isEmpty();
@@ -148,10 +198,10 @@ class AuthServiceTest {
         @Test
         void 기존_회원이_다시_로그인하면_새_회원을_만들지_않는다() {
             // given
-            LoginResult first = authService.login(LoginProvider.GOOGLE, "valid-id-token");
+            LoginResult first = authService.login(LoginProvider.GOOGLE, "valid-id-token", "2026-08-05");
 
             // when
-            LoginResult second = authService.login(LoginProvider.GOOGLE, "valid-id-token");
+            LoginResult second = authService.login(LoginProvider.GOOGLE, "valid-id-token", "2026-08-05");
 
             // then
             assertThat(memberRepository.count()).isEqualTo(1);
@@ -166,7 +216,7 @@ class AuthServiceTest {
                     Member.register(LoginProvider.GOOGLE, "google-sub-1", new Email("old@example.com")));
 
             // when
-            authService.login(LoginProvider.GOOGLE, "valid-id-token");
+            authService.login(LoginProvider.GOOGLE, "valid-id-token", null);
 
             // then
             assertThat(existing.getEmail()).isEqualTo(new Email("user@example.com"));
@@ -175,7 +225,7 @@ class AuthServiceTest {
         @Test
         void 검증기가_없는_프로바이더면_UnsupportedLoginProviderException을_던진다() {
             // when & then
-            assertThatThrownBy(() -> authService.login(LoginProvider.APPLE, "apple-id-token"))
+            assertThatThrownBy(() -> authService.login(LoginProvider.APPLE, "apple-id-token", "2026-08-05"))
                     .isInstanceOf(UnsupportedLoginProviderException.class);
         }
     }
@@ -186,45 +236,62 @@ class AuthServiceTest {
         AuthService appleAuthService() {
             return new AuthService(
                     List.of(new StubAppleVerifier(new VerifiedIdToken("apple-sub-1", "user@example.com"))),
-                    memberRepository, tokenService, publishedEvents::add, appleAuthClient, "2026-08-05");
+                    memberRepository, tokenService, publishedEvents::add, appleAuthClient,
+                    appleCredentialRepository, "2026-08-05");
         }
 
-        @Test
-        void 애플_로그인에_authorizationCode가_오면_refresh_token을_교환해_회원에_저장한다() {
-            appleAuthClient.refreshTokenToReturn = "apple-refresh-token";
-
-            appleAuthService().login(LoginProvider.APPLE, "apple-id-token", "auth-code-123");
-
+        String storedToken() {
             Member member = memberRepository
                     .findByProviderAndExternalSubject(LoginProvider.APPLE, "apple-sub-1")
                     .orElseThrow();
-            assertThat(member.getAppleRefreshToken()).isEqualTo("apple-refresh-token");
+            return appleCredentialRepository.findByMemberId(member.getMemberId())
+                    .map(AppleCredential::getRefreshToken)
+                    .orElse(null);
+        }
+
+        @Test
+        void 애플_로그인에_authorizationCode가_오면_refresh_token을_교환해_저장한다() {
+            appleAuthClient.refreshTokenToReturn = "apple-refresh-token";
+
+            appleAuthService().login(LoginProvider.APPLE, "apple-id-token", "2026-08-05", "auth-code-123");
+
+            assertThat(storedToken()).isEqualTo("apple-refresh-token");
             assertThat(appleAuthClient.exchangedCodes).containsExactly("auth-code-123");
+        }
+
+        @Test
+        void 재로그인하면_보관된_refresh_token이_새_토큰으로_교체된다() {
+            appleAuthClient.refreshTokenToReturn = "old-refresh-token";
+            appleAuthService().login(LoginProvider.APPLE, "apple-id-token", "2026-08-05", "auth-code-1");
+
+            appleAuthClient.refreshTokenToReturn = "new-refresh-token";
+            appleAuthService().login(LoginProvider.APPLE, "apple-id-token", null, "auth-code-2");
+
+            assertThat(storedToken()).isEqualTo("new-refresh-token");
+            assertThat(appleCredentialRepository.count()).isEqualTo(1);
         }
 
         @Test
         void 교환이_실패해도_로그인은_성공한다() {
             appleAuthClient.refreshTokenToReturn = null;
 
-            LoginResult result = appleAuthService().login(LoginProvider.APPLE, "apple-id-token", "auth-code-123");
+            LoginResult result = appleAuthService()
+                    .login(LoginProvider.APPLE, "apple-id-token", "2026-08-05", "auth-code-123");
 
             assertThat(result.accessToken()).isNotBlank();
-            Member member = memberRepository
-                    .findByProviderAndExternalSubject(LoginProvider.APPLE, "apple-sub-1")
-                    .orElseThrow();
-            assertThat(member.getAppleRefreshToken()).isNull();
+            assertThat(storedToken()).isNull();
         }
 
         @Test
         void authorizationCode가_없으면_교환을_시도하지_않는다() {
-            appleAuthService().login(LoginProvider.APPLE, "apple-id-token", null);
+            appleAuthService().login(LoginProvider.APPLE, "apple-id-token", "2026-08-05", null);
 
             assertThat(appleAuthClient.exchangedCodes).isEmpty();
         }
 
         @Test
         void 구글_로그인은_교환을_시도하지_않는다() {
-            authService.login(LoginProvider.GOOGLE, "valid-id-token");
+            authService.login(LoginProvider.GOOGLE, "valid-id-token", "2026-08-05");
 
             assertThat(appleAuthClient.exchangedCodes).isEmpty();
         }
@@ -339,6 +406,31 @@ class AuthServiceTest {
         @Override
         public void deleteAllByMemberId(String memberId) {
             store.values().removeIf(token -> memberId.equals(token.getMemberId()));
+        }
+    }
+
+    static class InMemoryAppleCredentialRepository implements AppleCredentialRepository {
+
+        private final Map<String, AppleCredential> store = new HashMap<>();
+
+        @Override
+        public Optional<AppleCredential> findByMemberId(String memberId) {
+            return Optional.ofNullable(store.get(memberId));
+        }
+
+        @Override
+        public AppleCredential save(AppleCredential appleCredential) {
+            store.put(appleCredential.getMemberId(), appleCredential);
+            return appleCredential;
+        }
+
+        @Override
+        public void deleteByMemberId(String memberId) {
+            store.remove(memberId);
+        }
+
+        int count() {
+            return store.size();
         }
     }
 }

@@ -16,7 +16,7 @@ class PostHogAnalyticsTest {
         PostHogAnalytics analytics = new PostHogAnalytics(Optional.empty(), props());
         assertThatCode(() -> {
             analytics.quizGenerationCompleted("m1", 5, 1.2, "notion");
-            analytics.quizGenerationFailed("m1", "no_content");
+            analytics.quizGenerationFailed("m1", "empty_content");
             analytics.notionImportCompleted("m1");
             analytics.notionImportFailed("m1", "connection_revoked");
         }).doesNotThrowAnyException();

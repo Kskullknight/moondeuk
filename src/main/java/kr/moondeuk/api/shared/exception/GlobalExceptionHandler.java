@@ -27,6 +27,7 @@ import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import kr.moondeuk.api.content.exception.NotionImageRelocationException;
+import kr.moondeuk.api.content.exception.S3UploadException;
 import kr.moondeuk.api.content.exception.SourceSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizAnswerException;
@@ -71,7 +72,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler({IllegalArgumentException.class, EmptyQuizQuestionException.class,
             EmptyQuizAnswerException.class, EmptyQuizChoicesException.class,
             FileNotUploadedException.class,
-            EmptyNotionPageException.class, EmptyUploadedFileException.class})
+            EmptyUploadedFileException.class})
     public ProblemDetail handleBadRequest(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
     }
@@ -178,6 +179,25 @@ public class GlobalExceptionHandler {
         return problem;
     }
 
+    // 빈 노션 페이지는 사용자 쪽 페이지 상태 — 클라이언트가 detail 문장 매칭 없이 분기하도록 code를 내린다.
+    // 같은 사실이 PostHog notion_import_failed.reason=notion_page_empty 로도 나간다 (DEV-471).
+    @ExceptionHandler(EmptyNotionPageException.class)
+    public ProblemDetail handleEmptyNotionPage(EmptyNotionPageException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
+        problem.setProperty("code", "NOTION_PAGE_EMPTY");
+        return problem;
+    }
+
+    // 마크다운 S3 저장 실패는 우리↔S3 구간의 인프라 실패라 502로 구분한다. 핸들러가 삼키면 Spring 통합이
+    // 캡처하지 못하므로 Sentry에 직접 보낸다. PostHog reason=storage_failed 와 같은 사실 (DEV-471).
+    @ExceptionHandler(S3UploadException.class)
+    public ProblemDetail handleS3UploadFailed(S3UploadException e) {
+        sentry.captureException(e);
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, e.getMessage());
+        problem.setProperty("code", "STORAGE_FAILED");
+        return problem;
+    }
+
     // PDF 예외는 원인 단계별 코드로 구분한다 — 파일 자체가 문제(교체 필요)인지, 처리 과정 문제인지
     // 클라이언트가 안내를 나눌 수 있게 한다.
     @ExceptionHandler(PdfParseException.class)
@@ -219,6 +239,15 @@ public class GlobalExceptionHandler {
     public ProblemDetail handleMemberNotWithdrawn(MemberNotWithdrawnException e) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
         problem.setProperty("code", "MEMBER_NOT_WITHDRAWN");
+        return problem;
+    }
+
+    // 약관 동의 없이는 회원을 만들지 않는 가입 계약(QA 2026-09-02) — 클라이언트는 currentVersion으로 동의 화면을 띄운 뒤 재요청한다.
+    @ExceptionHandler(TermsAgreementRequiredException.class)
+    public ProblemDetail handleTermsAgreementRequired(TermsAgreementRequiredException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.PRECONDITION_REQUIRED, e.getMessage());
+        problem.setProperty("code", "TERMS_AGREEMENT_REQUIRED");
+        problem.setProperty("currentVersion", e.getCurrentVersion());
         return problem;
     }
 

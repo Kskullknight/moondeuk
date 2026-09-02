@@ -1,6 +1,7 @@
 package kr.moondeuk.api.connection.infrastructure.notion;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface NotionApiClient {
 
@@ -16,4 +17,10 @@ public interface NotionApiClient {
     // 노션이 렌더한 페이지 마크다운을 받는다. 잘려 온 블록은 후속 조회로 채워 넣고,
     // 끝내 못 채운 블록은 결과에 함께 실어 보낸다(조용히 부분 문서를 돌려주지 않는다).
     NotionPageMarkdown fetchPageMarkdown(String accessToken, String notionPageId);
+
+    // 캐시 미스 폴백용 단건 조회. empty = 노션에 없거나 휴지통·아카이브 상태(수집 규칙과 같은 기준).
+    // default인 이유: 단건 조회가 필요 없는 테스트 스텁들을 강제로 고치지 않기 위한 seam.
+    default Optional<NotionPageNode> fetchPage(String accessToken, String notionPageId) {
+        throw new UnsupportedOperationException();
+    }
 }

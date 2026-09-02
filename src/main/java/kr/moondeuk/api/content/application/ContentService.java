@@ -18,6 +18,7 @@ import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.exception.FileSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.NotionImageRelocationException;
 import kr.moondeuk.api.content.exception.NotionPageSizeLimitExceededException;
+import kr.moondeuk.api.content.exception.S3UploadException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import kr.moondeuk.api.content.infrastructure.notion.NotionImageRelocator;
@@ -126,6 +127,9 @@ public class ContentService {
         if (e instanceof NotionPageNotFoundException) return "page_not_found";
         if (e instanceof ConnectionAccessDeniedException) return "access_denied";
         if (e instanceof NotionPageSizeLimitExceededException) return "notion_page_size_exceeded";
+        // API 응답 code(NOTION_PAGE_EMPTY / STORAGE_FAILED)와 같은 사실을 같은 이름으로 (DEV-471)
+        if (e instanceof EmptyNotionPageException) return "notion_page_empty";
+        if (e instanceof S3UploadException) return "storage_failed";
         return "unknown";
     }
 

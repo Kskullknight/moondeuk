@@ -87,16 +87,21 @@ class ConnectionApiIntegrationTest extends AbstractApiIntegrationTest {
             assertThat(appLink).startsWith("moondeuk://connections/notion?status=success&connectionId=");
             String connectionId = appLink.substring(appLink.indexOf("connectionId=") + "connectionId=".length());
 
+            MvcResult items = mockMvc.perform(get("/api/content/sources/notion/items")
+                            .param("connectionId", connectionId)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(jsonPath("$.status").value("COMPLETED"))
+                    .andReturn();
+            int totalElements = JsonPath.read(items.getResponse().getContentAsString(), "$.totalElements");
+
+            // 목록 응답의 페이지 수·동기화 상태는 items 조회와 같은 캐시를 본다
             mockMvc.perform(get("/api/connections")
                             .header("Authorization", "Bearer " + accessToken))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$[0].connectionId").value(connectionId))
-                    .andExpect(jsonPath("$[0].workspaceId").value("ws-int-1"));
-
-            mockMvc.perform(get("/api/content/sources/notion/items")
-                            .param("connectionId", connectionId)
-                            .header("Authorization", "Bearer " + accessToken))
-                    .andExpect(jsonPath("$.status").value("COMPLETED"));
+                    .andExpect(jsonPath("$[0].workspaceId").value("ws-int-1"))
+                    .andExpect(jsonPath("$[0].pageCount").value(totalElements))
+                    .andExpect(jsonPath("$[0].syncStatus").value("COMPLETED"));
         }
 
         @Test

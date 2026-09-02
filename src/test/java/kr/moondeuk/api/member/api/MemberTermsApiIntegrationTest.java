@@ -1,10 +1,8 @@
 package kr.moondeuk.api.member.api;
 
-import kr.moondeuk.api.shared.auth.TokenService;
 import kr.moondeuk.api.support.AbstractApiIntegrationTest;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -17,9 +15,6 @@ class MemberTermsApiIntegrationTest extends AbstractApiIntegrationTest {
 
     private static final String CURRENT_VERSION = "2026-08-05";
 
-    @Autowired
-    TokenService tokenService;
-
     private String agreeBody(String version) {
         return "{\"termsVersion\":\"" + version + "\"}";
     }
@@ -28,7 +23,7 @@ class MemberTermsApiIntegrationTest extends AbstractApiIntegrationTest {
     class 약관_상태_조회 {
 
         @Test
-        void 신규_회원은_미동의와_현재_버전을_반환한다() throws Exception {
+        void 미동의_회원은_미동의와_현재_버전을_반환한다() throws Exception {
             // given
             String accessToken = loginWithoutTermsAgreement("terms-get-new");
 

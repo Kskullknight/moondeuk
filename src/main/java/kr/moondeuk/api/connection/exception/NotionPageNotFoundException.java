@@ -2,6 +2,6 @@ package kr.moondeuk.api.connection.exception;
 
 public class NotionPageNotFoundException extends RuntimeException {
     public NotionPageNotFoundException(String notionPageId) {
-        super("캐시에 없는 노션 페이지입니다: " + notionPageId);
+        super("노션에서 찾을 수 없는 페이지입니다: " + notionPageId);
     }
 }

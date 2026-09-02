@@ -28,6 +28,7 @@ import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import kr.moondeuk.api.content.exception.FileSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.NotionImageRelocationException;
 import kr.moondeuk.api.content.exception.NotionPageSizeLimitExceededException;
+import kr.moondeuk.api.content.exception.S3UploadException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
@@ -48,6 +49,7 @@ import org.springframework.data.domain.PageRequest;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -255,10 +257,37 @@ class ContentServiceTest {
         }
 
         @Test
-        void 캐시에_없는_페이지면_NotionPageNotFoundException을_던진다() {
+        void 캐시에_없는_페이지는_노션_단건_조회로_폴백해_업로드한다() {
+            // given - sync가 끝나기 전이라 캐시에 없어도 노션에는 실재하는 페이지다
+            notionApiClient.fallbackPage = new NotionPageNode("ghost", "온보딩 노트", null);
+            notionApiClient.markdown = "# 내용";
+
+            // when
+            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "ghost");
+
+            // then - 제목은 폴백 조회 결과를 쓴다
+            assertThat(content.getName()).isEqualTo("온보딩 노트");
+            assertThat(content.getNotionPageId()).isEqualTo("ghost");
+        }
+
+        @Test
+        void 캐시에도_노션에도_없는_페이지면_NotionPageNotFoundException을_던진다() {
+            // given
+            notionApiClient.fallbackPage = null;
+
             // when & then
             assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "ghost"))
                     .isInstanceOf(NotionPageNotFoundException.class);
+        }
+
+        @Test
+        void 폴백_조회에서_노션이_401을_주면_ConnectionRevokedException을_던진다() {
+            // given
+            notionApiClient.fetchPageError = new NotionUnauthorizedException();
+
+            // when & then
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "ghost"))
+                    .isInstanceOf(ConnectionRevokedException.class);
         }
 
         @Test
@@ -291,6 +320,29 @@ class ContentServiceTest {
             assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(EmptyNotionPageException.class);
             assertThat(s3ContentWriter.lastKey).isNull();
+        }
+
+        @Test
+        void 빈_페이지는_notion_import_failed_reason이_notion_page_empty다() {
+            // given
+            notionApiClient.markdown = "";
+
+            // when & then — 사용자 쪽 페이지 상태라 unknown이 아닌 고유 사유로 집계한다
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(EmptyNotionPageException.class);
+            assertThat(analytics.lastReason).isEqualTo("notion_page_empty");
+        }
+
+        @Test
+        void 마크다운_S3_저장_실패는_notion_import_failed_reason이_storage_failed다() {
+            // given
+            notionApiClient.markdown = "본문";
+            s3ContentWriter.failTextUpload = true;
+
+            // when & then — 우리 저장소 구간의 실패는 인프라 사유로 집계한다
+            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(S3UploadException.class);
+            assertThat(analytics.lastReason).isEqualTo("storage_failed");
         }
 
         @Test
@@ -808,7 +860,8 @@ class ContentServiceTest {
         @Override
         public String upload(String key, String content, String contentType) {
             if (failTextUpload) {
-                throw new RuntimeException("마크다운 업로드 실패 주입");
+                // 실제 PrivateS3ContentWriter와 같은 타입으로 던진다 — 사유 매핑이 타입으로 판정되므로
+                throw new S3UploadException(key, new RuntimeException("마크다운 업로드 실패 주입"));
             }
             lastKey = key;
             lastContent = content;
@@ -991,6 +1044,17 @@ class ContentServiceTest {
         public void deleteAllForConnection(String connectionId) {
             store.remove(connectionId);
         }
+
+        @Override
+        public Map<String, Long> countByConnectionIds(Collection<String> connectionIds) {
+            Map<String, Long> counts = new HashMap<>();
+            for (String id : connectionIds) {
+                if (store.containsKey(id)) {
+                    counts.put(id, (long) store.get(id).size());
+                }
+            }
+            return counts;
+        }
     }
 
     static class StubNotionApiClient implements NotionApiClient {
@@ -998,6 +1062,8 @@ class ContentServiceTest {
         String markdown = "본문";
         RuntimeException error;
         List<NotionPageMarkdown.UnresolvedBlock> unresolvedBlocks = List.of();
+        NotionPageNode fallbackPage;
+        RuntimeException fetchPageError;
 
         @Override
         public NotionWorkspaceInfo exchangeCode(String code) {
@@ -1020,6 +1086,14 @@ class ContentServiceTest {
                 throw error;
             }
             return new NotionPageMarkdown(markdown, unresolvedBlocks);
+        }
+
+        @Override
+        public Optional<NotionPageNode> fetchPage(String accessToken, String notionPageId) {
+            if (fetchPageError != null) {
+                throw fetchPageError;
+            }
+            return Optional.ofNullable(fallbackPage);
         }
     }
 }

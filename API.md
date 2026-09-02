@@ -12,7 +12,7 @@
 - **인증**: 자체 발급 JWT를 `Authorization: Bearer <accessToken>` 헤더로 전달
 - **도메인 9개**
   - **Auth** (`/api/auth/*`) — 구글·애플 로그인, 토큰 재발급/로그아웃
-  - **Members** (`/api/members/*`) — 회원 설정(잠금화면·알림)·온보딩·약관 동의·탈퇴/복구
+  - **Members** (`/api/members/*`) — 온보딩·약관 동의·탈퇴/복구
   - **Connections** (`/api/connections/*`, `/api/content/sources/notion/*`) — 노션 워크스페이스 연동·페이지 조회
   - **Content** (`/api/content/*`) — 노션 페이지·파일을 S3에 저장해 복습 생성에 쓸 **콘텐츠(파일)** 를 만든다
   - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점, 홈 복습 요약
@@ -195,11 +195,13 @@
 | connectionId | string | 커넥션 식별자(이후 sync/search/생성 API에 사용) |
 | workspaceId | string | 노션 워크스페이스 ID |
 | workspaceName | string | 노션 워크스페이스 이름 |
+| pageCount | number | 캐시된(접근 허용된) 노션 페이지 수. 동기화 완료 전에는 `0` |
+| syncStatus | string | 페이지 캐시 동기화 상태 — `NEVER_SYNCED` / `IN_PROGRESS` / `COMPLETED` / `FAILED`. `COMPLETED` 가 아니면 `pageCount` 는 미확정이므로 앱은 "확인 중"으로 표시하고 재조회한다 |
 
 응답 예시 (200)
 ```json
 [
-  { "connectionId": "conn-1", "workspaceId": "ws-1", "workspaceName": "내 워크스페이스" }
+  { "connectionId": "conn-1", "workspaceId": "ws-1", "workspaceName": "내 워크스페이스", "pageCount": 12, "syncStatus": "COMPLETED" }
 ]
 ```
 
@@ -469,13 +471,14 @@
 
 | 상태 | 상황 |
 |---|---|
-| 400 | 노션 페이지에 학습할 콘텐츠가 없음(본문 블록이 비어 있음) — `code` 없음, `detail` "…콘텐츠가 없습니다" |
+| 400 | 노션 페이지에 학습할 콘텐츠가 없음(본문 블록이 비어 있음) — `code=NOTION_PAGE_EMPTY`, `detail` "…콘텐츠가 없습니다". 사용자가 다른 페이지를 골라야 하며 재시도로는 해결되지 않음 |
 | 400 | 페이지 마크다운이 크기 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함. 기존 콘텐츠는 보존됨 |
 | 400 | 연결이 접근하지 못한 블록이 남음 — `code=NOTION_PAGE_INCOMPLETE`, `inaccessibleUrls`(최대 10)·`unresolvedCount` 포함. 사용자가 노션에서 해당 페이지를 연결에 추가해야 하며 재시도로는 해결되지 않음 |
 | 403 | 남의 연동 접근 |
 | 404 | 연동 또는 노션 페이지를 찾을 수 없음 |
 | 409 | 연동이 폐기됨 |
 | 502 | 노션 API 호출 실패 / 이미지 이관 실패 — 후자는 `code=NOTION_IMAGE_RELOCATION_FAILED`, `reason`(`download_failed`·`upload_failed`·`timeout`)·`imageOrder` 포함 |
+| 502 | 페이지 마크다운을 S3에 저장하지 못함 — `code=STORAGE_FAILED`. 재시도 가능(키가 결정적이라 재시도가 덮어씀) |
 
 ---
 
@@ -1330,58 +1333,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ### 3.7 회원 (Members)
 
-로그인한 회원 본인의 설정(잠금화면 위젯 사용 여부·알림 권한 상태)과 온보딩 완료 여부·약관 동의 상태·탈퇴/복구를 다룬다. 대상은 항상 **토큰의 회원 본인**(`me`)이다.
-
-#### GET /api/members/me/settings
-내 설정을 조회한다. 저장된 설정이 없으면 **기본값(둘 다 `false`)** 을 반환한다(별도 행을 만들지 않음).
-- 인증: **필요**
-- 성공 상태코드: **200**
-
-응답 필드: `MemberSettingResponse`
-
-| 필드 | 타입 | 설명 |
-|---|---|---|
-| lockscreenEnabled | boolean | 잠금화면 복습 위젯 사용 여부 |
-| notificationGranted | boolean | 알림 권한 허용 상태 |
-
-응답 예시 (200)
-```json
-{ "lockscreenEnabled": false, "notificationGranted": false }
-```
-
----
-
-#### PATCH /api/members/me/settings
-내 설정을 **부분 수정**한다 — 포함된 필드만 변경되고, 생략(null)한 필드는 유지된다. 저장된 설정이 없으면 기본값에서 시작해 생성한다(upsert).
-- 인증: **필요**
-- 성공 상태코드: **200**
-
-요청 필드 (최소 하나는 포함)
-
-| 필드 | 타입 | 필수 | 설명 |
-|---|---|---|---|
-| lockscreenEnabled | boolean | - | 잠금화면 위젯 사용 여부 |
-| notificationGranted | boolean | - | 알림 권한 허용 상태 |
-
-요청 예시
-```json
-{ "notificationGranted": true }
-```
-
-응답: 수정된 설정 (`MemberSettingResponse`, 위와 동일 구조)
-
-응답 예시 (200)
-```json
-{ "lockscreenEnabled": false, "notificationGranted": true }
-```
-
-주요 에러
-
-| 상태 | 상황 |
-|---|---|
-| 400 | `lockscreenEnabled`·`notificationGranted` 둘 다 생략 |
-
----
+로그인한 회원 본인의 온보딩 완료 여부·약관 동의 상태·탈퇴/복구를 다룬다. 대상은 항상 **토큰의 회원 본인**(`me`)이다. (구 `GET/PATCH /api/members/me/settings` 와 `member_setting` 테이블은 2026-09-02 제거 — 잠금화면 토글의 정본이 기기 로컬로 옮겨간 뒤 아무도 읽지 않았다. V3 마이그레이션.)
 
 #### GET /api/members/me/onboarding
 내 계정의 **온보딩 완료 여부**를 조회한다. 완료 여부는 기기가 아닌 **계정 단위**로 저장되며, 로그인 응답의 `onboardCompleted` 필드(→ `POST /api/auth/google`)와 같은 값이다.
@@ -1591,12 +1543,12 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 필드 | 타입 | 설명 |
 |---|---|---|
 | code | string | 내 초대 코드 |
-| shareUrl | string | 공유 링크(`{초대 base URL}/{code}`, 예: `https://moondeuk.kr/invite/AB12CD`) |
+| shareUrl | string | 공유 링크 — 랜딩 홈 고정(`app.invite.landing-url`, 기본 `https://moondeuk.kr`). 코드는 포함되지 않으므로 앱이 공유 문구에 `code` 를 함께 싣는다 |
 | invitedCount | number | 내 코드로 귀속된(초대 성공) 회원 수 |
 
 응답 예시 (200)
 ```json
-{ "code": "AB12CD", "shareUrl": "https://moondeuk.kr/invite/AB12CD", "invitedCount": 3 }
+{ "code": "AB12CD", "shareUrl": "https://moondeuk.kr", "invitedCount": 3 }
 ```
 
 ---

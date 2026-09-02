@@ -27,6 +27,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -933,6 +934,118 @@ class RestClientNotionApiClientTest {
 
         static String tagFor(String blockId) {
             return "<unknown url=\"https://notion.com/abc#" + blockId.replace("-", "") + "\"/>";
+        }
+    }
+
+    @Nested
+    class 페이지_단건_조회 {
+
+        @Test
+        void 페이지를_조회하면_id와_제목과_아이콘을_파싱한다() {
+            // given
+            server.enqueue("/v1/pages/page-1", """
+                    {
+                      "object": "page",
+                      "id": "page-1",
+                      "archived": false,
+                      "in_trash": false,
+                      "icon": {"type": "emoji", "emoji": "📘"},
+                      "properties": {
+                        "이름": {"type": "rich_text", "rich_text": []},
+                        "제목": {"type": "title", "title": [
+                          {"plain_text": "온보딩 "},
+                          {"plain_text": "정리"}
+                        ]}
+                      }
+                    }
+                    """);
+
+            // when
+            Optional<NotionPageNode> result = client.fetchPage("token-1", "page-1");
+
+            // then
+            assertThat(result).hasValueSatisfying(node -> {
+                assertThat(node.notionPageId()).isEqualTo("page-1");
+                assertThat(node.title()).isEqualTo("온보딩 정리");
+                assertThat(node.icon()).isEqualTo("📘");
+            });
+            assertThat(server.lastRequest("/v1/pages/page-1").authorization()).isEqualTo("Bearer token-1");
+        }
+
+        @Test
+        void 노션이_404를_주면_빈_결과를_반환한다() {
+            // given
+            server.enqueueError("/v1/pages/ghost", 404, "{\"code\":\"object_not_found\"}");
+
+            // when
+            Optional<NotionPageNode> result = client.fetchPage("token-1", "ghost");
+
+            // then - 페이지 없음은 실패가 아니라 "없다"는 정상 답이다
+            assertThat(result).isEmpty();
+        }
+
+        @Test
+        void 휴지통_페이지면_빈_결과를_반환한다() {
+            // given - 수집(searchAllPages)이 휴지통을 제외하는 것과 같은 기준을 지킨다
+            server.enqueue("/v1/pages/page-1", """
+                    {
+                      "object": "page",
+                      "id": "page-1",
+                      "archived": false,
+                      "in_trash": true,
+                      "properties": {
+                        "제목": {"type": "title", "title": [{"plain_text": "지운 페이지"}]}
+                      }
+                    }
+                    """);
+
+            // when
+            Optional<NotionPageNode> result = client.fetchPage("token-1", "page-1");
+
+            // then
+            assertThat(result).isEmpty();
+        }
+
+        @Test
+        void 아카이브된_페이지면_빈_결과를_반환한다() {
+            // given
+            server.enqueue("/v1/pages/page-1", """
+                    {
+                      "object": "page",
+                      "id": "page-1",
+                      "archived": true,
+                      "in_trash": false,
+                      "properties": {
+                        "제목": {"type": "title", "title": [{"plain_text": "보관 페이지"}]}
+                      }
+                    }
+                    """);
+
+            // when
+            Optional<NotionPageNode> result = client.fetchPage("token-1", "page-1");
+
+            // then
+            assertThat(result).isEmpty();
+        }
+
+        @Test
+        void 노션이_401을_주면_NotionUnauthorizedException을_던진다() {
+            // given
+            server.enqueueError("/v1/pages/page-1", 401, "{\"code\":\"unauthorized\"}");
+
+            // when & then
+            assertThatThrownBy(() -> client.fetchPage("revoked-token", "page-1"))
+                    .isInstanceOf(NotionUnauthorizedException.class);
+        }
+
+        @Test
+        void 노션이_500을_주면_NotionApiException을_던진다() {
+            // given
+            server.enqueueError("/v1/pages/page-1", 500, "{\"code\":\"internal_server_error\"}");
+
+            // when & then
+            assertThatThrownBy(() -> client.fetchPage("token-1", "page-1"))
+                    .isInstanceOf(NotionApiException.class);
         }
     }
 
