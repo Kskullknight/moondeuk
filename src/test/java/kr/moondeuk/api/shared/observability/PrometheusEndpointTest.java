@@ -15,8 +15,8 @@ class PrometheusEndpointTest extends AbstractApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
 
-        // ADOT 사이드카가 긁어갈 최소 조건: JVM 메트릭 + 공통 태그 (APP_ENV 미설정 → dev 접미사)
+        // ADOT 사이드카가 긁어갈 최소 조건: JVM 메트릭 + 공통 태그
         assertThat(body).contains("jvm_memory_used_bytes");
-        assertThat(body).contains("application=\"moondeuk-api-dev\"");
+        assertThat(body).contains("application=\"moondeuk-api\"");
     }
 }
