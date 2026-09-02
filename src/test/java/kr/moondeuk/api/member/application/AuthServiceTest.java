@@ -5,10 +5,12 @@ import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import kr.moondeuk.api.member.application.dto.LoginResult;
 import kr.moondeuk.api.member.application.dto.VerifiedIdToken;
+import kr.moondeuk.api.member.domain.AppleCredential;
 import kr.moondeuk.api.member.domain.Email;
 import kr.moondeuk.api.member.domain.LoginProvider;
 import kr.moondeuk.api.member.domain.Member;
 import kr.moondeuk.api.member.domain.RefreshToken;
+import kr.moondeuk.api.member.domain.repository.AppleCredentialRepository;
 import kr.moondeuk.api.member.domain.repository.MemberRepository;
 import kr.moondeuk.api.member.domain.repository.RefreshTokenRepository;
 import kr.moondeuk.api.member.exception.UnsupportedLoginProviderException;
@@ -43,6 +45,7 @@ class AuthServiceTest {
     List<Object> publishedEvents;
     TokenService tokenService;
     FakeAppleAuthClient appleAuthClient;
+    InMemoryAppleCredentialRepository appleCredentialRepository;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -66,8 +69,9 @@ class AuthServiceTest {
         publishedEvents = new ArrayList<>();
         ApplicationEventPublisher eventPublisher = publishedEvents::add;
         appleAuthClient = new FakeAppleAuthClient();
+        appleCredentialRepository = new InMemoryAppleCredentialRepository();
         authService = new AuthService(List.of(googleVerifier), memberRepository, tokenService,
-                eventPublisher, appleAuthClient, "2026-08-05");
+                eventPublisher, appleAuthClient, appleCredentialRepository, "2026-08-05");
     }
 
     @Nested
@@ -186,20 +190,39 @@ class AuthServiceTest {
         AuthService appleAuthService() {
             return new AuthService(
                     List.of(new StubAppleVerifier(new VerifiedIdToken("apple-sub-1", "user@example.com"))),
-                    memberRepository, tokenService, publishedEvents::add, appleAuthClient, "2026-08-05");
+                    memberRepository, tokenService, publishedEvents::add, appleAuthClient,
+                    appleCredentialRepository, "2026-08-05");
+        }
+
+        String storedToken() {
+            Member member = memberRepository
+                    .findByProviderAndExternalSubject(LoginProvider.APPLE, "apple-sub-1")
+                    .orElseThrow();
+            return appleCredentialRepository.findByMemberId(member.getMemberId())
+                    .map(AppleCredential::getRefreshToken)
+                    .orElse(null);
         }
 
         @Test
-        void 애플_로그인에_authorizationCode가_오면_refresh_token을_교환해_회원에_저장한다() {
+        void 애플_로그인에_authorizationCode가_오면_refresh_token을_교환해_저장한다() {
             appleAuthClient.refreshTokenToReturn = "apple-refresh-token";
 
             appleAuthService().login(LoginProvider.APPLE, "apple-id-token", "auth-code-123");
 
-            Member member = memberRepository
-                    .findByProviderAndExternalSubject(LoginProvider.APPLE, "apple-sub-1")
-                    .orElseThrow();
-            assertThat(member.getAppleRefreshToken()).isEqualTo("apple-refresh-token");
+            assertThat(storedToken()).isEqualTo("apple-refresh-token");
             assertThat(appleAuthClient.exchangedCodes).containsExactly("auth-code-123");
+        }
+
+        @Test
+        void 재로그인하면_보관된_refresh_token이_새_토큰으로_교체된다() {
+            appleAuthClient.refreshTokenToReturn = "old-refresh-token";
+            appleAuthService().login(LoginProvider.APPLE, "apple-id-token", "auth-code-1");
+
+            appleAuthClient.refreshTokenToReturn = "new-refresh-token";
+            appleAuthService().login(LoginProvider.APPLE, "apple-id-token", "auth-code-2");
+
+            assertThat(storedToken()).isEqualTo("new-refresh-token");
+            assertThat(appleCredentialRepository.count()).isEqualTo(1);
         }
 
         @Test
@@ -209,10 +232,7 @@ class AuthServiceTest {
             LoginResult result = appleAuthService().login(LoginProvider.APPLE, "apple-id-token", "auth-code-123");
 
             assertThat(result.accessToken()).isNotBlank();
-            Member member = memberRepository
-                    .findByProviderAndExternalSubject(LoginProvider.APPLE, "apple-sub-1")
-                    .orElseThrow();
-            assertThat(member.getAppleRefreshToken()).isNull();
+            assertThat(storedToken()).isNull();
         }
 
         @Test
@@ -339,6 +359,31 @@ class AuthServiceTest {
         @Override
         public void deleteAllByMemberId(String memberId) {
             store.values().removeIf(token -> memberId.equals(token.getMemberId()));
+        }
+    }
+
+    static class InMemoryAppleCredentialRepository implements AppleCredentialRepository {
+
+        private final Map<String, AppleCredential> store = new HashMap<>();
+
+        @Override
+        public Optional<AppleCredential> findByMemberId(String memberId) {
+            return Optional.ofNullable(store.get(memberId));
+        }
+
+        @Override
+        public AppleCredential save(AppleCredential appleCredential) {
+            store.put(appleCredential.getMemberId(), appleCredential);
+            return appleCredential;
+        }
+
+        @Override
+        public void deleteByMemberId(String memberId) {
+            store.remove(memberId);
+        }
+
+        int count() {
+            return store.size();
         }
     }
 }

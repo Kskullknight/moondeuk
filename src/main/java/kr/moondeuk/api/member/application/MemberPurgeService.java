@@ -16,6 +16,7 @@ import kr.moondeuk.api.invite.domain.InviteRedemption;
 import kr.moondeuk.api.invite.infrastructure.persistence.InviteCodeJpaRepository;
 import kr.moondeuk.api.invite.infrastructure.persistence.InviteRedemptionJpaRepository;
 import kr.moondeuk.api.member.domain.Member;
+import kr.moondeuk.api.member.domain.repository.AppleCredentialRepository;
 import kr.moondeuk.api.member.domain.repository.RefreshTokenRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.MemberJpaRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.MemberSettingJpaRepository;
@@ -45,6 +46,7 @@ public class MemberPurgeService {
     private final MemberJpaRepository memberJpaRepository;
     private final MemberSettingJpaRepository memberSettingJpaRepository;
     private final RefreshTokenRepository refreshTokenRepository;
+    private final AppleCredentialRepository appleCredentialRepository;
     private final NotionConnectionJpaRepository notionConnectionJpaRepository;
     private final NotionPageJpaRepository notionPageJpaRepository;
     private final QuizFolderJpaRepository quizFolderJpaRepository;
@@ -144,6 +146,7 @@ public class MemberPurgeService {
         // 6. 설정·토큰·회원 본체
         memberSettingJpaRepository.deleteById(memberId);
         refreshTokenRepository.deleteAllByMemberId(memberId);
+        appleCredentialRepository.deleteByMemberId(memberId);
         memberJpaRepository.deleteById(memberId);
 
         log.info("탈퇴 회원 하드 삭제 완료: memberId={}", memberId);
