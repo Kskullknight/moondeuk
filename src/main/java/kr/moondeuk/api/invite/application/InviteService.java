@@ -45,7 +45,7 @@ public class InviteService {
         long invitedCount = inviteRedemptionRepository.countByInviterMemberId(memberId);
         return new MyInviteResponse(
                 inviteCode.getCode(),
-                inviteProperties.shareUrlOf(inviteCode.getCode()),
+                inviteProperties.shareUrl(),
                 invitedCount);
     }
 

@@ -1,5 +1,6 @@
 package kr.moondeuk.api.connection.application;
 
+import kr.moondeuk.api.connection.application.dto.ConnectionSummary;
 import kr.moondeuk.api.connection.application.dto.NotionPageListing;
 import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.NotionPage;
@@ -22,6 +23,7 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -63,11 +65,36 @@ class NotionConnectionServiceTest {
                     NotionConnection.connect("member-2", "ws-9", "남의 것", "bot-9", "token-9"));
 
             // when
-            List<NotionConnection> connections = connectionService.listConnections("member-1");
+            List<ConnectionSummary> connections = connectionService.listConnections("member-1");
 
             // then
             assertThat(connections).hasSize(1);
-            assertThat(connections.get(0).getWorkspaceId()).isEqualTo("ws-1");
+            assertThat(connections.get(0).connection().getWorkspaceId()).isEqualTo("ws-1");
+        }
+
+        @Test
+        void 캐시된_페이지_수와_동기화_상태를_함께_반환한다() {
+            // given — 하나는 동기화 완료(페이지 2), 하나는 연동 직후(캐시 없음)
+            NotionConnection synced = activeConnection();
+            synced.completeSync();
+            pageRepository.replaceAllForConnection(synced.getId(), List.of(
+                    NotionPage.of(synced.getId(), "p-1", "하나"),
+                    NotionPage.of(synced.getId(), "p-2", "둘")));
+            NotionConnection fresh = connectionRepository.save(
+                    NotionConnection.connect("member-1", "ws-2", "새 워크스페이스", "bot-2", "token-2"));
+
+            // when
+            List<ConnectionSummary> connections = connectionService.listConnections("member-1");
+
+            // then
+            ConnectionSummary syncedSummary = connections.stream()
+                    .filter(c -> c.connection().getId().equals(synced.getId())).findFirst().orElseThrow();
+            ConnectionSummary freshSummary = connections.stream()
+                    .filter(c -> c.connection().getId().equals(fresh.getId())).findFirst().orElseThrow();
+            assertThat(syncedSummary.pageCount()).isEqualTo(2);
+            assertThat(syncedSummary.connection().getSyncStatus()).isEqualTo(SyncStatus.COMPLETED);
+            assertThat(freshSummary.pageCount()).isZero();
+            assertThat(freshSummary.connection().getSyncStatus()).isEqualTo(SyncStatus.NEVER_SYNCED);
         }
 
         @Test
@@ -310,6 +337,17 @@ class NotionConnectionServiceTest {
         @Override
         public void deleteAllForConnection(String connectionId) {
             store.remove(connectionId);
+        }
+
+        @Override
+        public Map<String, Long> countByConnectionIds(Collection<String> connectionIds) {
+            Map<String, Long> counts = new HashMap<>();
+            for (String id : connectionIds) {
+                if (store.containsKey(id)) {
+                    counts.put(id, (long) store.get(id).size());
+                }
+            }
+            return counts;
         }
     }
 

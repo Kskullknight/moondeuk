@@ -13,7 +13,9 @@ import java.util.List;
 @Tag(name = "연동", description = "노션 워크스페이스 연동 목록·수동 동기화·페이지 검색")
 public interface ConnectionApi {
 
-    @Operation(summary = "연동 목록 조회", description = "로그인 회원이 연동한 노션 워크스페이스 목록을 반환한다.")
+    @Operation(summary = "연동 목록 조회",
+            description = "로그인 회원이 연동한 노션 워크스페이스 목록을 반환한다. "
+                    + "pageCount 는 캐시된 페이지 수이며 syncStatus 가 COMPLETED 일 때만 확정값이다.")
     @ApiResponse(responseCode = "200", description = "연동 목록 반환", useReturnTypeSchema = true)
     List<ConnectionResponse> list(String memberId);
 

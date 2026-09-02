@@ -19,7 +19,6 @@ import kr.moondeuk.api.member.domain.Member;
 import kr.moondeuk.api.member.domain.repository.AppleCredentialRepository;
 import kr.moondeuk.api.member.domain.repository.RefreshTokenRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.MemberJpaRepository;
-import kr.moondeuk.api.member.infrastructure.persistence.MemberSettingJpaRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobJpaRepository;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderJpaEntity;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderJpaRepository;
@@ -44,7 +43,6 @@ import java.util.List;
 public class MemberPurgeService {
 
     private final MemberJpaRepository memberJpaRepository;
-    private final MemberSettingJpaRepository memberSettingJpaRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final AppleCredentialRepository appleCredentialRepository;
     private final NotionConnectionJpaRepository notionConnectionJpaRepository;
@@ -143,8 +141,7 @@ public class MemberPurgeService {
         //      우리 쪽 웹훅 이벤트·구독 행은 거래 기록이라 보존, 원격 사본만 삭제한다)
         revenueCatCustomerDeleter.deleteQuietly(memberId);
 
-        // 6. 설정·토큰·회원 본체
-        memberSettingJpaRepository.deleteById(memberId);
+        // 6. 토큰·회원 본체
         refreshTokenRepository.deleteAllByMemberId(memberId);
         appleCredentialRepository.deleteByMemberId(memberId);
         memberJpaRepository.deleteById(memberId);

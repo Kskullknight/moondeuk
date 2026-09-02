@@ -1,5 +1,6 @@
 package kr.moondeuk.api.connection.application;
 
+import kr.moondeuk.api.connection.application.dto.ConnectionSummary;
 import kr.moondeuk.api.connection.application.dto.NotionPageListing;
 import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.NotionPage;
@@ -18,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
@@ -27,8 +29,16 @@ public class NotionConnectionService {
     private final NotionPageRepository pageRepository;
     private final NotionApiClient notionApiClient;
 
-    public List<NotionConnection> listConnections(String memberId) {
-        return connectionRepository.findAllByMemberId(memberId);
+    // 페이지 수는 집계 쿼리 1회로 붙인다 — 연동 직후(NEVER_SYNCED·IN_PROGRESS)엔 캐시가 비어 0 이 정상이고,
+    // 앱은 syncStatus 로 "확인 중"과 "0개"를 구분한다(QA 2026-09-02).
+    public List<ConnectionSummary> listConnections(String memberId) {
+        List<NotionConnection> connections = connectionRepository.findAllByMemberId(memberId);
+        Map<String, Long> pageCounts = pageRepository.countByConnectionIds(
+                connections.stream().map(NotionConnection::getId).toList());
+        return connections.stream()
+                .map(connection -> new ConnectionSummary(
+                        connection, pageCounts.getOrDefault(connection.getId(), 0L)))
+                .toList();
     }
 
     // connectionId가 null이면 단일 연결로 해석한다 (ADR 0011).

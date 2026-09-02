@@ -48,6 +48,7 @@ import org.springframework.data.domain.PageRequest;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -1017,6 +1018,17 @@ class ContentServiceTest {
         @Override
         public void deleteAllForConnection(String connectionId) {
             store.remove(connectionId);
+        }
+
+        @Override
+        public Map<String, Long> countByConnectionIds(Collection<String> connectionIds) {
+            Map<String, Long> counts = new HashMap<>();
+            for (String id : connectionIds) {
+                if (store.containsKey(id)) {
+                    counts.put(id, (long) store.get(id).size());
+                }
+            }
+            return counts;
         }
     }
 

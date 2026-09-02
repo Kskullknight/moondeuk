@@ -8,8 +8,11 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 @Repository
 @RequiredArgsConstructor
@@ -43,5 +46,16 @@ public class NotionPageRepositoryImpl implements NotionPageRepository {
     @Transactional
     public void deleteAllForConnection(String connectionId) {
         jpaRepository.deleteAllByConnectionId(connectionId);
+    }
+
+    @Override
+    public Map<String, Long> countByConnectionIds(Collection<String> connectionIds) {
+        if (connectionIds.isEmpty()) {
+            return Map.of();
+        }
+        return jpaRepository.countByConnectionIdIn(connectionIds).stream()
+                .collect(Collectors.toMap(
+                        NotionPageJpaRepository.ConnectionPageCount::getConnectionId,
+                        NotionPageJpaRepository.ConnectionPageCount::getPageCount));
     }
 }

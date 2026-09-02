@@ -113,7 +113,7 @@ class MemberWithdrawalApiIntegrationTest extends AbstractApiIntegrationTest {
                             .header("Authorization", "Bearer " + token))
                     .andExpect(status().isNoContent());
 
-            mockMvc.perform(get("/api/members/me/settings")
+            mockMvc.perform(get("/api/members/me/onboarding")
                             .header("Authorization", "Bearer " + token))
                     .andExpect(status().isUnauthorized())
                     .andExpect(jsonPath("$.code").value("MEMBER_WITHDRAWN"));
@@ -158,7 +158,7 @@ class MemberWithdrawalApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(status().isNoContent());
 
             // then
-            mockMvc.perform(get("/api/members/me/settings")
+            mockMvc.perform(get("/api/members/me/onboarding")
                     .header("Authorization", "Bearer " + relogin))
                     .andExpect(status().isOk());
         }
