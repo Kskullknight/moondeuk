@@ -471,13 +471,14 @@
 
 | 상태 | 상황 |
 |---|---|
-| 400 | 노션 페이지에 학습할 콘텐츠가 없음(본문 블록이 비어 있음) — `code` 없음, `detail` "…콘텐츠가 없습니다" |
+| 400 | 노션 페이지에 학습할 콘텐츠가 없음(본문 블록이 비어 있음) — `code=NOTION_PAGE_EMPTY`, `detail` "…콘텐츠가 없습니다". 사용자가 다른 페이지를 골라야 하며 재시도로는 해결되지 않음 |
 | 400 | 페이지 마크다운이 크기 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함. 기존 콘텐츠는 보존됨 |
 | 400 | 연결이 접근하지 못한 블록이 남음 — `code=NOTION_PAGE_INCOMPLETE`, `inaccessibleUrls`(최대 10)·`unresolvedCount` 포함. 사용자가 노션에서 해당 페이지를 연결에 추가해야 하며 재시도로는 해결되지 않음 |
 | 403 | 남의 연동 접근 |
 | 404 | 연동 또는 노션 페이지를 찾을 수 없음 |
 | 409 | 연동이 폐기됨 |
 | 502 | 노션 API 호출 실패 / 이미지 이관 실패 — 후자는 `code=NOTION_IMAGE_RELOCATION_FAILED`, `reason`(`download_failed`·`upload_failed`·`timeout`)·`imageOrder` 포함 |
+| 502 | 페이지 마크다운을 S3에 저장하지 못함 — `code=STORAGE_FAILED`. 재시도 가능(키가 결정적이라 재시도가 덮어씀) |
 
 ---
 

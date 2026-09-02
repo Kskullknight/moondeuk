@@ -1,5 +1,6 @@
 package kr.moondeuk.api.support;
 
+import kr.moondeuk.api.content.exception.S3UploadException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 
 import java.util.List;
@@ -12,11 +13,16 @@ public class FakeS3ContentWriter implements S3ContentWriter {
 
     public volatile String lastTextKey;
     public volatile String lastTextContent;
+    // 텍스트(마크다운) 업로드 실패 주입 — 실제 PrivateS3ContentWriter와 같은 타입으로 던진다
+    public volatile boolean failTextUpload;
     public final Map<String, byte[]> binaryObjects = new ConcurrentHashMap<>();
     public final List<String> deletedKeys = new CopyOnWriteArrayList<>();
 
     @Override
     public String upload(String key, String content, String contentType) {
+        if (failTextUpload) {
+            throw new S3UploadException(key, new RuntimeException("마크다운 업로드 실패 주입"));
+        }
         lastTextKey = key;
         lastTextContent = content;
         return urlOf(key);
@@ -35,6 +41,7 @@ public class FakeS3ContentWriter implements S3ContentWriter {
     }
 
     public void reset() {
+        failTextUpload = false;
         lastTextKey = null;
         lastTextContent = null;
         binaryObjects.clear();

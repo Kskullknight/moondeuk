@@ -90,7 +90,24 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"connectionId\":\"" + connectionId + "\",\"notionPageId\":\"root-1\"}"))
                     .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("NOTION_PAGE_EMPTY"))
                     .andExpect(jsonPath("$.detail").value("노션 페이지에 학습할 콘텐츠가 없습니다. pageId=root-1"));
+        }
+
+        @Test
+        void 마크다운_S3_저장이_실패하면_502와_STORAGE_FAILED_코드를_반환한다() throws Exception {
+            // given — 우리↔S3 구간 실패는 사용자 입력 문제가 아니므로 502로 구분한다
+            String accessToken = login("sub-notion-storage-failed");
+            String connectionId = connect(accessToken);
+            fakeWriter.failTextUpload = true;
+
+            // when & then
+            mockMvc.perform(post("/api/content/notion")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"connectionId\":\"" + connectionId + "\",\"notionPageId\":\"root-1\"}"))
+                    .andExpect(status().isBadGateway())
+                    .andExpect(jsonPath("$.code").value("STORAGE_FAILED"));
         }
 
         @Test
