@@ -10,6 +10,11 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpServer;
+import kr.moondeuk.api.member.domain.Email;
+import kr.moondeuk.api.member.domain.LoginProvider;
+import kr.moondeuk.api.member.domain.Member;
+import kr.moondeuk.api.member.domain.repository.MemberRepository;
+import kr.moondeuk.api.shared.auth.TokenService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -65,6 +70,12 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
     @Autowired
     protected MockMvc mockMvc;
 
+    @Autowired
+    protected MemberRepository memberRepository;
+
+    @Autowired
+    protected TokenService tokenService;
+
     @org.springframework.beans.factory.annotation.Value("${app.terms.current-version}")
     protected String currentTermsVersion;
 
@@ -96,10 +107,16 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
 
     /**
      * 약관 미동의 상태가 필요한 테스트 전용(약관 API·차단 필터·로그인 분기 검증).
+     * 가입 시 약관 동의가 필수가 되어(QA 2026-09-02) 로그인 API로는 미동의 회원을 만들 수 없다 —
+     * 정책 이전에 가입한 기존 회원 상태를 저장소로 직접 재현하고 토큰만 발급한다.
      * 미동의 상태로는 폴더 API가 403이므로 시드 정리도 하지 않는다.
      */
-    protected String loginWithoutTermsAgreement(String subject) throws Exception {
-        return JsonPath.read(rawLogin(subject), "$.accessToken");
+    protected String loginWithoutTermsAgreement(String subject) {
+        Member member = memberRepository
+                .findByProviderAndExternalSubject(LoginProvider.GOOGLE, subject)
+                .orElseGet(() -> memberRepository.save(Member.register(
+                        LoginProvider.GOOGLE, subject, new Email(subject + "@example.com"))));
+        return tokenService.issueAccessToken(member.getMemberId());
     }
 
     protected void agreeToCurrentTerms(String accessToken) throws Exception {
@@ -113,7 +130,8 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
     private String rawLogin(String subject) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/google")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"idToken\":\"" + googleIdToken(subject) + "\"}"))
+                        .content("{\"idToken\":\"" + googleIdToken(subject) + "\","
+                                + "\"agreedTermsVersion\":\"" + currentTermsVersion + "\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
         return result.getResponse().getContentAsString();
