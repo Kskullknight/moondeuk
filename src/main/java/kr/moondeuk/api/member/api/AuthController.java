@@ -32,25 +32,29 @@ public class AuthController {
     private final AuthService authService;
     private final TokenService tokenService;
 
-    @Operation(summary = "구글 로그인", description = "클라이언트가 받은 구글 ID 토큰을 검증하고 자체 액세스/리프레시 토큰을 발급한다. 미가입 시 자동 가입한다.")
+    @Operation(summary = "구글 로그인", description = "클라이언트가 받은 구글 ID 토큰을 검증하고 자체 액세스/리프레시 토큰을 발급한다. 미가입 시 agreedTermsVersion이 현재 약관 버전과 일치해야 가입된다.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "로그인 성공, 토큰 쌍 발급", useReturnTypeSchema = true),
-            @ApiResponse(responseCode = "401", description = "유효하지 않은 구글 ID 토큰")
+            @ApiResponse(responseCode = "401", description = "유효하지 않은 구글 ID 토큰"),
+            @ApiResponse(responseCode = "428", description = "신규 가입인데 현재 약관 동의가 없음 — code=TERMS_AGREEMENT_REQUIRED, currentVersion 포함")
     })
     @PostMapping("/google")
     public LoginResponse loginWithGoogle(@RequestBody GoogleLoginRequest request) {
-        return LoginResponse.from(authService.login(LoginProvider.GOOGLE, request.idToken()));
+        return LoginResponse.from(
+                authService.login(LoginProvider.GOOGLE, request.idToken(), request.agreedTermsVersion()));
     }
 
-    @Operation(summary = "애플 로그인", description = "클라이언트가 받은 애플 identity token을 검증하고 자체 액세스/리프레시 토큰을 발급한다. 미가입 시 자동 가입한다. authorizationCode가 있으면 refresh token으로 교환해 보관했다가 탈퇴 시 애플 연결 해제(revoke)에 쓴다.")
+    @Operation(summary = "애플 로그인", description = "클라이언트가 받은 애플 identity token을 검증하고 자체 액세스/리프레시 토큰을 발급한다. 미가입 시 agreedTermsVersion이 현재 약관 버전과 일치해야 가입된다. authorizationCode가 있으면 refresh token으로 교환해 보관했다가 탈퇴 시 애플 연결 해제(revoke)에 쓴다.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "로그인 성공, 토큰 쌍 발급", useReturnTypeSchema = true),
-            @ApiResponse(responseCode = "401", description = "유효하지 않은 애플 identity token")
+            @ApiResponse(responseCode = "401", description = "유효하지 않은 애플 identity token"),
+            @ApiResponse(responseCode = "428", description = "신규 가입인데 현재 약관 동의가 없음 — code=TERMS_AGREEMENT_REQUIRED, currentVersion 포함")
     })
     @PostMapping("/apple")
     public LoginResponse loginWithApple(@RequestBody AppleLoginRequest request) {
         return LoginResponse.from(
-                authService.login(LoginProvider.APPLE, request.idToken(), request.authorizationCode()));
+                authService.login(LoginProvider.APPLE, request.idToken(), request.agreedTermsVersion(),
+                        request.authorizationCode()));
     }
 
     @Operation(summary = "토큰 재발급", description = "리프레시 토큰을 회전하여 새 액세스/리프레시 토큰 쌍을 발급한다. 기존 리프레시 토큰은 폐기된다.")

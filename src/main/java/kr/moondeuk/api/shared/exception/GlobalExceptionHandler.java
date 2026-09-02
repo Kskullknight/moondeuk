@@ -222,6 +222,15 @@ public class GlobalExceptionHandler {
         return problem;
     }
 
+    // 약관 동의 없이는 회원을 만들지 않는 가입 계약(QA 2026-09-02) — 클라이언트는 currentVersion으로 동의 화면을 띄운 뒤 재요청한다.
+    @ExceptionHandler(TermsAgreementRequiredException.class)
+    public ProblemDetail handleTermsAgreementRequired(TermsAgreementRequiredException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.PRECONDITION_REQUIRED, e.getMessage());
+        problem.setProperty("code", "TERMS_AGREEMENT_REQUIRED");
+        problem.setProperty("currentVersion", e.getCurrentVersion());
+        return problem;
+    }
+
     // 구버전 앱이 보지 않은 약관에 동의 처리되는 것을 막는 계약 — 클라이언트는 currentVersion으로 최신 약관을 다시 표시한다.
     @ExceptionHandler(TermsVersionMismatchException.class)
     public ProblemDetail handleTermsVersionMismatch(TermsVersionMismatchException e) {

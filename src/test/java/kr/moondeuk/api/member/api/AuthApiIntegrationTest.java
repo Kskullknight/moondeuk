@@ -1,6 +1,7 @@
 package kr.moondeuk.api.member.api;
 
 import com.jayway.jsonpath.JsonPath;
+import kr.moondeuk.api.member.domain.LoginProvider;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import kr.moondeuk.api.support.AbstractApiIntegrationTest;
@@ -10,6 +11,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -19,19 +21,69 @@ class AuthApiIntegrationTest extends AbstractApiIntegrationTest {
     class 구글_로그인 {
 
         @Test
-        void 유효한_ID_토큰이면_토큰_쌍과_온보딩_상태를_반환한다() throws Exception {
+        void 약관에_동의한_신규_사용자면_가입되고_토큰_쌍과_동의_상태를_반환한다() throws Exception {
             // given
             String idToken = googleIdToken("sub-login-1", "login1@example.com");
 
             // when & then
             mockMvc.perform(post("/api/auth/google")
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"idToken\":\"" + idToken + "\"}"))
+                            .content("{\"idToken\":\"" + idToken + "\","
+                                    + "\"agreedTermsVersion\":\"" + currentTermsVersion + "\"}"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.accessToken").isNotEmpty())
                     .andExpect(jsonPath("$.refreshToken").isNotEmpty())
                     .andExpect(jsonPath("$.onboardCompleted").value(false))
-                    .andExpect(jsonPath("$.termsAgreed").value(false));
+                    .andExpect(jsonPath("$.termsAgreed").value(true));
+        }
+
+        @Test
+        void 신규_사용자가_agreedTermsVersion_없이_로그인하면_428과_현재_버전을_반환하고_회원을_만들지_않는다() throws Exception {
+            // given
+            String idToken = googleIdToken("sub-login-no-terms", "no-terms@example.com");
+
+            // when & then
+            mockMvc.perform(post("/api/auth/google")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\"" + idToken + "\"}"))
+                    .andExpect(status().isPreconditionRequired())
+                    .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.code").value("TERMS_AGREEMENT_REQUIRED"))
+                    .andExpect(jsonPath("$.currentVersion").value(currentTermsVersion));
+            assertThat(memberRepository.findByProviderAndExternalSubject(
+                    LoginProvider.GOOGLE, "sub-login-no-terms")).isEmpty();
+        }
+
+        @Test
+        void 신규_사용자가_구버전_약관으로_로그인하면_428을_반환한다() throws Exception {
+            // given
+            String idToken = googleIdToken("sub-login-old-terms", "old-terms@example.com");
+
+            // when & then
+            mockMvc.perform(post("/api/auth/google")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\"" + idToken + "\","
+                                    + "\"agreedTermsVersion\":\"2025-12-01\"}"))
+                    .andExpect(status().isPreconditionRequired())
+                    .andExpect(jsonPath("$.code").value("TERMS_AGREEMENT_REQUIRED"))
+                    .andExpect(jsonPath("$.currentVersion").value(currentTermsVersion));
+            assertThat(memberRepository.findByProviderAndExternalSubject(
+                    LoginProvider.GOOGLE, "sub-login-old-terms")).isEmpty();
+        }
+
+        @Test
+        void 기존_회원은_agreedTermsVersion_없이도_로그인된다() throws Exception {
+            // given
+            loginTokens("sub-login-existing", "existing@example.com");
+
+            // when & then — 재로그인은 오늘과 동일하게 동작하고 필드를 무시한다
+            mockMvc.perform(post("/api/auth/google")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\""
+                                    + googleIdToken("sub-login-existing", "existing@example.com") + "\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                    .andExpect(jsonPath("$.termsAgreed").value(true));
         }
 
         @Test
@@ -48,19 +100,20 @@ class AuthApiIntegrationTest extends AbstractApiIntegrationTest {
     class 애플_로그인 {
 
         @Test
-        void 유효한_ID_토큰이면_토큰_쌍과_온보딩_상태를_반환한다() throws Exception {
+        void 약관에_동의한_신규_사용자면_가입되고_토큰_쌍과_동의_상태를_반환한다() throws Exception {
             // given
             String idToken = appleIdToken("apple-login-1", "login1@privaterelay.appleid.com");
 
             // when & then — authorizationCode는 탈퇴 시 애플 토큰 revoke 대비 계약(현재 미사용)
             mockMvc.perform(post("/api/auth/apple")
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"idToken\":\"" + idToken + "\",\"authorizationCode\":\"auth-code\"}"))
+                            .content("{\"idToken\":\"" + idToken + "\",\"authorizationCode\":\"auth-code\","
+                                    + "\"agreedTermsVersion\":\"" + currentTermsVersion + "\"}"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.accessToken").isNotEmpty())
                     .andExpect(jsonPath("$.refreshToken").isNotEmpty())
                     .andExpect(jsonPath("$.onboardCompleted").value(false))
-                    .andExpect(jsonPath("$.termsAgreed").value(false));
+                    .andExpect(jsonPath("$.termsAgreed").value(true));
         }
 
         @Test
@@ -71,9 +124,27 @@ class AuthApiIntegrationTest extends AbstractApiIntegrationTest {
             // when & then
             mockMvc.perform(post("/api/auth/apple")
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"idToken\":\"" + idToken + "\"}"))
+                            .content("{\"idToken\":\"" + idToken + "\","
+                                    + "\"agreedTermsVersion\":\"" + currentTermsVersion + "\"}"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.accessToken").isNotEmpty());
+        }
+
+        @Test
+        void 신규_사용자가_agreedTermsVersion_없이_로그인하면_428과_현재_버전을_반환하고_회원을_만들지_않는다() throws Exception {
+            // given
+            String idToken = appleIdToken("apple-login-no-terms", "no-terms@privaterelay.appleid.com");
+
+            // when & then
+            mockMvc.perform(post("/api/auth/apple")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\"" + idToken + "\"}"))
+                    .andExpect(status().isPreconditionRequired())
+                    .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.code").value("TERMS_AGREEMENT_REQUIRED"))
+                    .andExpect(jsonPath("$.currentVersion").value(currentTermsVersion));
+            assertThat(memberRepository.findByProviderAndExternalSubject(
+                    LoginProvider.APPLE, "apple-login-no-terms")).isEmpty();
         }
 
         @Test
@@ -94,12 +165,14 @@ class AuthApiIntegrationTest extends AbstractApiIntegrationTest {
             // when
             MvcResult google = mockMvc.perform(post("/api/auth/google")
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"idToken\":\"" + googleIdToken("cross-sub", email) + "\"}"))
+                            .content("{\"idToken\":\"" + googleIdToken("cross-sub", email) + "\","
+                                    + "\"agreedTermsVersion\":\"" + currentTermsVersion + "\"}"))
                     .andExpect(status().isOk())
                     .andReturn();
             MvcResult apple = mockMvc.perform(post("/api/auth/apple")
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"idToken\":\"" + appleIdToken("cross-sub", email) + "\"}"))
+                            .content("{\"idToken\":\"" + appleIdToken("cross-sub", email) + "\","
+                                    + "\"agreedTermsVersion\":\"" + currentTermsVersion + "\"}"))
                     .andExpect(status().isOk())
                     .andReturn();
 
@@ -206,7 +279,8 @@ class AuthApiIntegrationTest extends AbstractApiIntegrationTest {
     LoginTokens loginTokens(String subject, String email) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/google")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"idToken\":\"" + googleIdToken(subject, email) + "\"}"))
+                        .content("{\"idToken\":\"" + googleIdToken(subject, email) + "\","
+                                + "\"agreedTermsVersion\":\"" + currentTermsVersion + "\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
         String body = result.getResponse().getContentAsString();
