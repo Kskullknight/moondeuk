@@ -14,6 +14,7 @@ import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
 import kr.moondeuk.api.member.exception.*;
 import kr.moondeuk.api.invite.exception.AlreadyRedeemedException;
 import kr.moondeuk.api.invite.exception.InviteCodeNotFoundException;
+import kr.moondeuk.api.invite.exception.MutualInviteException;
 import kr.moondeuk.api.invite.exception.RedeemWindowExpiredException;
 import kr.moondeuk.api.invite.exception.SelfInviteException;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
@@ -271,6 +272,13 @@ public class GlobalExceptionHandler {
     public ProblemDetail handleAlreadyRedeemed(AlreadyRedeemedException e) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
         problem.setProperty("code", "ALREADY_REDEEMED");
+        return problem;
+    }
+
+    @ExceptionHandler(MutualInviteException.class)
+    public ProblemDetail handleMutualInvite(MutualInviteException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "MUTUAL_INVITE");
         return problem;
     }
 

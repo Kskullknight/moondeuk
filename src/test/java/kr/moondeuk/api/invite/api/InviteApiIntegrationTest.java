@@ -142,6 +142,26 @@ class InviteApiIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     @Test
+    void 맞초대는_409다() throws Exception {
+        String a = login(uniqueSubject());
+        String b = login(uniqueSubject());
+
+        // A가 B의 코드로 귀속 성공 후, B가 A의 코드로 역방향 귀속 시도 → 차단(DEV-476)
+        redeem(a, myCode(b)).andExpect(status().isCreated());
+        redeem(b, myCode(a))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("MUTUAL_INVITE"));
+
+        // 역방향 시도는 초대 수에 반영되지 않는다
+        mockMvc.perform(get("/api/invites/me")
+                        .header("Authorization", "Bearer " + a))
+                .andExpect(jsonPath("$.invitedCount").value(0));
+        mockMvc.perform(get("/api/invites/me")
+                        .header("Authorization", "Bearer " + b))
+                .andExpect(jsonPath("$.invitedCount").value(1));
+    }
+
+    @Test
     void 가입_24시간이_지나면_403이다() throws Exception {
         String inviterToken = login(uniqueSubject());
         String inviteeSubject = uniqueSubject();

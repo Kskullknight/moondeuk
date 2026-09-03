@@ -27,6 +27,11 @@ public class JpaInviteRedemptionRepository implements InviteRedemptionRepository
     }
 
     @Override
+    public boolean existsByInviterMemberIdAndInviteeMemberId(String inviterMemberId, String inviteeMemberId) {
+        return inviteRedemptionJpaRepository.existsByInviterMemberIdAndInviteeMemberId(inviterMemberId, inviteeMemberId);
+    }
+
+    @Override
     public long countByInviterMemberId(String inviterMemberId) {
         return inviteRedemptionJpaRepository.countByInviterMemberId(inviterMemberId);
     }

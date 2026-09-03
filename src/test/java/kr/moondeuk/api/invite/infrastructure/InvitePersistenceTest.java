@@ -79,6 +79,32 @@ class InvitePersistenceTest extends AbstractPersistenceTest {
     }
 
     @Test
+    void 역방향_쌍은_pair_key_UNIQUE로_저장할_수_없다() {
+        String a = UUID.randomUUID().toString();
+        String b = UUID.randomUUID().toString();
+        inviteRedemptionRepository.save(InviteRedemption.record(
+                a, b, InviteRedemption.subjectHashOf(LoginProvider.GOOGLE, "sub-pair-1"), "CODE0001"));
+
+        assertThatThrownBy(() -> {
+            inviteRedemptionRepository.save(InviteRedemption.record(
+                    b, a, InviteRedemption.subjectHashOf(LoginProvider.GOOGLE, "sub-pair-2"), "CODE0002"));
+            inviteRedemptionJpaRepository.flush();
+        }).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void 익명화되면_pair_key도_null이_되어_UNIQUE_충돌이_없다() {
+        String a = UUID.randomUUID().toString();
+        String b = UUID.randomUUID().toString();
+        InviteRedemption redemption = InviteRedemption.record(
+                a, b, InviteRedemption.subjectHashOf(LoginProvider.GOOGLE, "sub-pair-3"), "CODE0003");
+        assertThat(redemption.getPairKey()).isNotNull();
+
+        redemption.anonymizeMember(b);
+        assertThat(redemption.getPairKey()).isNull();
+    }
+
+    @Test
     void subjectHashOf는_SHA256_hex_64자를_반환하고_같은_입력에_같은_값을_낸다() {
         String a = InviteRedemption.subjectHashOf(LoginProvider.GOOGLE, "sub-1");
         String b = InviteRedemption.subjectHashOf(LoginProvider.GOOGLE, "sub-1");

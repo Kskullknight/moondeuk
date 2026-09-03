@@ -67,6 +67,23 @@ class CreditGrantIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     @Test
+    void 맞초대는_차단되어_이중_적립되지_않는다() throws Exception {
+        String a = login(uniqueSubject());
+        String b = login(uniqueSubject());
+
+        redeem(a, myCode(b));
+        // B가 A의 코드로 역방향 귀속 시도 → 409, 크레딧 변화 없음(DEV-476)
+        mockMvc.perform(post("/api/invites/redeem")
+                        .header("Authorization", "Bearer " + b)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\":\"" + myCode(a) + "\"}"))
+                .andExpect(status().isConflict());
+
+        assertThat(balanceOf(a)).isEqualTo(10); // 가입 5 + 피초대 5
+        assertThat(balanceOf(b)).isEqualTo(10); // 가입 5 + 초대자 5 — 역방향 보상 없음
+    }
+
+    @Test
     void 초대자_보상은_10명까지만_피초대자는_계속_받는다() throws Exception {
         String inviter = login(uniqueSubject());
         String code = myCode(inviter);
