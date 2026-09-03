@@ -5,17 +5,11 @@ import kr.moondeuk.api.connection.application.NotionOauthService;
 import kr.moondeuk.api.connection.application.NotionPageSyncService;
 import kr.moondeuk.api.connection.exception.InvalidOauthStateException;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionProperties;
-import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.Parameter;
-import io.swagger.v3.oas.annotations.responses.ApiResponse;
-import io.swagger.v3.oas.annotations.security.SecurityRequirements;
-import io.swagger.v3.oas.annotations.tags.Tag;
+import kr.moondeuk.api.shared.auth.LoginMemberId;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -23,33 +17,26 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.charset.StandardCharsets;
 
-@Tag(name = "노션 OAuth", description = "노션 워크스페이스 연동을 위한 OAuth 인가 URL 발급 및 콜백 처리")
 @Slf4j
 @RestController
 @RequestMapping("/api/connections/notion")
 @RequiredArgsConstructor
-public class NotionOauthController {
+public class NotionOauthController implements NotionOauthApi{
 
     private final NotionOauthService oauthService;
     private final NotionPageSyncService syncService;
     private final NotionProperties properties;
 
-    @Operation(summary = "노션 인가 URL 발급", description = "회원별 state를 포함한 노션 OAuth 인가 URL을 발급한다. 클라이언트는 이 URL로 사용자를 리다이렉트한다.")
-    @ApiResponse(responseCode = "200", description = "인가 URL 반환", useReturnTypeSchema = true)
     @GetMapping("/authorize-url")
-    public AuthorizeUrlResponse authorizeUrl(@AuthenticationPrincipal Jwt jwt) {
-        return new AuthorizeUrlResponse(oauthService.buildAuthorizeUrl(jwt.getSubject()));
+    public AuthorizeUrlResponse authorizeUrl(@LoginMemberId String memberId) {
+        return new AuthorizeUrlResponse(oauthService.buildAuthorizeUrl(memberId));
     }
 
-    @Operation(summary = "노션 OAuth 콜백",
-            description = "노션이 인가 후 브라우저를 이 엔드포인트로 리다이렉트한다. 결과(성공/실패)를 앱 딥링크로 담은 앱 복귀 HTML 페이지를 반환한다. 브라우저가 토큰 없이 도착하므로 인증이 필요 없다.")
-    @ApiResponse(responseCode = "200", description = "앱 복귀 페이지(성공/실패 모두 — 딥링크 자동 이동 + 수동 버튼)")
-    @SecurityRequirements // 브라우저가 토큰 없이 도착 — 전역 bearerAuth 요구 해제
     // 브라우저 상대라 항상 앱 복귀 페이지 — 예외를 절대 body로 내보내지 않는다 (GlobalExceptionHandler로 흘리지 말 것)
     @GetMapping(value = "/callback", produces = MediaType.TEXT_HTML_VALUE)
-    public ResponseEntity<String> callback(@Parameter(description = "노션 인가 코드") @RequestParam(required = false) String code,
-                                           @Parameter(description = "발급 시 전달한 state") @RequestParam(required = false) String state,
-                                           @Parameter(description = "노션이 반환한 오류 코드") @RequestParam(required = false) String error) {
+    public ResponseEntity<String> callback(@RequestParam(required = false) String code,
+                                           @RequestParam(required = false) String state,
+                                           @RequestParam(required = false) String error) {
         if (error != null || code == null || state == null) {
             return appReturnPage("status=error&reason=denied");
         }
