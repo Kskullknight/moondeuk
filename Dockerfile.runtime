@@ -3,6 +3,10 @@
 # 여기서는 이미 만들어진 실행 가능 fat jar(build/libs/*.jar)를 런타임 이미지로 감싸기만 한다.
 # → build/libs 에 jar 가 존재해야 빌드된다. 컨텍스트는 Dockerfile.runtime.dockerignore 가 build/libs 로 한정.
 FROM eclipse-temurin:21-jre
+# 슬라이드 렌더링(DEV-475)은 Java2D를 쓴다 — 슬림 JRE 이미지에는 fontconfig가 없어 AWT 폰트 초기화가 실패한다.
+# 한글 글꼴은 jar에 번들(Noto Sans KR)되어 있으므로 OS 폰트 패키지는 설치하지 않는다.
+RUN apt-get update && apt-get install -y --no-install-recommends fontconfig && rm -rf /var/lib/apt/lists/*
+ENV JAVA_TOOL_OPTIONS="-Djava.awt.headless=true"
 WORKDIR /app
 COPY build/libs/*.jar app.jar
 EXPOSE 8080

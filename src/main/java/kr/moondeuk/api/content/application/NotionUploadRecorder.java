@@ -15,7 +15,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-// 노션 업로드의 영속화 단위. ContentService에서 분리한 이유:
+// 노션 업로드의 영속화 단위. NotionUploadService에서 분리한 이유:
 //  - S3 IO를 트랜잭션 밖에 두어 커넥션을 오래 붙들지 않는다
 //  - 같은 클래스 내 self-invocation은 @Transactional 프록시를 타지 않는다
 // content 업서트와 notion_image 교체(delete+saveAll)가 한 트랜잭션 — saveAll이 실패하면 이전 행도 살아남는다.

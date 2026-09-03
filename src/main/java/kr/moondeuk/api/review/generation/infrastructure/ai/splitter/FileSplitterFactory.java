@@ -47,7 +47,9 @@ public class FileSplitterFactory {
         return switch (fileType) {
             case MD -> new MarkdownSplitter(contentReader, markdownStrategy(minChars, maxChars, forceMergeChars));
             // PDF 분할은 전용 프리뷰 경로(PdfSplitPreviewService, DEV-423)가 담당한다 — Chunk가 아닌 PdfSlice 산출
-            case PDF -> throw new UnsupportedOperationException("PDF 분할은 pdf-split-preview 경로를 사용한다");
+            case PDF, PPT, PPTX -> throw new UnsupportedOperationException("PDF 분할은 pdf-split-preview 경로를 사용한다");
+            // 텍스트·오피스 문서는 분할 실험 대상이 아니다 — 퀴즈 생성은 문서를 통째로 보낸다
+            case TXT, DOC, DOCX -> throw new UnsupportedOperationException("분할 미리보기는 마크다운만 지원한다: " + fileType);
         };
     }
 

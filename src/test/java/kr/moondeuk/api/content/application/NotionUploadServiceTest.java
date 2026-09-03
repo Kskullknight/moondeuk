@@ -15,7 +15,6 @@ import kr.moondeuk.api.connection.infrastructure.notion.NotionApiClient;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionPageMarkdown;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionPageNode;
 import kr.moondeuk.api.connection.infrastructure.notion.NotionWorkspaceInfo;
-import kr.moondeuk.api.content.application.dto.PresignedUpload;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
@@ -23,15 +22,10 @@ import kr.moondeuk.api.content.domain.ImageType;
 import kr.moondeuk.api.content.domain.NotionImage;
 import kr.moondeuk.api.content.domain.UploadLimitPolicy;
 import kr.moondeuk.api.content.exception.EmptyNotionPageException;
-import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
-import kr.moondeuk.api.content.exception.FileNotUploadedException;
-import kr.moondeuk.api.content.exception.FileSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.NotionImageRelocationException;
 import kr.moondeuk.api.content.exception.NotionPageSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.S3UploadException;
-import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
-import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import kr.moondeuk.api.content.infrastructure.image.FittedImage;
 import kr.moondeuk.api.content.infrastructure.image.ImageFitter;
 import kr.moondeuk.api.content.infrastructure.notion.NotionImageRelocator;
@@ -47,7 +41,6 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -61,17 +54,16 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-class ContentServiceTest {
+class NotionUploadServiceTest {
 
     static final long SOURCE_SIZE_LIMIT = 4_718_592L;
 
     InMemoryContentRepository contentRepository;
     FakeS3ContentWriter s3ContentWriter;
-    FakeS3UploadUrlIssuer uploadUrlIssuer;
     InMemoryConnectionRepository connectionRepository;
     InMemoryPageRepository pageRepository;
     StubNotionApiClient notionApiClient;
-    ContentService contentService;
+    NotionUploadService notionUploadService;
     NotionPageContentReader notionPageContentReader;
     RecordingAnalytics analytics;
     InMemoryNotionImageRepository notionImageRepository;
@@ -86,7 +78,6 @@ class ContentServiceTest {
         connectionRepository = new InMemoryConnectionRepository();
         pageRepository = new InMemoryPageRepository();
         notionApiClient = new StubNotionApiClient();
-        uploadUrlIssuer = new FakeS3UploadUrlIssuer();
         analytics = new RecordingAnalytics();
         notionImageRepository = new InMemoryNotionImageRepository();
         imageDownloader = new FakeImageDownloader();
@@ -94,7 +85,7 @@ class ContentServiceTest {
         NotionImageRelocator relocator = new NotionImageRelocator(imageDownloader, new PassThroughFitter(),
                 s3ContentWriter, new ImageDeliveryLimits(8000, 3_932_160L, 20));
         NotionUploadRecorder recorder = new NotionUploadRecorder(contentRepository, notionImageRepository);
-        contentService = new ContentService(contentRepository, s3ContentWriter, uploadUrlIssuer, notionPageContentReader,
+        notionUploadService = new NotionUploadService(contentRepository, s3ContentWriter, notionPageContentReader,
                 analytics, new UploadLimitPolicy(SOURCE_SIZE_LIMIT), relocator, recorder);
 
         connection = connectionRepository.save(
@@ -112,7 +103,7 @@ class ContentServiceTest {
             notionApiClient.markdown = "# 공부 노트\n\n내용";
 
             // when
-            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
             assertThat(content.getMemberId()).isEqualTo("member-1");
@@ -131,7 +122,7 @@ class ContentServiceTest {
             notionApiClient.markdown = "# 내용";
 
             // when
-            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
             assertThat(s3ContentWriter.lastKey).isEqualTo("member/member-1/notion/page-1.md");
@@ -146,9 +137,9 @@ class ContentServiceTest {
             notionApiClient.markdown = "# 내용";
 
             // when
-            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
             String firstKey = s3ContentWriter.lastKey;
-            contentService.uploadNotionPage("member-1", connection.getId(), "page-2");
+            notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-2");
 
             // then
             assertThat(firstKey).isEqualTo("member/member-1/notion/page-1.md");
@@ -159,10 +150,10 @@ class ContentServiceTest {
         void 같은_노션_페이지를_다시_업로드하면_기존_file을_재사용하고_새_레코드를_만들지_않는다() {
             // given
             notionApiClient.markdown = "# v1";
-            Content first = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content first = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // when
-            Content second = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content second = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
             assertThat(second.getId()).isEqualTo(first.getId());
@@ -173,12 +164,12 @@ class ContentServiceTest {
         void 재업로드하면_같은_S3_키에_최신_마크다운을_덮어쓴다() {
             // given
             notionApiClient.markdown = "# v1";
-            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
             String firstKey = s3ContentWriter.lastKey;
             notionApiClient.markdown = "# v2 최신 내용";
 
             // when
-            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
             assertThat(s3ContentWriter.lastKey).isEqualTo(firstKey);
@@ -190,11 +181,11 @@ class ContentServiceTest {
         void 재업로드하면_fileSize가_최신_내용_기준으로_갱신된다() {
             // given
             notionApiClient.markdown = "# v1";
-            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
             notionApiClient.markdown = "# v2 훨씬 더 길어진 최신 내용";
 
             // when
-            Content updated = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content updated = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
             assertThat(updated.getFileSize())
@@ -205,11 +196,11 @@ class ContentServiceTest {
         void 동시_중복_요청으로_유니크_제약에_걸리면_기존_file을_반환해_멱등하게_응답한다() {
             // given — 승자가 이미 저장했지만 패자의 첫 조회는 커밋 전이라 빈 결과를 보는 레이스
             notionApiClient.markdown = "# v1";
-            Content winner = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content winner = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
             contentRepository.simulateRaceOnce = true;
 
             // when
-            Content result = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content result = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
             assertThat(result.getId()).isEqualTo(winner.getId());
@@ -220,12 +211,12 @@ class ContentServiceTest {
         void 재업로드해도_name과_createdAt은_최초_값을_유지한다() {
             // given
             notionApiClient.markdown = "# v1";
-            Content first = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content first = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
                     NotionPage.of(connection.getId(), "page-1", "바뀐 제목")));
 
             // when
-            Content second = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content second = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
             assertThat(second.getName()).isEqualTo("공부 노트");
@@ -235,14 +226,14 @@ class ContentServiceTest {
         @Test
         void 없는_커넥션이면_ConnectionNotFoundException을_던진다() {
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", "unknown", "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", "unknown", "page-1"))
                     .isInstanceOf(ConnectionNotFoundException.class);
         }
 
         @Test
         void 타인의_커넥션이면_ConnectionAccessDeniedException을_던진다() {
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-2", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-2", connection.getId(), "page-1"))
                     .isInstanceOf(ConnectionAccessDeniedException.class);
         }
 
@@ -252,7 +243,7 @@ class ContentServiceTest {
             notionApiClient.error = new NotionUnauthorizedException();
 
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(ConnectionRevokedException.class);
         }
 
@@ -263,7 +254,7 @@ class ContentServiceTest {
             notionApiClient.markdown = "# 내용";
 
             // when
-            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "ghost");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "ghost");
 
             // then - 제목은 폴백 조회 결과를 쓴다
             assertThat(content.getName()).isEqualTo("온보딩 노트");
@@ -276,7 +267,7 @@ class ContentServiceTest {
             notionApiClient.fallbackPage = null;
 
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "ghost"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "ghost"))
                     .isInstanceOf(NotionPageNotFoundException.class);
         }
 
@@ -286,7 +277,7 @@ class ContentServiceTest {
             notionApiClient.fetchPageError = new NotionUnauthorizedException();
 
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "ghost"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "ghost"))
                     .isInstanceOf(ConnectionRevokedException.class);
         }
 
@@ -296,7 +287,7 @@ class ContentServiceTest {
             notionApiClient.markdown = "";
 
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(EmptyNotionPageException.class);
             assertThat(s3ContentWriter.lastKey).isNull();
         }
@@ -307,7 +298,7 @@ class ContentServiceTest {
             notionApiClient.markdown = "  \n\n  ";
 
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(EmptyNotionPageException.class);
         }
 
@@ -317,7 +308,7 @@ class ContentServiceTest {
             notionApiClient.markdown = "<unknown url=\"https://notion.com/abc#def\"/>\n<empty-block/>";
 
             // when & then - 자리표시자는 내용이 아니므로 학습할 것이 없다
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(EmptyNotionPageException.class);
             assertThat(s3ContentWriter.lastKey).isNull();
         }
@@ -328,7 +319,7 @@ class ContentServiceTest {
             notionApiClient.markdown = "";
 
             // when & then — 사용자 쪽 페이지 상태라 unknown이 아닌 고유 사유로 집계한다
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(EmptyNotionPageException.class);
             assertThat(analytics.lastReason).isEqualTo("notion_page_empty");
         }
@@ -340,7 +331,7 @@ class ContentServiceTest {
             s3ContentWriter.failTextUpload = true;
 
             // when & then — 우리 저장소 구간의 실패는 인프라 사유로 집계한다
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(S3UploadException.class);
             assertThat(analytics.lastReason).isEqualTo("storage_failed");
         }
@@ -353,7 +344,7 @@ class ContentServiceTest {
                     new NotionPageMarkdown.UnresolvedBlock("block-1", "https://notion.com/abc#def"));
 
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(NotionPageIncompleteException.class)
                     .extracting(e -> ((NotionPageIncompleteException) e).getInaccessibleUrls())
                     .isEqualTo(List.of("https://notion.com/abc#def"));
@@ -367,7 +358,7 @@ class ContentServiceTest {
                     new NotionPageMarkdown.UnresolvedBlock("block-1", null));
 
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(NotionPageIncompleteException.class);
             assertThat(analytics.events).contains("notion_import_failed");
             assertThat(analytics.lastReason).isEqualTo("notion_page_incomplete");
@@ -377,12 +368,12 @@ class ContentServiceTest {
         void 빈_페이지로_재업로드하면_기존_S3_객체와_file_레코드가_보존된다() {
             // given
             notionApiClient.markdown = "# v1";
-            Content first = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content first = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
             long firstSize = first.getFileSize();
             notionApiClient.markdown = "";
 
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(EmptyNotionPageException.class);
             assertThat(s3ContentWriter.lastContent).isEqualTo("# v1");
             Content preserved = contentRepository.findById(first.getId()).orElseThrow();
@@ -396,7 +387,7 @@ class ContentServiceTest {
             notionApiClient.markdown = "a".repeat((int) SOURCE_SIZE_LIMIT + 1);
 
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(NotionPageSizeLimitExceededException.class)
                     .satisfies(e -> {
                         NotionPageSizeLimitExceededException ex = (NotionPageSizeLimitExceededException) e;
@@ -412,7 +403,7 @@ class ContentServiceTest {
             notionApiClient.markdown = "a".repeat((int) SOURCE_SIZE_LIMIT);
 
             // when
-            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
             assertThat(content.getFileSize()).isEqualTo(SOURCE_SIZE_LIMIT);
@@ -422,12 +413,12 @@ class ContentServiceTest {
         void 한도를_넘는_페이지로_재업로드하면_기존_S3_객체와_file_레코드가_보존된다() {
             // given
             notionApiClient.markdown = "# v1";
-            Content first = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content first = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
             long firstSize = first.getFileSize();
             notionApiClient.markdown = "a".repeat((int) SOURCE_SIZE_LIMIT + 1);
 
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(NotionPageSizeLimitExceededException.class);
             assertThat(s3ContentWriter.lastContent).isEqualTo("# v1");
             Content preserved = contentRepository.findById(first.getId()).orElseThrow();
@@ -441,7 +432,7 @@ class ContentServiceTest {
             notionApiClient.markdown = "a".repeat((int) SOURCE_SIZE_LIMIT + 1);
 
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(NotionPageSizeLimitExceededException.class);
             assertThat(analytics.events).contains("notion_import_failed");
             assertThat(analytics.lastReason).isEqualTo("notion_page_size_exceeded");
@@ -466,7 +457,7 @@ class ContentServiceTest {
             notionApiClient.markdown = "![](" + notionUrl("a.png") + ")\n![](" + notionUrl("b.png") + ")";
 
             // when
-            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then — 본문에는 만료될 노션 URL이 남지 않는다
             assertThat(s3ContentWriter.lastContent).doesNotContain("prod-files-secure");
@@ -484,11 +475,11 @@ class ContentServiceTest {
             // given — png→jpg: 개수는 같아도 키가 달라진다. 개수 비교로는 못 잡는 경우다
             imageDownloader.serve(notionUrl("pic"), PNG_BYTES);
             notionApiClient.markdown = "![](" + notionUrl("pic") + ")";
-            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
             imageDownloader.serve(notionUrl("pic"), JPEG_BYTES);
 
             // when
-            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
             assertThat(s3ContentWriter.deletedKeys).containsExactly("member/member-1/notion-image/page-1/0.png");
@@ -505,11 +496,11 @@ class ContentServiceTest {
             }
             notionApiClient.markdown = "![](" + notionUrl("a.png") + ")\n![](" + notionUrl("b.png") + ")\n![]("
                     + notionUrl("c.png") + ")";
-            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
             notionApiClient.markdown = "![](" + notionUrl("c.png") + ")\n![](" + notionUrl("a.png") + ")";
 
             // when
-            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
             assertThat(s3ContentWriter.deletedKeys).containsExactly("member/member-1/notion-image/page-1/2.png");
@@ -522,11 +513,11 @@ class ContentServiceTest {
             imageDownloader.serve(notionUrl("a.png"), PNG_BYTES);
             imageDownloader.serve(notionUrl("b.png"), PNG_BYTES);
             notionApiClient.markdown = "![](" + notionUrl("a.png") + ")";
-            contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
             notionApiClient.markdown = "![](" + notionUrl("a.png") + ")\n![](" + notionUrl("b.png") + ")";
 
             // when
-            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
             assertThat(s3ContentWriter.deletedKeys).isEmpty();
@@ -541,7 +532,7 @@ class ContentServiceTest {
             s3ContentWriter.failTextUpload = true;
 
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(RuntimeException.class);
             assertThat(contentRepository.count()).isZero();
             assertThat(notionImageRepository.store).isEmpty();
@@ -553,7 +544,7 @@ class ContentServiceTest {
             notionApiClient.markdown = "![](" + notionUrl("missing.png") + ")";
 
             // when & then
-            assertThatThrownBy(() -> contentService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
                     .isInstanceOf(NotionImageRelocationException.class);
             assertThat(analytics.events).contains("notion_import_failed");
             assertThat(analytics.lastReason).isEqualTo("download_failed");
@@ -567,215 +558,11 @@ class ContentServiceTest {
             notionApiClient.markdown = "![외부](https://example.com/photo.png)";
 
             // when
-            Content content = contentService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
 
             // then
             assertThat(s3ContentWriter.lastContent).contains("https://example.com/photo.png");
             assertThat(notionImageRepository.findAllByFileIdOrderByImageOrderAsc(content.getId())).isEmpty();
-        }
-    }
-
-    @Nested
-    class 파일_업로드_프리사인드 {
-
-        @Test
-        void presign은_PUT_URL과_contentId를_발급하고_DB에_저장하지_않는다() {
-            // when
-            PresignedUpload result = contentService.presignUpload("member-1", "note.md", "text/markdown", 1024L);
-
-            // then
-            assertThat(result.contentId()).isNotBlank();
-            assertThat(result.uploadUrl()).isEqualTo(uploadUrlIssuer.lastPresignedUrl);
-            assertThat(result.expiresInSeconds()).isEqualTo(300);
-            assertThat(uploadUrlIssuer.lastKey)
-                    .startsWith("member/member-1/file/")
-                    .contains(result.contentId())
-                    .endsWith("-note.md");
-            assertThat(contentRepository.findById(result.contentId())).isEmpty();
-        }
-
-        @Test
-        void 같은_이름을_두_번_presign하면_contentId가_달라_다른_키가_발급된다() {
-            // when
-            contentService.presignUpload("member-1", "note.md", "text/markdown", 1024L);
-            String firstKey = uploadUrlIssuer.lastKey;
-            contentService.presignUpload("member-1", "note.md", "text/markdown", 1024L);
-
-            // then
-            assertThat(uploadUrlIssuer.lastKey).isNotEqualTo(firstKey);
-        }
-
-        @Test
-        void presign은_지원하지_않는_확장자면_UnsupportedFileTypeException을_던진다() {
-            // when & then
-            assertThatThrownBy(() -> contentService.presignUpload("member-1", "note.txt", "text/plain", 1024L))
-                    .isInstanceOf(UnsupportedFileTypeException.class);
-        }
-
-        @Test
-        void presign은_fileSize가_한도를_넘으면_FileSizeLimitExceededException을_던진다() {
-            // when & then
-            assertThatThrownBy(() ->
-                    contentService.presignUpload("member-1", "doc.pdf", "application/pdf", SOURCE_SIZE_LIMIT + 1))
-                    .isInstanceOf(FileSizeLimitExceededException.class)
-                    .satisfies(e -> {
-                        FileSizeLimitExceededException ex = (FileSizeLimitExceededException) e;
-                        assertThat(ex.actualBytes()).isEqualTo(SOURCE_SIZE_LIMIT + 1);
-                        assertThat(ex.limitBytes()).isEqualTo(SOURCE_SIZE_LIMIT);
-                    });
-        }
-
-        @Test
-        void presign은_fileSize가_한도와_같으면_정상_발급한다() {
-            // when
-            PresignedUpload result = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", SOURCE_SIZE_LIMIT);
-
-            // then
-            assertThat(result.contentId()).isNotBlank();
-        }
-
-        @Test
-        void presign은_fileSize가_없으면_IllegalArgumentException을_던진다() {
-            // when & then
-            assertThatThrownBy(() ->
-                    contentService.presignUpload("member-1", "doc.pdf", "application/pdf", null))
-                    .isInstanceOf(IllegalArgumentException.class);
-        }
-
-        @Test
-        void presign은_fileSize가_0이면_IllegalArgumentException을_던진다() {
-            // when & then
-            assertThatThrownBy(() ->
-                    contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 0L))
-                    .isInstanceOf(IllegalArgumentException.class);
-        }
-
-        @Test
-        void complete는_S3에_객체가_있으면_실제size로_file을_저장한다() {
-            // given
-            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
-            uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, 4096L);
-
-            // when
-            Content content = contentService.completeUpload("member-1", issued.contentId(), "doc.pdf");
-
-            // then
-            assertThat(content.getId()).isEqualTo(issued.contentId());
-            assertThat(content.getName()).isEqualTo("doc.pdf");
-            assertThat(content.getFileType()).isEqualTo(FileType.PDF);
-            assertThat(content.getFileSize()).isEqualTo(4096L);
-            assertThat(content.getMemberId()).isEqualTo("member-1");
-            assertThat(contentRepository.findById(content.getId())).isPresent();
-        }
-
-        @Test
-        void complete는_presign과_같은_키를_재계산해_검증한다() {
-            // given
-            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
-            String presignedKey = uploadUrlIssuer.lastKey;
-            uploadUrlIssuer.markUploaded(presignedKey, 4096L);
-
-            // when
-            contentService.completeUpload("member-1", issued.contentId(), "doc.pdf");
-
-            // then
-            assertThat(uploadUrlIssuer.lastVerifiedKey).isEqualTo(presignedKey);
-        }
-
-        @Test
-        void complete는_S3에_객체가_없으면_FileNotUploadedException을_던진다() {
-            // given
-            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
-
-            // when & then
-            assertThatThrownBy(() ->
-                    contentService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
-                    .isInstanceOf(FileNotUploadedException.class);
-        }
-
-        @Test
-        void complete는_업로드된_객체가_0바이트면_EmptyUploadedFileException을_던지고_file을_저장하지_않는다() {
-            // given
-            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
-            uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, 0L);
-
-            // when & then
-            assertThatThrownBy(() ->
-                    contentService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
-                    .isInstanceOf(EmptyUploadedFileException.class);
-            assertThat(contentRepository.findById(issued.contentId())).isEmpty();
-            assertThat(uploadUrlIssuer.deletedKeys).contains(uploadUrlIssuer.lastKey);
-        }
-
-        @Test
-        void presign은_fileSize를_서명_contentLength로_바인딩한다() {
-            // when
-            contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 2048L);
-
-            // then
-            assertThat(uploadUrlIssuer.lastContentLength).isEqualTo(2048L);
-        }
-
-        @Test
-        void complete는_실제_크기가_한도를_넘으면_예외를_던지고_객체를_삭제하며_file을_저장하지_않는다() {
-            // given: presign은 정상 크기로 통과했지만 실제로는 한도 초과 객체가 올라온 경우
-            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
-            String key = uploadUrlIssuer.lastKey;
-            uploadUrlIssuer.markUploaded(key, SOURCE_SIZE_LIMIT + 1);
-
-            // when & then
-            assertThatThrownBy(() ->
-                    contentService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
-                    .isInstanceOf(FileSizeLimitExceededException.class)
-                    .satisfies(e -> {
-                        FileSizeLimitExceededException ex = (FileSizeLimitExceededException) e;
-                        assertThat(ex.actualBytes()).isEqualTo(SOURCE_SIZE_LIMIT + 1);
-                        assertThat(ex.limitBytes()).isEqualTo(SOURCE_SIZE_LIMIT);
-                    });
-            assertThat(contentRepository.findById(issued.contentId())).isEmpty();
-            assertThat(uploadUrlIssuer.deletedKeys).contains(key);
-        }
-
-        @Test
-        void complete는_한도와_같은_실제_크기면_정상_저장한다() {
-            // given
-            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
-            uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, SOURCE_SIZE_LIMIT);
-
-            // when
-            Content content = contentService.completeUpload("member-1", issued.contentId(), "doc.pdf");
-
-            // then
-            assertThat(content.getFileSize()).isEqualTo(SOURCE_SIZE_LIMIT);
-            assertThat(uploadUrlIssuer.deletedKeys).isEmpty();
-        }
-
-        @Test
-        void complete는_객체_삭제가_실패해도_크기_초과_예외를_유지하고_file을_저장하지_않는다() {
-            // given
-            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
-            uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, SOURCE_SIZE_LIMIT + 1);
-            uploadUrlIssuer.deleteFailure = true;
-
-            // when & then
-            assertThatThrownBy(() ->
-                    contentService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
-                    .isInstanceOf(FileSizeLimitExceededException.class);
-            assertThat(contentRepository.findById(issued.contentId())).isEmpty();
-        }
-
-        @Test
-        void complete는_객체_삭제가_실패해도_빈_파일_예외를_유지하고_file을_저장하지_않는다() {
-            // given
-            PresignedUpload issued = contentService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
-            uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, 0L);
-            uploadUrlIssuer.deleteFailure = true;
-
-            // when & then
-            assertThatThrownBy(() ->
-                    contentService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
-                    .isInstanceOf(EmptyUploadedFileException.class);
-            assertThat(contentRepository.findById(issued.contentId())).isEmpty();
         }
     }
 
@@ -929,47 +716,6 @@ class ContentServiceTest {
         @Override
         public void deleteByFileId(String fileId) {
             store.remove(fileId);
-        }
-    }
-
-    static class FakeS3UploadUrlIssuer implements S3UploadUrlIssuer {
-
-        String lastKey;
-        String lastPresignedUrl;
-        String lastVerifiedKey;
-        Long lastContentLength;
-        final List<String> deletedKeys = new ArrayList<>();
-        boolean deleteFailure;
-        private final Map<String, Long> uploaded = new HashMap<>();
-
-        void markUploaded(String key, long size) {
-            uploaded.put(key, size);
-        }
-
-        @Override
-        public String presignPut(String key, String contentType, long contentLength, Duration expiry) {
-            lastKey = key;
-            lastContentLength = contentLength;
-            lastPresignedUrl = "https://test-bucket.s3.us-east-1.amazonaws.com/" + key + "?sig=fake";
-            return lastPresignedUrl;
-        }
-
-        @Override
-        public UploadedObject verifyUploaded(String key) {
-            lastVerifiedKey = key;
-            Long size = uploaded.get(key);
-            if (size == null) {
-                throw new kr.moondeuk.api.content.exception.FileNotUploadedException(key);
-            }
-            return new UploadedObject(size, "https://test-bucket.s3.us-east-1.amazonaws.com/" + key);
-        }
-
-        @Override
-        public void deleteUploaded(String key) {
-            if (deleteFailure) {
-                throw new RuntimeException("delete failed");
-            }
-            deletedKeys.add(key);
         }
     }
 

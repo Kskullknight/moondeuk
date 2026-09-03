@@ -413,16 +413,18 @@
 
 ### 3.3 콘텐츠 업로드 (Content)
 
-노션 페이지 또는 파일(MD/PDF)을 S3에 저장하고, 복습 생성(`POST /api/reviews`)의 입력이 되는 **콘텐츠(파일)** 를 만든다. 세 엔드포인트 모두 성공 시 **201 Created**.
+노션 페이지 또는 파일(md·pdf·txt·doc·docx·ppt·pptx)을 S3에 저장하고, 복습 생성(`POST /api/reviews`)의 입력이 되는 **콘텐츠(파일)** 를 만든다. 세 엔드포인트 모두 성공 시 **201 Created**.
 
 > **소스 크기 제한(DEV-261)**: 파일·노션 공통으로 소스 하나당 **4,718,592바이트(4.5MB, Bedrock Converse 문서당 한도)** 를 넘을 수 없다. 기준값은 서버 설정(`app.content.upload.max-source-size-bytes`, 환경변수 `MAX_SOURCE_SIZE_BYTES`)으로 배포 없이 조정된다.
+
+> **허용 형식(DEV-475)**: `md`·`pdf`·`txt`·`doc`·`docx`·`ppt`·`pptx`. txt·doc·docx는 올린 원본이 그대로 저장되고 퀴즈 생성 시 모델에 네이티브 문서로 전달된다(서버가 텍스트로 바꾸지 않음). 손상된 doc·docx는 업로드는 통과하고 **퀴즈 생성 요청 시점**에 400으로 거부된다. ppt·pptx는 `complete` 시점에 렌더링 PDF로 변환되어 저장된다(아래 `complete` 참조).
 
 **업로드 제한 에러 코드** — 아래 400 에러는 RFC 9457 ProblemDetail 기본 필드에 더해 클라이언트가 안내 문구를 조립할 수 있는 추가 프로퍼티를 내린다.
 
 | code | 상황 | 추가 프로퍼티 |
 |---|---|---|
 | `SOURCE_SIZE_EXCEEDED` | 소스(파일·노션 페이지) 크기가 한도 초과 | `limit`(허용 바이트), `actual`(실제 바이트) |
-| `UNSUPPORTED_FILE_TYPE` | 허용되지 않은 확장자 | `fileName`(요청 파일명), `allowedExtensions`(허용 확장자 배열, 예: `["md","pdf"]`) |
+| `UNSUPPORTED_FILE_TYPE` | 허용되지 않은 확장자 | `fileName`(요청 파일명), `allowedExtensions`(허용 확장자 배열, 예: `["md","pdf","txt","doc","docx","ppt","pptx"]`) |
 
 크기 초과는 **소스 종류와 무관하게 같은 `code`** 를 쓰고, 사람이 읽는 `detail` 문구만 달라진다(파일 → "파일 크기가…", 노션 → "노션 페이지 크기가…"). 클라이언트는 호출한 엔드포인트로 소스를 이미 알 수 있으므로 `code` 분기는 하나면 된다.
 
@@ -483,7 +485,7 @@
 ---
 
 #### POST /api/content/files/presign
-MD/PDF 파일을 S3에 **직접 PUT** 할 수 있는 프리사인드 URL을 발급한다. 이 시점엔 DB에 저장하지 않고, `complete` 호출 때 확정한다.
+파일(md·pdf·txt·doc·docx·ppt·pptx)을 S3에 **직접 PUT** 할 수 있는 프리사인드 URL을 발급한다. 이 시점엔 DB에 저장하지 않고, `complete` 호출 때 확정한다.
 - 인증: **필요**
 - 성공 상태코드: **201 Created**
 
@@ -491,7 +493,7 @@ MD/PDF 파일을 S3에 **직접 PUT** 할 수 있는 프리사인드 URL을 발�
 
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
-| fileName | string | O | 원본 파일명. 확장자로 형식 검증(MD/PDF만 허용) |
+| fileName | string | O | 원본 파일명. 확장자로 형식 검증(md·pdf·txt·doc·docx·ppt·pptx 허용, 대소문자 무관) |
 | contentType | string | O | 업로드할 파일의 Content-Type. 서명에 바인딩되므로 실제 PUT 시 헤더가 일치해야 함 |
 | fileSize | long | O | 업로드할 파일의 바이트 크기. 한도 검증 후 서명(`Content-Length`)에 바인딩되므로 **실제 PUT 바디 크기와 일치해야 함**(다르면 S3가 서명 불일치로 거부) |
 
@@ -519,7 +521,7 @@ MD/PDF 파일을 S3에 **직접 PUT** 할 수 있는 프리사인드 URL을 발�
 
 | 상태 | 상황 |
 |---|---|
-| 400 | 지원하지 않는 파일 형식(MD/PDF 외) — `code=UNSUPPORTED_FILE_TYPE`, `fileName`·`allowedExtensions` 포함 |
+| 400 | 지원하지 않는 파일 형식(허용 확장자 외) — `code=UNSUPPORTED_FILE_TYPE`, `fileName`·`allowedExtensions` 포함 |
 | 400 | `fileSize` 누락 또는 0 이하 |
 | 400 | `fileSize` 가 크기 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함 (업로드 시작 전 거부) |
 
@@ -557,15 +559,25 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|
 | 400 | 업로드된 파일을 S3에서 찾을 수 없음(PUT 누락/만료) 또는 업로드된 파일이 0바이트로 비어 있음 |
 | 400 | 실제 업로드된 크기가 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함 |
+| 400 | ppt·pptx를 읽을 수 없음(손상·암호화·확장자와 다른 형식·슬라이드 없음, DEV-475) — `code=SOURCE_CONVERSION_FAILED`, `fileName` 포함. 파일을 교체해 다시 올린다 |
+| 400 | ppt·pptx 변환 PDF가 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `actual`은 변환된 PDF 바이트(원본이 아님) |
+| 502 | 원본 읽기 또는 변환 PDF 저장 실패 — `code=STORAGE_FAILED` |
 
-> 0바이트·한도 초과로 거부된 S3 객체는 서버가 **즉시 삭제**한다(고아 객체 방지).
+> 0바이트·한도 초과로 거부된 S3 객체는 서버가 **즉시 삭제**한다(고아 객체 방지). 단 ppt·pptx의 변환 실패·변환 PDF 초과 시에는 **원본 객체를 남긴다**.
+
+> **ppt·pptx 변환(DEV-475)**: 업로드 완료 시점에 서버가 슬라이드를 한 장씩 그려 **페이지당 이미지 한 장인 PDF**로 저장한다(장변 1280px, JPEG). 응답의 `fileType`은 `PDF`, `url`은 `.pdf` 객체이며 `name`은 원본 파일명(예: `강의.pptx`)을 유지한다. 이후 퀴즈 생성·토큰 계산은 일반 PDF와 같다(페이지당 이미지 토큰 과금, 입력 상한 100K 기준 약 60장). 변환은 동기라 슬라이드 수에 비례해 응답이 느려진다(47장 ≈ 3초).
 
 `FileType` 값 — 지원 파일 형식
 
-| 값 | 확장자 |
-|---|---|
-| `MD` | `.md` |
-| `PDF` | `.pdf` |
+| 값 | 확장자 | 저장 형식 |
+|---|---|---|
+| `MD` | `.md` | 그대로 |
+| `PDF` | `.pdf` | 그대로 |
+| `TXT` | `.txt` | 그대로(모델에 텍스트 문서로 전달) |
+| `DOC` | `.doc` | 그대로(Bedrock이 텍스트로 변환해 전달) |
+| `DOCX` | `.docx` | 그대로(Bedrock이 텍스트로 변환해 전달) |
+| `PPT` | `.ppt` | **PDF**(슬라이드 렌더링) — 응답 `fileType`은 `PDF` |
+| `PPTX` | `.pptx` | **PDF**(슬라이드 렌더링) — 응답 `fileType`은 `PDF` |
 
 ---
 
@@ -626,10 +638,11 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|
 | 400 | `folders` 누락 / 폴더의 `fileIds` 가 비어 있음 |
 | 400 | 콘텐츠의 LLM 입력 토큰 상한 초과(DEV-447) — `code=LLM_INPUT_TOKEN_EXCEEDED`, `fileId`·`limit`·`actual` 포함. 해당 파일만 빼고 재요청 가능 |
+| 400 | 콘텐츠 파일을 읽을 수 없음(손상·암호화 PDF, 손상 doc·docx, 잘못된 인코딩 텍스트 — DEV-475) — `code=SOURCE_PARSE_FAILED`, `fileId`·`fileName` 포함. 잡 생성·과금 전 거부. 해당 파일을 교체하거나 빼고 재요청 |
 | 403 | 콘텐츠 소유자가 아님 |
 | 403 | 크레딧 부족 — `code=INSUFFICIENT_CREDIT`(구독 월 쿼터 소진 시 팩 크레딧으로 폴백한 뒤에도 부족한 경우) |
 | 404 | 콘텐츠를 찾을 수 없음 |
-| 502 | 토큰 계산 provider 호출 실패 — `code=TOKEN_COUNT_FAILED` |
+| 502 | 토큰 계산 provider 호출 실패 — `code=TOKEN_COUNT_FAILED`(`failureType=PROVIDER_FAILURE`). 파일 문제가 아니므로 재시도 안내 |
 
 ---
 

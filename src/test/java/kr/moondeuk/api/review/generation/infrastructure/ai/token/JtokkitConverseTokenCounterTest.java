@@ -29,6 +29,8 @@ import software.amazon.awssdk.services.bedrockruntime.model.VideoBlock;
 import software.amazon.awssdk.services.bedrockruntime.model.VideoFormat;
 import software.amazon.awssdk.services.bedrockruntime.model.VideoSource;
 
+import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.infrastructure.office.OfficeTextExtractor;
 import kr.moondeuk.api.review.generation.exception.TokenCountException;
 
 import java.io.IOException;
@@ -320,6 +322,63 @@ class JtokkitConverseTokenCounterTest {
                     tokens("user") + tokens("lecture") + tokens(extractText(pdf)));
         }
 
+        @Test
+        void TXT_문서는_이름과_UTF8_본문을_합산한다() {
+            // given
+            String text = "plain text\n한글 메모";
+            DocumentBlock document = DocumentBlock.builder()
+                    .format(DocumentFormat.TXT)
+                    .name("memo")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(text.getBytes(StandardCharsets.UTF_8))))
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
+
+            // then
+            assertThat(result.textTokens()).isEqualTo(tokens("user") + tokens("memo") + tokens(text));
+            assertThat(result.imageTokens()).isZero();
+        }
+
+        @Test
+        void DOCX_문서는_추출한_문단_텍스트를_합산한다() {
+            // given
+            byte[] docx = TokenCountFixtures.docxWithParagraphs("첫 문단", "second paragraph");
+            DocumentBlock document = DocumentBlock.builder()
+                    .format(DocumentFormat.DOCX)
+                    .name("report")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(docx)))
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
+
+            // then
+            assertThat(result.textTokens()).isEqualTo(
+                    tokens("user") + tokens("report") + tokens("첫 문단\nsecond paragraph\n"));
+            assertThat(result.imageTokens()).isZero();
+        }
+
+        @Test
+        void DOC_문서는_추출한_텍스트를_합산한다() {
+            // given
+            byte[] doc = TokenCountFixtures.sampleDoc();
+            DocumentBlock document = DocumentBlock.builder()
+                    .format(DocumentFormat.DOC)
+                    .name("legacy")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(doc)))
+                    .build();
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, documentRequest(document));
+
+            // then: 기대값은 같은 추출기로 뽑은 텍스트 — 검증 대상은 "추출 텍스트를 빠짐없이 합산하는가"다
+            String extracted = new OfficeTextExtractor().extract(FileType.DOC, doc);
+            assertThat(extracted).contains("Word 97 fixture");
+            assertThat(result.textTokens()).isEqualTo(tokens("user") + tokens("legacy") + tokens(extracted));
+            assertThat(result.imageTokens()).isZero();
+        }
+
         private String extractText(byte[] pdf) {
             try (PDDocument document = Loader.loadPDF(pdf)) {
                 return new PDFTextStripper().getText(document);
@@ -468,11 +527,24 @@ class JtokkitConverseTokenCounterTest {
         }
 
         @Test
-        void 바이너리_오피스_포맷은_미지원으로_거부한다() {
-            // given
+        void 손상된_DOCX는_미디어_해석_실패로_거부한다() {
+            // given: 업로드 가능한 오피스 형식(DOCX)이지만 내용이 docx가 아니다
             ContentBlock block = ContentBlock.fromDocument(DocumentBlock.builder()
                     .format(DocumentFormat.DOCX)
                     .name("doc")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(new byte[]{1, 2, 3})))
+                    .build());
+
+            // when & then
+            assertFailure(requestOf(block), TokenCountException.FailureType.INVALID_MEDIA);
+        }
+
+        @Test
+        void 업로드_불가_오피스_포맷은_미지원으로_거부한다() {
+            // given: XLSX는 FileType에 없다 — 과소계산 대신 명시적으로 거부한다
+            ContentBlock block = ContentBlock.fromDocument(DocumentBlock.builder()
+                    .format(DocumentFormat.XLSX)
+                    .name("sheet")
                     .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(new byte[]{1, 2, 3})))
                     .build());
 

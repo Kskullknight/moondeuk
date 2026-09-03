@@ -2,6 +2,8 @@ package kr.moondeuk.api.shared.config;
 
 import kr.moondeuk.api.content.infrastructure.S3.PresignedS3UploadUrlIssuer;
 import kr.moondeuk.api.content.infrastructure.S3.PrivateS3ContentWriter;
+import kr.moondeuk.api.content.infrastructure.S3.PrivateS3ObjectReader;
+import kr.moondeuk.api.content.infrastructure.S3.S3ObjectReader;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3FileDeleter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
@@ -42,6 +44,12 @@ public class S3Config {
     public S3UploadUrlIssuer s3UploadUrlIssuer(S3Presigner s3Presigner, S3Client s3Client,
                                                @Value("${app.s3.bucket}") String bucket) {
         return new PresignedS3UploadUrlIssuer(s3Presigner, s3Client, bucket);
+    }
+
+    // 업로드 완료 시점의 원본 읽기(슬라이드 렌더링, DEV-475) — 키 기반, content 도메인 소유
+    @Bean
+    public S3ObjectReader s3ObjectReader(S3Client s3Client, @Value("${app.s3.bucket}") String bucket) {
+        return new PrivateS3ObjectReader(s3Client, bucket);
     }
 
     @Bean

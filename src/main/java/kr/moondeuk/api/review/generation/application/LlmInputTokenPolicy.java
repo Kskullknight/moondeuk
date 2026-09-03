@@ -3,6 +3,8 @@ package kr.moondeuk.api.review.generation.application;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.application.dto.TokenCountPreview;
 import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
+import kr.moondeuk.api.review.generation.exception.SourceParseException;
+import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -33,8 +35,17 @@ public class LlmInputTokenPolicy {
     }
 
     // 상한과 같은 값은 허용 — 초과는 strict >. 소유권 검증은 호출자 책임.
+    // 문서 해석 실패(INVALID_MEDIA)만 파일 문제로 바꿔 던진다 — provider 장애·미지원 입력은 우리/외부 문제라 그대로 둔다.
     public void check(Content content) {
-        TokenCountPreview count = tokenCountPreviewService.countGenerationInput(content);
+        TokenCountPreview count;
+        try {
+            count = tokenCountPreviewService.countGenerationInput(content);
+        } catch (TokenCountException e) {
+            if (e.failureType() == TokenCountException.FailureType.INVALID_MEDIA) {
+                throw new SourceParseException(content.getId(), content.getName(), e);
+            }
+            throw e;
+        }
         if (count.totalTokens() > maxInputTokens) {
             throw new LlmInputTokenLimitExceededException(content.getId(), count.totalTokens(), maxInputTokens);
         }
