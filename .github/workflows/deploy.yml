@@ -3,6 +3,11 @@
 # 잡 구성:
 #   build  : 모든 PR과 develop/main 푸시에서 실행. gradlew build(컴파일·테스트·bootJar) 후 jar를 아티팩트로 남긴다.
 #            AWS를 건드리지 않아 어느 브랜치에서든 안전하게 돈다.
+#            단, 문서·팀 공유 문서·로컬 docker 구성처럼 산출물과 무관한 파일만 바뀐 커밋은 첫 단계의
+#            변경 감지(dorny/paths-filter)가 걸러내어 컴파일·테스트·배포를 모두 건너뛴다. 워크플로는 뜨되
+#            수십 초 만에 성공으로 끝나므로 체크가 Pending으로 남지 않고, 건너뛴 사실을 run summary·
+#            annotation·PR 코멘트로 알린다. (on: 의 paths-ignore 대신 이 방식을 쓰는 이유 — 경로 목록을
+#            한 곳에만 두고, 어떤 파일 때문에 건너뛰었는지 보여 주기 위해서다.)
 #   deploy : develop/main 푸시에서만. build의 jar로 런타임 이미지를 만들어 ECR push → ECS 네이티브 블루/그린.
 #            develop → moondeuk-dev, main → moondeuk-prod.
 #
@@ -22,8 +27,9 @@ on:
   workflow_dispatch:
 
 permissions:
-  id-token: write   # OIDC 토큰 발급
+  id-token: write       # OIDC 토큰 발급
   contents: read
+  pull-requests: write  # 변경 감지(PR 파일 목록 조회) + 빌드 생략 안내 코멘트
 
 # 같은 환경 배포는 직렬화(Jenkins disableConcurrentBuilds와 동일). 대기 중 빌드는 취소하지 않는다 —
 # ECS 배포가 진행 중일 때 다음 배포를 끼워 넣으면 blue/green 상태가 꼬인다.
@@ -39,29 +45,95 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      needed: ${{ steps.decide.outputs.needed }}   # deploy 잡이 이 값으로 배포 여부를 결정
     steps:
       - uses: actions/checkout@v4
 
+      # --- 변경 감지 ------------------------------------------------------------
+      # every + '**' + 부정 패턴 = "제외 목록 밖의 파일이 하나라도 바뀌었는가". 새 종류의 파일이 생기면
+      # 자동으로 빌드 쪽으로 판정되므로(fail-safe) 목록엔 '빌드 산출물과 무관함이 확실한 것'만 적는다.
+      # Dockerfile.runtime·Dockerfile.runtime.dockerignore·.github/workflows/** 는 배포 이미지·파이프라인
+      # 입력이라 제외하지 않는다. push는 직전 커밋(event.before), PR은 base 브랜치와 비교한다.
+      - name: Detect build-relevant changes
+        id: changes
+        if: github.event_name != 'workflow_dispatch'
+        uses: dorny/paths-filter@v4
+        with:
+          predicate-quantifier: every
+          list-files: shell
+          filters: |
+            build:
+              - '**'
+              - '!**/*.md'
+              - '!shared/**'
+              - '!docker/**'
+              - '!.gitattributes'
+              - '!.gitignore'
+            all:
+              - '**'
+
+      # workflow_dispatch는 비교할 변경이 없으므로 항상 빌드한다.
+      - name: Decide
+        id: decide
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ steps.changes.outputs.build }}" = "true" ]; then
+            echo "needed=true"  >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 건너뛴 사실을 세 곳에 남긴다: 체크 화면 annotation, run summary, (PR이면) 코멘트.
+      - name: Report skip
+        if: steps.decide.outputs.needed != 'true'
+        run: |
+          echo "::notice title=빌드·배포 생략::빌드 산출물에 영향 없는 파일만 변경되어 컴파일·테스트·배포를 건너뜁니다."
+          {
+            echo "## 🛈 빌드·배포 생략"
+            echo
+            echo "빌드 산출물에 영향 없는 파일만 변경되어 컴파일·테스트·배포를 건너뛰었습니다."
+            echo
+            echo "변경된 파일:"
+            for f in ${{ steps.changes.outputs.all_files }}; do echo "- \`$f\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment on PR
+        if: steps.decide.outputs.needed != 'true' && github.event_name == 'pull_request'
+        continue-on-error: true   # 포크 PR 등 토큰이 읽기 전용이면 코멘트만 포기한다
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "🛈 **빌드·배포 생략** — 빌드 산출물에 영향 없는 파일만 변경되어 컴파일·테스트를 건너뛰었습니다."
+            echo
+            for f in ${{ steps.changes.outputs.all_files }}; do echo "- \`$f\`"; done
+          } > comment.md
+          gh pr comment "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --body-file comment.md
+
+      # --- 빌드 (변경이 있을 때만) --------------------------------------------------
       # Jenkins에선 JDK가 없어 컨테이너 안에서 돌렸지만 러너엔 JDK를 직접 올린다.
       # Testcontainers(MySQL 등)는 러너의 Docker 데몬을 그대로 쓴다.
       # 의존성·빌드 캐시는 gradle/actions가 GitHub 캐시에 보관 — Jenkins의 영속
       # 워크스페이스(.gradle-home)를 대체한다.
       - uses: actions/setup-java@v4
+        if: steps.decide.outputs.needed == 'true'
         with:
           distribution: temurin
           java-version: 21
 
       - uses: gradle/actions/setup-gradle@v4
+        if: steps.decide.outputs.needed == 'true'
         with:
           cache-read-only: ${{ github.ref_name != 'develop' }}   # 캐시는 develop만 갱신, 나머지는 읽기만
 
       - name: Build & Test
+        if: steps.decide.outputs.needed == 'true'
         run: ./gradlew --no-daemon build
 
       # jar는 push(develop/main)의 deploy 잡만 소비한다 — PR·dispatch 빌드의 업로드는
       # 소비처 없이 스토리지 예산만 태운다 (DEV-458: 8월 무료 quota 372 GB·h 소진 사고).
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push'
+        if: steps.decide.outputs.needed == 'true' && github.event_name == 'push'
         with:
           name: bootjar
           path: build/libs/*.jar
@@ -70,7 +142,7 @@ jobs:
 
   deploy:
     needs: build
-    if: github.event_name == 'push' && (github.ref_name == 'develop' || github.ref_name == 'main')
+    if: needs.build.outputs.needed == 'true' && github.event_name == 'push' && (github.ref_name == 'develop' || github.ref_name == 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # 아티팩트 즉시 삭제용 actions:write는 이 잡에만 부여.
