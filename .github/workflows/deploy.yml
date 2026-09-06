@@ -1,15 +1,20 @@
 # ECS 배포 파이프라인 — Jenkins(moondeuk-infra/jenkins/Jenkinsfile*)를 대체한다.
 #
-# 잡 구성:
-#   build  : 모든 PR과 develop/main 푸시에서 실행. gradlew build(컴파일·테스트·bootJar) 후 jar를 아티팩트로 남긴다.
-#            AWS를 건드리지 않아 어느 브랜치에서든 안전하게 돈다.
-#            단, 문서·팀 공유 문서·로컬 docker 구성처럼 산출물과 무관한 파일만 바뀐 커밋은 첫 단계의
-#            변경 감지(dorny/paths-filter)가 걸러내어 컴파일·테스트·배포를 모두 건너뛴다. 워크플로는 뜨되
-#            수십 초 만에 성공으로 끝나므로 체크가 Pending으로 남지 않고, 건너뛴 사실을 run summary·
-#            annotation·PR 코멘트로 알린다. (on: 의 paths-ignore 대신 이 방식을 쓰는 이유 — 경로 목록을
-#            한 곳에만 두고, 어떤 파일 때문에 건너뛰었는지 보여 주기 위해서다.)
-#   deploy : develop/main 푸시에서만. build의 jar로 런타임 이미지를 만들어 ECR push → ECS 네이티브 블루/그린.
-#            develop → moondeuk-dev, main → moondeuk-prod.
+# 잡 구성: 단일 잡(build). 빌드와 배포를 한 러너에서 이어서 수행한다.
+#   변경 감지 : 문서·팀 공유 문서·로컬 docker 구성처럼 산출물과 무관한 파일만 바뀐 커밋은 첫 단계의
+#              변경 감지(dorny/paths-filter)가 걸러내어 컴파일·테스트·배포를 모두 건너뛴다. 워크플로는 뜨되
+#              수십 초 만에 성공으로 끝나므로 체크가 Pending으로 남지 않고, 건너뛴 사실을 run summary·
+#              annotation·PR 코멘트로 알린다. (on: 의 paths-ignore 대신 이 방식을 쓰는 이유 — 경로 목록을
+#              한 곳에만 두고, 어떤 파일 때문에 건너뛰었는지 보여 주기 위해서다.)
+#   빌드     : 모든 PR과 develop/main 푸시, workflow_dispatch에서 실행. gradlew build(컴파일·테스트·bootJar).
+#              AWS를 건드리지 않아 어느 브랜치에서든 안전하게 돈다.
+#   배포     : develop/main 푸시에서만. 같은 러너의 build/libs jar로 런타임 이미지를 만들어 ECR push →
+#              ECS 네이티브 블루/그린. develop → moondeuk-dev, main → moondeuk-prod.
+#
+# 왜 잡을 나누지 않는가 — 잡을 나누면 jar를 GitHub 아티팩트로 넘겨야 하는데, 150MB jar는 Free 플랜의
+# 스토리지 예산(500MB·월 = 372 GB·h)을 며칠 만에 소진하고, 한도를 넘으면 upload-artifact 자체가
+# 거부되어 배포가 멈춘다 (DEV-458: 8·9월 연속 발생). 한 잡에서 이어 돌리면 아티팩트를 아예 쓰지 않는다.
+# 대신 배포 단계만 재실행할 수는 없다 — "Re-run failed jobs"는 빌드부터 다시 돈다(캐시 덕에 수 분).
 #
 # 배포 단계는 prod Jenkinsfile의 "트래픽 전환까지 대기" 방식을 두 환경에 공통 적용한다
 # (dev는 bake 0분이라 BAKE_TIME 없이 바로 SUCCESSFUL).
@@ -44,9 +49,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    outputs:
-      needed: ${{ steps.decide.outputs.needed }}   # deploy 잡이 이 값으로 배포 여부를 결정
+    timeout-minutes: 45   # 빌드(~6분) + 배포 대기(최대 15분) + 여유
     steps:
       - uses: actions/checkout@v4
 
@@ -73,15 +76,23 @@ jobs:
             all:
               - '**'
 
-      # workflow_dispatch는 비교할 변경이 없으므로 항상 빌드한다.
+      # needed : 빌드할 것인가. workflow_dispatch는 비교할 변경이 없으므로 항상 빌드한다.
+      # deploy : 배포할 것인가. 빌드가 필요한 develop/main 푸시에서만 true — 아래 배포 단계들이 이 값 하나로 게이트된다.
       - name: Decide
         id: decide
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ steps.changes.outputs.build }}" = "true" ]; then
-            echo "needed=true"  >> "$GITHUB_OUTPUT"
+            NEEDED=true
           else
-            echo "needed=false" >> "$GITHUB_OUTPUT"
+            NEEDED=false
           fi
+          DEPLOY=false
+          if [ "$NEEDED" = "true" ] && [ "${{ github.event_name }}" = "push" ]; then
+            case "${{ github.ref_name }}" in develop|main) DEPLOY=true ;; esac
+          fi
+          echo "needed=$NEEDED" >> "$GITHUB_OUTPUT"
+          echo "deploy=$DEPLOY" >> "$GITHUB_OUTPUT"
+          echo "needed=$NEEDED deploy=$DEPLOY"
 
       # 건너뛴 사실을 세 곳에 남긴다: 체크 화면 annotation, run summary, (PR이면) 코멘트.
       - name: Report skip
@@ -114,7 +125,7 @@ jobs:
       # Jenkins에선 JDK가 없어 컨테이너 안에서 돌렸지만 러너엔 JDK를 직접 올린다.
       # Testcontainers(MySQL 등)는 러너의 Docker 데몬을 그대로 쓴다.
       # 의존성·빌드 캐시는 gradle/actions가 GitHub 캐시에 보관 — Jenkins의 영속
-      # 워크스페이스(.gradle-home)를 대체한다.
+      # 워크스페이스(.gradle-home)를 대체한다. (캐시는 스토리지 과금 대상이 아니다.)
       - uses: actions/setup-java@v4
         if: steps.decide.outputs.needed == 'true'
         with:
@@ -130,33 +141,12 @@ jobs:
         if: steps.decide.outputs.needed == 'true'
         run: ./gradlew --no-daemon build
 
-      # jar는 push(develop/main)의 deploy 잡만 소비한다 — PR·dispatch 빌드의 업로드는
-      # 소비처 없이 스토리지 예산만 태운다 (DEV-458: 8월 무료 quota 372 GB·h 소진 사고).
-      - uses: actions/upload-artifact@v4
-        if: steps.decide.outputs.needed == 'true' && github.event_name == 'push'
-        with:
-          name: bootjar
-          path: build/libs/*.jar
-          if-no-files-found: error
-          retention-days: 1
+      # --- 배포 (develop/main 푸시만) -------------------------------------------
+      # 여기부터는 전부 steps.decide.outputs.deploy 로 게이트. jar는 위 Build & Test가 남긴 build/libs를 그대로 쓴다.
 
-  deploy:
-    needs: build
-    if: needs.build.outputs.needed == 'true' && github.event_name == 'push' && (github.ref_name == 'develop' || github.ref_name == 'main')
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    # 아티팩트 즉시 삭제용 actions:write는 이 잡에만 부여.
-    # 잡 레벨 permissions는 워크플로 레벨을 대체하므로 기존 권한도 재명시한다.
-    permissions:
-      id-token: write
-      contents: read
-      actions: write
-    steps:
-      - uses: actions/checkout@v4
-
-      # --- 환경 결정 ----------------------------------------------------------
       - name: Resolve environment
         id: env
+        if: steps.decide.outputs.deploy == 'true'
         run: |
           case "${{ github.ref_name }}" in
             develop) ENV=dev;  SMOKE_URL=https://api-dev.moondeuk.kr/actuator/health ;;
@@ -173,21 +163,20 @@ jobs:
             echo "image=$ECR_REGISTRY/$NAME:$TAG"
             echo "smoke_url=$SMOKE_URL"
           } >> "$GITHUB_OUTPUT"
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: bootjar
-          path: build/libs
+          ls -l build/libs/
 
       # --- 이미지 ---------------------------------------------------------------
       - uses: aws-actions/configure-aws-credentials@v4
+        if: steps.decide.outputs.deploy == 'true'
         with:
           role-to-assume: ${{ steps.env.outputs.role }}
           aws-region: ${{ env.AWS_REGION }}
 
       - uses: aws-actions/amazon-ecr-login@v2
+        if: steps.decide.outputs.deploy == 'true'
 
       - name: Docker build & push
+        if: steps.decide.outputs.deploy == 'true'
         run: |
           DOCKER_BUILDKIT=1 docker build --platform linux/amd64 \
             -f Dockerfile.runtime -t "${{ steps.env.outputs.image }}" .
@@ -198,6 +187,7 @@ jobs:
       # APP_VERSION은 sentry.release가 읽는 값 — 빌드 시점에만 확정되므로 여기서 주입(멱등).
       - name: Register task definition
         id: taskdef
+        if: steps.decide.outputs.deploy == 'true'
         env:
           NAME: ${{ steps.env.outputs.name }}
           IMAGE: ${{ steps.env.outputs.image }}
@@ -223,6 +213,7 @@ jobs:
       # prod bake(5분) 중 알람 롤백은 ECS가 백그라운드에서 수행하고 deploy-notify Lambda가 Slack에 알린다.
       # ROLLBACK_*/STOPPED는 즉시 실패 — circuit breaker 롤백을 성공으로 오판하지 않는다.
       - name: Deploy
+        if: steps.decide.outputs.deploy == 'true'
         env:
           NAME: ${{ steps.env.outputs.name }}
           TD_ARN: ${{ steps.taskdef.outputs.arn }}
@@ -266,6 +257,7 @@ jobs:
       # --- 스모크 ------------------------------------------------------------------
       # 전환 직후 일시적 실패만 흡수하는 짧은 재시도. 기동 직후 죽는 태스크는 위 단계가 이미 걸러냈다.
       - name: Smoke test
+        if: steps.decide.outputs.deploy == 'true'
         run: |
           for i in 1 2 3; do
             if curl -sf -m 10 "${{ steps.env.outputs.smoke_url }}" | grep -q '"status":"UP"'; then
@@ -274,18 +266,3 @@ jobs:
             [ "$i" -lt 3 ] && sleep 2
           done
           echo "::error::Smoke test FAILED"; exit 1
-
-      # --- 아티팩트 정리 --------------------------------------------------------
-      # jar는 이 잡이 받으면 소비 완료 — 이후 24h 보관은 스토리지 예산만 태운다 (DEV-458).
-      # 배포 실패 시엔 남겨서 "Re-run failed jobs"가 download부터 재개할 수 있게 한다 (1일 만료가 캡).
-      - name: Delete bootjar artifact
-        if: success()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          ids=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" \
-                  --jq '.artifacts[] | select(.name=="bootjar") | .id')
-          for id in $ids; do
-            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id"
-            echo "deleted artifact $id"
-          done
