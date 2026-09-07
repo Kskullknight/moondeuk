@@ -84,6 +84,8 @@
             <batch>
                 <!-- 라벨이 정적이라 레코드마다 다시 계산하지 않는다 -->
                 <staticLabels>true</staticLabels>
+                <!-- 큐 상한(sendQueueMaxBytes)이 배치 5개분 이상이어야 Loki4j가 기동 WARN을 내지 않는다: 2MB×5 = 10MB -->
+                <maxBytes>2097152</maxBytes>
                 <!-- 기본 60초. Explore에서 최근 로그가 늦게 보이지 않게 -->
                 <timeoutMs>5000</timeoutMs>
                 <!-- Loki 장기 다운 시 이 이상 쌓이면 드롭 — 힙을 먹지 않는다 -->
