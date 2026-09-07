@@ -718,7 +718,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 null |
 | quizzes[].example | boolean | 가입 시 시드된 예시 폴더의 카드 여부(DEV-394). 클라이언트는 **잠금화면 큐에서만 제외**한다(홈·복습·모의고사는 일반과 동일 — DEV-379) |
 | quizzes[].choices | string[] | **객관식 보기(생성 시 저장된 `quiz_choices`, 저장 순서 그대로 — DEV-412)**. 정답 위치는 내려주지 않는다 — 클라이언트가 `answer` 문자열을 보기와 대조해 판정한다. 표시 셔플은 클라이언트 몫(quizId 기반 결정적 셔플) |
-| quizzes[].gradedCount | int | **누적 채점 횟수**(`review_log` 행 수 — DEV-412). 클라이언트는 2 미만이면 객관식, 이상이면 회상 카드로 낸다(복습 2단계 전환) |
+| quizzes[].gradedCount | int | **누적 정답 횟수**(`review_log` 중 `grade = GOOD` 행 수 — DEV-412·DEV-482). 오답(`AGAIN`)·`HARD`·`EASY` 는 세지 않는다. 클라이언트는 2 미만이면 객관식, 이상이면 회상 카드로 낸다(복습 2단계 전환) — 즉 **2번 맞혀야** 회상형으로 바뀐다 |
 
 응답 예시 (200)
 ```json
@@ -754,7 +754,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 null |
 | quizzes[].example | boolean | 예시 폴더의 카드 여부(DEV-394) — `GET /api/reviews/today` 와 동일 |
 | quizzes[].choices | string[] | 객관식 보기(DEV-412) — `GET /api/reviews/today` 와 동일 |
-| quizzes[].gradedCount | int | 누적 채점 횟수(DEV-412) — `GET /api/reviews/today` 와 동일 |
+| quizzes[].gradedCount | int | 누적 정답 횟수(GOOD 만 — DEV-412·DEV-482) — `GET /api/reviews/today` 와 동일 |
 
 응답 예시 (200)
 ```json

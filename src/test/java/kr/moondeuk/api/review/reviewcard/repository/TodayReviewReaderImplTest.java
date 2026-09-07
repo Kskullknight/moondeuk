@@ -125,8 +125,8 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
     }
 
     @Test
-    void 보기_목록을_저장_순서대로_싣고_누적_채점_횟수를_집계한다() {
-        // given — 퀴즈 2개: q0 는 채점 2회, q1 은 미채점
+    void 보기_목록을_저장_순서대로_싣고_GOOD_정답_횟수만_집계한다() {
+        // given — 퀴즈 2개: q0 는 GOOD 1회 + AGAIN 1회, q1 은 미채점
         QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-6", "폴더",
                 List.of(new QuizCommand("q0", "a0", java.util.List.of("a0", "b0", "c0", "d0")),
                         new QuizCommand("q1", "a1", java.util.List.of("a1", "b1", "c1", "d1")))).folder();
@@ -144,14 +144,50 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
         List<TodayReviewRow> rows = reader.findDueBefore("member-1", END);
 
         // then — 보기는 저장 순서 그대로(DEV-412 — 저장 순서는 생성 시 셔플됨, DEV-420),
-        // 채점 수는 group-by 집계
+        // 정답 횟수는 GOOD 만 group-by 집계 — 오답(AGAIN)은 세지 않는다(DEV-482)
         assertThat(rows).extracting(TodayReviewRow::quizId).containsExactly(graded, fresh);
         assertThat(rows.get(0).choices())
                 .containsExactlyElementsOf(folder.getQuizzes().get(0).getChoices());
-        assertThat(rows.get(0).gradedCount()).isEqualTo(2L);
+        assertThat(rows.get(0).gradedCount()).isEqualTo(1L);
         assertThat(rows.get(1).choices())
                 .containsExactlyElementsOf(folder.getQuizzes().get(1).getChoices());
         assertThat(rows.get(1).gradedCount()).isZero();
+    }
+
+    @Test
+    void 정답_횟수는_GOOD_만_세고_AGAIN_HARD_EASY_는_세지_않는다() {
+        // given — 전환 경계값(DEV-482): q0 는 GOOD 2회 + AGAIN 1회(→ 2, 회상형 경계),
+        // q1 은 GOOD 1회 + AGAIN 2회(→ 1, 객관식 유지), q2 는 HARD·EASY 만(→ 0)
+        QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-7", "폴더",
+                List.of(new QuizCommand("q0", "a0", java.util.List.of("a0", "b0", "c0", "d0")),
+                        new QuizCommand("q1", "a1", java.util.List.of("a1", "b1", "c1", "d1")),
+                        new QuizCommand("q2", "a2", java.util.List.of("a2", "b2", "c2", "d2")))).folder();
+        folderRepository.save(folder);
+        String twice = folder.getQuizzes().get(0).getId();
+        String once = folder.getQuizzes().get(1).getId();
+        String never = folder.getQuizzes().get(2).getId();
+        saveCard(twice, Instant.parse("2026-07-23T09:00:00Z"));
+        saveCard(once, Instant.parse("2026-07-23T10:00:00Z"));
+        saveCard(never, Instant.parse("2026-07-23T11:00:00Z"));
+        Instant at = Instant.parse("2026-07-22T09:00:00Z");
+        logRepository.save(ReviewLog.of(twice, Grade.GOOD, at, at));
+        logRepository.save(ReviewLog.of(twice, Grade.AGAIN, at, at.plusSeconds(60)));
+        logRepository.save(ReviewLog.of(twice, Grade.GOOD, at, at.plusSeconds(120)));
+        logRepository.save(ReviewLog.of(once, Grade.AGAIN, at, at));
+        logRepository.save(ReviewLog.of(once, Grade.GOOD, at, at.plusSeconds(60)));
+        logRepository.save(ReviewLog.of(once, Grade.AGAIN, at, at.plusSeconds(120)));
+        logRepository.save(ReviewLog.of(never, Grade.HARD, at, at));
+        logRepository.save(ReviewLog.of(never, Grade.EASY, at, at.plusSeconds(60)));
+        em.flush();
+
+        // when
+        List<TodayReviewRow> rows = reader.findDueBefore("member-1", END);
+
+        // then
+        assertThat(rows).extracting(TodayReviewRow::quizId).containsExactly(twice, once, never);
+        assertThat(rows.get(0).gradedCount()).isEqualTo(2L);
+        assertThat(rows.get(1).gradedCount()).isEqualTo(1L);
+        assertThat(rows.get(2).gradedCount()).isZero();
     }
 
     private void saveCard(String quizId, Instant dueAt) {

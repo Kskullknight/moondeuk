@@ -74,10 +74,12 @@ public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEnti
             + "ORDER BY q.id ASC, INDEX(ch) ASC")
     List<QuizChoiceRow> findChoicesByQuizIds(@Param("quizIds") Collection<String> quizIds);
 
-    // 큐 카드들의 누적 채점 횟수(DEV-412) — 퀴즈별 상관 서브쿼리 대신 한 번의 group-by 집계.
+    // 큐 카드들의 누적 정답 횟수(DEV-412·DEV-482) — 퀴즈별 상관 서브쿼리 대신 한 번의 group-by 집계.
+    // GOOD 만 센다: 앱은 객관식 정답을 GOOD, 오답을 AGAIN 으로 보내며 오답은 회상형 전환을 일으키지 않는다.
     @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.QuizGradedCountRow("
             + "l.quizId, COUNT(l)) "
             + "FROM ReviewLogJpaEntity l WHERE l.quizId IN :quizIds "
+            + "AND l.grade = kr.moondeuk.api.review.reviewlog.domain.Grade.GOOD "
             + "GROUP BY l.quizId")
     List<QuizGradedCountRow> countGradedByQuizIds(@Param("quizIds") Collection<String> quizIds);
 }
