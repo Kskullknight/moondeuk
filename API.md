@@ -1558,16 +1558,18 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | code | string | 내 초대 코드 |
 | shareUrl | string | 공유 링크 — 랜딩 홈 고정(`app.invite.landing-url`, 기본 `https://moondeuk.kr`). 코드는 포함되지 않으므로 앱이 공유 문구에 `code` 를 함께 싣는다 |
 | invitedCount | number | 내 코드로 귀속된(초대 성공) 회원 수 |
+| invitableUntil | string(ISO-8601) | 초대 참여 마감 시각 — 가입 시각 + 1주일. 클라 남은 시간 표시용 (DEV-480) |
+| canInvite | boolean | 현재 초대 참여 가능 여부(서버 시간 기준 판정). `false` 면 클라는 초대 진입점을 숨긴다 (DEV-499) |
 
 응답 예시 (200)
 ```json
-{ "code": "AB12CD", "shareUrl": "https://moondeuk.kr", "invitedCount": 3 }
+{ "code": "AB12CD", "shareUrl": "https://moondeuk.kr", "invitedCount": 3, "invitableUntil": "2026-09-14T02:00:00Z", "canInvite": true }
 ```
 
 ---
 
 #### POST /api/invites/redeem
-**가입 후 24시간 이내**의 회원이 초대 코드를 등록해 초대 관계를 기록하고, 크레딧 보상을 지급한다(피초대자 즉시, 초대자는 상한 내에서). 계정당 1회만 가능하며, 같은 소셜 계정으로 탈퇴·재가입해도 재귀속은 막힌다. 맞초대(서로의 코드를 교차 등록해 보상을 이중 수령)는 차단된다.
+**가입 후 1주일 이내**의 회원이 초대 코드를 등록해 초대 관계를 기록하고, 크레딧 보상을 지급한다(피초대자 즉시, 초대자는 상한 내에서). 계정당 1회만 가능하며, 같은 소셜 계정으로 탈퇴·재가입해도 재귀속은 막힌다. 맞초대(서로의 코드를 교차 등록해 보상을 이중 수령)는 차단된다.
 - 인증: **필요**
 - 성공 상태코드: **201 Created**
 
@@ -1598,7 +1600,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 상태 | 상황 |
 |---|---|
 | 400 | `code` 누락·공백 |
-| 403 | 가입 24시간 초과 — `{"code":"REDEEM_WINDOW_EXPIRED"}` |
+| 403 | 가입 1주일 초과 — `{"code":"REDEEM_WINDOW_EXPIRED"}` |
 | 404 | 존재하지 않는 코드(초대자가 탈퇴한 코드 포함) — `{"code":"INVITE_CODE_NOT_FOUND"}` |
 | 409 | 자기 자신의 코드 — `{"code":"SELF_INVITE"}` |
 | 409 | 이미 귀속된 계정(동일 소셜 계정 재가입 포함) — `{"code":"ALREADY_REDEEMED"}` |

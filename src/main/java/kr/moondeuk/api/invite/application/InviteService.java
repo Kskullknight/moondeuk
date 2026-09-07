@@ -29,7 +29,8 @@ import java.time.Instant;
 public class InviteService {
 
     private static final int MAX_CODE_GENERATION_ATTEMPTS = 5;
-    private static final Duration REDEEM_WINDOW = Duration.ofHours(24);
+    // 가입 후 초대 참여(코드 등록·진입점 노출) 공통 윈도 — 클라 노출 기준과 서버 판정이 같아야 한다 (DEV-480·499)
+    private static final Duration INVITE_WINDOW = Duration.ofDays(7);
 
     private final InviteCodeRepository inviteCodeRepository;
     private final InviteRedemptionRepository inviteRedemptionRepository;
@@ -44,10 +45,15 @@ public class InviteService {
         InviteCode inviteCode = inviteCodeRepository.findByMemberId(memberId)
                 .orElseGet(() -> issueCodeSafely(memberId));
         long invitedCount = inviteRedemptionRepository.countByInviterMemberId(memberId);
+        Member member = memberRepository.findById(memberId)
+                .orElseThrow(() -> new MemberNotFoundException(memberId));
+        Instant invitableUntil = member.getCreatedAt().plus(INVITE_WINDOW);
         return new MyInviteResponse(
                 inviteCode.getCode(),
                 inviteProperties.shareUrl(),
-                invitedCount);
+                invitedCount,
+                invitableUntil,
+                !Instant.now().isAfter(invitableUntil));
     }
 
     private InviteCode issueCodeSafely(String memberId) {
@@ -78,7 +84,7 @@ public class InviteService {
         Member invitee = memberRepository.findById(memberId)
                 .orElseThrow(() -> new MemberNotFoundException(memberId));
 
-        if (Instant.now().isAfter(invitee.getCreatedAt().plus(REDEEM_WINDOW))) {
+        if (Instant.now().isAfter(invitee.getCreatedAt().plus(INVITE_WINDOW))) {
             throw new RedeemWindowExpiredException();
         }
 

@@ -39,11 +39,11 @@ public class InviteController {
     }
 
     @Operation(summary = "초대 코드 귀속",
-            description = "가입 후 24시간 이내의 회원이 초대 코드를 등록해 초대 관계를 기록한다. 보상 지급은 하지 않는다.")
+            description = "가입 후 1주일 이내의 회원이 초대 코드를 등록해 초대 관계를 기록한다. 보상 지급은 하지 않는다.")
     @ApiResponses({
             @ApiResponse(responseCode = "201", description = "귀속 완료", useReturnTypeSchema = true),
             @ApiResponse(responseCode = "401", description = "인증 실패"),
-            @ApiResponse(responseCode = "403", description = "가입 24시간 초과 (code=REDEEM_WINDOW_EXPIRED)"),
+            @ApiResponse(responseCode = "403", description = "가입 1주일 초과 (code=REDEEM_WINDOW_EXPIRED)"),
             @ApiResponse(responseCode = "404", description = "존재하지 않는 코드 (code=INVITE_CODE_NOT_FOUND)"),
             @ApiResponse(responseCode = "409", description = "자기 초대(code=SELF_INVITE) 또는 이미 귀속됨(code=ALREADY_REDEEMED)")
     })
