@@ -34,4 +34,65 @@
             <appender-ref ref="JSON"/>
         </root>
     </springProfile>
+
+    <!--
+      모니터링 3단계: ops 서버 Loki로 직접 push. 프로파일 loki가 없으면 이 블록은 통째로 무시된다.
+      stdout(위 어펜더) → CloudWatch 경로는 그대로 두고 여기에 추가로 보낸다 — CloudWatch가 백스톱.
+      라벨은 job·env 둘뿐(스트림 수 고정). 나머지는 구조화 메타데이터로 보내 `| level="ERROR"`처럼 거른다.
+      job=moondeuk-api 는 Prometheus 메트릭의 job 라벨과 같은 이름 — Grafana에서 메트릭·로그 셀렉터를 공유한다.
+    -->
+    <springProfile name="loki">
+        <springProperty name="lokiUrl" source="loki.push-url" defaultValue="http://localhost:3100/loki/api/v1/push"/>
+        <springProperty name="lokiEnv" source="loki.env" defaultValue="unknown"/>
+        <appender name="LOKI" class="com.github.loki4j.logback.Loki4jAppender">
+            <labels>
+                job = moondeuk-api
+                env = ${lokiEnv}
+            </labels>
+            <structuredMetadata>
+                level = %level
+                logger = %logger
+                thread = %thread
+                * = %%mdc{traceId, spanId, userId}
+            </structuredMetadata>
+            <!-- stdout과 같은 JSON·같은 마스킹. Loki4j 기본 레이아웃엔 마스킹이 없어 토큰이 평문으로 간다. -->
+            <message class="net.logstash.logback.layout.LogstashLayout">
+                <includeMdcKeyName>traceId</includeMdcKeyName>
+                <includeMdcKeyName>spanId</includeMdcKeyName>
+                <includeMdcKeyName>userId</includeMdcKeyName>
+                <jsonGeneratorDecorator class="net.logstash.logback.mask.MaskingJsonGeneratorDecorator">
+                    <valueMask>
+                        <value>Bearer\s+[A-Za-z0-9._~+/=-]+</value>
+                        <mask>Bearer ***</mask>
+                    </valueMask>
+                    <valueMask>
+                        <value>secret_[A-Za-z0-9_-]+</value>
+                        <mask>***</mask>
+                    </valueMask>
+                    <valueMask>
+                        <value>ntn_[A-Za-z0-9_-]+</value>
+                        <mask>***</mask>
+                    </valueMask>
+                </jsonGeneratorDecorator>
+            </message>
+            <http>
+                <url>${lokiUrl}</url>
+                <!-- 기본 30초. drainOnStop이 종료 시 남은 배치를 보내는데, Loki가 막혀 있으면
+                     ECS stop timeout(30초)에 걸려 SIGKILL을 맞는다. -->
+                <connectionTimeoutMs>5000</connectionTimeoutMs>
+            </http>
+            <batch>
+                <!-- 라벨이 정적이라 레코드마다 다시 계산하지 않는다 -->
+                <staticLabels>true</staticLabels>
+                <!-- 기본 60초. Explore에서 최근 로그가 늦게 보이지 않게 -->
+                <timeoutMs>5000</timeoutMs>
+                <!-- Loki 장기 다운 시 이 이상 쌓이면 드롭 — 힙을 먹지 않는다 -->
+                <sendQueueMaxBytes>10485760</sendQueueMaxBytes>
+                <drainOnStop>true</drainOnStop>
+            </batch>
+        </appender>
+        <root level="INFO">
+            <appender-ref ref="LOKI"/>
+        </root>
+    </springProfile>
 </configuration>
