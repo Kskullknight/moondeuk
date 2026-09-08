@@ -17,15 +17,15 @@ import static org.mockito.ArgumentMatchers.any;
 class CreditGrantListenerTest {
 
     private final CreditService creditService = mock(CreditService.class);
-    private final CreditProperties properties = new CreditProperties(5, 5, 10);
+    private final CreditProperties properties = new CreditProperties(6, 5, 10);
     private final CreditGrantListener listener = new CreditGrantListener(creditService, properties);
 
     @Test
-    @DisplayName("가입 이벤트 — 가입 보너스를 memberId 멱등 키로 지급")
+    @DisplayName("가입 이벤트 — 기본 지급 크레딧을 memberId 멱등 키로 지급")
     void signup_grantsBonus() {
         listener.onMemberRegistered(new MemberRegisteredEvent("m1"));
 
-        verify(creditService).grant("m1", CreditTransactionType.SIGNUP, "m1", 5);
+        verify(creditService).grant("m1", CreditTransactionType.SIGNUP, "m1", 6);
     }
 
     @Test

@@ -30,7 +30,7 @@ class EntitlementApiIntegrationTest extends AbstractApiIntegrationTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.tier").value("free"))
-                .andExpect(jsonPath("$.credit.balance").value(5))
+                .andExpect(jsonPath("$.credit.balance").value(6))
                 .andExpect(jsonPath("$.monthlyQuota").value(org.hamcrest.Matchers.nullValue()));
     }
 
@@ -47,7 +47,7 @@ class EntitlementApiIntegrationTest extends AbstractApiIntegrationTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.tier").value("premium"))
-                .andExpect(jsonPath("$.credit.balance").value(5))
+                .andExpect(jsonPath("$.credit.balance").value(6))
                 .andExpect(jsonPath("$.monthlyQuota.limit").value(10))
                 .andExpect(jsonPath("$.monthlyQuota.used").value(0))
                 .andExpect(jsonPath("$.monthlyQuota.remaining").value(10));
@@ -70,11 +70,12 @@ class EntitlementApiIntegrationTest extends AbstractApiIntegrationTest {
         mockMvc.perform(get("/api/members/me/credits")
                         .header("Authorization", "Bearer " + invitee))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.balance").value(10))
+                .andExpect(jsonPath("$.balance").value(11)) // 기본 지급 6 + 피초대 5
                 .andExpect(jsonPath("$.transactions.length()").value(2))
                 .andExpect(jsonPath("$.transactions[0].type").value("INVITE_INVITEE"))
                 .andExpect(jsonPath("$.transactions[0].amount").value(5))
-                .andExpect(jsonPath("$.transactions[1].type").value("SIGNUP"));
+                .andExpect(jsonPath("$.transactions[1].type").value("SIGNUP"))
+                .andExpect(jsonPath("$.transactions[1].amount").value(6));
     }
 
     @Test
