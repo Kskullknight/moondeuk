@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.Appender;
+import ch.qos.logback.core.status.Status;
+import ch.qos.logback.core.status.StatusUtil;
 import com.github.loki4j.logback.Loki4jAppender;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -22,17 +26,20 @@ class LokiLoggingConfigTest {
 			new LogbackLoggingSystem(getClass().getClassLoader());
 
 	@AfterEach
-	void resetLogging() {
-		// LOKI 어펜더를 남겨두면 이후 테스트의 로그가 localhost:3100으로 재시도된다.
-		((LoggerContext) LoggerFactory.getILoggerFactory()).reset();
-		loggingSystem.cleanUp();
+	void restoreDefaultLogging() {
+		// reset()으로 비워두면 같은 JVM의 OutputCapture 통합 테스트가 빈 stdout을 본다.
+		// 프로파일 없이 다시 초기화해 기본(!dev → JSON 콘솔) 결선을 되돌린다.
+		initialize();
 	}
 
 	@Test
-	void lokiProfileAttachesLoki4jAppenderToRoot() {
+	void lokiProfileAttachesStartedLoki4jAppenderToRoot() {
 		initialize("dev", "loki");
 
-		assertThat(rootLogger().getAppender("LOKI")).isInstanceOf(Loki4jAppender.class);
+		Appender<ILoggingEvent> appender = rootLogger().getAppender("LOKI");
+		assertThat(appender).isInstanceOf(Loki4jAppender.class);
+		assertThat(appender.isStarted()).isTrue();
+		assertThat(new StatusUtil(loggerContext()).getHighestLevel(0)).isLessThan(Status.ERROR);
 	}
 
 	@Test
@@ -49,6 +56,14 @@ class LokiLoggingConfigTest {
 		assertThat(rootLogger().getAppender("CONSOLE")).isNotNull();
 	}
 
+	@Test
+	void lokiProfileWithoutDevKeepsJsonConsoleAppender() {
+		initialize("loki");
+
+		assertThat(rootLogger().getAppender("JSON")).isNotNull();
+		assertThat(rootLogger().getAppender("LOKI")).isInstanceOf(Loki4jAppender.class);
+	}
+
 	private void initialize(String... profiles) {
 		MockEnvironment env = new MockEnvironment()
 				.withProperty("loki.push-url", "http://localhost:3100/loki/api/v1/push")
@@ -61,6 +76,10 @@ class LokiLoggingConfigTest {
 	}
 
 	private Logger rootLogger() {
-		return ((LoggerContext) LoggerFactory.getILoggerFactory()).getLogger(Logger.ROOT_LOGGER_NAME);
+		return loggerContext().getLogger(Logger.ROOT_LOGGER_NAME);
+	}
+
+	private LoggerContext loggerContext() {
+		return (LoggerContext) LoggerFactory.getILoggerFactory();
 	}
 }
