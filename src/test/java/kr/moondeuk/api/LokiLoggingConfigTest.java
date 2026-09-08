@@ -39,7 +39,8 @@ class LokiLoggingConfigTest {
 		Appender<ILoggingEvent> appender = rootLogger().getAppender("LOKI");
 		assertThat(appender).isInstanceOf(Loki4jAppender.class);
 		assertThat(appender.isStarted()).isTrue();
-		assertThat(new StatusUtil(loggerContext()).getHighestLevel(0)).isLessThan(Status.ERROR);
+		// WARN 이상이면 설정 오타까지 잡는다
+		assertThat(new StatusUtil(loggerContext()).getHighestLevel(0)).isLessThan(Status.WARN);
 	}
 
 	@Test
