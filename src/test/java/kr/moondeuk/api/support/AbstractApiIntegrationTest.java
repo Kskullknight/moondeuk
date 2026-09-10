@@ -31,8 +31,6 @@ import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -81,20 +79,11 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
 
     // --- 공용 헬퍼 ---
 
-    protected String login(String subject) throws Exception {
-        String token = loginKeepingSeed(subject);
-        deleteSeededExampleData(token);
-        return token;
-    }
-
     /**
-     * 가입 시드(DEV-394 예시 폴더)를 유지한 채 로그인한다 — 시드 자체를 검증하는 테스트 전용.
-     * 나머지 테스트는 클린 슬레이트 가정이라 [login]이 시드 폴더를 지우고 시작한다.
-     *
-     * <p>미동의·미탈퇴 회원이면 약관 동의까지 마친다(DEV-383) — 미동의 상태로는 MemberAccessFilter가
+     * 미동의·미탈퇴 회원이면 약관 동의까지 마친다(DEV-383) — 미동의 상태로는 MemberAccessFilter가
      * 일반 API를 403으로 막는다. 탈퇴 회원 재로그인(deleted=true)은 동의 API도 401이라 건너뛴다.
      */
-    protected String loginKeepingSeed(String subject) throws Exception {
+    protected String login(String subject) throws Exception {
         String body = rawLogin(subject);
         String token = JsonPath.read(body, "$.accessToken");
         boolean termsAgreed = JsonPath.read(body, "$.termsAgreed");
@@ -109,7 +98,6 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
      * 약관 미동의 상태가 필요한 테스트 전용(약관 API·차단 필터·로그인 분기 검증).
      * 가입 시 약관 동의가 필수가 되어(QA 2026-09-02) 로그인 API로는 미동의 회원을 만들 수 없다 —
      * 정책 이전에 가입한 기존 회원 상태를 저장소로 직접 재현하고 토큰만 발급한다.
-     * 미동의 상태로는 폴더 API가 403이므로 시드 정리도 하지 않는다.
      */
     protected String loginWithoutTermsAgreement(String subject) {
         Member member = memberRepository
@@ -135,33 +123,6 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
                 .andExpect(status().isOk())
                 .andReturn();
         return result.getResponse().getContentAsString();
-    }
-
-    // 가입 시드(예시 폴더 DEV-394 + 예시 모의고사 DEV-397)를 지운다 — login() 의 클린 슬레이트 계약.
-    // 시험은 이 시점(로그인 직후)에 시드분만 존재하므로 전량 삭제해도 안전하다.
-    private void deleteSeededExampleData(String token) throws Exception {
-        MvcResult folders = mockMvc.perform(get("/api/quiz-folders")
-                        .header("Authorization", "Bearer " + token))
-                .andExpect(status().isOk())
-                .andReturn();
-        List<String> exampleIds = JsonPath.read(folders.getResponse().getContentAsString(),
-                "$.folders[?(@.example == true)].folderId");
-        for (String folderId : exampleIds) {
-            mockMvc.perform(delete("/api/quiz-folders/" + folderId)
-                            .header("Authorization", "Bearer " + token))
-                    .andExpect(status().isNoContent());
-        }
-
-        MvcResult exams = mockMvc.perform(get("/api/exams")
-                        .header("Authorization", "Bearer " + token))
-                .andExpect(status().isOk())
-                .andReturn();
-        List<String> examIds = JsonPath.read(exams.getResponse().getContentAsString(), "$[*].id");
-        for (String examId : examIds) {
-            mockMvc.perform(delete("/api/exams/" + examId)
-                            .header("Authorization", "Bearer " + token))
-                    .andExpect(status().isNoContent());
-        }
     }
 
     protected static String subjectOf(String accessToken) {

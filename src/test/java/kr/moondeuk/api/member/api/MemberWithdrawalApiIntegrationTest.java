@@ -177,9 +177,7 @@ class MemberWithdrawalApiIntegrationTest extends AbstractApiIntegrationTest {
                     Instant.now().minus(Duration.ofDays(31)));
             memberRepository.save(member);
 
-            // 탈퇴 상태 재로그인은 가입 시드가 생기지 않고, login()의 시드 정리는
-            // 탈퇴 회원 차단(401)에 걸리므로 시드 정리 없는 로그인을 쓴다
-            String relogin = loginKeepingSeed("restore-expired-user");
+            String relogin = login("restore-expired-user");
 
             // when & then
             mockMvc.perform(patch("/api/members/me/restore")
