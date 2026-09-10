@@ -9,6 +9,7 @@ import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceStore;
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -19,6 +20,7 @@ import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -33,6 +35,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class PdfSplitPreviewServiceTest {
@@ -91,12 +94,23 @@ class PdfSplitPreviewServiceTest {
         }
     }
 
-    private static byte[] encryptedPdfBytes() {
-        try (PDDocument document = new PDDocument();
+    // 소유자 비밀번호만(사용자 비밀번호 "") — 비밀번호 없이 열리지만 isEncrypted()는 true. 인쇄·복사 제한도 켠다.
+    private static byte[] ownerPasswordPdfBytes(String... pageTexts) {
+        AccessPermission permission = new AccessPermission();
+        permission.setCanPrint(false);
+        permission.setCanExtractContent(false);
+        return protect(pdfBytes(pageTexts), "", permission);
+    }
+
+    // 사용자 비밀번호 — 비밀번호 없이는 열리지 않는다(InvalidPasswordException).
+    private static byte[] userPasswordPdfBytes(String... pageTexts) {
+        return protect(pdfBytes(pageTexts), "user", new AccessPermission());
+    }
+
+    private static byte[] protect(byte[] plain, String userPassword, AccessPermission permission) {
+        try (PDDocument document = Loader.loadPDF(plain);
              ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            document.addPage(new PDPage());
-            // 빈 사용자 비밀번호 — 비밀번호 없이 열리지만 isEncrypted()는 true
-            document.protect(new StandardProtectionPolicy("owner", "", new AccessPermission()));
+            document.protect(new StandardProtectionPolicy("owner", userPassword, permission));
             document.save(out);
             return out.toByteArray();
         } catch (IOException e) {
@@ -159,13 +173,35 @@ class PdfSplitPreviewServiceTest {
         }
 
         @Test
-        void 빈_비밀번호로_열리는_암호화_PDF도_거부한다() {
-            // given
-            when(contentReader.download(URL)).thenReturn(encryptedPdfBytes());
+        void 빈_비밀번호로_열리는_암호화_PDF는_허용한다() throws IOException {
+            // given - 소유자 비밀번호만 걸린 문서는 뷰어·Bedrock 모두 정상 처리한다(2026-09-10 Converse 실측)
+            when(contentReader.download(URL)).thenReturn(ownerPasswordPdfBytes("one", "two"));
 
-            // when & then
+            // when — 고정 페이지 모드(1페이지씩)
+            PdfSplitPreviewResult result = service.preview(MEMBER, FILE, null, 1);
+
+            // then — 텍스트가 추출되고(권한 제한 무관), 저장된 슬라이스는 암호화가 벗겨진 PDF다
+            assertThat(result.slices()).hasSize(2);
+            assertThat(result.slices().get(0).previewText()).contains("one");
+            assertThat(result.slices().get(1).previewText()).contains("two");
+            ArgumentCaptor<byte[]> stored = ArgumentCaptor.forClass(byte[].class);
+            verify(sliceStore).storeSlice(anyString(), anyString(), org.mockito.ArgumentMatchers.eq(1), stored.capture());
+            try (PDDocument slice = Loader.loadPDF(stored.getValue())) {
+                assertThat(slice.isEncrypted()).isFalse();
+                assertThat(slice.getNumberOfPages()).isEqualTo(1);
+            }
+        }
+
+        @Test
+        void 사용자_비밀번호_PDF는_파싱_예외로_거부한다() {
+            // given - 비밀번호 없이 열리지 않는 문서는 Bedrock도 거부한다(password protected)
+            when(contentReader.download(URL)).thenReturn(userPasswordPdfBytes("secret"));
+
+            // when & then — 저장소는 건드리지 않는다
             assertThatThrownBy(() -> service.preview(MEMBER, FILE, null, null))
-                    .isInstanceOf(PdfParseException.class);
+                    .isInstanceOf(PdfParseException.class)
+                    .hasMessageContaining("비밀번호");
+            verifyNoInteractions(sliceStore);
         }
     }
 

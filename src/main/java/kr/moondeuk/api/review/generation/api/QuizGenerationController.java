@@ -99,7 +99,7 @@ public class QuizGenerationController {
                     + "파생 PDF + manifest를 S3(chunkingfile 프리픽스, TTL 태그)에 남긴다.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "previewId + 슬라이스 목록 반환", useReturnTypeSchema = true),
-            @ApiResponse(responseCode = "400", description = "필수 누락·모드 동시 지정·PDF 아닌 파일·손상/암호화 PDF"),
+            @ApiResponse(responseCode = "400", description = "필수 누락·모드 동시 지정·PDF 아닌 파일·손상/비밀번호 보호 PDF(소유자 비밀번호만 걸린 파일은 허용)"),
             @ApiResponse(responseCode = "403", description = "콘텐츠 소유자가 아님"),
             @ApiResponse(responseCode = "404", description = "콘텐츠를 찾을 수 없음")
     })

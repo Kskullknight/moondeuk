@@ -251,7 +251,7 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
   S3 <code>member/{id}/chunkingfile/{previewId}/</code>에 저장되고(TTL 태그) 응답에 <code>previewId</code>·
   <code>s3Key</code>·<code>pdfByteSize</code>가 실립니다. previewText는 표시용 추출 텍스트라
   이미지 기반 PDF(스캔·PPT 내보내기)에선 비어 있을 수 있습니다 — 내용은 부분 PDF를 모델이 직접 파싱하는
-  후속 단계에서 접근합니다. 예산 초과 단일 페이지도 에러 없이 단독 슬라이스로 통과(관대 정책), 암호화·손상 PDF는 400.</p>
+  후속 단계에서 접근합니다. 예산 초과 단일 페이지도 에러 없이 단독 슬라이스로 통과(관대 정책), 비밀번호 보호·손상 PDF는 400(소유자 비밀번호만 걸린 PDF는 허용).</p>
   <div id="pdfSplitResult"></div>
 </div>
 

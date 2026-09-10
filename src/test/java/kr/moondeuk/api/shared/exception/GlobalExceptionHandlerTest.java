@@ -92,7 +92,7 @@ class GlobalExceptionHandlerTest {
 
         @Test
         void PDF_로드_실패는_전용_코드로_400_응답한다() {
-            // given — 손상·PDF 아닌 바이트·암호화 문서(빈 비밀번호 열림 포함)가 모두 이 예외로 온다
+            // given — 손상·PDF 아닌 바이트·사용자 비밀번호 문서(비밀번호 없이 열리지 않음)가 모두 이 예외로 온다
             PdfParseException e = new PdfParseException("PDF를 열 수 없습니다");
 
             // when
@@ -178,7 +178,7 @@ class GlobalExceptionHandlerTest {
         }
     }
 
-    // 사용자 파일 문제(손상·암호화 문서)는 provider 장애(TOKEN_COUNT_FAILED 502)와 코드를 분리해 "파일 교체" 안내를 가능하게 한다.
+    // 사용자 파일 문제(손상·비밀번호 보호 문서)는 provider 장애(TOKEN_COUNT_FAILED 502)와 코드를 분리해 "파일 교체" 안내를 가능하게 한다.
     @Nested
     class 문서_해석_실패_응답 {
 

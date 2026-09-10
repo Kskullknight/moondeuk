@@ -74,7 +74,7 @@ class LlmInputTokenPolicyTest {
 
         @Test
         void 문서_해석_실패는_파일_정보를_담은_SourceParseException으로_바꿔_던진다() {
-            // given — 손상·암호화 문서는 사용자 입력 문제라 provider 장애와 다른 코드로 안내한다
+            // given — 손상·비밀번호 보호 문서는 사용자 입력 문제라 provider 장애와 다른 코드로 안내한다
             TokenCountException cause = new TokenCountException(
                     TokenCountException.FailureType.INVALID_MEDIA, "미디어를 해석하지 못했습니다.");
             when(previewService.countGenerationInput(content)).thenThrow(cause);

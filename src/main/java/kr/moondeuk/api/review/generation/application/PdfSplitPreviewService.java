@@ -15,6 +15,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSlice
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceStore;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -64,10 +65,6 @@ public class PdfSplitPreviewService {
 
         Path tempFile = downloadToTempFile(content.getUrl());
         try (PDDocument document = load(tempFile)) {
-            if (document.isEncrypted()) {
-                // 빈 비밀번호로 열리는 문서도 있어 로드 성공 여부만으로는 암호화를 거를 수 없다
-                throw new PdfParseException("암호화된 PDF는 지원하지 않습니다");
-            }
             String previewId = UUID.randomUUID().toString();
             List<PdfSliceArtifact> slices = new PagePdfSlicer(sliceStore)
                     .slice(document, params, memberId, previewId);
@@ -94,9 +91,13 @@ public class PdfSplitPreviewService {
         }
     }
 
+    // 비밀번호 없이 열리지 않는 문서(사용자 비밀번호)만 거부한다 — 소유자 비밀번호만 걸린 문서는 빈 비밀번호로 열리며
+    // Bedrock도 정상 처리하므로 허용한다(2026-09-10 Converse 실측). 산출 슬라이스는 새 문서라 암호화가 남지 않는다.
     private static PDDocument load(Path tempFile) {
         try {
             return Loader.loadPDF(tempFile.toFile());
+        } catch (InvalidPasswordException e) {
+            throw new PdfParseException("비밀번호로 보호된 PDF는 지원하지 않습니다", e);
         } catch (IOException e) {
             throw new PdfParseException("PDF를 열 수 없습니다 (손상되었거나 PDF가 아닌 파일)", e);
         }

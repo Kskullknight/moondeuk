@@ -638,7 +638,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|
 | 400 | `folders` 누락 / 폴더의 `fileIds` 가 비어 있음 |
 | 400 | 콘텐츠의 LLM 입력 토큰 상한 초과(DEV-447) — `code=LLM_INPUT_TOKEN_EXCEEDED`, `fileId`·`limit`·`actual` 포함. 해당 파일만 빼고 재요청 가능 |
-| 400 | 콘텐츠 파일을 읽을 수 없음(손상·암호화 PDF, 손상 doc·docx, 잘못된 인코딩 텍스트 — DEV-475) — `code=SOURCE_PARSE_FAILED`, `fileId`·`fileName` 포함. 잡 생성·과금 전 거부. 해당 파일을 교체하거나 빼고 재요청 |
+| 400 | 콘텐츠 파일을 읽을 수 없음(손상·비밀번호로 보호된 PDF — 소유자 비밀번호만 걸린 파일은 허용, 손상 doc·docx, 잘못된 인코딩 텍스트 — DEV-475) — `code=SOURCE_PARSE_FAILED`, `fileId`·`fileName` 포함. 잡 생성·과금 전 거부. 해당 파일을 교체하거나 빼고 재요청 |
 | 403 | 콘텐츠 소유자가 아님 |
 | 403 | 크레딧 부족 — `code=INSUFFICIENT_CREDIT`(구독 월 쿼터 소진 시 팩 크레딧으로 폴백한 뒤에도 부족한 경우) |
 | 404 | 콘텐츠를 찾을 수 없음 |

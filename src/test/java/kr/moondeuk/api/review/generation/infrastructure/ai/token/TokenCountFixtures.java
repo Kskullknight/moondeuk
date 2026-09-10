@@ -1,8 +1,11 @@
 package kr.moondeuk.api.review.generation.infrastructure.ai.token;
 
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
+import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
@@ -42,6 +45,36 @@ final class TokenCountFixtures {
             return out.toByteArray();
         } catch (IOException e) {
             throw new UncheckedIOException("테스트 PDF 생성 실패", e);
+        }
+    }
+
+    // 소유자 비밀번호만 걸린 PDF(사용자 비밀번호 "") — 뷰어에서 그냥 열리지만 isEncrypted()는 true.
+    // 인쇄·복사 제한(권한)을 켜 둔다: PDFTextStripper는 권한을 검사하지 않으므로 추출이 되어야 한다.
+    static byte[] ownerPasswordPdfWithPages(String... pageTexts) {
+        AccessPermission permission = new AccessPermission();
+        permission.setCanPrint(false);
+        permission.setCanExtractContent(false);
+        permission.setCanModify(false);
+        return protect(pdfWithPages(pageTexts), "owner", "", permission);
+    }
+
+    // 사용자 비밀번호가 걸린 PDF — 비밀번호 없이는 열리지 않는다(InvalidPasswordException).
+    static byte[] userPasswordPdfWithPages(String... pageTexts) {
+        return protect(pdfWithPages(pageTexts), "owner", "user", new AccessPermission());
+    }
+
+    private static byte[] protect(byte[] plain, String ownerPassword, String userPassword,
+                                  AccessPermission permission) {
+        try (PDDocument document = Loader.loadPDF(plain)) {
+            StandardProtectionPolicy policy = new StandardProtectionPolicy(ownerPassword, userPassword, permission);
+            policy.setEncryptionKeyLength(256);
+            policy.setPreferAES(true);
+            document.protect(policy);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            document.save(out);
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new UncheckedIOException("테스트 암호화 PDF 생성 실패", e);
         }
     }
 
