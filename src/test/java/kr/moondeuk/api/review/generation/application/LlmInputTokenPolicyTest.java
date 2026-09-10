@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.generation.application;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.application.dto.TokenCountPreview;
 import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
+import kr.moondeuk.api.review.generation.exception.SourceParseException;
 import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -29,6 +30,7 @@ class LlmInputTokenPolicyTest {
         previewService = mock(TokenCountPreviewService.class);
         content = mock(Content.class);
         when(content.getId()).thenReturn(FILE);
+        when(content.getName()).thenReturn("report.docx");
         policy = new LlmInputTokenPolicy(previewService, LIMIT);
     }
 
@@ -65,6 +67,34 @@ class LlmInputTokenPolicyTest {
             // given — fail-closed: 계산 못 하면 생성도 못 한다
             when(previewService.countGenerationInput(content)).thenThrow(
                     new TokenCountException(TokenCountException.FailureType.PROVIDER_FAILURE, "provider 장애"));
+
+            // when & then
+            assertThatThrownBy(() -> policy.check(content)).isInstanceOf(TokenCountException.class);
+        }
+
+        @Test
+        void 문서_해석_실패는_파일_정보를_담은_SourceParseException으로_바꿔_던진다() {
+            // given — 손상·암호화 문서는 사용자 입력 문제라 provider 장애와 다른 코드로 안내한다
+            TokenCountException cause = new TokenCountException(
+                    TokenCountException.FailureType.INVALID_MEDIA, "미디어를 해석하지 못했습니다.");
+            when(previewService.countGenerationInput(content)).thenThrow(cause);
+
+            // when & then
+            assertThatThrownBy(() -> policy.check(content))
+                    .isInstanceOf(SourceParseException.class)
+                    .hasCause(cause)
+                    .satisfies(e -> {
+                        SourceParseException ex = (SourceParseException) e;
+                        assertThat(ex.fileId()).isEqualTo(FILE);
+                        assertThat(ex.fileName()).isEqualTo("report.docx");
+                    });
+        }
+
+        @Test
+        void 미지원_입력_실패는_TokenCountException_그대로_전파한다() {
+            // given — 우리 조립이 미지원 블록을 만든 것이라 사용자 파일 문제가 아니다
+            when(previewService.countGenerationInput(content)).thenThrow(
+                    new TokenCountException(TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT, "미지원"));
 
             // when & then
             assertThatThrownBy(() -> policy.check(content)).isInstanceOf(TokenCountException.class);

@@ -9,6 +9,9 @@ COPY src src
 RUN ./gradlew --no-daemon bootJar -x test
 
 FROM eclipse-temurin:21-jre
+# 슬라이드 렌더링(Java2D)용 fontconfig — 글꼴은 jar에 번들(DEV-475)
+RUN apt-get update && apt-get install -y --no-install-recommends fontconfig && rm -rf /var/lib/apt/lists/*
+ENV JAVA_TOOL_OPTIONS="-Djava.awt.headless=true"
 WORKDIR /app
 COPY --from=builder /app/build/libs/*.jar app.jar
 EXPOSE 8080

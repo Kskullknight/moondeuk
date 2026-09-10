@@ -26,7 +26,7 @@ public class TodayReviewReaderImpl implements TodayReviewReader {
         return enrich(jpa.findDueInFolders(memberId, folderIds, nowInclusive));
     }
 
-    // 보기 목록·누적 채점 횟수를 배치 조회 2번으로 채운다(DEV-412) —
+    // 보기 목록·누적 정답 횟수를 배치 조회 2번으로 채운다(DEV-412) —
     // JPQL 생성자 투영은 컬렉션·집계를 못 실으므로 여기서 합친다. 카드당 조회(N+1) 금지.
     private List<TodayReviewRow> enrich(List<TodayReviewRow> rows) {
         if (rows.isEmpty()) {

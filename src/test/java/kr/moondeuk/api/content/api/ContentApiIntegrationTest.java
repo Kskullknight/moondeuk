@@ -6,7 +6,11 @@ import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import kr.moondeuk.api.content.infrastructure.notion.RemoteImageDownloader;
 import kr.moondeuk.api.support.AbstractApiIntegrationTest;
 import kr.moondeuk.api.support.FakeRemoteImageDownloader;
+import kr.moondeuk.api.content.infrastructure.S3.S3ObjectReader;
 import kr.moondeuk.api.support.FakeS3ContentWriter;
+import kr.moondeuk.api.support.FakeS3ObjectReader;
+import org.apache.poi.xslf.usermodel.XMLSlideShow;
+import org.apache.poi.xslf.usermodel.XSLFTextBox;
 import kr.moondeuk.api.support.FakeS3UploadUrlIssuer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,9 +39,13 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
     @Autowired
     RemoteImageDownloader imageDownloader;
 
+    @Autowired
+    S3ObjectReader objectReader;
+
     FakeS3UploadUrlIssuer fakeIssuer;
     FakeS3ContentWriter fakeWriter;
     FakeRemoteImageDownloader fakeDownloader;
+    FakeS3ObjectReader fakeReader;
 
     @BeforeEach
     void resetFakes() {
@@ -47,6 +55,8 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
         fakeWriter.reset();
         fakeDownloader = (FakeRemoteImageDownloader) imageDownloader;
         fakeDownloader.reset();
+        fakeReader = (FakeS3ObjectReader) objectReader;
+        fakeReader.reset();
     }
 
     // 큐잉된 노션 응답이 다른 테스트로 새지 않도록 실패 시에도 정리한다
@@ -309,12 +319,15 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
             mockMvc.perform(post("/api/content/files/presign")
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"fileName\":\"note.txt\",\"contentType\":\"text/plain\",\"fileSize\":1024}"))
+                            .content("{\"fileName\":\"archive.zip\",\"contentType\":\"application/zip\",\"fileSize\":1024}"))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value("UNSUPPORTED_FILE_TYPE"))
-                    .andExpect(jsonPath("$.fileName").value("note.txt"))
+                    .andExpect(jsonPath("$.fileName").value("archive.zip"))
                     .andExpect(jsonPath("$.allowedExtensions[0]").value("md"))
-                    .andExpect(jsonPath("$.allowedExtensions[1]").value("pdf"));
+                    .andExpect(jsonPath("$.allowedExtensions[1]").value("pdf"))
+                    .andExpect(jsonPath("$.allowedExtensions[2]").value("txt"))
+                    .andExpect(jsonPath("$.allowedExtensions[3]").value("doc"))
+                    .andExpect(jsonPath("$.allowedExtensions[4]").value("docx"));
         }
 
         @Test
@@ -421,6 +434,60 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"fileName\":\"doc.pdf\"}"))
                     .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        void complete는_pptx를_렌더링_PDF로_저장하고_fileType_PDF와_pdf_URL을_반환한다() throws Exception {
+            // given: presign 키에 실제 pptx 바이트를 올려 둔다(실 렌더러 경유)
+            String accessToken = login("sub-complete-pptx");
+            String contentId = JsonPath.read(presign(accessToken, "강의.pptx",
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation"), "$.contentId");
+            fakeReader.register(fakeIssuer.lastKey, pptxWithSlides("첫 장", "둘째 장"));
+
+            // when & then
+            mockMvc.perform(post("/api/content/files/" + contentId + "/complete")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"fileName\":\"강의.pptx\"}"))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.fileId").value(contentId))
+                    .andExpect(jsonPath("$.name").value("강의.pptx"))
+                    .andExpect(jsonPath("$.fileType").value("PDF"))
+                    .andExpect(jsonPath("$.url", org.hamcrest.Matchers.endsWith(".pdf")));
+            assertThat(fakeWriter.binaryObjects.keySet()).anyMatch(k -> k.endsWith("-강의.pdf"));
+            assertThat(fakeIssuer.deletedKeys).isEmpty();
+        }
+
+        @Test
+        void complete는_읽을_수_없는_pptx면_400과_SOURCE_CONVERSION_FAILED_파일명을_반환한다() throws Exception {
+            // given
+            String accessToken = login("sub-complete-pptx-bad");
+            String contentId = JsonPath.read(presign(accessToken, "깨진.pptx", "application/octet-stream"), "$.contentId");
+            fakeReader.register(fakeIssuer.lastKey, new byte[]{1, 2, 3});
+
+            // when & then — 파생물·DB 기록 없음, 원본 유지
+            mockMvc.perform(post("/api/content/files/" + contentId + "/complete")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"fileName\":\"깨진.pptx\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("SOURCE_CONVERSION_FAILED"))
+                    .andExpect(jsonPath("$.fileName").value("깨진.pptx"));
+            assertThat(fakeWriter.binaryObjects).isEmpty();
+            assertThat(fakeIssuer.deletedKeys).isEmpty();
+        }
+
+        private static byte[] pptxWithSlides(String... texts) throws java.io.IOException {
+            try (XMLSlideShow show = new XMLSlideShow()) {
+                for (String text : texts) {
+                    XSLFTextBox box = show.createSlide().createTextBox();
+                    box.setAnchor(new java.awt.Rectangle(40, 40, 640, 200));
+                    box.setText(text);
+                }
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                show.write(out);
+                return out.toByteArray();
+            }
         }
 
         private String presign(String accessToken, String fileName, String contentType) throws Exception {

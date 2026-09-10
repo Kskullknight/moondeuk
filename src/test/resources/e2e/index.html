@@ -82,11 +82,18 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
 
 <!-- STEP 1.5 -->
 <div class="card">
-  <h2>1.5단계 · 약관 동의(자동 스킵) <span id="s15" class="badge">대기</span></h2>
-  <p class="muted">약관 미동의 회원은 일반 API가 전부 403(<code>TERMS_NOT_AGREED</code>)으로 차단됩니다
-  (DEV-383 <code>MemberAccessFilter</code>). 하네스에는 회원가입(약관) UI가 없으므로
-  로그인 직후 <code>GET /api/members/me/terms</code> → 미동의면 현재 버전으로
-  <code>POST /api/members/me/terms/agree</code>를 자동 호출해 이 단계를 건너뜁니다. 버튼 없음.</p>
+  <h2>1.5단계 · 약관 동의 <span id="s15" class="badge">대기</span></h2>
+  <p class="muted"><b>신규 가입</b>은 <code>POST /api/auth/google</code>에 <code>agreedTermsVersion</code>(서버 현재 버전)을 함께
+  보내야 회원이 생성됩니다 — 없으면 428(<code>TERMS_AGREEMENT_REQUIRED</code>, <code>currentVersion</code> 포함).
+  1단계 로그인이 428로 끝나면 아래 첫 버튼으로 그 버전을 실어 재시도합니다.
+  <b>기존 회원</b>은 약관 미동의(또는 개정) 시 일반 API가 403(<code>TERMS_NOT_AGREED</code>)으로 차단되므로
+  로그인 직후 <code>GET /api/members/me/terms</code> → 미동의면 <code>POST /api/members/me/terms/agree</code>를 자동 호출합니다.
+  자동 처리가 실패했거나 다시 보내고 싶으면 두 번째 버튼을 누르세요.</p>
+  <div class="row">
+    <button id="btnTermsSignup" class="primary" disabled>약관 동의하고 가입 재시도 (POST /api/auth/google + agreedTermsVersion)</button>
+    <button id="btnTermsAgree" disabled>약관 조회 → 동의 전송 (GET …/terms → POST …/terms/agree)</button>
+    <span id="termsVersionInfo" class="muted"></span>
+  </div>
 </div>
 
 <!-- STEP 2 -->
@@ -166,13 +173,15 @@ API 서버 상태: <span id="health" class="badge">확인 중…</span></p>
 
   <h3 style="font-size:.92rem;margin:.6rem 0 .3rem">② 파일 업로드 (presign → S3 PUT → complete)</h3>
   <div class="row">
-    <input type="file" id="fileInput" accept=".md,.markdown,.pdf">
+    <input type="file" id="fileInput" accept=".md,.markdown,.pdf,.txt,.doc,.docx,.ppt,.pptx">
     <button id="btnUpload" class="primary" disabled>업로드 (presign → S3 직접 PUT → complete → 201)</button>
     <span id="uploadBadge" class="badge">대기</span>
   </div>
   <p class="muted">presign으로 업로드 URL을 받아 브라우저가 <strong>S3로 직접 PUT</strong>합니다
   (이 PUT은 프록시를 거치지 않습니다). 따라서 로컬에서 성공하려면 <strong>S3 버킷 CORS가
-  <code>PUT</code>·오리진 <code>http://localhost:8765</code>를 허용</strong>해야 합니다. 지원 형식: md · pdf.</p>
+  <code>PUT</code>·오리진 <code>http://localhost:8765</code>를 허용</strong>해야 합니다. 지원 형식: md · pdf · txt · doc · docx · ppt · pptx
+  (txt·doc·docx는 원본 그대로 저장되어 모델에 네이티브 문서로 전달됩니다. 손상된 doc·docx는 업로드는 통과하고 ⑤ 리뷰 생성 요청에서 400.
+  ppt·pptx는 complete에서 슬라이드 렌더링 PDF로 변환되어 응답 fileType이 PDF — 손상 파일은 400 SOURCE_CONVERSION_FAILED).</p>
 
   <div id="contentList"><p class="muted">아직 확보된 콘텐츠 없음</p></div>
 </div>
@@ -430,20 +439,45 @@ function renderTokens() {
 function saveTokens(t) { tokens = t; localStorage.setItem("moondeuk_tokens", JSON.stringify(t)); renderTokens(); }
 
 async function ensureTermsAgreed() {
-  if (!tokens?.accessToken) { setBadge("s15", "대기"); return; }
+  if (!tokens?.accessToken) { setBadge("s15", "대기"); $("btnTermsAgree").disabled = true; return; }
+  $("btnTermsAgree").disabled = false;
   const st = await call("GET", "/api/members/me/terms");
   if (st.status !== 200) { setBadge("s15", "조회 실패 " + st.status, "err"); return; }
+  $("termsVersionInfo").textContent = "서버 현재 버전 v" + st.json?.currentVersion;
   if (st.json?.termsAgreed) { setBadge("s15", `동의됨 · v${st.json?.currentVersion}`, "ok"); return; }
   const ag = await call("POST", "/api/members/me/terms/agree", { termsVersion: st.json?.currentVersion });
-  if (ag.status === 200) setBadge("s15", `자동 동의 완료 · v${ag.json?.currentVersion}`, "ok");
+  if (ag.status === 200) setBadge("s15", `동의 완료 · v${ag.json?.currentVersion}`, "ok");
   else setBadge("s15", "동의 실패 " + ag.status, "err");
 }
 
-async function onCredential(resp) {
-  const r = await call("POST", "/api/auth/google", { idToken: resp.credential }, { auth: false });
-  if (r.status === 200 && r.json?.accessToken) { saveTokens(r.json); await ensureTermsAgreed(); refreshConnections(); }
-  else setBadge("s1", "로그인 실패 " + r.status, "err");
+// 428로 끝난 가입 시도의 구글 credential과 서버가 알려준 약관 버전 — 재시도 버튼이 쓴다.
+// GIS credential(JWT)은 약 1시간 유효하므로 페이지 안에서만 들고 있고 저장하지 않는다.
+let pendingSignup = null;
+
+async function loginWithGoogle(credential, agreedTermsVersion) {
+  const body = agreedTermsVersion ? { idToken: credential, agreedTermsVersion } : { idToken: credential };
+  const r = await call("POST", "/api/auth/google", body, { auth: false });
+  if (r.status === 200 && r.json?.accessToken) {
+    pendingSignup = null; $("btnTermsSignup").disabled = true;
+    saveTokens(r.json); await ensureTermsAgreed(); refreshConnections(); return;
+  }
+  if (r.status === 428) {
+    pendingSignup = { credential, termsVersion: r.json?.currentVersion };
+    $("termsVersionInfo").textContent = "서버 현재 버전 v" + r.json?.currentVersion;
+    $("btnTermsSignup").disabled = false;
+    setBadge("s1", "가입에 약관 동의 필요 (428)", "err");
+    setBadge("s15", `가입 대기 · v${r.json?.currentVersion} 동의 필요 — 아래 버튼`, "err");
+    return;
+  }
+  setBadge("s1", "로그인 실패 " + r.status, "err");
 }
+
+async function onCredential(resp) { await loginWithGoogle(resp.credential); }
+$("btnTermsSignup").onclick = async () => {
+  if (!pendingSignup) { setBadge("s15", "재시도할 가입 요청 없음 — 1단계에서 다시 로그인", "err"); return; }
+  await loginWithGoogle(pendingSignup.credential, pendingSignup.termsVersion);
+};
+$("btnTermsAgree").onclick = () => ensureTermsAgreed();
 $("btnRefresh").onclick = async () => {
   const r = await call("POST", "/api/auth/refresh", { refreshToken: tokens.refreshToken }, { auth: false });
   if (r.status === 200) saveTokens(r.json); else setBadge("s1", "재발급 실패 " + r.status, "err");
@@ -760,10 +794,16 @@ $("btnNotionContent").onclick = async () => {
 $("btnUpload").onclick = async () => {
   const file = $("fileInput").files[0];
   if (!file) { setBadge("uploadBadge", "파일을 선택하세요", "err"); return; }
-  // .md는 브라우저가 MIME을 비워 보내는 경우가 많다 — 확장자로 보정 (presign/PUT content-type 일치용).
+  // .md 등은 브라우저가 MIME을 비워 보내는 경우가 많다 — 확장자로 보정 (presign/PUT content-type 일치용).
   const ext = (file.name.split(".").pop() || "").toLowerCase();
-  const contentType = file.type || (ext === "pdf" ? "application/pdf"
-    : (ext === "md" || ext === "markdown") ? "text/markdown" : "application/octet-stream");
+  const MIME_BY_EXT = {
+    pdf: "application/pdf", md: "text/markdown", markdown: "text/markdown", txt: "text/plain",
+    doc: "application/msword",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ppt: "application/vnd.ms-powerpoint",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  };
+  const contentType = file.type || MIME_BY_EXT[ext] || "application/octet-stream";
   // 1) presign
   setBadge("uploadBadge", "presign 요청 중…", "wait");
   const p = await call("POST", "/api/content/files/presign", { fileName: file.name, contentType, fileSize: file.size });

@@ -232,6 +232,26 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
+        void 읽을_수_없는_파일이_있으면_400과_SOURCE_PARSE_FAILED_파일_정보를_반환한다() throws Exception {
+            // given — 토큰 계산기(local)가 strict UTF-8로 해석하는 텍스트 문서에 잘못된 바이트를 심는다
+            String accessToken = login("sub-review-parse");
+            String memberId = subjectOf(accessToken);
+            String broken = seedFile(memberId, "깨진 노트", new byte[]{(byte) 0xFF, (byte) 0xFE, (byte) 0xC3, 0x28});
+
+            // when & then — 잡 생성 전 거부
+            mockMvc.perform(post("/api/reviews")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"folders": [{"fileIds": ["%s"]}]}
+                                    """.formatted(broken)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("SOURCE_PARSE_FAILED"))
+                    .andExpect(jsonPath("$.fileId").value(broken))
+                    .andExpect(jsonPath("$.fileName").value("깨진 노트"));
+        }
+
+        @Test
         void 폴더의_fileIds가_비면_400을_반환한다() throws Exception {
             // given
             String accessToken = login("sub-review-empty2");

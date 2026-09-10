@@ -11,6 +11,8 @@ public interface InviteRedemptionJpaRepository extends JpaRepository<InviteRedem
 
     boolean existsByInviteeSubjectHash(String inviteeSubjectHash);
 
+    boolean existsByInviterMemberIdAndInviteeMemberId(String inviterMemberId, String inviteeMemberId);
+
     long countByInviterMemberId(String inviterMemberId);
 
     List<InviteRedemption> findAllByInviterMemberIdOrInviteeMemberId(String inviterMemberId, String inviteeMemberId);

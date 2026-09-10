@@ -6,7 +6,9 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Scope;
+import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
+import kr.moondeuk.api.content.infrastructure.office.OfficeTextExtractor;
 import kr.moondeuk.api.content.domain.ImageType;
 import kr.moondeuk.api.review.generation.application.dto.SegmentImportance;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
@@ -118,6 +120,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     private final Tracer tracer;
     private final LlmSpanMetadata metadata;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private static final OfficeTextExtractor OFFICE_TEXT = new OfficeTextExtractor();
     private final String modelId;
     private final int maxTokens;
     private final int summaryMaxTokens;
@@ -567,12 +570,17 @@ public class SdkBedrockLlmClient implements LlmClient {
         return URLDecoder.decode(lastSegment, StandardCharsets.UTF_8);
     }
 
-    // 텍스트 포맷(MD·TXT)은 공백뿐인 내용도 빈 문서로 취급하고, 바이너리(PDF)는 길이만 검사한다.
+    // 텍스트 포맷(MD·TXT)은 공백뿐인 내용도 빈 문서로 취급하고, 오피스 문서(DOC·DOCX)는 XML 골격 때문에 길이가
+    // 항상 있으므로 추출 텍스트로 판정하며, 바이너리(PDF)는 길이만 검사한다.
+    // 오피스 문서를 열지 못하면(손상) OfficeDocumentParseException을 그대로 올린다 — 토큰 검사가 먼저 거르는 경로라
+    // 여기까지 오는 일은 드물고, 그래도 Bedrock에 보내지는 않는다.
     private static void requireNonEmptyDocument(byte[] documentBytes, DocumentFormat format) {
-        boolean textFormat = format == DocumentFormat.MD || format == DocumentFormat.TXT;
-        boolean empty = textFormat
-                ? new String(documentBytes, StandardCharsets.UTF_8).isBlank()
-                : documentBytes.length == 0;
+        boolean empty = switch (format) {
+            case MD, TXT -> new String(documentBytes, StandardCharsets.UTF_8).isBlank();
+            case DOCX -> OFFICE_TEXT.extract(FileType.DOCX, documentBytes).isBlank();
+            case DOC -> OFFICE_TEXT.extract(FileType.DOC, documentBytes).isBlank();
+            default -> documentBytes.length == 0;
+        };
         if (empty) {
             throw new EmptyQuizSourceException();
         }
@@ -608,6 +616,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     }
 
     // 확장자로 문서 포맷을 추론한다 (쿼리스트링 무시). 모르면 기존 동작대로 PDF.
+    // doc·docx는 Bedrock이 서버에서 텍스트로 변환해 모델에 넘긴다(DEV-475). ppt 계열은 업로드 시 PDF로 저장되므로 여기 오지 않는다.
     private static DocumentFormat inferFormat(String documentUrl) {
         String path = documentUrl.split("[?#]")[0].toLowerCase();
         if (path.endsWith(".md")) {
@@ -615,6 +624,12 @@ public class SdkBedrockLlmClient implements LlmClient {
         }
         if (path.endsWith(".txt")) {
             return DocumentFormat.TXT;
+        }
+        if (path.endsWith(".docx")) {
+            return DocumentFormat.DOCX;
+        }
+        if (path.endsWith(".doc")) {
+            return DocumentFormat.DOC;
         }
         return DocumentFormat.PDF;
     }

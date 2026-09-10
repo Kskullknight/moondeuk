@@ -10,5 +10,7 @@ public interface InviteRedemptionRepository {
 
     boolean existsByInviteeSubjectHash(String inviteeSubjectHash);
 
+    boolean existsByInviterMemberIdAndInviteeMemberId(String inviterMemberId, String inviteeMemberId);
+
     long countByInviterMemberId(String inviterMemberId);
 }

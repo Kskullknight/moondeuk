@@ -54,7 +54,36 @@ class InviteApiIntegrationTest extends AbstractApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code", matchesPattern("[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{8}")))
                 .andExpect(jsonPath("$.shareUrl", startsWith("http")))
-                .andExpect(jsonPath("$.invitedCount").value(0));
+                .andExpect(jsonPath("$.invitedCount").value(0))
+                .andExpect(jsonPath("$.invitableUntil").exists())
+                .andExpect(jsonPath("$.canInvite").value(true));
+    }
+
+    @Test
+    void 가입_1주일이_지난_회원은_초대_불가_상태를_반환한다() throws Exception {
+        String subject = uniqueSubject();
+        String token = login(subject);
+
+        moveCreatedAtBack(subject, java.time.Duration.ofDays(8));
+
+        mockMvc.perform(get("/api/invites/me")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.canInvite").value(false));
+    }
+
+    private void moveCreatedAtBack(String subject, java.time.Duration amount) {
+        java.sql.Timestamp current = jdbcTemplate.queryForObject(
+                "SELECT created_at FROM member WHERE external_subject = ?",
+                java.sql.Timestamp.class,
+                subject);
+        java.time.Instant past = current.toInstant()
+                .minus(amount)
+                .truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        jdbcTemplate.update(
+                "UPDATE member SET created_at = ? WHERE external_subject = ?",
+                new java.sql.Timestamp(past.toEpochMilli()),
+                subject);
     }
 
     @Test
@@ -142,32 +171,48 @@ class InviteApiIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     @Test
-    void 가입_24시간이_지나면_403이다() throws Exception {
+    void 맞초대는_409다() throws Exception {
+        String a = login(uniqueSubject());
+        String b = login(uniqueSubject());
+
+        // A가 B의 코드로 귀속 성공 후, B가 A의 코드로 역방향 귀속 시도 → 차단(DEV-476)
+        redeem(a, myCode(b)).andExpect(status().isCreated());
+        redeem(b, myCode(a))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("MUTUAL_INVITE"));
+
+        // 역방향 시도는 초대 수에 반영되지 않는다
+        mockMvc.perform(get("/api/invites/me")
+                        .header("Authorization", "Bearer " + a))
+                .andExpect(jsonPath("$.invitedCount").value(0));
+        mockMvc.perform(get("/api/invites/me")
+                        .header("Authorization", "Bearer " + b))
+                .andExpect(jsonPath("$.invitedCount").value(1));
+    }
+
+    @Test
+    void 가입_1주일이_지나면_403이다() throws Exception {
         String inviterToken = login(uniqueSubject());
         String inviteeSubject = uniqueSubject();
         String inviteeToken = login(inviteeSubject);
 
-        // Query the database to see what created_at value was set by login
-        java.sql.Timestamp currentTimestamp = jdbcTemplate.queryForObject(
-                "SELECT created_at FROM member WHERE external_subject = ?",
-                java.sql.Timestamp.class,
-                inviteeSubject);
-        java.time.Instant currentInstant = currentTimestamp.toInstant();
-
-        // Calculate pastInstant based on the actual created_at value in the database
-        // This avoids timezone issues: subtract 25 hours from what's actually in the DB
-        java.time.Instant pastInstant = currentInstant
-                .minus(java.time.Duration.ofHours(25))
-                .truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
-
-        jdbcTemplate.update(
-                "UPDATE member SET created_at = ? WHERE external_subject = ?",
-                new java.sql.Timestamp(pastInstant.toEpochMilli()),
-                inviteeSubject);
+        moveCreatedAtBack(inviteeSubject, java.time.Duration.ofDays(8));
 
         redeem(inviteeToken, myCode(inviterToken))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("REDEEM_WINDOW_EXPIRED"));
+    }
+
+    @Test
+    void 가입_1주일_이내면_등록된다() throws Exception {
+        String inviterToken = login(uniqueSubject());
+        String inviteeSubject = uniqueSubject();
+        String inviteeToken = login(inviteeSubject);
+
+        moveCreatedAtBack(inviteeSubject, java.time.Duration.ofDays(6));
+
+        redeem(inviteeToken, myCode(inviterToken))
+                .andExpect(status().isCreated());
     }
 
     @Test

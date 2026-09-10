@@ -38,10 +38,15 @@ dependencies {
 	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.0.3'
 	implementation 'org.springframework.boot:spring-boot-starter-flyway'
 	implementation 'net.logstash.logback:logstash-logback-encoder:8.1'
+	// Loki 직접 push 어펜더(모니터링 3단계). 2.0.x = Logback 1.5.x 호환(2.1.0은 1.6 전용).
+	implementation 'com.github.loki4j:loki-logback-appender:2.0.3'
 	// JDK 기본 ImageIO는 WebP를 못 읽는다 — 노션 이미지 축소(ImageFitter)에 필요. 순수 자바 SPI 자동 등록.
 	implementation 'com.twelvemonkeys.imageio:imageio-webp:3.12.0'
 	// PDF 분할 실험(DEV-423) — 페이지 텍스트 추출·페이지 단위 부분 PDF 생성. 재현성 위해 버전 고정.
 	implementation 'org.apache.pdfbox:pdfbox:3.0.8'
+	// 오피스 문서 텍스트 추출(DEV-475) — docx는 poi-ooxml, 구형 doc은 poi-scratchpad. 토큰 계산·빈 문서 판정에만 쓴다. 버전 고정.
+	implementation 'org.apache.poi:poi-ooxml:5.5.1'
+	implementation 'org.apache.poi:poi-scratchpad:5.5.1'
 	// LLM 입력 토큰 로컬 근사(cl100k_base 토크나이저, DEV-438) — 전이 의존성에 기대지 않도록 직접 선언·버전 고정.
 	implementation 'com.knuddels:jtokkit:1.1.0'
 	implementation 'org.springframework.boot:spring-boot-micrometer-tracing-brave'

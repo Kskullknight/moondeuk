@@ -5,11 +5,13 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 
 // 토큰 계산 테스트 픽스처 — 바이너리를 리포에 넣지 않고 테스트 안에서 생성한다.
@@ -40,6 +42,32 @@ final class TokenCountFixtures {
             return out.toByteArray();
         } catch (IOException e) {
             throw new UncheckedIOException("테스트 PDF 생성 실패", e);
+        }
+    }
+
+    // 문단 하나당 텍스트 하나인 docx. 추출 텍스트는 문단마다 개행이 붙는다("a\nb\n").
+    static byte[] docxWithParagraphs(String... paragraphs) {
+        try (XWPFDocument document = new XWPFDocument()) {
+            for (String paragraph : paragraphs) {
+                document.createParagraph().createRun().setText(paragraph);
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            document.write(out);
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new UncheckedIOException("테스트 docx 생성 실패", e);
+        }
+    }
+
+    // POI는 구형 .doc를 새로 만들지 못하므로 textutil로 만든 Word 97 픽스처를 읽는다.
+    static byte[] sampleDoc() {
+        try (InputStream in = TokenCountFixtures.class.getClassLoader().getResourceAsStream("fixtures/sample.doc")) {
+            if (in == null) {
+                throw new IllegalStateException("픽스처 없음: fixtures/sample.doc");
+            }
+            return in.readAllBytes();
+        } catch (IOException e) {
+            throw new UncheckedIOException("픽스처 로드 실패", e);
         }
     }
 

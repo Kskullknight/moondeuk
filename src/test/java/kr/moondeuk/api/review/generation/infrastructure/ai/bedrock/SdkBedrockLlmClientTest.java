@@ -9,7 +9,9 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
+import kr.moondeuk.api.content.exception.OfficeDocumentParseException;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
@@ -346,6 +348,102 @@ class SdkBedrockLlmClientTest {
             assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/note.md"), ""))
                     .isInstanceOf(EmptyQuizSourceException.class);
             verifyNoInteractions(bedrockClient);
+        }
+
+        @Test
+        void docx_문서는_포맷을_docx로_기록한다() {
+            // given
+            when(s3ContentReader.download(anyString())).thenReturn(docxWithParagraphs("본문"));
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
+
+            // when
+            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/report.docx?X-Amz-Signature=s"), "");
+
+            // then
+            assertThat(유일한_스팬().getAttributes().get(AttributeKey.stringKey("langsmith.metadata.document_format")))
+                    .isEqualTo("docx");
+        }
+
+        @Test
+        void doc_문서는_포맷을_doc으로_기록한다() {
+            // given: 형식 판정은 URL 확장자로만 한다 — 바이트는 여기서 열지 않는다(빈 문서 판정 제외)
+            when(s3ContentReader.download(anyString())).thenReturn(sampleDoc());
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
+
+            // when
+            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/legacy.doc"), "");
+
+            // then
+            assertThat(유일한_스팬().getAttributes().get(AttributeKey.stringKey("langsmith.metadata.document_format")))
+                    .isEqualTo("doc");
+        }
+
+        @Test
+        void 문단이_없는_docx는_빈_문서로_거부한다() {
+            // given: docx는 내용이 없어도 XML 골격 때문에 바이트가 있다 — 추출 텍스트로 판정해야 한다
+            when(s3ContentReader.download(anyString())).thenReturn(docxWithParagraphs());
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/report.docx"), ""))
+                    .isInstanceOf(EmptyQuizSourceException.class);
+            verifyNoInteractions(bedrockClient);
+        }
+
+        @Test
+        void 공백_문단만_있는_docx도_빈_문서로_거부한다() {
+            // given
+            when(s3ContentReader.download(anyString())).thenReturn(docxWithParagraphs("   ", ""));
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/report.docx"), ""))
+                    .isInstanceOf(EmptyQuizSourceException.class);
+            verifyNoInteractions(bedrockClient);
+        }
+
+        @Test
+        void 내용이_있는_docx는_거부하지_않는다() {
+            // given
+            when(s3ContentReader.download(anyString())).thenReturn(docxWithParagraphs("학습 자료"));
+            converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
+
+            // when
+            List<QuizCommand> commands = llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/report.docx"), "");
+
+            // then
+            assertThat(commands).hasSize(1);
+        }
+
+        @Test
+        void 손상된_docx는_Bedrock을_호출하지_않고_OfficeDocumentParseException을_던진다() {
+            // given: 토큰 검사가 먼저 거르지만, 여기까지 오면 Bedrock에 보내지 않고 명시적으로 실패한다
+            when(s3ContentReader.download(anyString())).thenReturn(new byte[]{1, 2, 3});
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/report.docx"), ""))
+                    .isInstanceOf(OfficeDocumentParseException.class);
+            verifyNoInteractions(bedrockClient);
+        }
+
+        private static byte[] docxWithParagraphs(String... paragraphs) {
+            try (XWPFDocument document = new XWPFDocument()) {
+                for (String paragraph : paragraphs) {
+                    document.createParagraph().createRun().setText(paragraph);
+                }
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                document.write(out);
+                return out.toByteArray();
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException("테스트 docx 생성 실패", e);
+            }
+        }
+
+        private static byte[] sampleDoc() {
+            try (java.io.InputStream in = SdkBedrockLlmClientTest.class.getClassLoader()
+                    .getResourceAsStream("fixtures/sample.doc")) {
+                return java.util.Objects.requireNonNull(in, "픽스처 없음: fixtures/sample.doc").readAllBytes();
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException("픽스처 로드 실패", e);
+            }
         }
 
         @Test

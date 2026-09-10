@@ -16,6 +16,7 @@ public class FakeS3ContentWriter implements S3ContentWriter {
     // 텍스트(마크다운) 업로드 실패 주입 — 실제 PrivateS3ContentWriter와 같은 타입으로 던진다
     public volatile boolean failTextUpload;
     public final Map<String, byte[]> binaryObjects = new ConcurrentHashMap<>();
+    public volatile String lastBinaryContentType;
     public final List<String> deletedKeys = new CopyOnWriteArrayList<>();
 
     @Override
@@ -31,6 +32,7 @@ public class FakeS3ContentWriter implements S3ContentWriter {
     @Override
     public String upload(String key, byte[] content, String contentType) {
         binaryObjects.put(key, content);
+        lastBinaryContentType = contentType;
         return urlOf(key);
     }
 
@@ -41,6 +43,7 @@ public class FakeS3ContentWriter implements S3ContentWriter {
     }
 
     public void reset() {
+        lastBinaryContentType = null;
         failTextUpload = false;
         lastTextKey = null;
         lastTextContent = null;

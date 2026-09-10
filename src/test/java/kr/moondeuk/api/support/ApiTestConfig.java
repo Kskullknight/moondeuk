@@ -80,6 +80,13 @@ public class ApiTestConfig {
         return new FakeS3ContentWriter();
     }
 
+    // 업로드 완료 시점의 원본 읽기(슬라이드 렌더링) — 키별 등록 바이트 반환
+    @Bean
+    @Primary
+    public FakeS3ObjectReader fakeS3ObjectReader() {
+        return new FakeS3ObjectReader();
+    }
+
     // PAGE_PDF 파생물 저장(S3PdfSliceStore)의 실 S3 호출을 막는다 — 키 규칙 동일, 바이트 보관
     @Bean
     @Primary

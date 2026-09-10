@@ -1,5 +1,8 @@
 package kr.moondeuk.api.review.generation.infrastructure.ai.token;
 
+import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.exception.OfficeDocumentParseException;
+import kr.moondeuk.api.content.infrastructure.office.OfficeTextExtractor;
 import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -33,6 +36,7 @@ final class ConverseMediaSupport {
     // 유지해 축소된다. Claude 규격을 모든 modelId에 같은 방식으로 적용한다 — 비-Claude 모델(Nova 등)의
     // 이미지 토큰화는 다르므로 그 경우는 정확하지 않은 추정치다.
     private static final int PATCH_PX = 28;
+    private static final OfficeTextExtractor OFFICE_TEXT = new OfficeTextExtractor();
 
     enum VisionTier {
         STANDARD(1568, 1568),
@@ -73,11 +77,14 @@ final class ConverseMediaSupport {
         if (format == null) {
             throw unsupported("document format 미지정");
         }
-        // 업로드 가능한 형식(FileType)은 MD·PDF뿐이다 — 그 외는 계산 대상이 아니다.
+        // 업로드 가능한 형식(FileType)만 계산한다 — 그 외(HTML·CSV·XLS 등)는 과소계산 대신 명시적으로 거부한다.
+        // 오피스 문서는 Bedrock이 서버에서 텍스트로 변환해 모델에 넘기므로, 같은 본문을 우리가 추출해 근사한다(DEV-475).
         return switch (format) {
             case PDF -> extractPdfText(bytes);
-            case MD -> decodeUtf8(bytes);
-            case TXT, HTML, CSV, DOC, DOCX, XLS, XLSX, UNKNOWN_TO_SDK_VERSION ->
+            case MD, TXT -> decodeUtf8(bytes);
+            case DOCX -> extractOfficeText(FileType.DOCX, bytes);
+            case DOC -> extractOfficeText(FileType.DOC, bytes);
+            case HTML, CSV, XLS, XLSX, UNKNOWN_TO_SDK_VERSION ->
                     throw unsupported("document format: " + format);
         };
     }
@@ -187,6 +194,14 @@ final class ConverseMediaSupport {
             return new PDFTextStripper().getText(document);
         } catch (IOException e) {
             throw invalidMedia("PDF를 해석하지 못했습니다.", e);
+        }
+    }
+
+    private static String extractOfficeText(FileType fileType, byte[] bytes) {
+        try {
+            return OFFICE_TEXT.extract(fileType, bytes);
+        } catch (OfficeDocumentParseException e) {
+            throw invalidMedia("오피스 문서를 해석하지 못했습니다. (" + fileType + ")", e);
         }
     }
 

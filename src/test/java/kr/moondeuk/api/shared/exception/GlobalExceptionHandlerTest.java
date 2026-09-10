@@ -5,10 +5,14 @@ import kr.moondeuk.api.connection.exception.NotionApiException;
 import kr.moondeuk.api.content.exception.FileSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.NotionImageRelocationException;
 import kr.moondeuk.api.content.exception.NotionPageSizeLimitExceededException;
+import kr.moondeuk.api.content.exception.S3ReadException;
+import kr.moondeuk.api.content.exception.SourceConversionException;
+import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.exception.QuizGenerationJobNotFoundException;
+import kr.moondeuk.api.review.generation.exception.SourceParseException;
 import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -135,6 +139,66 @@ class GlobalExceptionHandlerTest {
             assertThat(problem.getProperties()).containsEntry("limit", 100_000);
             assertThat(problem.getProperties()).containsEntry("actual", 100_001);
             assertThat(problem.getDetail()).isEqualTo(e.getMessage());
+        }
+    }
+
+    // 업로드 완료 시점의 변환 실패(ppt 렌더링)는 사용자 파일 문제 → 400·fileName. 원본 읽기 실패는 인프라 결함 → 502·Sentry.
+    @Nested
+    class 변환_실패_응답 {
+
+        @Test
+        void 슬라이드_변환_실패는_400과_파일명을_담은_SOURCE_CONVERSION_FAILED로_응답한다() {
+            // given
+            SourceConversionException origin = new SourceConversionException(FileType.PPTX, "렌더링 실패", new RuntimeException("corrupt"));
+            SourceConversionException e = new SourceConversionException(origin, "강의.pptx");
+
+            // when
+            ProblemDetail problem = sut.handleSourceConversionFailed(e);
+
+            // then
+            assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+            assertThat(problem.getProperties()).containsEntry("code", "SOURCE_CONVERSION_FAILED");
+            assertThat(problem.getProperties()).containsEntry("fileName", "강의.pptx");
+            assertThat(problem.getDetail()).isEqualTo(e.getMessage());
+            verifyNoInteractions(sentry);
+        }
+
+        @Test
+        void 원본_객체_읽기_실패는_502_STORAGE_FAILED로_응답하고_센트리에_보고한다() {
+            // given
+            S3ReadException e = new S3ReadException("member/m1/file/c1-강의.pptx", new RuntimeException("NoSuchKey"));
+
+            // when
+            ProblemDetail problem = sut.handleS3ReadFailed(e);
+
+            // then
+            assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_GATEWAY.value());
+            assertThat(problem.getProperties()).containsEntry("code", "STORAGE_FAILED");
+            verify(sentry).captureException(e);
+        }
+    }
+
+    // 사용자 파일 문제(손상·암호화 문서)는 provider 장애(TOKEN_COUNT_FAILED 502)와 코드를 분리해 "파일 교체" 안내를 가능하게 한다.
+    @Nested
+    class 문서_해석_실패_응답 {
+
+        @Test
+        void 문서_해석_실패는_400과_파일_정보를_담은_SOURCE_PARSE_FAILED로_응답한다() {
+            // given
+            TokenCountException cause = new TokenCountException(
+                    TokenCountException.FailureType.INVALID_MEDIA, "미디어를 해석하지 못했습니다.");
+            SourceParseException e = new SourceParseException("file-1", "report.docx", cause);
+
+            // when
+            ProblemDetail problem = sut.handleSourceParseFailed(e);
+
+            // then
+            assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+            assertThat(problem.getProperties()).containsEntry("code", "SOURCE_PARSE_FAILED");
+            assertThat(problem.getProperties()).containsEntry("fileId", "file-1");
+            assertThat(problem.getProperties()).containsEntry("fileName", "report.docx");
+            assertThat(problem.getDetail()).isEqualTo(e.getMessage());
+            verifyNoInteractions(sentry);
         }
     }
 

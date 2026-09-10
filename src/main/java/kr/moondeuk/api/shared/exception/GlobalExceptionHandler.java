@@ -14,6 +14,7 @@ import kr.moondeuk.api.connection.exception.NotionPageNotFoundException;
 import kr.moondeuk.api.member.exception.*;
 import kr.moondeuk.api.invite.exception.AlreadyRedeemedException;
 import kr.moondeuk.api.invite.exception.InviteCodeNotFoundException;
+import kr.moondeuk.api.invite.exception.MutualInviteException;
 import kr.moondeuk.api.invite.exception.RedeemWindowExpiredException;
 import kr.moondeuk.api.invite.exception.SelfInviteException;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
@@ -21,13 +22,16 @@ import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
+import kr.moondeuk.api.review.generation.exception.SourceParseException;
 import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.EmptyUploadedFileException;
 import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import kr.moondeuk.api.content.exception.NotionImageRelocationException;
+import kr.moondeuk.api.content.exception.S3ReadException;
 import kr.moondeuk.api.content.exception.S3UploadException;
+import kr.moondeuk.api.content.exception.SourceConversionException;
 import kr.moondeuk.api.content.exception.SourceSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizAnswerException;
@@ -198,6 +202,25 @@ public class GlobalExceptionHandler {
         return problem;
     }
 
+    // 업로드 완료 시점의 원본 객체 읽기 실패(슬라이드 렌더링, DEV-475)도 같은 인프라 구간 — 같은 코드로 502.
+    @ExceptionHandler(S3ReadException.class)
+    public ProblemDetail handleS3ReadFailed(S3ReadException e) {
+        sentry.captureException(e);
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, e.getMessage());
+        problem.setProperty("code", "STORAGE_FAILED");
+        return problem;
+    }
+
+    // 업로드 완료 시점의 변환 실패(ppt·pptx 렌더링, DEV-475) — 손상·암호화·형식 불일치는 사용자 파일 문제라 400으로
+    // "파일 교체"를 안내한다. 퀴즈 생성 시점의 SOURCE_PARSE_FAILED와 시점이 달라 코드를 분리한다.
+    @ExceptionHandler(SourceConversionException.class)
+    public ProblemDetail handleSourceConversionFailed(SourceConversionException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
+        problem.setProperty("code", "SOURCE_CONVERSION_FAILED");
+        problem.setProperty("fileName", e.fileName());
+        return problem;
+    }
+
     // PDF 예외는 원인 단계별 코드로 구분한다 — 파일 자체가 문제(교체 필요)인지, 처리 과정 문제인지
     // 클라이언트가 안내를 나눌 수 있게 한다.
     @ExceptionHandler(PdfParseException.class)
@@ -214,7 +237,19 @@ public class GlobalExceptionHandler {
         return problem;
     }
 
-    // 토큰 계산 실패(DEV-438) — 입력 문제(미지원·손상)는 400, provider 측 실패는 502로 구분한다.
+    // 소스 문서를 읽을 수 없음(DEV-475) — 손상·암호화·인코딩 오류는 사용자 파일 문제라 "파일 교체" 안내용 코드로 분리한다.
+    // 토큰 검사 단계에서 발견되며(잡 생성·과금 전) provider 장애(TOKEN_COUNT_FAILED 502)와 다르게 Sentry에 보고하지 않는다.
+    @ExceptionHandler(SourceParseException.class)
+    public ProblemDetail handleSourceParseFailed(SourceParseException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
+        problem.setProperty("code", "SOURCE_PARSE_FAILED");
+        problem.setProperty("fileId", e.fileId());
+        problem.setProperty("fileName", e.fileName());
+        return problem;
+    }
+
+    // 토큰 계산 실패(DEV-438) — 미지원 입력은 400, provider 측 실패는 502로 구분한다.
+    // 손상 문서(INVALID_MEDIA)는 정책 단계에서 SourceParseException으로 바뀌어 여기 오지 않는다(DEV-475).
     @ExceptionHandler(TokenCountException.class)
     public ProblemDetail handleTokenCountFailed(TokenCountException e) {
         boolean providerFailure = e.failureType() == TokenCountException.FailureType.PROVIDER_FAILURE;
@@ -271,6 +306,13 @@ public class GlobalExceptionHandler {
     public ProblemDetail handleAlreadyRedeemed(AlreadyRedeemedException e) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
         problem.setProperty("code", "ALREADY_REDEEMED");
+        return problem;
+    }
+
+    @ExceptionHandler(MutualInviteException.class)
+    public ProblemDetail handleMutualInvite(MutualInviteException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "MUTUAL_INVITE");
         return problem;
     }
 

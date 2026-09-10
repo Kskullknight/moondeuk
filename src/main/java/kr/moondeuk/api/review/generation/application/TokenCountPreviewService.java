@@ -130,7 +130,11 @@ public class TokenCountPreviewService {
     private DocumentFormat toDocumentFormat(FileType fileType) {
         return switch (fileType) {
             case MD -> DocumentFormat.MD;
-            case PDF -> DocumentFormat.PDF;
+            // ppt 계열은 업로드 시 렌더링 PDF로 저장되므로 저장 형식으로는 나타나지 않지만, 같은 갈래로 묶는다
+            case PDF, PPT, PPTX -> DocumentFormat.PDF;
+            case TXT -> DocumentFormat.TXT;
+            case DOC -> DocumentFormat.DOC;
+            case DOCX -> DocumentFormat.DOCX;
         };
     }
 
