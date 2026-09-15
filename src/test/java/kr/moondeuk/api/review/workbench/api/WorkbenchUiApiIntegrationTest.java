@@ -42,18 +42,18 @@ class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     @Nested
-    class 구_워크벤치_페이지 {
+    class 구_dev_경로 {
 
         @Test
-        void 구_워크벤치_페이지는_더_이상_열리지_않는다() throws Exception {
-            // given — 구 정적 페이지(/workbench/index.html)와 리다이렉트·permitAll이 모두 제거됐다 (콘솔 /dev 로 이관)
-            String token = login("sub-workbench-old-page");
+        void 구_dev_경로는_더_이상_열리지_않는다() throws Exception {
+            // given — 콘솔은 /workbench 로 서빙된다(ALB 허용 목록). /dev 는 핸들러·permitAll 모두 없다
+            String token = login("sub-console-old-dev-path");
 
-            // when & then — 무인증은 401, 인증해도 정적 파일이 없어 404, 디렉터리 경로도 무인증 401
-            mockMvc.perform(get("/workbench/index.html")).andExpect(status().isUnauthorized());
-            mockMvc.perform(get("/workbench/index.html").header("Authorization", "Bearer " + token))
+            // when & then — 무인증은 401, 인증해도 정적 파일이 없어 404
+            mockMvc.perform(get("/dev/index.html")).andExpect(status().isUnauthorized());
+            mockMvc.perform(get("/dev/index.html").header("Authorization", "Bearer " + token))
                     .andExpect(status().isNotFound());
-            mockMvc.perform(get("/workbench")).andExpect(status().isUnauthorized());
+            mockMvc.perform(get("/dev")).andExpect(status().isUnauthorized());
         }
     }
 

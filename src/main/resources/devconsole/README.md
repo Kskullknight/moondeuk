@@ -1,7 +1,7 @@
-# 문득 개발자 콘솔 (`/dev`)
+# 문득 개발자 콘솔 (`/workbench`)
 
 앱 API 흐름 검증·생성 미리보기 실험·청킹 파이프라인 비교를 한 페이지에서 하는 **개발자용 브라우저 콘솔**이다.
-빌드 없는 바닐라 HTML/CSS/JS 이며, 서버가 `classpath:/devconsole/` 을 `/dev/**` 로 서빙한다.
+빌드 없는 바닐라 HTML/CSS/JS 이며, 서버가 `classpath:/devconsole/` 을 `/workbench/**` 로 서빙한다. (경로가 `/dev` 가 아닌 이유: dev ALB 가 `/api/*`·`/workbench*`·swagger·health 밖의 경로를 404 로 끝낸다.)
 
 ## 목적·범위
 
@@ -15,11 +15,11 @@
 
 | 환경 | 방법 | 주소 |
 |------|------|------|
-| 로컬 | `docker compose up`(`docker/README.md`, `SPRING_PROFILES_ACTIVE=dev`) | `http://localhost:8080/dev` |
-| dev | ECS dev 배포(task-def 에 `SPRING_PROFILES_ACTIVE=dev` 또는 `DEV_API_ENABLED=true`) | `https://api-dev.moondeuk.kr/dev` |
+| 로컬 | `docker compose up`(`docker/README.md`, `SPRING_PROFILES_ACTIVE=dev`) | `http://localhost:8080/workbench` |
+| dev | ECS dev 배포(task-def 에 `SPRING_PROFILES_ACTIVE=dev` 또는 `DEV_API_ENABLED=true`) | `https://api-dev.moondeuk.kr/workbench` |
 | 운영 유사 검증 | 프로파일 없이 `DEV_API_ENABLED=false` 로 기동 | `/dev`·`/api/dev/config` 가 404 인지, 앱 API 는 정상인지 확인 |
 
-`/dev` 와 `/dev/` 는 `/dev/index.html` 로 리다이렉트된다. 정적 파일은 `Cache-Control: no-cache` 라 새로고침이면 최신이다.
+`/workbench` 와 `/workbench/` 는 `/workbench/index.html` 로 리다이렉트된다. 정적 파일은 `Cache-Control: no-cache` 라 새로고침이면 최신이다.
 
 ## 사전 조건
 

@@ -69,8 +69,8 @@ class DevApiGateTest {
             gateOff.run(context -> {
                 assertThat(context).doesNotHaveBean(DevConsoleWebConfig.class);
                 MockMvc mvc = mockMvc(context);
-                mvc.perform(get("/dev")).andExpect(status().isNotFound());
-                mvc.perform(get("/dev/index.html")).andExpect(status().isNotFound());
+                mvc.perform(get("/workbench")).andExpect(status().isNotFound());
+                mvc.perform(get("/workbench/index.html")).andExpect(status().isNotFound());
             });
         }
     }
@@ -79,18 +79,18 @@ class DevApiGateTest {
     class 게이트가_켜진_경우 {
 
         @Test
-        void 게이트가_true면_dev가_index로_리다이렉트된다() {
+        void 게이트가_true면_workbench가_index로_리다이렉트된다() {
             // given
             WebApplicationContextRunner gateOn = runner
                     .withUserConfiguration(DevConsoleWebConfig.class)
                     .withPropertyValues("app.dev-api.enabled=true");
 
-            // when & then — 페이지 자체(/dev/index.html 200)는 콘솔 페이지 PR에서 검증한다
+            // when & then — 페이지 자체(/workbench/index.html 200)는 콘솔 페이지 PR에서 검증한다
             gateOn.run(context -> {
                 assertThat(context).hasSingleBean(DevConsoleWebConfig.class);
-                mockMvc(context).perform(get("/dev"))
+                mockMvc(context).perform(get("/workbench"))
                         .andExpect(status().is3xxRedirection())
-                        .andExpect(header().string("Location", "/dev/index.html"));
+                        .andExpect(header().string("Location", "/workbench/index.html"));
             });
         }
     }
