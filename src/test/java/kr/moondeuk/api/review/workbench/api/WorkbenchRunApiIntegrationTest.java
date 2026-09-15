@@ -49,7 +49,7 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     private String startRun(String token, String fileId, String pipelinesJson) throws Exception {
-        MvcResult result = mockMvc.perform(post("/api/reviews/workbench/runs")
+        MvcResult result = mockMvc.perform(post("/api/dev/workbench/runs")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -74,7 +74,7 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
             String runId = startRun(token, fileId, "[\"baseline\", \"refine\", \"semantic\"]");
 
             // then — 모든 파이프라인 성공, baseline은 출처가 없어 십분위 null, 파일도 남는다
-            mockMvc.perform(get("/api/reviews/workbench/runs/" + runId)
+            mockMvc.perform(get("/api/dev/workbench/runs/" + runId)
                             .header("Authorization", "Bearer " + token))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.status").value("COMPLETED"))
@@ -106,7 +106,7 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
             String runId = startRun(token, seedMarkdown(subjectOf(token)), "[\"baseline\", \"semantic\"]");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/workbench/runs/" + runId + "/costs")
+            mockMvc.perform(post("/api/dev/workbench/runs/" + runId + "/costs")
                             .header("Authorization", "Bearer " + token))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.costs.baseline.llmCalls").value(1))
@@ -116,7 +116,7 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.costs.semantic.costUsd").value(0.0))
                     .andExpect(jsonPath("$.costs.semantic.unpricedModels[0]").value("unpriced-model"));
             // 조회에도 남아 있고 파일에도 갱신된다
-            mockMvc.perform(get("/api/reviews/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
+            mockMvc.perform(get("/api/dev/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
                     .andExpect(jsonPath("$.costs.baseline.llmCalls").value(1));
             assertThat(Files.readString(Path.of(outputDir).resolve(runId + ".json"))).contains("\"costUsd\"");
         }
@@ -131,7 +131,7 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
             String runId = startRun(token, fileId, "[\"cluster\"]");
 
             // then
-            mockMvc.perform(get("/api/reviews/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
+            mockMvc.perform(get("/api/dev/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.status").value("COMPLETED"))
                     .andExpect(jsonPath("$.pipelines.cluster.status").value("SUCCEEDED"))
@@ -156,7 +156,7 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
             String token = login("sub-workbench-slots");
             String fileId = seedMarkdown(subjectOf(token));
 
-            MvcResult started = mockMvc.perform(post("/api/reviews/workbench/runs")
+            MvcResult started = mockMvc.perform(post("/api/dev/workbench/runs")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -172,7 +172,7 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andReturn();
             String runId = com.jayway.jsonpath.JsonPath.read(started.getResponse().getContentAsString(), "$.runId");
 
-            mockMvc.perform(get("/api/reviews/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
+            mockMvc.perform(get("/api/dev/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.status").value("COMPLETED"))
                     .andExpect(jsonPath("$.slots.length()").value(3))
@@ -192,7 +192,7 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedMarkdown(subjectOf(token));
             String runId = startRun(token, fileId, "[\"baseline\"]");
 
-            mockMvc.perform(put("/api/reviews/workbench/runs/" + runId + "/grades")
+            mockMvc.perform(put("/api/dev/workbench/runs/" + runId + "/grades")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -200,10 +200,10 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                                     """))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.grades.baseline['0']").value("FAIL"));
-            mockMvc.perform(get("/api/reviews/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
+            mockMvc.perform(get("/api/dev/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.grades.baseline['0']").value("FAIL"));
-            mockMvc.perform(put("/api/reviews/workbench/runs/" + runId + "/grades")
+            mockMvc.perform(put("/api/dev/workbench/runs/" + runId + "/grades")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -218,7 +218,7 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedMarkdown(subjectOf(token));
 
             // when — force > min 위반
-            mockMvc.perform(post("/api/reviews/workbench/runs")
+            mockMvc.perform(post("/api/dev/workbench/runs")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -228,7 +228,7 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(status().isBadRequest());
 
             // and — 정상 오버라이드는 기록된다
-            MvcResult started = mockMvc.perform(post("/api/reviews/workbench/runs")
+            MvcResult started = mockMvc.perform(post("/api/dev/workbench/runs")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -238,7 +238,7 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(status().isAccepted())
                     .andReturn();
             String runId = com.jayway.jsonpath.JsonPath.read(started.getResponse().getContentAsString(), "$.runId");
-            mockMvc.perform(get("/api/reviews/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
+            mockMvc.perform(get("/api/dev/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.split.minChars").value(500))
                     .andExpect(jsonPath("$.split.forceMergeChars").value(150))
@@ -255,7 +255,7 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
             String token = login("sub-workbench-bad-pipeline");
             String fileId = seedMarkdown(subjectOf(token));
 
-            mockMvc.perform(post("/api/reviews/workbench/runs")
+            mockMvc.perform(post("/api/dev/workbench/runs")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -268,7 +268,7 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
         void 없는_파일이면_404() throws Exception {
             String token = login("sub-workbench-no-file");
 
-            mockMvc.perform(post("/api/reviews/workbench/runs")
+            mockMvc.perform(post("/api/dev/workbench/runs")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -283,10 +283,10 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
             String other = login("sub-workbench-other");
             String runId = startRun(owner, seedMarkdown(subjectOf(owner)), "[\"baseline\"]");
 
-            mockMvc.perform(get("/api/reviews/workbench/runs/" + runId)
+            mockMvc.perform(get("/api/dev/workbench/runs/" + runId)
                             .header("Authorization", "Bearer " + other))
                     .andExpect(status().isForbidden());
-            mockMvc.perform(get("/api/reviews/workbench/runs/ghost")
+            mockMvc.perform(get("/api/dev/workbench/runs/ghost")
                             .header("Authorization", "Bearer " + owner))
                     .andExpect(status().isNotFound());
         }

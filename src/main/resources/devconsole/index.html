@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>문득 개발자 콘솔</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="data:,"> <!-- 브라우저의 /favicon.ico 요청(401 소음) 방지 -->
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+<header>
+  <h1>문득 개발자 콘솔</h1>
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-tab="e2e" aria-selected="true">앱 흐름</button>
+    <button type="button" role="tab" data-tab="previews" aria-selected="false">미리보기</button>
+    <button type="button" role="tab" data-tab="workbench" aria-selected="false">워크벤치</button>
+  </nav>
+  <p class="muted note">탭은 서로 독립입니다 — 로그인·토큰·로그·파일 목록·설정을 공유하지 않으며, 각 탭이 <code>/api/dev/config</code>를 따로 읽습니다.
+  이 페이지는 <code>app.dev-api.enabled=true</code>(dev 프로파일)에서만 서빙됩니다.</p>
+</header>
+<main>
+
+<!-- ========================= 탭 1: 앱 흐름 ========================= -->
+<section id="tab-e2e">
+  <p class="muted">앱이 쓰는 REST 엔드포인트를 단계별 카드 또는 맨 아래 <strong>만능 요청 콘솔</strong>로 같은 오리진에서 직접 호출합니다.
+  모든 요청/응답 원문은 이 탭의 로그에 쌓입니다. API 서버 상태: <span id="e2e-health" class="badge">확인 중…</span></p>
+
+  <!-- STEP 1 -->
+  <div class="card">
+    <h2>1단계 · Google 로그인 <span id="e2e-s1" class="badge">미완료</span></h2>
+    <div class="row">
+      <div id="e2e-gsi"></div>
+      <span id="e2e-clientInfo" class="muted"></span>
+    </div>
+    <div class="row">
+      <button id="e2e-btnRefresh" disabled>액세스 토큰 재발급 (/api/auth/refresh)</button>
+      <button id="e2e-btnLogout" disabled>로그아웃 (/api/auth/logout)</button>
+      <button id="e2e-btnClearTok">토큰 지우기</button>
+    </div>
+    <pre id="e2e-tokenInfo">로그인 전</pre>
+  </div>
+
+  <!-- STEP 1.5 -->
+  <div class="card">
+    <h2>1.5단계 · 약관 동의 <span id="e2e-s15" class="badge">대기</span></h2>
+    <p class="muted"><b>신규 가입</b>은 <code>POST /api/auth/google</code>에 <code>agreedTermsVersion</code>(서버 현재 버전)을 함께
+    보내야 회원이 생성됩니다 — 없으면 428(<code>TERMS_AGREEMENT_REQUIRED</code>, <code>currentVersion</code> 포함).
+    1단계 로그인이 428로 끝나면 아래 첫 버튼으로 그 버전을 실어 재시도합니다.
+    <b>기존 회원</b>은 약관 미동의(또는 개정) 시 일반 API가 403(<code>TERMS_NOT_AGREED</code>)으로 차단되므로
+    로그인 직후 <code>GET /api/members/me/terms</code> → 미동의면 <code>POST /api/members/me/terms/agree</code>를 자동 호출합니다.</p>
+    <div class="row">
+      <button id="e2e-btnTermsSignup" class="primary" disabled>약관 동의하고 가입 재시도 (POST /api/auth/google + agreedTermsVersion)</button>
+      <button id="e2e-btnTermsAgree" disabled>약관 조회 → 동의 전송 (GET …/terms → POST …/terms/agree)</button>
+      <span id="e2e-termsVersionInfo" class="muted"></span>
+    </div>
+  </div>
+
+  <!-- STEP 2 -->
+  <div class="card">
+    <h2>2단계 · 노션 워크스페이스 연결 <span id="e2e-s2" class="badge">미확인</span></h2>
+    <div class="row">
+      <button id="e2e-btnConnList" disabled>워크스페이스 목록 조회 (GET /api/connections)</button>
+      <button id="e2e-btnConnInit" class="primary" disabled>워크스페이스 연결·추가 (GET …/notion/authorize-url)</button>
+      <button id="e2e-btnOpenAuth" disabled>인가 페이지 열기 (새 탭)</button>
+    </div>
+    <p class="muted">새 탭에서 노션 인가를 마치면 결과 페이지(200)가 뜹니다. 이 탭으로 돌아오세요 —
+    3초 간격으로 <strong>연결 개수 변화</strong>를 자동 감지합니다.
+    이미 연결이 있어도 같은 버튼으로 <strong>다른 워크스페이스를 추가</strong>할 수 있습니다 (ADR 0011).
+    같은 워크스페이스를 다시 인가하면 토큰 갱신(개수 불변)이라 자동 감지되지 않습니다.
+    아래 목록에서 워크스페이스를 <strong>클릭하면 3단계 connectionId로 선택</strong>됩니다.</p>
+    <div id="e2e-connList"></div>
+    <pre id="e2e-connInfo">-</pre>
+  </div>
+
+  <!-- STEP 3 -->
+  <div class="card">
+    <h2>3단계 · 노션 페이지 목록 동기화·조회 <span id="e2e-sSync" class="badge">대기</span> <span id="e2e-sList" class="badge">대기</span></h2>
+    <div class="row">
+      <button id="e2e-btnSync" class="primary" disabled>동기화 시작 (POST /api/connections/{id}/sync → 202)</button>
+      <button id="e2e-btnPages" disabled>목록 조회 (GET /api/content/sources/notion/items)</button>
+    </div>
+    <div class="row">
+      <input id="e2e-connId" type="text" class="w-24" placeholder="connectionId (2단계 목록 클릭으로 선택 — 1개면 생략 가능)" disabled>
+      <input id="e2e-pageFilter" type="text" class="w-16" placeholder="제목 로컬 필터 (서버 검색 아님)" disabled>
+      <span id="e2e-pageCount" class="muted"></span>
+    </div>
+    <p class="muted"><strong>동기화</strong>는 202만 즉시 반환하고 백그라운드에서 노션을 전량 수집해 서버 캐시를 교체합니다 (ADR 0010).
+    <strong>목록 조회</strong>는 봉투 <code>{status, items, page, size, totalElements, hasNext}</code>의
+    <code>status</code>(NEVER_SYNCED · IN_PROGRESS · COMPLETED · FAILED)로 진행 상황을 알려주며, 이 탭은 <code>hasNext</code>를 따라 전 페이지를 모아 보여줍니다.
+    항목을 클릭하면 4단계 입력란에 ID가 채워집니다. 동기화 진행 중 재동기화는 <code>409</code>가 정상(에러 계약)입니다.
+    <strong>동기화·검색</strong>은 <code>connectionId</code>가 경로 변수라 연결 선택이 필요합니다(연결이 1개면 자동 사용).
+    <strong>목록 조회</strong>는 생략 시 단일 연결을 자동 해석하고, 여러 개면 <code>400</code>, 없으면 <code>409</code>입니다 (ADR 0011).</p>
+    <div id="e2e-pageList"></div>
+    <hr class="dashed">
+    <div class="row">
+      <input id="e2e-searchQuery" type="text" class="w-18" placeholder="서버 검색어 — Notion /search에 query로 전달" disabled>
+      <button id="e2e-btnSearch" disabled>서버 검색 (GET /api/connections/{id}/pages/search?query=)</button>
+      <span id="e2e-searchBadge" class="badge">대기</span>
+    </div>
+    <p class="muted">위 로컬 필터와 달리 <strong>서버 검색</strong>입니다 — 매칭된 페이지만 평면 목록으로 내려오며, 클릭하면 4단계 입력란에 ID가 채워집니다.</p>
+    <div id="e2e-searchList"></div>
+  </div>
+
+  <!-- STEP 4 -->
+  <div class="card">
+    <h2>4단계 · 콘텐츠 확보 (→ fileId) <span id="e2e-s4" class="badge">대기</span></h2>
+    <p class="muted">리뷰(퀴즈) 생성의 입력은 <strong>fileId(콘텐츠)</strong>입니다. ① 노션 페이지를 콘텐츠로 변환하거나 ② 파일을 업로드하세요.
+    확보된 fileId는 5단계 입력란에 자동으로 쌓입니다.</p>
+
+    <h3>① 노션 페이지 → 콘텐츠</h3>
+    <div class="row">
+      <input id="e2e-pageInput" type="text" placeholder="3단계 목록/검색 클릭 또는 노션 URL/ID 붙여넣기">
+    </div>
+    <p class="muted">추출된 페이지 ID: <code id="e2e-pageId">-</code></p>
+    <div class="row">
+      <button id="e2e-btnNotionContent" class="primary" disabled>노션 페이지 → 콘텐츠 (POST /api/content/notion → 201)</button>
+    </div>
+    <p class="muted"><code>connectionId</code>는 2단계 선택값을 쓰고, 비면 서버가 단일 연결을 자동 해석합니다 (다중 연결이면 400/404 에러 계약).</p>
+
+    <hr class="dashed">
+
+    <h3>② 파일 업로드 (presign → S3 PUT → complete)</h3>
+    <div class="row">
+      <input type="file" id="e2e-fileInput" accept=".md,.markdown,.pdf,.txt,.doc,.docx,.ppt,.pptx">
+      <button id="e2e-btnUpload" class="primary" disabled>업로드 (presign → S3 직접 PUT → complete → 201)</button>
+      <span id="e2e-uploadBadge" class="badge">대기</span>
+    </div>
+    <p class="muted">presign으로 업로드 URL을 받아 브라우저가 <strong>S3로 직접 PUT</strong>합니다. 성공하려면 <strong>S3 버킷 CORS가
+    <code>PUT</code>·이 페이지의 오리진(<code id="e2e-origin"></code>)을 허용</strong>해야 합니다. 지원 형식: md · pdf · txt · doc · docx · ppt · pptx
+    (txt·doc·docx는 원본 그대로 저장되어 모델에 네이티브 문서로 전달. 손상된 doc·docx는 업로드는 통과하고 5단계 리뷰 생성 요청에서 400.
+    ppt·pptx는 complete에서 슬라이드 렌더링 PDF로 변환되어 응답 fileType이 PDF — 손상 파일은 400 SOURCE_CONVERSION_FAILED).</p>
+    <div id="e2e-contentList"><p class="muted">아직 확보된 콘텐츠 없음</p></div>
+  </div>
+
+  <!-- STEP 5 -->
+  <div class="card">
+    <h2>5단계 · 리뷰(퀴즈) 생성 <span id="e2e-s5" class="badge">대기</span></h2>
+    <div class="row">
+      <input id="e2e-fileIdsInput" type="text" placeholder="fileId 목록 (쉼표 구분) — 4단계에서 자동 채움, 직접 편집 가능">
+    </div>
+    <div class="row">
+      <input id="e2e-folderNameInput" type="text" placeholder="폴더 이름 (선택 — 비우면 자동 명명: 파일 1개는 콘텐츠명, N개는 &quot;{첫 콘텐츠명} 외 N-1개&quot;)">
+    </div>
+    <div class="row">
+      <button id="e2e-btnGenReview" class="primary" disabled>생성 실행 (POST /api/reviews → 202)</button>
+      <span id="e2e-reviewTimer" class="muted"></span>
+    </div>
+    <p class="muted">생성은 <strong>비동기</strong>이며 <strong>폴더당 잡 1개</strong>로 접수됩니다 — 이 카드는 입력한 fileId 전체를 폴더 1개로 묶어 보냅니다(다중 폴더는 만능 콘솔로).
+    접수된 <code>jobId</code>를 <code>GET /api/reviews/jobs/{jobId}</code>로 2초 간격 폴링해 진척도를 보여줍니다.
+    <code>SUCCEEDED</code>면 생성된 <code>folderId</code>가 표시되고 7단계 입력에 자동 추가됩니다. 문항 수·유형·난이도는 서버가 정합니다.</p>
+    <div id="e2e-reviewResult"></div>
+  </div>
+
+  <!-- STEP 6 -->
+  <div class="card">
+    <h2>6단계 · 오늘의 복습 (FSRS) <span id="e2e-s6" class="badge">대기</span></h2>
+    <div class="row">
+      <button id="e2e-btnToday" disabled>오늘의 퀴즈 조회 (GET /api/reviews/today)</button>
+    </div>
+    <p class="muted">복습 대기열(오늘 due인 퀴즈)을 조회합니다. 각 퀴즈의 등급 버튼(<code>AGAIN</code>/<code>HARD</code>/<code>GOOD</code>/<code>EASY</code>)을 누르면
+    <code>POST /api/reviews/cards/{quizId}/complete</code>로 복습을 완료(204)하고 다음 일정이 재계산됩니다.</p>
+    <div id="e2e-todayList"></div>
+  </div>
+
+  <!-- STEP 7 -->
+  <div class="card">
+    <h2>7단계 · 시험(Exam) 라이프사이클 <span id="e2e-s7" class="badge">대기</span></h2>
+    <div class="row">
+      <input id="e2e-folderIdsInput" type="text" class="w-24" placeholder="folderId 목록 (쉼표 구분) — 5단계 성공 시 자동 채움">
+      <button id="e2e-btnExamCreate" class="primary" disabled>시험 생성 (POST /api/exams → 201)</button>
+      <button id="e2e-btnExamList" disabled>시험 목록 (GET /api/exams)</button>
+    </div>
+    <div class="row">
+      <input id="e2e-examIdInput" type="text" class="w-24" placeholder="examId — 생성/목록 클릭으로 채움">
+    </div>
+    <div class="row">
+      <button id="e2e-btnExamGet" disabled>세션 조회 (GET …/{id})</button>
+      <button id="e2e-btnExamComplete" disabled>제출·채점 (POST …/complete)</button>
+      <button id="e2e-btnExamResult" disabled>결과 (GET …/result)</button>
+      <button id="e2e-btnExamRestart" disabled>재시작 (POST …/restart)</button>
+      <button id="e2e-btnExamDelete" disabled>삭제 (DELETE …/{id} → 204)</button>
+    </div>
+    <p class="muted">시험은 <code>folderId</code>(5단계 생성 결과)들로 생성합니다. 세션 조회 후 각 문항의 보기를 라디오로 선택하면
+    <code>PATCH /api/exams/{id}/answers</code>로 즉시 제출(204)됩니다. 제출·채점을 누르면 정답/오답 집계가 나옵니다. 목록의 항목을 클릭하면 examId가 채워집니다.</p>
+    <div id="e2e-examSummaries"></div>
+    <div id="e2e-examSession"></div>
+    <div id="e2e-examResult"></div>
+  </div>
+
+  <!-- RAW CONSOLE -->
+  <div class="card">
+    <h2>만능 요청 콘솔 <span class="muted">전용 UI 없는 경로도 직접 호출</span></h2>
+    <div class="row">
+      <select id="e2e-rawMethod">
+        <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option>
+      </select>
+      <input id="e2e-rawPath" type="text" class="grow" placeholder="/api/exams  또는  /api/exams/{id}">
+      <label class="inline"><input type="checkbox" id="e2e-rawAuth" checked> 인증 헤더(Bearer)</label>
+      <button id="e2e-btnRaw" class="primary">보내기</button>
+    </div>
+    <textarea id="e2e-rawBody" placeholder='요청 본문 JSON (GET/DELETE는 비워두세요). 예: {"fileIds":["..."]}'></textarea>
+    <p class="muted">같은 오리진의 상대경로(<code>/api/…</code>)를 호출합니다. 본문이 비면 body 없이 전송하고, 응답은 아래 로그에 상태코드별 색으로 쌓입니다.</p>
+  </div>
+
+  <!-- LOG -->
+  <div class="card">
+    <h2>요청/응답 로그 <button id="e2e-btnClearLog" class="small">비우기</button></h2>
+    <div id="e2e-log"><p class="muted">아직 요청 없음</p></div>
+  </div>
+</section>
+
+<!-- ========================= 탭 2: 미리보기 ========================= -->
+<section id="tab-previews" hidden>
+  <p class="muted">생성 파이프라인의 <strong>미리보기(실험) API</strong> 4종(<code>/api/dev/previews/*</code>)을 호출합니다.
+  이 탭의 로그인·토큰·파일 목록·로그는 앱 흐름 탭과 독립입니다.</p>
+
+  <!-- LOGIN -->
+  <div class="card">
+    <h2>로그인 <span id="pv-sLogin" class="badge">미완료</span></h2>
+    <div class="row">
+      <div id="pv-gsi"></div>
+      <button id="pv-btnLogout" disabled>로그아웃 (토큰 지우기)</button>
+      <span id="pv-who" class="muted"></span>
+    </div>
+    <p class="muted">신규 가입이면 428 → 서버 현재 약관 버전으로 자동 재요청하고, 기존 회원의 약관 미동의(403)도 자동 동의합니다.
+    토큰은 <code>localStorage["dev.previews.tokens"]</code>에만 저장됩니다.</p>
+    <p id="pv-loginErr" class="err" hidden></p>
+  </div>
+
+  <!-- FILE LIST -->
+  <div class="card">
+    <h2>내 파일 목록 <span id="pv-sFiles" class="badge">대기</span></h2>
+    <div class="row">
+      <label class="inline">형식
+        <select id="pv-fileType">
+          <option value="MD" selected>MD</option>
+          <option value="PDF">PDF</option>
+          <option value="TXT">TXT</option>
+          <option value="DOC">DOC</option>
+          <option value="DOCX">DOCX</option>
+        </select>
+      </label>
+      <button id="pv-btnFiles" disabled>새로고침 (GET /api/dev/workbench/files?fileType=)</button>
+      <span id="pv-fileCount" class="muted"></span>
+    </div>
+    <p class="muted">선택한 형식의 내 콘텐츠 목록을 불러와 아래 4개 카드의 파일 선택란을 채웁니다. 각 카드의 <em>fileId 직접 입력</em>이 비어 있지 않으면 그 값이 우선합니다.
+    파일은 앱 흐름 탭(4단계)이나 앱에서 업로드하세요.</p>
+  </div>
+
+  <!-- SPLIT PREVIEW -->
+  <div class="card">
+    <h2>4.5 · 분할(청킹) 미리보기 <span id="pv-sSplit" class="badge">대기</span></h2>
+    <div class="row">
+      <select id="pv-splitFileSelect" class="grow"><option value="">파일 선택 (목록 새로고침 후)</option></select>
+      <input id="pv-splitFileIdInput" type="text" class="w-20" placeholder="또는 fileId 직접 입력 (우선)">
+    </div>
+    <div class="row">
+      <input id="pv-splitMinInput" type="number" min="1" placeholder="min 문자 수 (기본 300)">
+      <input id="pv-splitMaxInput" type="number" min="1" placeholder="max 문자 수 (기본 3000)">
+      <input id="pv-splitForceInput" type="number" min="0" placeholder="강제 병합 (기본 100)">
+      <button id="pv-btnSplit" class="primary" disabled>미리보기 (POST /api/dev/previews/split)</button>
+    </div>
+    <p class="muted">마크다운 콘텐츠를 <strong>헤더 기준</strong>으로 절단한 뒤 자잘한 섹션(min 미만)을 헤더 계층대로 병합한 결과를 저장 없이 보여줍니다 (마크다운만 지원, PDF는 400).
+    세 값은 <code>minChars</code>/<code>maxChars</code>/<code>forceMergeChars</code>로 전송되며 비우면 서버 기본값(300/3000/100). 제약: max ≥ min, 0 ≤ 강제 병합 ≤ min — 위반 시 400.</p>
+    <div id="pv-splitResult"></div>
+  </div>
+
+  <!-- STACKED GENERATE PREVIEW -->
+  <div class="card">
+    <h2>4.6 · 적층(롤링 요약) 생성 실험 <span class="badge">DEV-415</span> <span id="pv-sStacked" class="badge">대기</span></h2>
+    <div class="row">
+      <select id="pv-stackedFileSelect" class="grow"><option value="">파일 선택 (목록 새로고침 후)</option></select>
+      <input id="pv-stackedFileIdInput" type="text" class="w-20" placeholder="또는 fileId 직접 입력 (우선)">
+    </div>
+    <div class="row">
+      <select id="pv-stackedModelSelect" class="grow"><option value="">요약 모델 (설정 로딩 중…)</option></select>
+      <input id="pv-stackedModelInput" type="text" class="w-20" placeholder="요약 모델 ID 직접 입력 (우선)">
+      <button id="pv-btnStacked" class="primary" disabled>실행 (POST /api/dev/previews/stacked-generate)</button>
+      <span id="pv-stackedTimer" class="muted"></span>
+    </div>
+    <p class="muted">청크 병합 크기는 위 <strong>분할 미리보기 카드의 min/max/강제 병합 값을 그대로 사용</strong>합니다(비어 있으면 서버 기본값).
+    청크를 <strong>롤링 요약으로 적층</strong>한 뒤 최종 요약에서 퀴즈를 1회 생성합니다(요약 모델만 선택, 생성은 프로덕션 모델 고정).
+    <strong>실제 Bedrock 과금</strong>이 발생하고 큰 문서는 수 분 걸립니다. 요약 모델 후보는 설정(<code>summaryModels</code>)에서 옵니다. 빈 <code>summaryModelId</code>는 400.</p>
+    <div id="pv-stackedResult"></div>
+  </div>
+
+  <!-- PDF SPLIT PREVIEW -->
+  <div class="card">
+    <h2>4.7 · PDF 분할(청킹) 미리보기 <span class="badge">DEV-423</span> <span id="pv-sPdfSplit" class="badge">대기</span></h2>
+    <div class="row">
+      <select id="pv-pdfSplitFileSelect" class="grow"><option value="">파일 선택 (형식 PDF로 새로고침 후)</option></select>
+      <input id="pv-pdfSplitFileIdInput" type="text" class="w-20" placeholder="또는 fileId 직접 입력 (우선)">
+    </div>
+    <div class="row">
+      <input id="pv-pdfSplitBudgetInput" type="number" min="1" class="w-12" placeholder="maxSliceBytes (기본 4718592)">
+      <input id="pv-pdfSplitPagesInput" type="number" min="1" class="w-12" placeholder="pagesPerSlice (예산 대신)">
+      <button id="pv-btnPdfSplit" class="primary" disabled>미리보기 (POST /api/dev/previews/pdf-split)</button>
+    </div>
+    <p class="muted">PDF 페이지를 <strong>바이트 예산</strong>(기본 4.5MB) 그리디로 묶은 부분 PDF 슬라이스를 만듭니다 (PDF만 지원, MD는 400).
+    <code>pagesPerSlice</code>를 주면 고정 페이지 수 모드 — <code>maxSliceBytes</code>와 <strong>동시 지정은 400</strong>. 파생 슬라이스 PDF와 manifest는
+    S3 <code>member/{id}/chunkingfile/{previewId}/</code>에 저장되고(TTL 태그) 응답에 <code>previewId</code>·<code>s3Key</code>·<code>pdfByteSize</code>가 실립니다.
+    previewText는 표시용 추출 텍스트라 이미지 기반 PDF에선 비어 있을 수 있습니다. 비밀번호 보호·손상 PDF는 400(소유자 비밀번호만 걸린 PDF는 허용).</p>
+    <div id="pv-pdfSplitResult"></div>
+  </div>
+
+  <!-- TOKEN COUNT PREVIEW -->
+  <div class="card">
+    <h2>4.8 · 입력 토큰 계산 미리보기 <span class="badge">DEV-438</span> <span id="pv-sTokenCount" class="badge">대기</span></h2>
+    <div class="row">
+      <select id="pv-tokenCountFileSelect" class="grow"><option value="">파일 선택 (목록 새로고침 후)</option></select>
+      <input id="pv-tokenCountFileIdInput" type="text" class="w-20" placeholder="또는 fileId 직접 입력 (우선)">
+    </div>
+    <div class="row">
+      <input id="pv-tokenCountModelInput" type="text" class="w-18" placeholder="모델 ID (비우면 서버 기본)">
+      <input id="pv-tokenCountPromptInput" type="text" class="w-16" placeholder="userPrompt (선택)">
+      <button id="pv-btnTokenCount" class="primary" disabled>계산 (POST /api/dev/previews/token-count)</button>
+    </div>
+    <p class="muted">업로드 파일을 퀴즈 생성과 같은 <strong>document 블록</strong>으로 조립해 LLM 입력 토큰 수를 미리 계산합니다(저장 없음).
+    서버의 <code>app.ai.token-counter.provider</code>가 <strong>bedrock</strong>이면 CountTokens API(텍스트는 실제 토크나이저, 이미지·PDF 페이지는 로컬 추정 합산),
+    <strong>local</strong>이면 JTokkit 근사값. 결과는 텍스트/이미지 토큰으로 구분됩니다. 이미지는 28px 패치 수(⌈w/28⌉×⌈h/28⌉)에 티어 상한 축소,
+    PDF는 페이지마다 이미지 토큰이 항상 붙습니다(페이지당 1,568 / Claude 4.7+ 4,784). 미지원 입력·손상 미디어 400, provider 실패 502.</p>
+    <div id="pv-tokenCountResult"></div>
+  </div>
+
+  <!-- LOG -->
+  <div class="card">
+    <h2>요청/응답 로그 <button id="pv-btnClearLog" class="small">비우기</button></h2>
+    <div id="pv-log"><p class="muted">아직 요청 없음</p></div>
+  </div>
+</section>
+
+<!-- ========================= 탭 3: 워크벤치 ========================= -->
+<section id="tab-workbench" hidden>
+  <p class="muted">청킹 파이프라인 <strong>비교 실행 도구</strong>(DEV-442) — 같은 마크다운 파일을 파이프라인 여러 개(baseline · refine · semantic)로 동시에 돌려
+  문항·배분·지연·비용을 나란히 봅니다(<code>/api/dev/workbench/*</code>). 이 탭의 로그인·토큰·설정·실행 결과·로그는 다른 탭과 독립입니다.</p>
+
+  <!-- LOGIN -->
+  <div class="card">
+    <h2>로그인 <span id="wb-sLogin" class="badge">미완료</span></h2>
+    <div class="row">
+      <div id="wb-gsi"></div>
+      <button id="wb-btnLogout" disabled>로그아웃 (토큰 지우기)</button>
+      <span id="wb-who" class="muted"></span>
+    </div>
+    <p class="muted">구글 계정으로 로그인하면 본인 파일로 실행합니다. Google 콘솔의 웹 클라이언트(설정 <code>googleClientId</code>)에 이 페이지의 오리진(<code id="wb-origin"></code>)이
+    "승인된 JavaScript 원본"으로 등록돼 있어야 합니다. 신규 가입은 428 → 서버 현재 약관 버전으로 자동 재요청, 기존 회원의 약관 미동의(403 <code>TERMS_NOT_AGREED</code>)는
+    자동 동의 후 1회 재시도, 401이면 자동 로그아웃됩니다. 토큰은 <code>localStorage["dev.workbench.tokens"]</code>에만 저장됩니다.</p>
+    <p id="wb-loginErr" class="err" hidden></p>
+  </div>
+
+  <!-- RUN FORM -->
+  <div id="wb-form" class="card" hidden>
+    <h2>실행 <span id="wb-sFiles" class="badge">대기</span></h2>
+    <div class="row">
+      <label class="inline">파일 (마크다운) <select id="wb-file" class="w-24"></select></label>
+      <button id="wb-btnFiles">새로고침 (GET /api/dev/workbench/files?fileType=MD)</button>
+    </div>
+    <div class="row">
+      <label class="inline">요약 모델 <select id="wb-model" class="w-20"></select></label>
+      <label class="inline">생성 모델 <select id="wb-genModel" class="w-20"></select></label>
+      <label class="inline">총 문항 예산 <input id="wb-budget" type="number" min="1" max="60" placeholder="25"></label>
+    </div>
+    <div class="row">
+      <span class="muted">파이프라인</span>
+      <div id="wb-pipelines" class="checks"></div>
+    </div>
+    <div class="row">
+      <label class="inline">semantic target(자) <input id="wb-sTarget" type="number" placeholder="10000"></label>
+      <label class="inline">max(자) <input id="wb-sMax" type="number" placeholder="20000"></label>
+      <label class="inline">min(자) <input id="wb-sMin" type="number" placeholder="2000"></label>
+      <button id="wb-btnRun" class="primary">실행 (POST /api/dev/workbench/runs)</button>
+    </div>
+    <p class="muted">파이프라인·모델 후보는 <code>/api/dev/config</code>(<code>pipelines</code>·<code>summaryModels</code>·<code>generationModels</code>)에서 오고,
+    마지막에 고른 모델은 <code>localStorage["dev.workbench.model"]</code>·<code>["dev.workbench.genModel"]</code>에 기억됩니다.
+    총 문항 예산·semantic 옵션은 비우면 서버 기본값. 실행은 비동기(<code>runId</code>)라 아래 진행 카드가 <code>GET …/runs/{runId}</code>를 2초 간격으로 폴링합니다
+    (폴링 응답은 로그에 쌓지 않고 마지막 응답만 남깁니다). <strong>실제 Bedrock 과금</strong>이 발생합니다.</p>
+    <p id="wb-formErr" class="err" hidden></p>
+  </div>
+
+  <!-- STATUS -->
+  <div id="wb-status" class="card" hidden>
+    <h2>진행 <span id="wb-runId" class="muted"></span></h2>
+    <div id="wb-statusChips"></div>
+    <p id="wb-runErr" class="err" hidden></p>
+  </div>
+
+  <!-- COMPARE -->
+  <div id="wb-compare" class="card" hidden>
+    <h2>비교</h2>
+    <h3>지표 <button id="wb-btnCosts" class="small">LangSmith 비용 불러오기 (POST …/runs/{runId}/costs)</button> <span id="wb-costsNote" class="muted"></span></h3>
+    <div class="table-wrap"><table id="wb-metrics"></table></div>
+
+    <h3>세그먼트 구성 <span class="muted">청크 축 위 그룹 경계 — 색 블록 하나가 생성 단위, 숫자 = 생성 문항 수. 마우스를 올리면 배분 근거</span></h3>
+    <div class="timeline" id="wb-timeline"></div>
+
+    <h3>배분 근거</h3>
+    <div class="cols" id="wb-allocation"></div>
+
+    <h3>문항</h3>
+    <div class="cols" id="wb-quizzes"></div>
+
+    <h3>메타</h3>
+    <div class="cols" id="wb-meta"></div>
+
+    <div class="row">
+      <button id="wb-btnDownload">원본 JSON 다운로드</button>
+      <button id="wb-btnToggleRaw">원본 JSON 보기</button>
+    </div>
+    <pre id="wb-raw" class="raw" hidden></pre>
+  </div>
+
+  <!-- LOG -->
+  <div class="card">
+    <h2>요청/응답 로그 <button id="wb-btnClearLog" class="small">비우기</button></h2>
+    <div id="wb-log"><p class="muted">아직 요청 없음</p></div>
+  </div>
+</section>
+
+</main>
+
+<script src="api.js"></script>
+<script src="auth.js"></script>
+<script src="e2e.js"></script>
+<script src="previews.js"></script>
+<script src="workbench.js"></script>
+<script>
+// 탭 전환기 — 세 <section>의 hidden만 토글하고, 보이게 된 탭에 `dev:tab-shown`을 알린다(GIS 재마운트용). 그 외 공유 없음.
+(function () {
+  const buttons = document.querySelectorAll("nav.tabs [data-tab]");
+  function show(tab) {
+    buttons.forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
+    ["e2e", "previews", "workbench"].forEach(t => { document.getElementById("tab-" + t).hidden = t !== tab; });
+    window.scrollTo(0, 0); // 탭마다 문서 높이가 달라 스크롤 위치가 남으면 화면이 튄다
+    document.dispatchEvent(new CustomEvent("dev:tab-shown", { detail: { tab } }));
+  }
+  buttons.forEach(b => b.addEventListener("click", () => show(b.dataset.tab)));
+  show("e2e");
+})();
+</script>
+</body>
+</html>

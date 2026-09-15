@@ -81,7 +81,7 @@ class TokenCountPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             int expected = tokens("user") + tokens("study-material") + tokens(markdown);
 
             // when & then
-            mockMvc.perform(post("/api/reviews/token-count-preview")
+            mockMvc.perform(post("/api/dev/previews/token-count")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -105,7 +105,7 @@ class TokenCountPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             int expected = tokens("user") + tokens("study-material") + tokens(markdown) + tokens(userPrompt);
 
             // when & then
-            mockMvc.perform(post("/api/reviews/token-count-preview")
+            mockMvc.perform(post("/api/dev/previews/token-count")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -138,7 +138,7 @@ class TokenCountPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             int expectedText = tokens("user") + tokens("study-material") + tokens(markdown);
 
             // when & then
-            mockMvc.perform(post("/api/reviews/token-count-preview")
+            mockMvc.perform(post("/api/dev/previews/token-count")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -171,7 +171,7 @@ class TokenCountPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             int expectedText = tokens("user") + tokens("study-material") + tokens(extractText(pdf));
 
             // when & then
-            mockMvc.perform(post("/api/reviews/token-count-preview")
+            mockMvc.perform(post("/api/dev/previews/token-count")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -216,7 +216,7 @@ class TokenCountPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String token = login("sub-token-count-nofile");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/token-count-preview")
+            mockMvc.perform(post("/api/dev/previews/token-count")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{}"))
@@ -232,7 +232,7 @@ class TokenCountPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String otherToken = login("sub-token-count-other");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/token-count-preview")
+            mockMvc.perform(post("/api/dev/previews/token-count")
                             .header("Authorization", "Bearer " + otherToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -247,7 +247,7 @@ class TokenCountPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String token = login("sub-token-count-missing");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/token-count-preview")
+            mockMvc.perform(post("/api/dev/previews/token-count")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -264,7 +264,7 @@ class TokenCountPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
                     "PDF 아님".getBytes(StandardCharsets.UTF_8));
 
             // when & then
-            mockMvc.perform(post("/api/reviews/token-count-preview")
+            mockMvc.perform(post("/api/dev/previews/token-count")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""

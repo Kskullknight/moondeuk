@@ -91,7 +91,7 @@ class PdfSplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedPdf(memberId, "one", "two", "three");
 
             // when
-            String previewId = mockMvc.perform(post("/api/reviews/pdf-split-preview")
+            String previewId = mockMvc.perform(post("/api/dev/previews/pdf-split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -121,7 +121,7 @@ class PdfSplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedPdf(subjectOf(token), "one", "two");
 
             // when & then — 기본 예산(4.5MB)이면 작은 PDF는 한 슬라이스다
-            mockMvc.perform(post("/api/reviews/pdf-split-preview")
+            mockMvc.perform(post("/api/dev/previews/pdf-split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -144,7 +144,7 @@ class PdfSplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedPdf(subjectOf(token), "page");
 
             // when & then — 모드 충돌
-            mockMvc.perform(post("/api/reviews/pdf-split-preview")
+            mockMvc.perform(post("/api/dev/previews/pdf-split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -160,7 +160,7 @@ class PdfSplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedMarkdown(subjectOf(token));
 
             // when & then
-            mockMvc.perform(post("/api/reviews/pdf-split-preview")
+            mockMvc.perform(post("/api/dev/previews/pdf-split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -177,7 +177,7 @@ class PdfSplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String otherToken = login("sub-pdf-other");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/pdf-split-preview")
+            mockMvc.perform(post("/api/dev/previews/pdf-split")
                             .header("Authorization", "Bearer " + otherToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""

@@ -7,6 +7,7 @@ import kr.moondeuk.api.review.workbench.api.dto.WorkbenchFilesResponse;
 import kr.moondeuk.api.review.workbench.api.dto.WorkbenchRunResponse;
 import kr.moondeuk.api.review.workbench.api.dto.WorkbenchRunStartedResponse;
 import kr.moondeuk.api.review.workbench.application.WorkbenchRunService;
+import kr.moondeuk.api.shared.config.DevApi;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -20,11 +21,13 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@RequestMapping("/api/reviews/workbench")
+@DevApi
+@RequestMapping("/api/dev/workbench")
 @RequiredArgsConstructor
 public class WorkbenchController implements WorkbenchApi {
 
@@ -64,8 +67,10 @@ public class WorkbenchController implements WorkbenchApi {
 
     @Override
     @GetMapping("/files")
-    public WorkbenchFilesResponse files(@AuthenticationPrincipal Jwt jwt) {
-        return WorkbenchFilesResponse.from(contentRepository.findAllByMemberIdAndFileType(jwt.getSubject(), FileType.MD));
+    public WorkbenchFilesResponse files(@AuthenticationPrincipal Jwt jwt,
+                                        @RequestParam(required = false) FileType fileType) {
+        FileType type = fileType == null ? FileType.MD : fileType;
+        return WorkbenchFilesResponse.from(contentRepository.findAllByMemberIdAndFileType(jwt.getSubject(), type));
     }
 
     @Override

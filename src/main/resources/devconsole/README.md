@@ -1,0 +1,148 @@
+# 문득 개발자 콘솔 (`/dev`)
+
+앱 API 흐름 검증·생성 미리보기 실험·청킹 파이프라인 비교를 한 페이지에서 하는 **개발자용 브라우저 콘솔**이다.
+빌드 없는 바닐라 HTML/CSS/JS 이며, 서버가 `classpath:/devconsole/` 을 `/dev/**` 로 서빙한다.
+
+## 목적·범위
+
+- **목적**: 앱이 쓰는 REST 엔드포인트를 같은 오리진에서 단계별로 호출해 계약을 눈으로 확인하고(앱 흐름),
+  생성 파이프라인의 실험 API를 파일 단위로 돌려 보고(미리보기), 여러 청킹 파이프라인을 한 번에 비교한다(워크벤치).
+- **게이트**: `app.dev-api.enabled=true`(dev 프로파일 기본, 환경변수 `DEV_API_ENABLED`)일 때만 `DevConsoleWebConfig`·`/api/dev/**` 컨트롤러가 등록된다.
+  꺼져 있으면(운영 기본) `/dev`, `/dev/index.html`, `/api/dev/config` 전부 **404** 이고 `/api/dev/**` 는 무토큰 401·토큰 404 다.
+- **비범위**: 자동화된 UI 테스트는 없다. 통합 테스트(`DevConsolePageIntegrationTest`)는 리다이렉트·정적 파일 서빙만 검증하며, 탭 동작은 수동 체크리스트로 본다.
+
+## 실행
+
+| 환경 | 방법 | 주소 |
+|------|------|------|
+| 로컬 | `docker compose up`(`docker/README.md`, `SPRING_PROFILES_ACTIVE=dev`) | `http://localhost:8080/dev` |
+| dev | ECS dev 배포(task-def 에 `SPRING_PROFILES_ACTIVE=dev` 또는 `DEV_API_ENABLED=true`) | `https://api-dev.moondeuk.kr/dev` |
+| 운영 유사 검증 | 프로파일 없이 `DEV_API_ENABLED=false` 로 기동 | `/dev`·`/api/dev/config` 가 404 인지, 앱 API 는 정상인지 확인 |
+
+`/dev` 와 `/dev/` 는 `/dev/index.html` 로 리다이렉트된다. 정적 파일은 `Cache-Control: no-cache` 라 새로고침이면 최신이다.
+
+## 사전 조건
+
+1. **GCP 승인된 자바스크립트 원본** — 콘솔이 쓰는 웹 클라이언트(`app.workbench.google-client-id`, `/api/dev/config` 의 `googleClientId`)에
+   `http://localhost:8080` 과 `https://api-dev.moondeuk.kr` 이 등록돼 있어야 구글 로그인 버튼이 뜬다. (구 `http://localhost:8765` 는 더 이상 필요 없다.)
+2. **클라이언트 ID 허용 목록** — 같은 클라이언트 ID 가 `app.auth.google.client-ids`(`GOOGLE_WEB_CLIENT_ID`)에 포함돼야 `POST /api/auth/google` 이 401 을 내지 않는다.
+   로컬 `docker/.env` 와 dev ECS 값이 같아야 한다.
+3. **S3 버킷 CORS** — 앱 흐름 탭 4단계 파일 업로드는 presign URL 로 브라우저가 S3 에 **직접 PUT** 한다. 버킷 CORS 가 위 두 오리진의 `PUT` 을 허용해야 한다.
+4. dev·로컬에서 실제 Bedrock 과금이 발생하는 카드(적층 생성, 워크벤치 실행)는 필요할 때만 누른다.
+
+## 탭 설명
+
+### 앱 흐름 (`e2e.js`, id 접두사 `e2e-`)
+앱 클라이언트가 호출하는 순서대로 카드가 놓여 있다. 각 카드의 결과가 다음 카드 입력을 자동으로 채운다.
+
+| 카드 | 내용 |
+|------|------|
+| 1단계 · Google 로그인 | `POST /api/auth/google` → 토큰 표시, 재발급(`/refresh`)·로그아웃(`/logout`) |
+| 1.5단계 · 약관 동의 | 신규 가입 428 → `agreedTermsVersion` 재요청, 기존 회원 미동의 → `GET/POST /api/members/me/terms(/agree)` |
+| 2단계 · 노션 연결 | 연결 목록·인가 URL·새 탭 인가 후 연결 개수 변화 자동 감지(3초) |
+| 3단계 · 노션 목록 | 동기화(202)·봉투 목록 전 페이지 수집·서버 검색 |
+| 4단계 · 콘텐츠 확보 | 노션 페이지 → 콘텐츠 / 파일 presign → S3 PUT → complete (md·pdf·txt·doc·docx·ppt·pptx) |
+| 5단계 · 리뷰 생성 | `POST /api/reviews`(202) → `GET /api/reviews/jobs/{jobId}` 2초 폴링 → folderId |
+| 6단계 · 오늘의 복습 | `GET /api/reviews/today` → 등급 버튼으로 `POST …/cards/{quizId}/complete` |
+| 7단계 · 시험 | 생성·목록·세션·답안 PATCH·제출·결과·재시작·삭제 |
+| 만능 요청 콘솔 | 전용 UI 없는 경로를 메서드·본문·인증 여부 골라 직접 호출 |
+
+### 미리보기 (`previews.js`, 접두사 `pv-`)
+독립 로그인 + 형식별 파일 목록(`GET /api/dev/workbench/files?fileType=MD|PDF|TXT|DOC|DOCX`) + 카드 4개.
+
+| 카드 | 엔드포인트 | 입력 |
+|------|-----------|------|
+| 4.5 분할(청킹) 미리보기 | `POST /api/dev/previews/split` | MD fileId, `minChars`/`maxChars`/`forceMergeChars`(비우면 서버 기본) |
+| 4.6 적층(롤링 요약) 생성 | `POST /api/dev/previews/stacked-generate` | MD fileId, `summaryModelId`(설정 `summaryModels`), 4.5 카드의 병합 크기 재사용 |
+| 4.7 PDF 분할 미리보기 | `POST /api/dev/previews/pdf-split` | PDF fileId, `maxSliceBytes` 또는 `pagesPerSlice`(동시 지정 400) |
+| 4.8 입력 토큰 계산 | `POST /api/dev/previews/token-count` | 현재 형식 fileId, `modelId`·`userPrompt`(선택) |
+
+각 카드의 *fileId 직접 입력* 이 비어 있지 않으면 목록 선택보다 우선한다.
+
+### 워크벤치 (`workbench.js`, 접두사 `wb-`)
+청킹 파이프라인 비교 실행 도구(DEV-442). 독립 로그인 후:
+
+1. **실행** — MD 파일, 요약 모델·생성 모델(`/api/dev/config` 의 `summaryModels`·`generationModels`·`defaultGenerationModel`), 총 문항 예산,
+   파이프라인 체크박스(`pipelines`), semantic 옵션(target/max/min 자) → `POST /api/dev/workbench/runs`.
+2. **진행** — `GET /api/dev/workbench/runs/{runId}` 를 `RUNNING` 동안 2초 간격 폴링(폴링 응답은 로그에 쌓지 않고 마지막 응답만 남김). 상태 칩 + 파이프라인별 소요 시간.
+3. **비교** — 지표 표(문항 수·위치 십분위·중복·추정 토큰·지연·그룹 수·LLM 호출), 세그먼트 타임라인, 배분 근거 표, 파이프라인별 문항(출처 청크 배지),
+   메타(semantic 인접 거리 막대·경계 판정 표·LLM 호출 표), 원본 JSON 보기/다운로드.
+4. **비용** — `POST /api/dev/workbench/runs/{runId}/costs` 로 LangSmith 실사용 토큰·비용·문항당 비용을 표에 반영(트레이스 지연 시 몇 초 뒤 재시도).
+
+마지막에 고른 모델은 `dev.workbench.model`·`dev.workbench.genModel` 에 기억된다.
+
+## 구조
+
+```
+src/main/resources/devconsole/
+├── index.html      # 헤더 탭 3개 + <section id="tab-e2e|tab-previews|tab-workbench"> + 탭 전환기(인라인 ~10줄)
+├── styles.css      # 다크 팔레트·카드·배지·로그·표 공통 + 워크벤치 전용(#tab-workbench 한정)
+├── api.js          # window.createApiClient({storageKey, logEl}) → {call, getTokens, setTokens, clear, log}
+├── auth.js         # window.mountGoogleLogin({clientId, container, onIdToken})
+├── e2e.js          # 앱 흐름 탭 (IIFE)
+├── previews.js     # 미리보기 탭 (IIFE)
+├── workbench.js    # 워크벤치 탭 (IIFE)
+└── README.md
+```
+
+- **탭 간 상태 공유 없음** — 로그인·토큰·로그·파일 목록·설정 전부 탭 로컬이다. 각 탭 IIFE 는 자기 `<section>` 안의 DOM 만 조회하고
+  (`section.querySelector("#<접두사>-…")`), `createApiClient` 를 따로 만들며, `/api/dev/config` 도 탭마다 따로 읽는다(3회 감수). **로그인도 탭마다** 한다.
+- **탭 전환** — `index.html` 의 전환기가 세 섹션의 `hidden` 만 토글하고 `document` 에 `dev:tab-shown`(`detail.tab`) CustomEvent 를 쏜다.
+- **GIS 싱글턴 재마운트 규칙** — Google Identity Services 는 페이지 하나에 콜백 하나뿐이라 마지막 `initialize` 가 이긴다.
+  그래서 각 탭은 `dev:tab-shown` 을 받을 때마다 `mountGoogleLogin` 으로 자기 컨테이너에 버튼을 다시 그린다. 보이는 탭의 버튼만 누를 수 있으므로 이 규칙만 지키면 다른 탭 토큰이 섞이지 않는다.
+  이것이 탭 간 유일한 공유 자원이다.
+- **`api.call` 계약** — 절대 throw 하지 않고 `{status, json, text, location}` 을 돌려주며 요청/응답 원문을 탭 로그에 쌓는다.
+  워크벤치는 그 위에 `request()/api()` 를 얹어 non-2xx throw·401 자동 로그아웃·403 `TERMS_NOT_AGREED` 1회 재시도를 구현한다.
+- **localStorage 키 3계열**
+
+  | 탭 | 키 |
+  |----|----|
+  | 앱 흐름 | `dev.e2e.tokens` |
+  | 미리보기 | `dev.previews.tokens` |
+  | 워크벤치 | `dev.workbench.tokens`, `dev.workbench.model`, `dev.workbench.genModel` |
+
+  값은 `{accessToken, refreshToken}` JSON. 구 키(`moondeuk_tokens`, `wb.token`, `wb.model`, `wb.genModel`)는 읽지 않는다.
+
+## 커버하는 엔드포인트
+
+**앱 API** (앱 흐름 탭, `API.md` 3장 기준): `POST /api/auth/google`·`/refresh`·`/logout`, `GET/POST /api/members/me/terms(/agree)`,
+`GET /api/connections`, `GET /api/connections/notion/authorize-url`, `POST /api/connections/{id}/sync`, `GET /api/connections/{id}/pages/search`,
+`GET /api/content/sources/notion/items`, `POST /api/content/notion`, `POST /api/content/files/presign`·`/files/{contentId}/complete`,
+`POST /api/reviews`, `GET /api/reviews/jobs/{jobId}`, `GET /api/reviews/today`, `POST /api/reviews/cards/{quizId}/complete`,
+`POST/GET /api/exams`, `GET/DELETE /api/exams/{id}`, `PATCH /api/exams/{id}/answers`, `POST /api/exams/{id}/complete`·`/restart`, `GET /api/exams/{id}/result`
+(+ 만능 콘솔로 임의 경로).
+
+**개발자용 API** (`/api/dev/**`, 9개)
+
+| 메서드·경로 | 인증 | 쓰는 탭 |
+|-------------|------|---------|
+| `GET /api/dev/config` | 없음 | 세 탭 모두(클라이언트 ID·파이프라인·모델 후보) |
+| `GET /api/dev/workbench/files?fileType=` | Bearer | 미리보기(형식 선택), 워크벤치(MD 고정) |
+| `POST /api/dev/workbench/runs` | Bearer | 워크벤치 |
+| `GET /api/dev/workbench/runs/{runId}` | Bearer | 워크벤치(2초 폴링) |
+| `POST /api/dev/workbench/runs/{runId}/costs` | Bearer | 워크벤치 |
+| `POST /api/dev/previews/split` | Bearer | 미리보기 4.5 |
+| `POST /api/dev/previews/stacked-generate` | Bearer | 미리보기 4.6 |
+| `POST /api/dev/previews/pdf-split` | Bearer | 미리보기 4.7 |
+| `POST /api/dev/previews/token-count` | Bearer | 미리보기 4.8 |
+
+Swagger 는 dev 프로파일에서 그룹 `dev`(`/v3/api-docs/dev`)에 이 9개만, 그룹 `app` 에는 `/api/dev/**` 가 없다.
+
+## 트러블슈팅
+
+| 증상 | 원인·조치 |
+|------|-----------|
+| `/dev` 가 404 | 게이트가 꺼져 있다 — `SPRING_PROFILES_ACTIVE=dev` 또는 `DEV_API_ENABLED=true` 로 기동. `/api/dev/config` 도 함께 404 면 확실하다. |
+| 구글 버튼이 안 뜨거나 "origin not allowed" | GCP 승인된 자바스크립트 원본에 현재 오리진(로그인 카드에 표시) 추가. `설정 조회 실패` 문구면 게이트 문제. |
+| `POST /api/auth/google` 401 | 클라이언트 ID 가 `GOOGLE_WEB_CLIENT_ID`(`app.auth.google.client-ids`)에 없다. |
+| 워크벤치가 갑자기 로그인 화면으로 돌아감 | 액세스 토큰 만료(401) → **자동 로그아웃**. 다시 로그인하면 된다(토큰은 15분). 앱 흐름 탭은 재발급 버튼으로 연장 가능. |
+| 403 `TERMS_NOT_AGREED` | 약관 개정·미동의. 워크벤치·미리보기는 자동으로 `GET/POST /api/members/me/terms(/agree)` 후 1회 재시도, 앱 흐름은 1.5단계 버튼. |
+| 4단계 파일 업로드가 S3 PUT 에서 실패(CORS/네트워크 오류, status 0) | 버킷 CORS 에 이 오리진의 `PUT` 허용. presign 은 성공하고 PUT 만 실패하면 거의 확실히 CORS. |
+| 탭 A 로그인 후 탭 B 에서 버튼을 눌렀는데 A 토큰이 바뀜 | GIS 재마운트 누락 버그 — 해당 탭이 `dev:tab-shown` 에서 `mountGoogleLogin` 을 부르는지 확인. |
+| 워크벤치 비용이 `미조회`/0건 | LangSmith 트레이스 지연 — 몇 초 뒤 "LangSmith 비용 불러오기" 재클릭. `⚠ 일부 미산정` 은 가격표 미등록 모델. |
+
+### 새 실험(미리보기) 추가 방법
+1. 서버: `/api/dev/previews/<name>` 엔드포인트를 `@DevApi` 컨트롤러(`GenerationPreviewController`)에 추가한다 — 게이트·springdoc `dev` 그룹에 자동 포함된다.
+2. 프론트: `index.html` 의 `#tab-previews` 에 카드(`pv-` 접두사 id: 파일 select + fileId 직접 입력 + 파라미터 + 실행 버튼 + 결과 div + 상태 badge)를 추가하고,
+   `previews.js` 의 `CARDS` 배열에 카드 키를 넣은 뒤 `$("btn<Name>").onclick` 핸들러를 기존 카드처럼 작성한다(`fileIdOf(card)`·`setBadge`·`preBlock` 재사용).
+3. `README.md` 의 미리보기 표·엔드포인트 표에 한 줄 추가한다.

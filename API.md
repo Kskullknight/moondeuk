@@ -1615,9 +1615,9 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 ## 4. 참고 · 문서 범위
 
 - 3장의 엔드포인트는 모두 **현재 호출 가능한 실제 구현**이며, 경로·상태코드·필드명은 컨트롤러/DTO(`record`) 정의를 근거로 한다. DTO에 `@JsonProperty` 가 없어 **JSON 필드명 = record 컴포넌트명** 이다.
-- 이 문서는 **앱 클라이언트용 API만** 다룬다. 다음 내부·실험용 엔드포인트는 범위에서 제외한다: 워크벤치(`/api/reviews/workbench/*`, `/api/workbench/config`), 생성 미리보기 실험 4종(`POST /api/reviews/split-preview`·`pdf-split-preview`·`stacked-generate-preview`·`token-count-preview`), RevenueCat 웹훅(`POST /api/webhooks/revenuecat` — 외부 결제 이벤트 수신 전용).
-- 수동 E2E 하네스(`src/test/resources/e2e/index.html`, `README.md`)는 3장의 실제 API와 정렬되어 있어, 브라우저에서 전체 흐름을 직접 호출·검증할 수 있다.
-- Swagger UI(springdoc)는 **dev 프로파일 한정**으로 노출된다(`--spring.profiles.active=dev`, `GET /v3/api-docs`, `/swagger-ui.html`). 모든 도메인(Exam 포함)이 OpenAPI 주석을 갖추고 있다.
+- 이 문서는 **앱 클라이언트용 API만** 다룬다. 다음 엔드포인트는 범위에서 제외한다: 개발자용 API(`/api/dev/**`) — 워크벤치(`/api/dev/workbench/*`), 개발자 콘솔 설정(`/api/dev/config`), 생성 미리보기 실험 4종(`POST /api/dev/previews/*` — `split`·`pdf-split`·`stacked-generate`·`token-count`). 개발자용 API는 `app.dev-api.enabled=true`(dev 프로파일)에서만 등록되며 운영에서는 404다. RevenueCat 웹훅(`POST /api/webhooks/revenuecat` — 외부 결제 이벤트 수신 전용)도 제외한다.
+- 개발자 콘솔(`/dev`, `src/main/resources/devconsole/` — dev 프로파일/`app.dev-api.enabled=true`에서만 서빙, 운영 404)의 **앱 흐름 탭**은 3장의 실제 API와 정렬되어 있어, 브라우저에서 로그인부터 시험까지 전체 흐름을 같은 오리진에서 직접 호출·검증할 수 있다. 실행·사전 조건·트러블슈팅은 `src/main/resources/devconsole/README.md` 참고.
+- Swagger UI(springdoc)는 **dev 프로파일 한정**으로 노출된다(`--spring.profiles.active=dev`, `GET /v3/api-docs`, `/swagger-ui.html`). 문서는 그룹 `app`(앱 API, `/api/dev/**` 제외)과 `dev`(개발자용 API)로 나뉜다(`GET /v3/api-docs/app`, `/v3/api-docs/dev`). 모든 도메인(Exam 포함)이 OpenAPI 주석을 갖추고 있다.
 
 ---
 

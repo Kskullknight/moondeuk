@@ -56,7 +56,7 @@ class StackedGeneratePreviewApiIntegrationTest extends AbstractApiIntegrationTes
                     "# A\n" + section + "\n## B\n" + section + "\n## C\n" + section);
 
             // when & then
-            mockMvc.perform(post("/api/reviews/stacked-generate-preview")
+            mockMvc.perform(post("/api/dev/previews/stacked-generate")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -92,7 +92,7 @@ class StackedGeneratePreviewApiIntegrationTest extends AbstractApiIntegrationTes
             String fileId = seedMarkdown(subjectOf(token), "헤더 없는 본문 전체");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/stacked-generate-preview")
+            mockMvc.perform(post("/api/dev/previews/stacked-generate")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -118,7 +118,7 @@ class StackedGeneratePreviewApiIntegrationTest extends AbstractApiIntegrationTes
             String fileId = seedMarkdown(subjectOf(token), "# A\nbody");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/stacked-generate-preview")
+            mockMvc.perform(post("/api/dev/previews/stacked-generate")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -133,7 +133,7 @@ class StackedGeneratePreviewApiIntegrationTest extends AbstractApiIntegrationTes
             String token = login("sub-stacked-404");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/stacked-generate-preview")
+            mockMvc.perform(post("/api/dev/previews/stacked-generate")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"fileId\": \"ghost-file\", \"summaryModelId\": \"m\"}"))
@@ -148,7 +148,7 @@ class StackedGeneratePreviewApiIntegrationTest extends AbstractApiIntegrationTes
             String fileId = seedMarkdown(subjectOf(ownerToken), "# A\nbody");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/stacked-generate-preview")
+            mockMvc.perform(post("/api/dev/previews/stacked-generate")
                             .header("Authorization", "Bearer " + strangerToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -167,7 +167,7 @@ class StackedGeneratePreviewApiIntegrationTest extends AbstractApiIntegrationTes
                     "https://test-bucket.s3.us-east-1.amazonaws.com/member/" + memberId + "/x.pdf"));
 
             // when & then
-            mockMvc.perform(post("/api/reviews/stacked-generate-preview")
+            mockMvc.perform(post("/api/dev/previews/stacked-generate")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
