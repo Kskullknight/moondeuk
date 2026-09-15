@@ -12,4 +12,7 @@ public interface PdfSliceStore {
 
     // 확정된 슬라이스 목록을 manifest.json으로 기록한다 — 직렬화 형식은 구현이 정한다
     void storeManifest(String memberId, String previewId, List<PdfSliceArtifact> slices);
+
+    // 저장된 슬라이스를 생성 경로가 S3ContentReader.download(url) 로 읽을 수 있는 URL — 콘텐츠 url 과 같은 형식
+    String urlOf(String s3Key);
 }

@@ -101,5 +101,14 @@ class PdfSliceParamsTest {
             assertThatThrownBy(() -> of(1_000_000L, 5))
                     .isInstanceOf(IllegalArgumentException.class);
         }
+
+        @Test
+        void fixedPages는_겹침이_창_크기_이상이면_거부한다() {
+            assertThatThrownBy(() -> PdfSliceParams.fixedPages(5, 5)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> PdfSliceParams.fixedPages(5, -1)).isInstanceOf(IllegalArgumentException.class);
+            assertThat(PdfSliceParams.fixedPages(5, 1).overlapPages()).isEqualTo(1);
+            assertThat(PdfSliceParams.of(null, 3, 4_718_592L).overlapPages()).isZero();
+            assertThat(PdfSliceParams.byteBudget(4_718_592L, 4).overlapPages()).isZero();
+        }
     }
 }

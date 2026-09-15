@@ -36,6 +36,21 @@ class WorkbenchMetricsTest {
     }
 
     @Test
+    void 흩어진_출처의_십분위는_멤버_인덱스_중앙값_기준이다() {
+        // given — 청크 10개. {0,9} 중앙값 4.5 → 십분위 4. {8,9} 중앙값 8.5 → 8
+        List<Provenance> provenances = List.of(Provenance.scattered(List.of(0, 9)),
+                Provenance.scattered(List.of(9, 8)));
+
+        // when
+        int[] deciles = WorkbenchMetrics.positionDeciles(provenances, 10);
+
+        // then
+        assertThat(deciles[4]).isEqualTo(1);
+        assertThat(deciles[8]).isEqualTo(1);
+        assertThat(Arrays.stream(deciles).sum()).isEqualTo(2);
+    }
+
+    @Test
     void 출처가_없으면_십분위는_null이다() {
         // given — v4처럼 출처를 모르는 문항이 하나라도 있으면 분포를 말할 수 없다
         List<Provenance> provenances = Arrays.asList(new Provenance(0, 1), null);

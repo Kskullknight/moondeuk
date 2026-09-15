@@ -6,6 +6,8 @@ import kr.moondeuk.api.review.workbench.domain.PipelineMetrics;
 import kr.moondeuk.api.review.workbench.domain.PipelineOutcome;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
 import kr.moondeuk.api.review.workbench.domain.Provenance;
+import kr.moondeuk.api.review.workbench.domain.RunSlot;
+import kr.moondeuk.api.review.workbench.domain.SplitOptions;
 import kr.moondeuk.api.review.workbench.domain.WorkbenchRun;
 
 import java.time.Instant;
@@ -20,11 +22,15 @@ public record WorkbenchRunResponse(
         String fileId,
         String summaryModelId,
         List<String> pipelineIds,
+        List<RunSlot> slots,
         int chunkCount,
+        SplitOptions split,
+        String label,
         String status,
         Map<String, PipelineItem> pipelines,
         Map<String, PipelineMetrics> metrics,
         Map<String, PipelineCost> costs,
+        Map<String, Map<String, String>> grades,
         String createdAt,
         String finishedAt,
         String error,
@@ -35,7 +41,7 @@ public record WorkbenchRunResponse(
         Map<String, PipelineItem> pipelines = new LinkedHashMap<>();
         run.outcomes().forEach((id, outcome) -> pipelines.put(id, PipelineItem.from(outcome)));
         return new WorkbenchRunResponse(run.runId(), run.fileId(), run.summaryModelId(), run.pipelineIds(),
-                run.chunkCount(), run.status().name(), pipelines, run.metrics(), run.costs(),
+                run.slots(), run.chunkCount(), run.split(), run.label(), run.status().name(), pipelines, run.metrics(), run.costs(), run.grades(),
                 iso(run.createdAt()), iso(run.finishedAt()), run.error(), run.persistError());
     }
 

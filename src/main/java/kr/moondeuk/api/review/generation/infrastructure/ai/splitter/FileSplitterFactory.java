@@ -46,10 +46,12 @@ public class FileSplitterFactory {
     public FileSplitter create(FileType fileType, Integer minChars, Integer maxChars, Integer forceMergeChars) {
         return switch (fileType) {
             case MD -> new MarkdownSplitter(contentReader, markdownStrategy(minChars, maxChars, forceMergeChars));
-            // PDF 분할은 전용 프리뷰 경로(PdfSplitPreviewService, DEV-423)가 담당한다 — Chunk가 아닌 PdfSlice 산출
+            // 평문은 헤더가 없어 섹션 상한 절단이 실제 분할을 맡는다 — 상한을 병합 max 로 낮춰 청크가 3000자 근처로 나오게 한다
+            case TXT -> new PlainTextSplitter(contentReader, plainTextStrategy(minChars, maxChars, forceMergeChars));
+            // PDF 분할은 전용 경로(PdfSlicingService, DEV-423)가 담당한다 — Chunk가 아닌 PdfSlice 산출
             case PDF, PPT, PPTX -> throw new UnsupportedOperationException("PDF 분할은 pdf-split-preview 경로를 사용한다");
-            // 텍스트·오피스 문서는 분할 실험 대상이 아니다 — 퀴즈 생성은 문서를 통째로 보낸다
-            case TXT, DOC, DOCX -> throw new UnsupportedOperationException("분할 미리보기는 마크다운만 지원한다: " + fileType);
+            // 오피스 문서는 이미지 처리가 정해지기 전까지 분할하지 않는다 — 퀴즈 생성은 문서를 통째로 보낸다
+            case DOC, DOCX -> throw new UnsupportedOperationException("분할은 마크다운·txt만 지원한다: " + fileType);
         };
     }
 
@@ -59,6 +61,17 @@ public class FileSplitterFactory {
                 new MarkdownSectionCapStrategy(new MarkdownHeaderSplitStrategy(), mdSectionMaxChars),
                 minChars != null ? minChars : mdMergeMinChars,
                 maxChars != null ? maxChars : mdMergeMaxChars,
+                forceMergeChars != null ? forceMergeChars : mdMergeForceChars);
+    }
+
+    // 평문: 헤더 절단(섹션 1개) → 섹션 상한 = 병합 max → 병합. 섹션 상한을 md 처럼 6000 으로 두면 청크가 전부 6000자로 굵어져
+    // "청크 수 ≥ 개념 수" 원칙(DEV-417)이 깨진다
+    private SplitStrategy plainTextStrategy(Integer minChars, Integer maxChars, Integer forceMergeChars) {
+        int max = maxChars != null ? maxChars : mdMergeMaxChars;
+        return new MarkdownHeaderHierarchyMergeStrategy(
+                new MarkdownSectionCapStrategy(new MarkdownHeaderSplitStrategy(), max),
+                minChars != null ? minChars : mdMergeMinChars,
+                max,
                 forceMergeChars != null ? forceMergeChars : mdMergeForceChars);
     }
 }

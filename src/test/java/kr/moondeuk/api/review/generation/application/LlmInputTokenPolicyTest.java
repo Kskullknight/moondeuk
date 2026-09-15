@@ -2,6 +2,7 @@ package kr.moondeuk.api.review.generation.application;
 
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.application.dto.TokenCountPreview;
+import kr.moondeuk.api.review.generation.exception.LlmDocumentSizeLimitExceededException;
 import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
 import kr.moondeuk.api.review.generation.exception.SourceParseException;
 import kr.moondeuk.api.review.generation.exception.TokenCountException;
@@ -20,6 +21,7 @@ class LlmInputTokenPolicyTest {
     private static final String FILE = "file-1";
     private static final String MODEL = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
     private static final int LIMIT = 100_000;
+    private static final long DOC_LIMIT = 4_718_592L;
 
     private TokenCountPreviewService previewService;
     private Content content;
@@ -31,7 +33,7 @@ class LlmInputTokenPolicyTest {
         content = mock(Content.class);
         when(content.getId()).thenReturn(FILE);
         when(content.getName()).thenReturn("report.docx");
-        policy = new LlmInputTokenPolicy(previewService, LIMIT);
+        policy = new LlmInputTokenPolicy(previewService, LIMIT, DOC_LIMIT);
     }
 
     @Nested
@@ -101,9 +103,32 @@ class LlmInputTokenPolicyTest {
         }
 
         @Test
+        void 문서_바이트가_상한과_같으면_예외_없이_반환한다() {
+            // given — 4.5MB 정확히는 Bedrock Converse 문서당 한도 안이다
+            when(content.getFileSize()).thenReturn(DOC_LIMIT);
+
+            // when & then
+            assertThatCode(() -> policy.checkDocumentBytes(content)).doesNotThrowAnyException();
+        }
+
+        @Test
+        void 문서_바이트가_상한보다_1_크면_거부한다() {
+            // given — 이미지 위주 문서는 토큰 게이트를 통과해도 provider 가 거부하므로 바이트로 먼저 막는다 (DEV-422)
+            when(content.getFileSize()).thenReturn(DOC_LIMIT + 1);
+
+            // when & then
+            assertThatThrownBy(() -> policy.checkDocumentBytes(content))
+                    .isInstanceOfSatisfying(LlmDocumentSizeLimitExceededException.class, e -> {
+                        assertThat(e.actualBytes()).isEqualTo(DOC_LIMIT + 1);
+                        assertThat(e.limitBytes()).isEqualTo(DOC_LIMIT);
+                    });
+        }
+
+        @Test
         void 상한값을_그대로_노출한다() {
             // when & then
             assertThat(policy.maxInputTokens()).isEqualTo(LIMIT);
+            assertThat(policy.maxDocumentBytes()).isEqualTo(DOC_LIMIT);
         }
     }
 
@@ -113,14 +138,23 @@ class LlmInputTokenPolicyTest {
         @Test
         void 상한이_0이면_생성_시_예외를_던진다() {
             // when & then
-            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, 0))
+            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, 0, DOC_LIMIT))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
         @Test
         void 상한이_음수면_생성_시_예외를_던진다() {
             // when & then
-            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, -1))
+            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, -1, DOC_LIMIT))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        void 문서_바이트_상한이_0_이하면_생성_시_예외를_던진다() {
+            // when & then
+            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, LIMIT, 0))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, LIMIT, -1))
                     .isInstanceOf(IllegalArgumentException.class);
         }
     }

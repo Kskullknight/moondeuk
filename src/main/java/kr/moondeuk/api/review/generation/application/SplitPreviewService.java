@@ -32,8 +32,8 @@ public class SplitPreviewService {
         if (!content.isOwnedBy(memberId)) {
             throw new ContentAccessDeniedException();
         }
-        if (content.getFileType() != FileType.MD) {
-            throw new IllegalArgumentException("분할 미리보기는 마크다운 파일만 지원합니다: " + content.getFileType());
+        if (content.getFileType() != FileType.MD && content.getFileType() != FileType.TXT) {
+            throw new IllegalArgumentException("분할 미리보기는 마크다운·txt 파일만 지원합니다: " + content.getFileType());
         }
         return fileSplitterFactory.create(content.getFileType(), minChars, maxChars, forceMergeChars)
                 .splitFile(content);

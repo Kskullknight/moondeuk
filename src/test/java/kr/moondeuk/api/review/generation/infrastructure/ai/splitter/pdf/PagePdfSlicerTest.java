@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 class PagePdfSlicerTest {
 
@@ -106,6 +107,42 @@ class PagePdfSlicerTest {
                 assertThat(slice.previewText()).contains("hello page").contains("second");
             }
         }
+
+        @Test
+        void 겹침이_있으면_다음_창이_이전_창_마지막_페이지부터_시작한다() throws IOException {
+            FakePdfSliceStore store = new FakePdfSliceStore();
+            try (PDDocument source = PdfFixtures.documentWithPages("1", "2", "3", "4", "5", "6", "7", "8", "9")) {
+                List<PdfSliceArtifact> slices = new PagePdfSlicer(store)
+                        .slice(source, PdfSliceParams.fixedPages(5, 1), MEMBER_ID, PREVIEW_ID);
+
+                assertThat(slices).extracting(PdfSliceArtifact::pageStart, PdfSliceArtifact::pageEnd)
+                        .containsExactly(tuple(1, 5), tuple(5, 9));
+            }
+        }
+
+        @Test
+        void 겹침으로_마지막_창이_이전_창에_완전히_포함되면_만들지_않는다() throws IOException {
+            FakePdfSliceStore store = new FakePdfSliceStore();
+            try (PDDocument source = PdfFixtures.documentWithPages("1", "2", "3", "4", "5")) {
+                List<PdfSliceArtifact> slices = new PagePdfSlicer(store)
+                        .slice(source, PdfSliceParams.fixedPages(5, 1), MEMBER_ID, PREVIEW_ID);
+
+                assertThat(slices).extracting(PdfSliceArtifact::pageStart, PdfSliceArtifact::pageEnd)
+                        .containsExactly(tuple(1, 5));
+            }
+        }
+
+        @Test
+        void 마지막_창이_짧아도_이전_창에_완전히_포함되지_않으면_만들어진다() throws IOException {
+            FakePdfSliceStore store = new FakePdfSliceStore();
+            try (PDDocument source = PdfFixtures.documentWithPages("1", "2", "3", "4", "5", "6")) {
+                List<PdfSliceArtifact> slices = new PagePdfSlicer(store)
+                        .slice(source, PdfSliceParams.fixedPages(5, 1), MEMBER_ID, PREVIEW_ID);
+
+                assertThat(slices).extracting(PdfSliceArtifact::pageStart, PdfSliceArtifact::pageEnd)
+                        .containsExactly(tuple(1, 5), tuple(5, 6));
+            }
+        }
     }
 
     @Nested
@@ -163,6 +200,18 @@ class PagePdfSlicerTest {
                 });
             }
         }
+
+        @Test
+        void 바이트_예산이_남아도_페이지_상한에_닿으면_슬라이스를_닫는다() throws IOException {
+            FakePdfSliceStore store = new FakePdfSliceStore();
+            try (PDDocument source = PdfFixtures.documentWithPages("one", "two", "three", "four", "five")) {
+                List<PdfSliceArtifact> slices = new PagePdfSlicer(store)
+                        .slice(source, PdfSliceParams.byteBudget(4_718_592L, 2), MEMBER_ID, PREVIEW_ID);
+
+                assertThat(slices).extracting(PdfSliceArtifact::pageStart, PdfSliceArtifact::pageEnd)
+                        .containsExactly(tuple(1, 2), tuple(3, 4), tuple(5, 5));
+            }
+        }
     }
 
     @Nested
@@ -207,6 +256,11 @@ class PagePdfSlicerTest {
             manifestMemberId = memberId;
             manifestPreviewId = previewId;
             manifestSlices = new ArrayList<>(sliceList);
+        }
+
+        @Override
+        public String urlOf(String s3Key) {
+            return "https://test-bucket.s3.us-east-1.amazonaws.com/" + s3Key;
         }
     }
 }

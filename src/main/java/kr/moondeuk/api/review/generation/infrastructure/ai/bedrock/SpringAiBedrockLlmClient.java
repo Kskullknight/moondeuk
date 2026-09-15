@@ -49,6 +49,18 @@ public class SpringAiBedrockLlmClient implements LlmClient {
         throw new UnsupportedOperationException("적층 실험(DEV-415)은 sdkBedrockLlmClient 전용입니다");
     }
 
+    @Override
+    public kr.moondeuk.api.review.generation.application.dto.ConceptExtraction extractConcepts(
+            String generationModelId, String systemPrompt, String userPrompt) {
+        throw new UnsupportedOperationException("클러스터 실험(DEV-417)은 sdkBedrockLlmClient 전용입니다");
+    }
+
+    @Override
+    public String transcribeDocument(String modelId, String documentUrl, String systemPrompt, String userPrompt,
+                                     int maxOutputTokens) {
+        throw new UnsupportedOperationException("PDF 전사는 SDK 클라이언트만 지원한다");
+    }
+
     private static final Duration PRESIGN_DURATION = Duration.ofMinutes(10);
 
     private final ChatClient chatClient;

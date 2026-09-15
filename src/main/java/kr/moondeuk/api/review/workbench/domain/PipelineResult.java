@@ -20,7 +20,18 @@ public record PipelineResult(
 
     // index는 1-base. [chunkStart, chunkEnd)는 0-base 청크 범위. weight/reason은 LLM 중요도(없으면 0/null),
     // allocated는 코드가 배분한 문항 수, quizCount는 절단 후 실제 생성 수.
+    // chunks는 흩어진 그룹(클러스터)의 멤버 인덱스 — 연속 세그먼트는 null.
     public record Group(int index, int chunkStart, int chunkEnd, int weight, String reason, int allocated,
-                        int quizCount) {
+                        int quizCount, List<Integer> chunks) {
+        public Group {
+            if (chunks != null) {
+                chunks = List.copyOf(chunks);
+            }
+        }
+
+        public Group(int index, int chunkStart, int chunkEnd, int weight, String reason, int allocated,
+                     int quizCount) {
+            this(index, chunkStart, chunkEnd, weight, reason, allocated, quizCount, null);
+        }
     }
 }

@@ -4,6 +4,10 @@ package kr.moondeuk.api.review.generation.exception;
 // 로드 자체가 안 되는 손상·비밀번호 보호 PDF는 PdfParseException으로 구분한다.
 public class PdfProcessingException extends RuntimeException {
 
+    public PdfProcessingException(String message) {
+        super(message);
+    }
+
     public PdfProcessingException(String message, Throwable cause) {
         super(message, cause);
     }

@@ -12,8 +12,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
+import kr.moondeuk.api.review.workbench.domain.RunSlot;
 import org.springframework.web.bind.annotation.PathVariable;
+
+import java.util.List;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -32,9 +36,24 @@ public class WorkbenchController implements WorkbenchApi {
     @ResponseStatus(HttpStatus.ACCEPTED)
     public WorkbenchRunStartedResponse start(@AuthenticationPrincipal Jwt jwt,
                                              @RequestBody StartWorkbenchRunRequest request) {
+        if (request.slots() != null && !request.slots().isEmpty()) {
+            List<RunSlot> slots = request.slots().stream()
+                    .map(slot -> new RunSlot(slot.pipeline(), slot.pipeline(), slot.options()))
+                    .toList();
+            return WorkbenchRunStartedResponse.from(workbenchRunService.startSlots(jwt.getSubject(), request.fileId(),
+                    request.summaryModelId(), request.generationModelId(), request.totalBudget(), request.split(),
+                    request.label(), slots));
+        }
         return WorkbenchRunStartedResponse.from(workbenchRunService.start(jwt.getSubject(), request.fileId(),
                 request.pipelines(), request.summaryModelId(), request.generationModelId(), request.totalBudget(),
-                request.options()));
+                request.options(), request.split(), request.label()));
+    }
+
+    @Override
+    @PutMapping("/runs/{runId}/grades")
+    public WorkbenchRunResponse grade(@AuthenticationPrincipal Jwt jwt, @PathVariable String runId,
+                                      @RequestBody java.util.Map<String, java.util.Map<String, String>> grades) {
+        return WorkbenchRunResponse.from(workbenchRunService.grade(jwt.getSubject(), runId, grades));
     }
 
     @Override

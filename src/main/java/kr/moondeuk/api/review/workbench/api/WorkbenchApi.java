@@ -17,7 +17,8 @@ public interface WorkbenchApi {
 
     @Operation(summary = "워크벤치 실행 시작",
             description = "마크다운 파일을 1회 분할한 뒤 요청한 파이프라인(v4·structural·refine·semantic 등)을 병렬 실행한다. "
-                    + "즉시 runId를 반환하고 결과는 조회 API로 폴링한다. 완료 시 서버 파일(app.workbench.output-dir)에도 남는다.")
+                    + "즉시 runId를 반환하고 결과는 조회 API로 폴링한다. 완료 시 서버 파일(app.workbench.output-dir)에도 남는다. "
+                    + "split{minChars,maxChars,forceMergeChars}로 분할 파라미터를 덮어쓸 수 있다(모든 파이프라인 공통).")
     @ApiResponses({
             @ApiResponse(responseCode = "202", description = "실행 시작", useReturnTypeSchema = true),
             @ApiResponse(responseCode = "400", description = "fileId·summaryModelId 누락, 알 수 없는 파이프라인, 마크다운 아님"),
@@ -45,6 +46,17 @@ public interface WorkbenchApi {
             @ApiResponse(responseCode = "404", description = "실행을 찾을 수 없음")
     })
     WorkbenchRunResponse loadCosts(Jwt jwt, @Parameter(description = "실행 ID", required = true) String runId);
+
+    @Operation(summary = "실행 채점 저장",
+            description = "슬롯 키 → 문항 인덱스(0-base) → PASS|FAIL 을 통째로 저장한다(부분 갱신 아님). 결과 파일에도 남는다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "채점이 반영된 실행", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "없는 슬롯·문항 인덱스, PASS/FAIL 외 값"),
+            @ApiResponse(responseCode = "403", description = "본인 소유가 아닌 실행"),
+            @ApiResponse(responseCode = "404", description = "실행을 찾을 수 없음")
+    })
+    WorkbenchRunResponse grade(Jwt jwt, @Parameter(description = "실행 ID", required = true) String runId,
+                               java.util.Map<String, java.util.Map<String, String>> grades);
 
     @Operation(summary = "워크벤치 대상 파일 목록", description = "본인의 마크다운 콘텐츠를 최신순으로 반환한다 (UI 파일 선택용).")
     @ApiResponses({@ApiResponse(responseCode = "200", description = "파일 목록", useReturnTypeSchema = true)})

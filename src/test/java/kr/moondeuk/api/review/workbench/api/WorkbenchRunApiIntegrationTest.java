@@ -20,6 +20,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -118,6 +119,131 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
             mockMvc.perform(get("/api/reviews/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
                     .andExpect(jsonPath("$.costs.baseline.llmCalls").value(1));
             assertThat(Files.readString(Path.of(outputDir).resolve(runId + ".json"))).contains("\"costUsd\"");
+        }
+
+        @Test
+        void 클러스터_파이프라인은_흩어진_출처와_개념_메타를_낸다() throws Exception {
+            // given — 청크 3개, 개념 3개(FakeLlmClient 기본) → k = min(3, 25, 3−1) = 2. 임베딩이 전부 같아 {0,1},{2}
+            String token = login("sub-workbench-cluster");
+            String fileId = seedMarkdown(subjectOf(token));
+
+            // when
+            String runId = startRun(token, fileId, "[\"cluster\"]");
+
+            // then
+            mockMvc.perform(get("/api/reviews/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("COMPLETED"))
+                    .andExpect(jsonPath("$.pipelines.cluster.status").value("SUCCEEDED"))
+                    .andExpect(jsonPath("$.pipelines.cluster.groups.length()").value(2))
+                    .andExpect(jsonPath("$.pipelines.cluster.groups[0].chunks[0]").value(0))
+                    .andExpect(jsonPath("$.pipelines.cluster.groups[0].chunks[1]").value(1))
+                    .andExpect(jsonPath("$.pipelines.cluster.groups[1].chunks[0]").value(2))
+                    .andExpect(jsonPath("$.pipelines.cluster.quizzes.length()").value(2))
+                    .andExpect(jsonPath("$.pipelines.cluster.quizzes[0].provenance.chunks.length()").value(2))
+                    .andExpect(jsonPath("$.pipelines.cluster.steps[0].kind").value("extract"))
+                    .andExpect(jsonPath("$.pipelines.cluster.steps[1].kind").value("generate"))
+                    .andExpect(jsonPath("$.pipelines.cluster.meta.k").value(2))
+                    .andExpect(jsonPath("$.pipelines.cluster.meta.kSource").value("chunks"))
+                    .andExpect(jsonPath("$.pipelines.cluster.meta.learningGoal").value("가짜 학습 목표"))
+                    .andExpect(jsonPath("$.pipelines.cluster.meta.concepts.length()").value(3))
+                    .andExpect(jsonPath("$.metrics.cluster.positionDeciles.length()").value(10))
+                    .andExpect(jsonPath("$.split").doesNotExist());
+        }
+
+        @Test
+        void 슬롯_요청은_같은_파이프라인을_다른_옵션으로_나란히_실행한다() throws Exception {
+            String token = login("sub-workbench-slots");
+            String fileId = seedMarkdown(subjectOf(token));
+
+            MvcResult started = mockMvc.perform(post("/api/reviews/workbench/runs")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fileId": "%s", "summaryModelId": "m", "generationModelId": "test.generation-model",
+                                     "slots": [{"pipeline": "cluster", "options": {"kMethod": "concepts"}},
+                                               {"pipeline": "cluster", "options": {"kMethod": "dendrogram"}},
+                                               {"pipeline": "baseline"}]}
+                                    """.formatted(fileId)))
+                    .andExpect(status().isAccepted())
+                    .andExpect(jsonPath("$.pipelines[0]").value("cluster#1"))
+                    .andExpect(jsonPath("$.pipelines[1]").value("cluster#2"))
+                    .andExpect(jsonPath("$.pipelines[2]").value("baseline"))
+                    .andReturn();
+            String runId = com.jayway.jsonpath.JsonPath.read(started.getResponse().getContentAsString(), "$.runId");
+
+            mockMvc.perform(get("/api/reviews/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("COMPLETED"))
+                    .andExpect(jsonPath("$.slots.length()").value(3))
+                    .andExpect(jsonPath("$.slots[1].key").value("cluster#2"))
+                    .andExpect(jsonPath("$.slots[1].pipeline").value("cluster"))
+                    .andExpect(jsonPath("$.slots[1].options.kMethod").value("dendrogram"))
+                    .andExpect(jsonPath("$.pipelines['cluster#1'].status").value("SUCCEEDED"))
+                    .andExpect(jsonPath("$.pipelines['cluster#1'].meta.kMethod").value("concepts"))
+                    .andExpect(jsonPath("$.pipelines['cluster#2'].meta.kMethod").value("dendrogram"))
+                    .andExpect(jsonPath("$.pipelines.baseline.status").value("SUCCEEDED"))
+                    .andExpect(jsonPath("$.metrics['cluster#2'].quizCount").isNumber());
+        }
+
+        @Test
+        void 채점을_저장하면_응답에_grades가_실리고_잘못된_값은_400이다() throws Exception {
+            String token = login("sub-workbench-grade");
+            String fileId = seedMarkdown(subjectOf(token));
+            String runId = startRun(token, fileId, "[\"baseline\"]");
+
+            mockMvc.perform(put("/api/reviews/workbench/runs/" + runId + "/grades")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"baseline": {"0": "FAIL"}}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.grades.baseline['0']").value("FAIL"));
+            mockMvc.perform(get("/api/reviews/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.grades.baseline['0']").value("FAIL"));
+            mockMvc.perform(put("/api/reviews/workbench/runs/" + runId + "/grades")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"baseline": {"0": "MAYBE"}}
+                                    """))
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        void 청킹_오버라이드는_응답에_기록되고_잘못된_값은_400이다() throws Exception {
+            String token = login("sub-workbench-split");
+            String fileId = seedMarkdown(subjectOf(token));
+
+            // when — force > min 위반
+            mockMvc.perform(post("/api/reviews/workbench/runs")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fileId": "%s", "pipelines": ["baseline"], "summaryModelId": "m",
+                                     "split": {"minChars": 100, "maxChars": 3000, "forceMergeChars": 200}}
+                                    """.formatted(fileId)))
+                    .andExpect(status().isBadRequest());
+
+            // and — 정상 오버라이드는 기록된다
+            MvcResult started = mockMvc.perform(post("/api/reviews/workbench/runs")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fileId": "%s", "pipelines": ["baseline"], "summaryModelId": "m", "label": "레시피 재현",
+                                     "split": {"minChars": 500, "maxChars": 3000, "forceMergeChars": 150}}
+                                    """.formatted(fileId)))
+                    .andExpect(status().isAccepted())
+                    .andReturn();
+            String runId = com.jayway.jsonpath.JsonPath.read(started.getResponse().getContentAsString(), "$.runId");
+            mockMvc.perform(get("/api/reviews/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.split.minChars").value(500))
+                    .andExpect(jsonPath("$.split.forceMergeChars").value(150))
+                    .andExpect(jsonPath("$.label").value("레시피 재현"))
+                    .andExpect(jsonPath("$.pipelines.baseline.meta.budget").isNumber());
         }
     }
 

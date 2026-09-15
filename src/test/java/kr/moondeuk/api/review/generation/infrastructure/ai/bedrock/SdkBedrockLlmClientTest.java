@@ -37,6 +37,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseOutput;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseRequest;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseResponse;
+import software.amazon.awssdk.services.bedrockruntime.model.DocumentFormat;
 import software.amazon.awssdk.services.bedrockruntime.model.ImageFormat;
 import software.amazon.awssdk.services.bedrockruntime.model.Message;
 import software.amazon.awssdk.services.bedrockruntime.model.StopReason;
@@ -102,15 +103,25 @@ class SdkBedrockLlmClientTest {
     }
 
     @Test
-    void sanitize_15문항_초과분은_절단한다() {
+    void sanitize_20문항_초과분은_절단한다() {
+        List<QuizCommand> twentyFive = IntStream.rangeClosed(1, 25)
+                .mapToObj(SdkBedrockLlmClientTest::validQuiz)
+                .toList();
+
+        List<QuizCommand> result = SdkBedrockLlmClient.sanitize(twentyFive);
+
+        assertThat(result).hasSize(20);
+        assertThat(result.get(0).question()).isEqualTo("질문 1");
+        assertThat(result.get(19).question()).isEqualTo("질문 20");
+    }
+
+    @Test
+    void sanitize_정확히_20문항은_잘리지_않는다() {
         List<QuizCommand> twenty = IntStream.rangeClosed(1, 20)
                 .mapToObj(SdkBedrockLlmClientTest::validQuiz)
                 .toList();
 
-        List<QuizCommand> result = SdkBedrockLlmClient.sanitize(twenty);
-
-        assertThat(result).hasSize(15);
-        assertThat(result.get(0).question()).isEqualTo("질문 1");
+        assertThat(SdkBedrockLlmClient.sanitize(twenty)).hasSize(20);
     }
 
     @Test
@@ -930,6 +941,138 @@ class SdkBedrockLlmClientTest {
             assertThatThrownBy(() -> llmClient.generateQuizCommands(source, ""))
                     .isInstanceOf(RuntimeException.class)
                     .hasMessageContaining("S3 다운로드 실패");
+        }
+    }
+
+    // PDF 전사(DEV-422) — transcribeDocument 전용 계약: 문서 블록 조립·빈 텍스트·MAX_TOKENS·오류 매핑
+    @Nested
+    class 전사 {
+
+        private static final String DOCUMENT_URL = "https://bucket/study.pdf";
+
+        private final BedrockRuntimeClient bedrockClient = mock(BedrockRuntimeClient.class);
+        private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
+        private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
+                bedrockClient, mock(QuizPromptProvider.class), s3ContentReader,
+                OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
+                "test-model-id", 1024, 8192, false, LIMITS);
+
+        @BeforeEach
+        void setUp() {
+            when(s3ContentReader.download(DOCUMENT_URL)).thenReturn("PDF 바이트".getBytes());
+        }
+
+        private void converse가_응답하도록(ConverseResponse response) {
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenReturn(response);
+        }
+
+        private static ConverseResponse 텍스트_응답(String text, StopReason stopReason) {
+            return ConverseResponse.builder()
+                    .output(ConverseOutput.fromMessage(Message.builder()
+                            .role(ConversationRole.ASSISTANT)
+                            .content(ContentBlock.fromText(text))
+                            .build()))
+                    .stopReason(stopReason)
+                    .build();
+        }
+
+        @SuppressWarnings("unchecked")
+        private ConverseRequest 요청_캡처() {
+            ArgumentCaptor<Consumer<ConverseRequest.Builder>> captor = ArgumentCaptor.forClass(Consumer.class);
+            verify(bedrockClient).converse(captor.capture());
+            ConverseRequest.Builder builder = ConverseRequest.builder();
+            captor.getValue().accept(builder);
+            return builder.build();
+        }
+
+        @Test
+        void PDF_문서_블록과_사용자_프롬프트를_보내고_모델_시스템_상한을_설정한다() {
+            // given
+            converse가_응답하도록(텍스트_응답("전사 결과", StopReason.END_TURN));
+
+            // when
+            String result = llmClient.transcribeDocument("transcribe-model", DOCUMENT_URL, "system", "user", 2048);
+
+            // then
+            assertThat(result).isEqualTo("전사 결과");
+            ConverseRequest request = 요청_캡처();
+            assertThat(request.modelId()).isEqualTo("transcribe-model");
+            assertThat(request.system().get(0).text()).isEqualTo("system");
+            assertThat(request.inferenceConfig().maxTokens()).isEqualTo(2048);
+            List<ContentBlock> blocks = request.messages().get(0).content();
+            assertThat(blocks).hasSize(2);
+            assertThat(blocks.get(0).document().format()).isEqualTo(DocumentFormat.PDF);
+            assertThat(blocks.get(0).document().name()).isEqualTo("study-material");
+            assertThat(blocks.get(1).text()).isEqualTo("user");
+        }
+
+        @Test
+        void 텍스트_블록이_없으면_빈_문자열을_반환한다() {
+            // given
+            converse가_응답하도록(ConverseResponse.builder()
+                    .output(ConverseOutput.fromMessage(Message.builder()
+                            .role(ConversationRole.ASSISTANT)
+                            .content(List.of())
+                            .build()))
+                    .stopReason(StopReason.END_TURN)
+                    .build());
+
+            // when
+            String result = llmClient.transcribeDocument("transcribe-model", DOCUMENT_URL, "system", "user", 2048);
+
+            // then
+            assertThat(result).isEmpty();
+        }
+
+        @Test
+        void 출력이_상한에_잘려도_잘린_텍스트를_그대로_반환한다() {
+            // given — 전사는 요약과 달리 잘린 텍스트를 후처리하지 않는다(호출자가 로그로 관측)
+            converse가_응답하도록(텍스트_응답("잘린 전사", StopReason.MAX_TOKENS));
+
+            // when
+            String result = llmClient.transcribeDocument("transcribe-model", DOCUMENT_URL, "system", "user", 2048);
+
+            // then
+            assertThat(result).isEqualTo("잘린 전사");
+        }
+
+        @Test
+        void converse가_AwsServiceException을_던지면_에러코드를_담아_BedrockApiException으로_감싼다() {
+            // given
+            ValidationException aws = ValidationException.builder()
+                    .message("The provided model identifier is invalid.")
+                    .statusCode(400)
+                    .awsErrorDetails(AwsErrorDetails.builder()
+                            .errorCode("ValidationException")
+                            .errorMessage("The provided model identifier is invalid.")
+                            .build())
+                    .build();
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenThrow(aws);
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.transcribeDocument(
+                    "transcribe-model", DOCUMENT_URL, "system", "user", 2048))
+                    .isInstanceOf(BedrockApiException.class)
+                    .hasMessageContaining("ValidationException")
+                    .hasMessageContaining("400")
+                    .hasCause(aws);
+        }
+
+        @Test
+        void converse가_SdkClientException을_던지면_연결_오류_BedrockApiException으로_감싼다() {
+            // given
+            SdkClientException network = SdkClientException.create("Unable to execute HTTP request");
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenThrow(network);
+
+            // when & then
+            assertThatThrownBy(() -> llmClient.transcribeDocument(
+                    "transcribe-model", DOCUMENT_URL, "system", "user", 2048))
+                    .isInstanceOf(BedrockApiException.class)
+                    .hasMessageContaining("Bedrock 연결 오류")
+                    .hasCause(network);
         }
     }
 }

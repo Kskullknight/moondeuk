@@ -60,7 +60,7 @@ class ReviewServiceTest {
         billingService = mock(GenerationBillingService.class);
         tokenPolicy = mock(LlmInputTokenPolicy.class);
         reviewService = new ReviewService(contentRepository, jobRepository, generationService,
-                new FolderNamingPolicy(255, "제목 없음"), billingService, tokenPolicy);
+                new FolderNamingPolicy(255, "제목 없음"), billingService, tokenPolicy, new GenerationRouter("v4", false));
 
         file1 = contentRepository.save(Content.create("file-1", "member-1", "1주차", FileType.MD, 10L, "https://s3/1.md"));
         file2 = contentRepository.save(Content.create("file-2", "member-1", "2주차", FileType.PDF, 20L, "https://s3/2.pdf"));
@@ -259,6 +259,24 @@ class ReviewServiceTest {
             // 실제로 cancelCharge는 호출된다 (QUOTA 분기에서 no-op)
             verify(billingService).cancelCharge("member-1", ChargeMethod.QUOTA, 1);
         }
+
+        @Test
+        void cluster_모드에서도_모든_파일에_토큰_검사를_하고_바이트_가드는_V4_파일에만_건다() {
+            ReviewService clusterMode = new ReviewService(contentRepository, jobRepository, generationService,
+                    new FolderNamingPolicy(255, "제목 없음"), billingService, tokenPolicy,
+                    new GenerationRouter("cluster", false));
+            Content docx = contentRepository.save(Content.create("file-3", "member-1", "3주차", FileType.DOCX, 30L,
+                    "https://s3/3.docx"));
+
+            clusterMode.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId(), file2.getId(), docx.getId()))));
+
+            verify(tokenPolicy).check(file1);   // md → CLUSTER 지만 토큰 검사는 그대로
+            verify(tokenPolicy).check(file2);   // pdf → PDF_SLICES 지만 토큰 검사는 그대로
+            verify(tokenPolicy).check(docx);    // docx → V4
+            verify(tokenPolicy).checkDocumentBytes(docx);          // 바이트 가드는 V4 파일에만
+            verify(tokenPolicy, never()).checkDocumentBytes(file1);
+        }
     }
 
     @Nested
@@ -346,7 +364,7 @@ class ReviewServiceTest {
         final List<String> firedJobIds = new ArrayList<>();
 
         RecordingGenerationService() {
-            super(null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         @Override

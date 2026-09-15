@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.workbench.application.pipeline;
 import kr.moondeuk.api.review.generation.application.StackedQuizGenerationService;
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult;
+import kr.moondeuk.api.review.generation.application.dto.StackedOverrides;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.SegmentPlan;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
@@ -13,11 +14,12 @@ import kr.moondeuk.api.review.workbench.domain.Provenance;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 // AB의 D 조건 — 기존 적층(Refine, DEV-415) 서비스에 그대로 위임한다. 코드 이동 없이 어댑터만 둔다.
-// 문항 예산은 서비스 프로퍼티(stacked.quiz.total-budget)로 고정이라 요청의 totalBudget은 무시된다 (meta에 명시).
+// 문항 예산은 요청 totalBudget, 경계 파라미터(boundaryAlpha·minSegmentChunks)는 옵션으로 덮어쓴다 (없으면 서비스 프로퍼티).
 @Component
 public class RefinePipeline implements QuizPipeline {
 
@@ -34,8 +36,11 @@ public class RefinePipeline implements QuizPipeline {
 
     @Override
     public PipelineResult run(List<Chunk> chunks, PipelineContext context) {
+        Double boundaryAlpha = context.doubleOptionOrNull("boundaryAlpha");
+        Integer minSegmentChunks = context.intOptionOrNull("minSegmentChunks");
         StackedGenerationResult result = stackedService.generateFromChunks(chunks, context.summaryModelId(),
-                context.generationModelId());
+                context.generationModelId(),
+                new StackedOverrides(context.totalBudget(), boundaryAlpha, minSegmentChunks));
 
         // 청크 1개면 서비스가 통째 생성하고 세그먼트 계획을 비운다 — 출처는 전체 범위
         List<SegmentPlan> plans = result.segments().isEmpty()
@@ -62,6 +67,16 @@ public class RefinePipeline implements QuizPipeline {
                 plans.stream().map(p -> new Group(p.segment(), p.chunkStart(), p.chunkEnd(), p.weight(), p.reason(),
                         p.allocated(), p.quizCount())).toList(),
                 steps,
-                Map.of("boundaries", result.boundaries(), "budgetSource", "stacked.quiz.total-budget"));
+                meta(result, boundaryAlpha, minSegmentChunks));
+    }
+
+    private static Map<String, Object> meta(StackedGenerationResult result, Double boundaryAlpha,
+                                            Integer minSegmentChunks) {
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("boundaries", result.boundaries());
+        meta.put("budgetSource", "request");
+        meta.put("boundaryAlpha", boundaryAlpha == null ? "default" : boundaryAlpha);
+        meta.put("minSegmentChunks", minSegmentChunks == null ? "default" : minSegmentChunks);
+        return meta;
     }
 }

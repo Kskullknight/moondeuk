@@ -55,7 +55,8 @@ class PdfSplitPreviewServiceTest {
         contentRepository = mock(ContentRepository.class);
         contentReader = mock(S3ContentReader.class);
         sliceStore = mock(PdfSliceStore.class);
-        service = new PdfSplitPreviewService(contentRepository, contentReader, sliceStore, 4_718_592L);
+        service = new PdfSplitPreviewService(contentRepository,
+                new PdfSlicingService(contentReader, sliceStore), 4_718_592L);
         content = mock(Content.class);
         when(contentRepository.findById(FILE)).thenReturn(Optional.of(content));
         when(content.isOwnedBy(MEMBER)).thenReturn(true);
