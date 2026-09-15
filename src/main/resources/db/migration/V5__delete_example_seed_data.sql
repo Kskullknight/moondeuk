@@ -6,7 +6,15 @@
 --  1) 문항이 예시 폴더(is_example=1) 퀴즈를 스냅샷한 시험 — 폴더·퀴즈는 소프트 삭제라 조인으로 잡힌다.
 --  2) 퀴즈가 하드 삭제돼 조인이 끊긴 고아 시험 — 시드 이름 + 유효 문항 0건 조건.
 --     이름이 같아도 실제 퀴즈를 참조하는 시험(사용자가 만든 동명 폴더의 시험)은 2)에서 제외된다.
-CREATE TEMPORARY TABLE `tmp_example_exam` AS
+-- 삭제 대상 ID 목록은 일반 작업용 테이블에 담는다 — 앱 계정에 CREATE TEMPORARY TABLES 권한이 없어
+-- 임시 테이블은 1044 로 실패한다(2026-09-10 dev). 실패 후 재실행에 대비해 시작 시 남은 테이블을 먼저 지운다.
+DROP TABLE IF EXISTS `migration_v5_example_exam`;
+CREATE TABLE `migration_v5_example_exam` (
+  `id` varchar(36) NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+INSERT INTO `migration_v5_example_exam` (`id`)
 SELECT DISTINCT `eq`.`exam_id` AS `id`
   FROM `exam_question` `eq`
   JOIN `quiz` `q` ON `q`.`quiz_id` = `eq`.`quiz_id`
@@ -25,17 +33,17 @@ SELECT `e`.`id`
 DELETE `eqc`
   FROM `exam_question_choices` `eqc`
   JOIN `exam_question` `eq` ON `eq`.`id` = `eqc`.`exam_question_id`
-  JOIN `tmp_example_exam` `t` ON `t`.`id` = `eq`.`exam_id`;
+  JOIN `migration_v5_example_exam` `t` ON `t`.`id` = `eq`.`exam_id`;
 
 DELETE `eq`
   FROM `exam_question` `eq`
-  JOIN `tmp_example_exam` `t` ON `t`.`id` = `eq`.`exam_id`;
+  JOIN `migration_v5_example_exam` `t` ON `t`.`id` = `eq`.`exam_id`;
 
 DELETE `e`
   FROM `exam` `e`
-  JOIN `tmp_example_exam` `t` ON `t`.`id` = `e`.`id`;
+  JOIN `migration_v5_example_exam` `t` ON `t`.`id` = `e`.`id`;
 
-DROP TEMPORARY TABLE `tmp_example_exam`;
+DROP TABLE `migration_v5_example_exam`;
 
 -- 예시 폴더 하위 데이터 — 자식부터 삭제 (review_log → review_card → quiz_choices → quiz → 폴더)
 DELETE `rl`
