@@ -3,7 +3,7 @@
   --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e6e8ee; --muted: #8b93a7;
   --accent: #6ea8fe; --ok: #4cd08a; --warn: #f5c451; --bad: #ff6b6b;
   /* 워크벤치 파이프라인 색 (workbench.js colorOf) */
-  --p-baseline: #8b93a7; --p-refine: #ff8fab; --p-semantic: #6ea8fe; --p-other: #b48cff;
+  --p-baseline: #8b93a7; --p-refine: #ff8fab; --p-semantic: #6ea8fe; --p-cluster: #b48cff; --p-other: #4cd08a;
   /* 하네스 호환 별칭 */
   --err: var(--bad); --wait: var(--warn);
 }
@@ -125,3 +125,39 @@ th { color: var(--muted); font-weight: 500; font-size: 12px; }
 #tab-workbench .bars i.cut { background: var(--accent); }
 #tab-workbench .bars i.cut::after { content: "✂"; position: absolute; top: -16px; left: 0; right: 0; text-align: center; font-size: 10px; color: var(--accent); }
 #tab-workbench pre.raw { max-height: 320px; overflow: auto; white-space: pre; }
+
+/* 워크벤치 — 파이프라인 팔레트 · 실행 슬롯 (DEV-417) */
+#tab-workbench .hint { color: var(--muted); font-size: 11px; }
+#tab-workbench .palette { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 6px 0; }
+#tab-workbench .pcard { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #0f1115; display: flex; flex-direction: column; gap: 6px; }
+#tab-workbench .pcard .head, #tab-workbench .slot .head, #tab-workbench .col .head { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+#tab-workbench .pcard .desc { color: var(--muted); font-size: 12px; line-height: 1.4; flex: 1; }
+#tab-workbench .slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 6px 0; }
+#tab-workbench .slot { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #0f1115; min-height: 72px; }
+#tab-workbench .slot .grow { flex: 1; }
+#tab-workbench .slot.empty { grid-column: 1 / -1; border-style: dashed; color: var(--muted); font-size: 12px; justify-content: center; }
+#tab-workbench .slot .opts { display: flex; flex-direction: column; gap: 6px; }
+#tab-workbench .slot .opts label { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+#tab-workbench .slot .opts label .k { color: var(--muted); }
+#tab-workbench .slot .opts input[type=number] { width: 6rem; }
+#tab-workbench .slot .opts select { min-width: 9rem; }
+@media (max-width: 900px) { #tab-workbench .palette, #tab-workbench .slots { grid-template-columns: repeat(2, 1fr); } }
+
+/* 워크벤치 — 슬롯별 결과 열 · 옵션 표기 · 채점 */
+#tab-workbench .results { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; align-items: start; }
+#tab-workbench .results.n1 { grid-template-columns: 1fr; }
+#tab-workbench .results.n2 { grid-template-columns: repeat(2, 1fr); }
+#tab-workbench .results.n3 { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 900px) { #tab-workbench .results, #tab-workbench .results.n3 { grid-template-columns: repeat(2, 1fr); } }
+#tab-workbench .col { min-width: 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #0f1115; }
+#tab-workbench .opt-lines { margin: 4px 0 8px; }
+#tab-workbench .opt-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; line-height: 1.5; }
+#tab-workbench .opt-line .k { color: var(--muted); }
+#tab-workbench .opt-line .v { text-align: right; }
+#tab-workbench table.metrics th { width: 40%; }
+#tab-workbench .grade { display: inline-flex; gap: 4px; margin-left: 8px; vertical-align: middle; }
+#tab-workbench .grade button { padding: 1px 8px; font-size: 11px; border-radius: 999px; }
+#tab-workbench .grade button.on.pass { background: var(--ok); color: #0b1020; border-color: var(--ok); }
+#tab-workbench .grade button.on.fail { background: var(--bad); color: #0b1020; border-color: var(--bad); }
+#tab-workbench .quiz.graded-fail .question { color: var(--bad); }
+#tab-workbench .top-gap { margin-top: 6px; }
