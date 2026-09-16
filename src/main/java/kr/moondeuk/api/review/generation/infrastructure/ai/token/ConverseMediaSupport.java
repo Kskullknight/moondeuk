@@ -6,6 +6,7 @@ import kr.moondeuk.api.content.infrastructure.office.OfficeTextExtractor;
 import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
 import org.apache.pdfbox.text.PDFTextStripper;
 import software.amazon.awssdk.services.bedrockruntime.model.DocumentBlock;
 import software.amazon.awssdk.services.bedrockruntime.model.DocumentFormat;
@@ -103,10 +104,9 @@ final class ConverseMediaSupport {
 
     private static int pdfPageCount(byte[] bytes) {
         try (PDDocument document = Loader.loadPDF(bytes)) {
-            if (document.isEncrypted()) {
-                throw invalidMedia("암호화된 PDF는 지원하지 않습니다.", null);
-            }
             return document.getNumberOfPages();
+        } catch (InvalidPasswordException e) {
+            throw invalidMedia("비밀번호로 보호된 PDF는 지원하지 않습니다.", e);
         } catch (IOException e) {
             throw invalidMedia("PDF를 해석하지 못했습니다.", e);
         }
@@ -185,13 +185,13 @@ final class ConverseMediaSupport {
     }
 
     // 입력이 이미 인메모리 byte[]로 도착하는 계약이므로 PDF도 인메모리 로드를 수용한다.
-    // 암호화 문서는 빈 비밀번호로 열리는 것을 포함해 전부 거부한다(PdfParseException 관례와 동일).
+    // 비밀번호 없이 열리지 않는 문서(사용자 비밀번호)만 거부한다 — 소유자 비밀번호만 걸린 문서(isEncrypted()==true지만
+    // 빈 비밀번호로 열림)는 뷰어·Bedrock 모두 정상 처리하므로 허용한다(2026-09-10 Converse 실측, PdfParseException 관례와 동일).
     private static String extractPdfText(byte[] bytes) {
         try (PDDocument document = Loader.loadPDF(bytes)) {
-            if (document.isEncrypted()) {
-                throw invalidMedia("암호화된 PDF는 지원하지 않습니다.", null);
-            }
             return new PDFTextStripper().getText(document);
+        } catch (InvalidPasswordException e) {
+            throw invalidMedia("비밀번호로 보호된 PDF는 지원하지 않습니다.", e);
         } catch (IOException e) {
             throw invalidMedia("PDF를 해석하지 못했습니다.", e);
         }

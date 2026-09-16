@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.application;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import kr.moondeuk.api.shared.analytics.PostHogProperties;
@@ -7,6 +8,8 @@ import kr.moondeuk.api.shared.analytics.PostHogProperties;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.review.generation.application.cluster.ClusterFileQuizGenerator;
+import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
@@ -37,6 +40,9 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.ArgumentMatchers.any;
 import static org.assertj.core.groups.Tuple.tuple;
 
 class QuizGenerationServiceTest {
@@ -47,6 +53,11 @@ class QuizGenerationServiceTest {
     StubLlmClient llmClient;
     InMemoryNotionImageRepository notionImageRepository;
     InMemoryReviewCardRepository reviewCardRepository;
+    GenerationRouter router;
+    ClusterFileQuizGenerator clusterGenerator;
+    SlicedPdfQuizGenerator pdfGenerator;
+    PdfTranscribeQuizGenerator pdfTranscribeGenerator;
+    SimpleMeterRegistry meterRegistry;
     QuizGenerationService generationService;
 
     Content content;
@@ -60,6 +71,11 @@ class QuizGenerationServiceTest {
         llmClient = new StubLlmClient();
         notionImageRepository = new InMemoryNotionImageRepository();
         reviewCardRepository = new InMemoryReviewCardRepository();
+        router = new GenerationRouter("v4", false);
+        clusterGenerator = mock(ClusterFileQuizGenerator.class);
+        pdfGenerator = mock(SlicedPdfQuizGenerator.class);
+        pdfTranscribeGenerator = mock(PdfTranscribeQuizGenerator.class);
+        meterRegistry = new SimpleMeterRegistry();
         generationService = serviceWith(new RecordingAnalytics());
 
         content = contentRepository.save(Content.create(
@@ -73,13 +89,94 @@ class QuizGenerationServiceTest {
     QuizGenerationService serviceWith(PostHogAnalytics analytics) {
         return new QuizGenerationService(
                 jobRepository, folderRepository, contentRepository, notionImageRepository, llmClient,
-                new ReviewCardService(reviewCardRepository), analytics, mock(GenerationBillingService.class));
+                new ReviewCardService(reviewCardRepository), analytics, mock(GenerationBillingService.class),
+                router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, meterRegistry);
     }
 
     // 유효한 객관식 퀴즈 커맨드(정답 포함 보기 4개)
     private static QuizCommand mcq(String question, String answer) {
         return new QuizCommand(question, answer,
                 List.of(answer, answer + "-오답1", answer + "-오답2", answer + "-오답3"));
+    }
+
+    @Nested
+    class 경로_라우팅 {
+
+        @Test
+        void cluster_모드의_md_파일은_클러스터_생성기_결과로_폴더를_만들고_LLM_통째_호출은_없다() {
+            router = new GenerationRouter("cluster", false);
+            generationService = serviceWith(new RecordingAnalytics());
+            when(clusterGenerator.generate(any())).thenReturn(List.of(mcq("클러스터 문항", "답")));
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(llmClient.lastSource).isNull();
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getQuizzes())
+                    .extracting(Quiz::getQuestion).containsExactly("클러스터 문항");
+        }
+
+        @Test
+        void cluster_모드의_pdf_파일은_전사_비활성이면_슬라이스_생성기를_쓰고_소스_태깅은_유지된다() {
+            router = new GenerationRouter("cluster", false);
+            generationService = serviceWith(new RecordingAnalytics());
+            Content pdf = contentRepository.save(Content.create("file-2", "member-1", "강의.pdf", FileType.PDF, 9L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/member-1/deck.pdf"));
+            QuizGenerationJob pdfJob = jobRepository.save(QuizGenerationJob.start("member-1", "강의",
+                    List.of(new QuizGenerationJob.JobFile(pdf.getId(), pdf.getName())), null));
+            when(pdfGenerator.generate(any())).thenReturn(List.of(mcq("슬라이스 문항", "답")));
+
+            generationService.generateAsync(pdfJob.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(pdfJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getQuizzes().get(0)
+                    .getSourceFileId()).isEqualTo("file-2");
+            verifyNoInteractions(pdfTranscribeGenerator);
+        }
+
+        @Test
+        void cluster_모드의_pdf_파일은_전사_활성이면_전사_생성기를_쓴다() {
+            router = new GenerationRouter("cluster", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            Content pdf = contentRepository.save(Content.create("file-2", "member-1", "강의.pdf", FileType.PDF, 9L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/member-1/deck.pdf"));
+            QuizGenerationJob pdfJob = jobRepository.save(QuizGenerationJob.start("member-1", "강의",
+                    List.of(new QuizGenerationJob.JobFile(pdf.getId(), pdf.getName())), null));
+            when(pdfTranscribeGenerator.generate(any())).thenReturn(List.of(mcq("전사 문항", "답")));
+
+            generationService.generateAsync(pdfJob.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(pdfJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getQuizzes())
+                    .extracting(Quiz::getQuestion).containsExactly("전사 문항");
+            verifyNoInteractions(pdfGenerator);
+        }
+
+        @Test
+        void v4_모드에서는_분할_생성기를_호출하지_않는다() {
+            llmClient.commands = List.of(mcq("통째 문항", "답"));
+
+            generationService.generateAsync(job.getId());
+
+            verifyNoInteractions(clusterGenerator, pdfGenerator, pdfTranscribeGenerator);
+            assertThat(llmClient.lastSource).isNotNull();
+        }
+
+        @Test
+        void 분할_생성기_예외는_파일_실패로_기록되고_사유_코드는_기존_매핑을_따른다() {
+            router = new GenerationRouter("cluster", false);
+            generationService = serviceWith(new RecordingAnalytics());
+            when(clusterGenerator.generate(any())).thenThrow(new EmptyQuizSourceException());
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(saved.getFailureCode()).isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT);
+        }
     }
 
     // 잡 실행 중 MDC에 jobId를 심어 로그(구조화 필드)와 Sentry 이벤트(태그)가 "어느 잡"인지 알 수 있게 한다.
@@ -465,6 +562,35 @@ class QuizGenerationServiceTest {
         }
 
         @Test
+        void 잡_실패_시_실패_카운터가_stage_job_reason과_함께_증가한다() {
+            // given
+            generationService = serviceWith(new RecordingAnalytics());
+            llmClient.error = new EmptyQuizSourceException();
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then — PostHog reason과 같은 값이 메트릭 태그로도 남아 Grafana 알림·집계에 쓰인다
+            assertThat(meterRegistry.counter("quiz.generation.failed",
+                    "stage", "job", "reason", "empty_content").count()).isEqualTo(1.0);
+        }
+
+        @Test
+        void 폴더_생성_단계_실패도_실패_카운터에_남는다() {
+            // given
+            generationService = serviceWith(new RecordingAnalytics());
+            llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
+            folderRepository.error = new RuntimeException("폴더 저장 실패");
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(meterRegistry.counter("quiz.generation.failed",
+                    "stage", "job", "reason", "unknown").count()).isEqualTo(1.0);
+        }
+
+        @Test
         void 전_파일이_서로_다른_사유로_실패하면_reason은_unknown이다() {
             // given — 첫 파일은 빈 소스(EMPTY_CONTENT), 두 번째는 존재하지 않는 콘텐츠(SOURCE_UNAVAILABLE)
             RecordingAnalytics analytics = new RecordingAnalytics();
@@ -725,6 +851,18 @@ class QuizGenerationServiceTest {
         @Override
         public List<kr.moondeuk.api.review.generation.application.dto.SegmentImportance> rateSegments(
                 String generationModelId, String systemPrompt, String userPrompt, int segmentCount) {
+            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
+
+        @Override
+        public kr.moondeuk.api.review.generation.application.dto.ConceptExtraction extractConcepts(
+                String generationModelId, String systemPrompt, String userPrompt) {
+            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
+
+        @Override
+        public String transcribeDocument(String modelId, String documentUrl, String systemPrompt,
+                                         String userPrompt, int maxOutputTokens) {
             throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
         }
 

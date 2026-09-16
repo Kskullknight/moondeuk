@@ -90,4 +90,42 @@ public class FakeLlmClient implements LlmClient {
         }
         return result;
     }
+
+    // 클러스터 실험(DEV-417) — 개념 3개 고정. 테스트가 extraction을 바꿔 k를 조절한다
+    public kr.moondeuk.api.review.generation.application.dto.ConceptExtraction extraction =
+            new kr.moondeuk.api.review.generation.application.dto.ConceptExtraction("가짜 학습 목표",
+                    List.of("개념1: 정의", "개념2: 정의", "개념3: 정의"));
+    public String lastExtractModelId;
+    public String lastExtractUserPrompt;
+
+    @Override
+    public kr.moondeuk.api.review.generation.application.dto.ConceptExtraction extractConcepts(
+            String generationModelId, String systemPrompt, String userPrompt) {
+        lastExtractModelId = generationModelId;
+        lastExtractUserPrompt = userPrompt;
+        if (error != null) {
+            throw error;
+        }
+        return extraction;
+    }
+
+    // PDF 전사(DEV-422) — URL 별 등록 텍스트, 없으면 URL 을 새긴 기본 텍스트. 호출 순서·프롬프트를 기록한다
+    public final java.util.Map<String, String> transcripts = new java.util.concurrent.ConcurrentHashMap<>();
+    public final List<String> transcribedUrls = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    // 호출 순서대로 쌓인다 — 슬라이스 순서와 대응시켜 창별 프롬프트(첫 창=전체, 이후 창=첫 페이지 제외)를 검증한다
+    public final List<String> transcribeUserPrompts =
+            java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    public volatile String lastTranscribeUserPrompt;
+
+    @Override
+    public String transcribeDocument(String modelId, String documentUrl, String systemPrompt, String userPrompt,
+                                     int maxOutputTokens) {
+        transcribedUrls.add(documentUrl);
+        transcribeUserPrompts.add(userPrompt);
+        lastTranscribeUserPrompt = userPrompt;
+        if (error != null) {
+            throw error;
+        }
+        return transcripts.getOrDefault(documentUrl, "전사 텍스트 (" + documentUrl + ")");
+    }
 }

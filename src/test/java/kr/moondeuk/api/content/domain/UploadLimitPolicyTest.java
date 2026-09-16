@@ -45,6 +45,14 @@ class UploadLimitPolicyTest {
             // when & then
             assertThat(policy.getMaxSourceSizeBytes()).isEqualTo(LIMIT);
         }
+
+        @Test
+        void 기본_한도_30MB는_정확히_같은_크기를_허용하고_1바이트_초과를_거부한다() {
+            UploadLimitPolicy policy = new UploadLimitPolicy(31_457_280L);
+
+            assertThat(policy.exceedsSourceSize(31_457_280L)).isFalse();
+            assertThat(policy.exceedsSourceSize(31_457_281L)).isTrue();
+        }
     }
 
     @Nested

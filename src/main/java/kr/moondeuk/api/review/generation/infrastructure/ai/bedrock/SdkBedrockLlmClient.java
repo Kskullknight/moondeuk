@@ -10,6 +10,7 @@ import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
 import kr.moondeuk.api.content.infrastructure.office.OfficeTextExtractor;
 import kr.moondeuk.api.content.domain.ImageType;
+import kr.moondeuk.api.review.generation.application.dto.ConceptExtraction;
 import kr.moondeuk.api.review.generation.application.dto.SegmentImportance;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
@@ -59,7 +60,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     // Bedrock 네이티브 구조화 출력(constrained decoding)용 스키마. Claude 4.5 계열 이상에서만 지원된다.
     // s3Location 문서 참조는 Nova 전용이라 문서는 S3에서 바이트로 내려받아 첨부한다.
     // minItems/maxItems 등 배열 제약 키워드는 Bedrock 구조화 출력이 400으로 거부한다 —
-    // 개수 제약은 프롬프트(정확히 4개·최대 15문제) + sanitize 후처리로 강제한다.
+    // 개수 제약은 프롬프트(정확히 4개·최대 20문제) + sanitize 후처리로 강제한다.
     static final String QUIZZES_SCHEMA = """
             {
               "type": "object",
@@ -83,6 +84,22 @@ public class SdkBedrockLlmClient implements LlmClient {
                 }
               },
               "required": ["quizzes"],
+              "additionalProperties": false
+            }
+            """;
+
+    // 클러스터 실험(DEV-417) — 학습 목표·핵심 개념 목록 추출 응답 스키마
+    static final String CONCEPT_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "learningGoal": {"type": "string", "description": "학습 목표·핵심 주제 요약 (500자 이내)"},
+                "concepts": {
+                  "type": "array",
+                  "items": {"type": "string", "description": "핵심 개념 하나 — '개념명: 한 줄 정의'"}
+                }
+              },
+              "required": ["learningGoal", "concepts"],
               "additionalProperties": false
             }
             """;
@@ -111,7 +128,7 @@ public class SdkBedrockLlmClient implements LlmClient {
             }
             """;
 
-    private static final int MAX_QUIZ_COUNT = 15;
+    private static final int MAX_QUIZ_COUNT = 20;
     private static final int CHOICE_COUNT = 4;
 
     private final BedrockRuntimeClient bedrockClient;
@@ -252,6 +269,70 @@ public class SdkBedrockLlmClient implements LlmClient {
                 span.setAttribute("gen_ai.completion", summary);
             }
             return summary;
+        } catch (RuntimeException e) {
+            span.recordException(e);
+            span.setStatus(StatusCode.ERROR);
+            span.setAttribute("error.type", e.getClass().getSimpleName());
+            throw e;
+        } finally {
+            span.end();
+        }
+    }
+
+    // PDF 전사(DEV-422) — 문서 URL(S3)의 PDF 를 문서 블록으로 첨부해 텍스트를 받는다. 구조화 출력 없음.
+    @Override
+    public String transcribeDocument(String transcribeModelId, String documentUrl, String systemPrompt,
+                                     String userPrompt, int maxOutputTokens) {
+        Span span = tracer.spanBuilder("chat " + transcribeModelId).startSpan();
+        tagWorkbench(span);
+        try (Scope ignored = span.makeCurrent()) {
+            span.setAttribute("gen_ai.system", "aws.bedrock");
+            metadata.tagDefaults(span);
+            span.setAttribute("gen_ai.operation.name", "chat");
+            span.setAttribute("gen_ai.request.model", transcribeModelId);
+            span.setAttribute("gen_ai.request.max_tokens", maxOutputTokens);
+            metadata.tag(span, "document_name", extractFileName(documentUrl));
+            byte[] documentBytes = s3ContentReader.download(documentUrl);
+            metadata.tag(span, "document_size_bytes", documentBytes.length);
+            if (captureContent) {
+                span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
+            }
+            List<ContentBlock> blocks = new ArrayList<>();
+            blocks.add(ContentBlock.fromDocument(DocumentBlock.builder()
+                    .format(DocumentFormat.PDF)
+                    .name("study-material")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(documentBytes)))
+                    .build()));
+            blocks.add(ContentBlock.fromText(userPrompt));
+            ConverseResponse response;
+            try {
+                response = bedrockClient.converse(request -> request
+                        .modelId(transcribeModelId)
+                        .system(SystemContentBlock.fromText(systemPrompt))
+                        .messages(Message.builder().role(ConversationRole.USER).content(blocks).build())
+                        .inferenceConfig(config -> config.maxTokens(maxOutputTokens)));
+            } catch (AwsServiceException e) {
+                log.error("Bedrock 전사 호출 실패 [{} / HTTP {} / model={}]", awsErrorCode(e), e.statusCode(),
+                        transcribeModelId, e);
+                throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
+            } catch (SdkClientException e) {
+                log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
+                throw new BedrockApiException(e);
+            }
+            tagUsage(span, response, transcribeModelId);
+            String text = response.output().message().content().stream()
+                    .map(ContentBlock::text)
+                    .filter(t -> t != null && !t.isBlank())
+                    .findFirst()
+                    .orElse("");
+            if (response.stopReason() == StopReason.MAX_TOKENS) {
+                log.warn("전사 출력이 상한에 잘림 [model={}, maxTokens={}, document={}]", transcribeModelId,
+                        maxOutputTokens, extractFileName(documentUrl));
+            }
+            if (captureContent) {
+                span.setAttribute("gen_ai.completion", text);
+            }
+            return text;
         } catch (RuntimeException e) {
             span.recordException(e);
             span.setStatus(StatusCode.ERROR);
@@ -425,6 +506,82 @@ public class SdkBedrockLlmClient implements LlmClient {
             throw new QuizJsonParseException(response.stopReasonAsString(), e);
         }
         return result;
+    }
+
+    // 클러스터 실험(DEV-417) — 문서 전문 1회 호출로 학습 목표·개념 목록을 JSON 스키마로 강제 추출. 모델 ID가 null이면 프로덕션 기본 모델.
+    @Override
+    public ConceptExtraction extractConcepts(String requestedModelId, String systemPrompt, String userPrompt) {
+        String generationModelId = requestedModelId != null ? requestedModelId : modelId;
+        Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
+        tagWorkbench(span);
+        try (Scope ignored = span.makeCurrent()) {
+            span.setAttribute("gen_ai.system", "aws.bedrock");
+            metadata.tagDefaults(span);
+            span.setAttribute("gen_ai.operation.name", "chat");
+            span.setAttribute("gen_ai.request.model", generationModelId);
+            span.setAttribute("gen_ai.request.max_tokens", maxTokens);
+            if (captureContent) {
+                span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
+            }
+            ConverseResponse response;
+            try {
+                response = bedrockClient.converse(request -> request
+                        .modelId(generationModelId)
+                        .system(SystemContentBlock.fromText(systemPrompt))
+                        .messages(Message.builder()
+                                .role(ConversationRole.USER)
+                                .content(ContentBlock.fromText(userPrompt))
+                                .build())
+                        .outputConfig(output -> output.textFormat(format -> format
+                                .type(OutputFormatType.JSON_SCHEMA)
+                                .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
+                                        .name("concepts")
+                                        .description("학습 목표와 핵심 개념 목록")
+                                        .schema(CONCEPT_SCHEMA)))))
+                        .inferenceConfig(config -> config.maxTokens(maxTokens)));
+            } catch (AwsServiceException e) {
+                log.error("Bedrock 개념 추출 호출 실패 [{} / HTTP {}]", awsErrorCode(e), e.statusCode(), e);
+                throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
+            } catch (SdkClientException e) {
+                log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
+                throw new BedrockApiException(e);
+            }
+            tagUsage(span, response, generationModelId);
+            return extractConcepts(response, span);
+        } catch (RuntimeException e) {
+            span.recordException(e);
+            span.setStatus(StatusCode.ERROR);
+            span.setAttribute("error.type", e.getClass().getSimpleName());
+            throw e;
+        } finally {
+            span.end();
+        }
+    }
+
+    // 개념 JSON → DTO. 빈 문자열 개념은 버린다
+    private ConceptExtraction extractConcepts(ConverseResponse response, Span span) {
+        String json = response.output().message().content().stream()
+                .map(ContentBlock::text)
+                .filter(text -> text != null && !text.isBlank())
+                .findFirst()
+                .orElseThrow(() -> new QuizJsonParseException(response.stopReasonAsString(), null));
+        if (captureContent) {
+            span.setAttribute("gen_ai.completion", json);
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(json, new TypeReference<>() {});
+            List<String> concepts = objectMapper.convertValue(parsed.get("concepts"),
+                    new TypeReference<List<String>>() {});
+            Object goal = parsed.get("learningGoal");
+            return new ConceptExtraction(goal == null ? "" : goal.toString(),
+                    concepts == null ? List.of() : concepts.stream()
+                            .filter(concept -> concept != null && !concept.isBlank())
+                            .map(String::strip)
+                            .toList());
+        } catch (Exception e) {
+            log.error("개념 추출 응답 파싱 실패 [응답 길이: {}]", json.length(), e);
+            throw new QuizJsonParseException(response.stopReasonAsString(), e);
+        }
     }
 
     private List<QuizCommand> doGenerate(QuizSourceDocument source, String query, Span span) {

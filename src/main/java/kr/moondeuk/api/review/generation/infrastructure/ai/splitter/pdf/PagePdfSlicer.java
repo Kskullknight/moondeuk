@@ -26,25 +26,32 @@ public class PagePdfSlicer {
     public List<PdfSliceArtifact> slice(PDDocument source, PdfSliceParams params,
                                         String memberId, String previewId) {
         List<PdfSliceArtifact> slices = params.pagesPerSlice() != null
-                ? sliceByFixedPages(source, params.pagesPerSlice(), memberId, previewId)
-                : sliceByByteBudget(source, params.maxSliceBytes(), memberId, previewId);
+                ? sliceByFixedPages(source, params.pagesPerSlice(), params.overlapPages(), memberId, previewId)
+                : sliceByByteBudget(source, params.maxSliceBytes(), params.maxPagesPerSlice(), memberId, previewId);
         store.storeManifest(memberId, previewId, slices);
         return slices;
     }
 
-    private List<PdfSliceArtifact> sliceByFixedPages(PDDocument source, int pagesPerSlice,
+    // 창 시작은 (pagesPerSlice − overlap) 씩 전진. 마지막 창이 이전 창에 완전히 포함되면(끝 페이지가 같으면) 만들지 않는다
+    private List<PdfSliceArtifact> sliceByFixedPages(PDDocument source, int pagesPerSlice, int overlapPages,
                                                      String memberId, String previewId) {
         int pageCount = source.getNumberOfPages();
+        int step = pagesPerSlice - overlapPages;
         List<PdfSliceArtifact> slices = new ArrayList<>();
-        for (int start = 0; start < pageCount; start += pagesPerSlice) {
+        int previousEnd = -1;
+        for (int start = 0; start < pageCount; start += step) {
             int end = Math.min(start + pagesPerSlice - 1, pageCount - 1);
+            if (end <= previousEnd) {
+                break;
+            }
             slices.add(confirm(source, start, end, serializeRange(source, start, end), memberId, previewId,
                     slices.size() + 1));
+            previousEnd = end;
         }
         return slices;
     }
 
-    private List<PdfSliceArtifact> sliceByByteBudget(PDDocument source, long maxSliceBytes,
+    private List<PdfSliceArtifact> sliceByByteBudget(PDDocument source, long maxSliceBytes, int maxPages,
                                                      String memberId, String previewId) {
         int pageCount = source.getNumberOfPages();
         List<PdfSliceArtifact> slices = new ArrayList<>();
@@ -59,8 +66,10 @@ public class PagePdfSlicer {
                 candidateBytes = serializeRange(source, page, page);
                 continue;
             }
-            byte[] trial = serializeRange(source, candidateStart, page);
-            if (trial.length > maxSliceBytes) {
+            // 페이지 상한에 닿으면 직렬화 시도 없이 닫는다 — 바이트가 남아도 모델 페이지 한도가 먼저다
+            boolean pageCapReached = page - candidateStart + 1 > maxPages;
+            byte[] trial = pageCapReached ? null : serializeRange(source, candidateStart, page);
+            if (pageCapReached || trial.length > maxSliceBytes) {
                 slices.add(confirm(source, candidateStart, candidateEnd, candidateBytes, memberId, previewId,
                         slices.size() + 1));
                 // trial(기존 후보 + 이번 페이지)은 재사용할 수 없다 — 이번 페이지 단독으로 다시 직렬화한다

@@ -26,7 +26,8 @@ public class QuizFolder {
     Instant createdAt;
     Instant updatedAt;
     List<Quiz> quizzes;
-    // 가입 시 시드되는 예시 폴더 여부(DEV-394) — 클라이언트가 잠금화면 큐에서만 제외한다.
+    // 구 가입 시드 예시 폴더 여부(DEV-394) — 시드는 제거됐고(DEV-512) 새로 생기지 않지만,
+    // 마이그레이션 전 잔존 데이터와 구버전 클라이언트 필터 호환을 위해 플래그는 유지한다.
     boolean example;
 
     QuizFolder(String id, String memberId, List<QuizFolderSource> sources,
@@ -65,13 +66,6 @@ public class QuizFolder {
         QuizFolder folder = new QuizFolder(folderId, memberId, new ArrayList<>(sources),
                 name, true, now, now, quizzes);
         return new QuizFolderCreation(folder, skippedCount);
-    }
-
-    // 예시 폴더(DEV-394) — 원천 소스 없이 앱이 정의한 콘텐츠로 만든다. 그 외 동작은 일반 폴더와 동일.
-    public static QuizFolder createExample(String memberId, String name, List<QuizCommand> commands) {
-        QuizFolder folder = create(memberId, name, List.of(), commands).folder();
-        folder.example = true;
-        return folder;
     }
 
     // 단일 소스 폴더 — 기존 호출부 호환용 위임

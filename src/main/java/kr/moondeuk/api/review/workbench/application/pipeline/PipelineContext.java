@@ -15,12 +15,49 @@ public record PipelineContext(
 ) {
 
     public int intOption(String key, int defaultValue) {
+        Integer value = intOptionOrNull(key);
+        return value == null ? defaultValue : value;
+    }
+
+    // 없거나 비어 있으면 null — 호출 측이 "지정 안 함"을 구분해야 할 때(서비스 기본값 위임)
+    public Integer intOptionOrNull(String key) {
         Object value = options.get(key);
         if (value instanceof Number number) {
             return number.intValue();
         }
         if (value instanceof String text && !text.isBlank()) {
             return Integer.parseInt(text.trim());
+        }
+        return null;
+    }
+
+    public Double doubleOptionOrNull(String key) {
+        Object value = options.get(key);
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        if (value instanceof String text && !text.isBlank()) {
+            return Double.parseDouble(text.trim());
+        }
+        return null;
+    }
+
+    // "true"/"false" 문자열도 허용 — 폼 입력이 문자열로 올 수 있다
+    public boolean boolOption(String key, boolean defaultValue) {
+        Object value = options.get(key);
+        if (value instanceof Boolean flag) {
+            return flag;
+        }
+        if (value instanceof String text && !text.isBlank()) {
+            return Boolean.parseBoolean(text.trim());
+        }
+        return defaultValue;
+    }
+
+    public String stringOption(String key, String defaultValue) {
+        Object value = options.get(key);
+        if (value instanceof String text && !text.isBlank()) {
+            return text.trim();
         }
         return defaultValue;
     }

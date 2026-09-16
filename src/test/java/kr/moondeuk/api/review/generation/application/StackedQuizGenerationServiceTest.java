@@ -17,6 +17,7 @@ import static org.mockito.Mockito.when;
 
 import kr.moondeuk.api.review.generation.application.dto.SegmentImportance;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult;
+import kr.moondeuk.api.review.generation.application.dto.StackedOverrides;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -404,5 +405,26 @@ class StackedQuizGenerationServiceTest {
         // "가나다라" 4자 → 2토큰, "abcd" 4자 → 1토큰
         assertThat(StackedQuizGenerationService.estimateTokens("가나다라")).isEqualTo(2);
         assertThat(StackedQuizGenerationService.estimateTokens("abcd")).isEqualTo(1);
+    }
+
+    @Test
+    void 오버라이드는_예산과_경계_임계를_프로퍼티_대신_쓴다() {
+        // given — 프로퍼티 예산 30·α 0.75. 오버라이드 예산 2·α 0.0(경계 절대 없음)
+        List<Chunk> chunks = List.of(Chunk.of("주제A-1"), Chunk.of("주제A-2"), Chunk.of("주제B-1"));
+        when(embeddingClient.embed(anyString())).thenAnswer(inv ->
+                ((String) inv.getArgument(0)).contains("주제B") ? new float[]{0f, 1f} : new float[]{1f, 0f});
+        when(llmClient.summarize(eq(MODEL), anyString(), anyString(), anyInt())).thenReturn("요약");
+        when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenReturn(List.of(quiz()));
+
+        // when
+        StackedGenerationResult result = service.generateFromChunks(chunks, MODEL, null,
+                new StackedOverrides(2, 0.0, null));
+
+        // then — α 0이면 sim < 0이 불가능해 세그먼트 1개, 예산 2가 그 세그먼트에 배분
+        assertThat(result.segmentCount()).isEqualTo(1);
+        assertThat(result.segments().get(0).allocated()).isEqualTo(2);
+        ArgumentCaptor<String> instruction = ArgumentCaptor.forClass(String.class);
+        verify(llmClient).generateQuizCommandsFromMarkdown(eq("주제A-1\n\n주제A-2\n\n주제B-1"), instruction.capture());
+        assertThat(instruction.getValue()).contains("2문제");
     }
 }

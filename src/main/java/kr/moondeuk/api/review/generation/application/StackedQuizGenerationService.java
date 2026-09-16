@@ -1,6 +1,7 @@
 package kr.moondeuk.api.review.generation.application;
 
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult;
+import kr.moondeuk.api.review.generation.application.dto.StackedOverrides;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.BoundaryDecision;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.SegmentPlan;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.SummaryStep;
@@ -90,6 +91,16 @@ public class StackedQuizGenerationService {
     // generationModelId가 null이면 프로덕션 기본 모델 — 워크벤치가 생성 모델을 실험 변수로 바꿀 때만 지정
     public StackedGenerationResult generateFromChunks(List<Chunk> chunks, String summaryModelId,
                                                       String generationModelId) {
+        return generateFromChunks(chunks, summaryModelId, generationModelId, StackedOverrides.NONE);
+    }
+
+    // overrides: 요청 단위 예산·경계 파라미터(null 필드는 프로퍼티) — 워크벤치가 네 파이프라인의 문항 예산을 통일할 때 쓴다
+    public StackedGenerationResult generateFromChunks(List<Chunk> chunks, String summaryModelId,
+                                                      String generationModelId, StackedOverrides overrides) {
+        StackedOverrides safe = overrides == null ? StackedOverrides.NONE : overrides;
+        int budget = safe.totalBudget() != null ? safe.totalBudget() : totalQuizBudget;
+        double alpha = safe.boundaryAlpha() != null ? safe.boundaryAlpha() : boundaryAlpha;
+        int minChunks = safe.minSegmentChunks() != null ? safe.minSegmentChunks() : minSegmentChunks;
         if (chunks.size() <= 1) {
             // 청크 1개면 요약이 무의미 — v4와 동일하게 원문으로 바로 생성 (설계 문서 §2)
             String text = chunks.isEmpty() ? "" : chunks.get(0).getText();
@@ -118,9 +129,9 @@ public class StackedQuizGenerationService {
             double sim = cosine(embeddingClient.embed(summary), embeddingClient.embed(nextChunk));
             // 세그먼트 첫 측정(두 번째 청크)은 기준선에만 편입 — 세 번째 청크부터 판정.
             // minSegmentChunks 조건은 상향 설정(3+) 시 초반 판정을 미루는 안전판으로만 남긴다
-            boolean judged = segmentChunkCount >= minSegmentChunks && !segmentSims.isEmpty();
+            boolean judged = segmentChunkCount >= minChunks && !segmentSims.isEmpty();
             Double baseline = segmentSims.isEmpty() ? null : mean(segmentSims);
-            Double threshold = baseline == null ? null : boundaryAlpha * baseline;
+            Double threshold = baseline == null ? null : alpha * baseline;
             boolean boundary = judged && sim < threshold;
             boundaries.add(new BoundaryDecision(i, sim, baseline, threshold, boundary));
             log.info("적층 경계 판정 [seg={}, chunk={}, sim={}, baseline={}, boundary={}]",
@@ -157,7 +168,7 @@ public class StackedQuizGenerationService {
         List<SegmentSpec> specs = drafts.stream()
                 .map(draft -> new SegmentSpec(draft.start(), draft.end(), draft.allocationInput()))
                 .toList();
-        SegmentGeneration generation = segmentQuizGenerator.generate(chunks, specs, totalQuizBudget, generationModelId);
+        SegmentGeneration generation = segmentQuizGenerator.generate(chunks, specs, budget, generationModelId);
         return new StackedGenerationResult(chunks.size(), segment, generation.allQuizzes(), steps, boundaries,
                 generation.plans(), generation.calls());
     }

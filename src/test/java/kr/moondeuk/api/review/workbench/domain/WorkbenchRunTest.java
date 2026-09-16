@@ -70,4 +70,12 @@ class WorkbenchRunTest {
         assertThat(done.persistError()).isNull();
         assertThat(done.withPersistError("디스크 없음").persistError()).isEqualTo("디스크 없음");
     }
+
+    @Test
+    void 청킹_오버라이드는_상태_전이_후에도_유지된다() {
+        SplitOptions split = new SplitOptions(500, null, null);
+        WorkbenchRun run = run().withSplit(split).completed(Map.of(), T0);
+        assertThat(run.split()).isEqualTo(split);
+        assertThat(run().split()).isNull();
+    }
 }

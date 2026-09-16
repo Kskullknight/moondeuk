@@ -85,5 +85,16 @@ class FileSplitterFactoryTest {
             assertThatThrownBy(() -> factory.create(FileType.PDF))
                     .isInstanceOf(UnsupportedOperationException.class);
         }
+
+        @Test
+        void TXT는_평문_스플리터를_만든다() {
+            assertThat(factory.create(FileType.TXT)).isInstanceOf(PlainTextSplitter.class);
+        }
+
+        @Test
+        void DOC_DOCX는_아직_분할하지_않는다() {
+            assertThatThrownBy(() -> factory.create(FileType.DOCX)).isInstanceOf(UnsupportedOperationException.class);
+            assertThatThrownBy(() -> factory.create(FileType.DOC)).isInstanceOf(UnsupportedOperationException.class);
+        }
     }
 }

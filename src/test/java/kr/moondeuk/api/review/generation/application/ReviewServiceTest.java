@@ -4,9 +4,13 @@ import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.billing.domain.ChargeMethod;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
+import kr.moondeuk.api.review.generation.exception.LlmDocumentSizeLimitExceededException;
 import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
+import kr.moondeuk.api.review.generation.exception.SourceParseException;
+import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
 import kr.moondeuk.api.review.generation.application.dto.StartedJob;
@@ -47,6 +51,8 @@ class ReviewServiceTest {
     RecordingGenerationService generationService;
     GenerationBillingService billingService;
     private LlmInputTokenPolicy tokenPolicy;
+    QuizGenerationServiceTest.RecordingAnalytics analytics;
+    SimpleMeterRegistry meterRegistry;
     ReviewService reviewService;
 
     Content file1;
@@ -59,8 +65,11 @@ class ReviewServiceTest {
         generationService = new RecordingGenerationService();
         billingService = mock(GenerationBillingService.class);
         tokenPolicy = mock(LlmInputTokenPolicy.class);
+        analytics = new QuizGenerationServiceTest.RecordingAnalytics();
+        meterRegistry = new SimpleMeterRegistry();
         reviewService = new ReviewService(contentRepository, jobRepository, generationService,
-                new FolderNamingPolicy(255, "제목 없음"), billingService, tokenPolicy);
+                new FolderNamingPolicy(255, "제목 없음"), billingService, tokenPolicy, new GenerationRouter("v4", false),
+                analytics, meterRegistry);
 
         file1 = contentRepository.save(Content.create("file-1", "member-1", "1주차", FileType.MD, 10L, "https://s3/1.md"));
         file2 = contentRepository.save(Content.create("file-2", "member-1", "2주차", FileType.PDF, 20L, "https://s3/2.pdf"));
@@ -259,6 +268,24 @@ class ReviewServiceTest {
             // 실제로 cancelCharge는 호출된다 (QUOTA 분기에서 no-op)
             verify(billingService).cancelCharge("member-1", ChargeMethod.QUOTA, 1);
         }
+
+        @Test
+        void cluster_모드에서도_모든_파일에_토큰_검사를_하고_바이트_가드는_V4_파일에만_건다() {
+            ReviewService clusterMode = new ReviewService(contentRepository, jobRepository, generationService,
+                    new FolderNamingPolicy(255, "제목 없음"), billingService, tokenPolicy,
+                    new GenerationRouter("cluster", false), analytics, meterRegistry);
+            Content docx = contentRepository.save(Content.create("file-3", "member-1", "3주차", FileType.DOCX, 30L,
+                    "https://s3/3.docx"));
+
+            clusterMode.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId(), file2.getId(), docx.getId()))));
+
+            verify(tokenPolicy).check(file1);   // md → CLUSTER 지만 토큰 검사는 그대로
+            verify(tokenPolicy).check(file2);   // pdf → PDF_SLICES 지만 토큰 검사는 그대로
+            verify(tokenPolicy).check(docx);    // docx → V4
+            verify(tokenPolicy).checkDocumentBytes(docx);          // 바이트 가드는 V4 파일에만
+            verify(tokenPolicy, never()).checkDocumentBytes(file1);
+        }
     }
 
     @Nested
@@ -304,6 +331,78 @@ class ReviewServiceTest {
         }
     }
 
+    // 요청 시점 거절(400·502)은 잡이 없어 잡 경로 계측을 타지 않는다 — 거절도 PostHog·카운터에 남겨야
+    // "생성 시도했다가 튕긴 사용자"가 관측에서 증발하지 않는다. reason은 API 응답 code의 소문자.
+    @Nested
+    class 생성_요청_거절_계측 {
+
+        private void assertRejectionRecorded(String reason) {
+            assertThat(analytics.events).containsExactly("quiz_generation_failed");
+            assertThat(analytics.lastReason).isEqualTo(reason);
+            assertThat(meterRegistry.counter("quiz.generation.failed",
+                    "stage", "request", "reason", reason).count()).isEqualTo(1.0);
+        }
+
+        @Test
+        void 토큰_초과_거절_시_quiz_generation_failed와_실패_카운터를_남기고_예외를_그대로_던진다() {
+            doThrow(new LlmInputTokenLimitExceededException(file1.getId(), 100_001, 100_000))
+                    .when(tokenPolicy).check(any());
+
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId())))))
+                    .isInstanceOf(LlmInputTokenLimitExceededException.class);
+
+            assertRejectionRecorded("llm_input_token_exceeded");
+            assertThat(generationService.firedJobIds).isEmpty();
+            verify(billingService, never()).charge(anyString(), anyInt());
+        }
+
+        @Test
+        void 문서_바이트_초과_거절은_source_size_exceeded_사유로_남는다() {
+            doThrow(new LlmDocumentSizeLimitExceededException(file1.getId(), 5_000_000L, 4_500_000L))
+                    .when(tokenPolicy).checkDocumentBytes(any());
+
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId())))))
+                    .isInstanceOf(LlmDocumentSizeLimitExceededException.class);
+
+            assertRejectionRecorded("source_size_exceeded");
+        }
+
+        @Test
+        void 파일_해석_실패_거절은_source_parse_failed_사유로_남는다() {
+            doThrow(new SourceParseException(file1.getId(), "1주차", new RuntimeException("깨진 파일")))
+                    .when(tokenPolicy).check(any());
+
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId())))))
+                    .isInstanceOf(SourceParseException.class);
+
+            assertRejectionRecorded("source_parse_failed");
+        }
+
+        @Test
+        void 토큰_계산_실패_거절은_token_count_failed_사유로_남는다() {
+            doThrow(new TokenCountException(TokenCountException.FailureType.PROVIDER_FAILURE, "provider 실패"))
+                    .when(tokenPolicy).check(any());
+
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId())))))
+                    .isInstanceOf(TokenCountException.class);
+
+            assertRejectionRecorded("token_count_failed");
+        }
+
+        @Test
+        void 콘텐츠_없음이나_권한_거절은_생성_실패로_계측하지_않는다() {
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of("ghost-file")))))
+                    .isInstanceOf(ContentNotFoundException.class);
+
+            assertThat(analytics.events).isEmpty();
+        }
+    }
+
     @Nested
     class 잡_폴링 {
 
@@ -346,7 +445,7 @@ class ReviewServiceTest {
         final List<String> firedJobIds = new ArrayList<>();
 
         RecordingGenerationService() {
-            super(null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         @Override

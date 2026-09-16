@@ -20,7 +20,9 @@ import kr.moondeuk.api.review.workbench.application.pipeline.QuizPipeline;
 import kr.moondeuk.api.review.workbench.domain.PipelineMetrics;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
 import kr.moondeuk.api.review.workbench.domain.PipelineStatus;
+import kr.moondeuk.api.review.workbench.domain.RunSlot;
 import kr.moondeuk.api.review.workbench.domain.RunStatus;
+import kr.moondeuk.api.review.workbench.domain.SplitOptions;
 import kr.moondeuk.api.review.workbench.domain.WorkbenchRun;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunAccessDeniedException;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunNotFoundException;
@@ -295,5 +297,103 @@ class WorkbenchRunServiceTest {
                 .isInstanceOf(WorkbenchRunAccessDeniedException.class);
         assertThatThrownBy(() -> service.get(MEMBER, "ghost"))
                 .isInstanceOf(WorkbenchRunNotFoundException.class);
+    }
+
+    @Test
+    void 청킹_오버라이드는_분할에_전달되고_실행에_기록된다() {
+        // given
+        SplitOptions split = new SplitOptions(500, 3000, 150);
+        when(splitPreviewService.preview(MEMBER, FILE, 500, 3000, 150)).thenReturn(CHUNKS);
+
+        // when
+        WorkbenchRun run = service(okPipeline).start(MEMBER, FILE, List.of("ok"), "model", null, null, Map.of(), split);
+
+        // then
+        verify(splitPreviewService).preview(MEMBER, FILE, 500, 3000, 150);
+        assertThat(registry.find(run.runId()).orElseThrow().split()).isEqualTo(split);
+    }
+
+    @Test
+    void 실행_메모는_공백을_다듬어_기록되고_비면_null이다() {
+        WorkbenchRun labeled = service(okPipeline).start(MEMBER, FILE, List.of("ok"), "model", null, null, Map.of(),
+                null, "  레시피 재현 1회차  ");
+        WorkbenchRun blank = service(okPipeline).start(MEMBER, FILE, List.of("ok"), "model", null, null, Map.of(),
+                null, "   ");
+
+        assertThat(labeled.label()).isEqualTo("레시피 재현 1회차");
+        assertThat(blank.label()).isNull();
+    }
+
+    @Test
+    void 같은_파이프라인을_다른_옵션의_슬롯으로_여러_번_실행하고_키로_구분한다() {
+        // given — probe가 받은 옵션을 기록
+        java.util.List<Object> seen = new java.util.ArrayList<>();
+        QuizPipeline probe = pipeline("probe", ctx -> {
+            seen.add(ctx.stringOption("mode", "none"));
+            return EMPTY;
+        });
+
+        // when
+        WorkbenchRun run = service(probe, okPipeline).startSlots(MEMBER, FILE, "model", null, null, null, null,
+                List.of(new RunSlot(null, "probe", Map.of("mode", "a")),
+                        new RunSlot(null, "ok", Map.of()),
+                        new RunSlot(null, "probe", Map.of("mode", "b"))));
+
+        // then
+        WorkbenchRun stored = registry.find(run.runId()).orElseThrow();
+        assertThat(stored.pipelineIds()).containsExactly("probe#1", "ok", "probe#2");
+        assertThat(stored.slots()).extracting(RunSlot::pipeline).containsExactly("probe", "ok", "probe");
+        assertThat(stored.outcomes().keySet()).containsExactly("probe#1", "ok", "probe#2");
+        assertThat(stored.outcomes().values()).allSatisfy(o -> assertThat(o.status()).isEqualTo(PipelineStatus.SUCCEEDED));
+        assertThat(seen).containsExactlyInAnyOrder("a", "b");
+    }
+
+    @Test
+    void 슬롯은_최대_4개이고_모르는_파이프라인은_거부한다() {
+        List<RunSlot> five = java.util.Collections.nCopies(5, new RunSlot(null, "ok", Map.of()));
+        assertThatThrownBy(() -> service(okPipeline).startSlots(MEMBER, FILE, "model", null, null, null, null, five))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("최대 4");
+        assertThatThrownBy(() -> service(okPipeline).startSlots(MEMBER, FILE, "model", null, null, null, null,
+                List.of(new RunSlot(null, "ghost", Map.of()))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("알 수 없는 파이프라인");
+        assertThatThrownBy(() -> service(okPipeline).startSlots(MEMBER, FILE, "model", null, null, null, null,
+                List.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void 채점은_실행에_있는_슬롯_문항만_받아_저장하고_파일에도_남긴다() {
+        // given — ok 파이프라인이 문항 2개를 낸다
+        QuizPipeline two = pipeline("two", ctx -> new PipelineResult(
+                List.of(new PipelineResult.GeneratedQuiz("q1", "a", List.of("a", "b", "c", "d"), null),
+                        new PipelineResult.GeneratedQuiz("q2", "a", List.of("a", "b", "c", "d"), null)),
+                List.of(), List.of(), Map.of()));
+        WorkbenchRunService service = service(two);
+        WorkbenchRun run = service.start(MEMBER, FILE, List.of("two"), "model", Map.of());
+
+        // when
+        WorkbenchRun graded = service.grade(MEMBER, run.runId(), Map.of("two", Map.of("0", "PASS", "1", "FAIL")));
+
+        // then
+        assertThat(graded.grades().get("two")).containsEntry("0", "PASS").containsEntry("1", "FAIL");
+        assertThat(registry.find(run.runId()).orElseThrow().grades()).isEqualTo(graded.grades());
+        verify(fileStore, times(2)).save(any());
+        // 없는 슬롯·범위 밖 인덱스·PASS/FAIL 외 값은 거부
+        assertThatThrownBy(() -> service.grade(MEMBER, run.runId(), Map.of("ghost", Map.of("0", "PASS"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.grade(MEMBER, run.runId(), Map.of("two", Map.of("5", "PASS"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.grade(MEMBER, run.runId(), Map.of("two", Map.of("0", "MAYBE"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.grade("other", run.runId(), Map.of()))
+                .isInstanceOf(WorkbenchRunAccessDeniedException.class);
+    }
+
+    @Test
+    void 청킹_오버라이드가_없으면_기본값으로_분할한다() {
+        WorkbenchRun run = service(okPipeline).start(MEMBER, FILE, List.of("ok"), "model", null, null, Map.of(), null);
+
+        verify(splitPreviewService).preview(MEMBER, FILE, null, null, null);
+        assertThat(run.split()).isNull();
     }
 }

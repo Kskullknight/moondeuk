@@ -10,6 +10,8 @@ import kr.moondeuk.api.review.workbench.domain.PipelineCost;
 import kr.moondeuk.api.review.workbench.domain.PipelineMetrics;
 import kr.moondeuk.api.review.workbench.domain.PipelineOutcome;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
+import kr.moondeuk.api.review.workbench.domain.RunSlot;
+import kr.moondeuk.api.review.workbench.domain.SplitOptions;
 import kr.moondeuk.api.review.workbench.domain.WorkbenchRun;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunAccessDeniedException;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunNotFoundException;
@@ -47,6 +49,8 @@ public class WorkbenchRunService {
     private final TaskExecutor executor;
     private final Clock clock;
     private final int defaultBudget;
+    // 한 실행의 슬롯 상한 — UI 슬롯 4개와 맞춘다
+    static final int MAX_SLOTS = 4;
 
     public WorkbenchRunService(SplitPreviewService splitPreviewService,
                                List<QuizPipeline> pipelines,
@@ -75,30 +79,62 @@ public class WorkbenchRunService {
         return start(memberId, fileId, pipelineIds, summaryModelId, null, null, options);
     }
 
-    // generationModelId: null이면 프로덕션 기본 생성 모델. options: 파이프라인 id → 그 파이프라인 몫의 오버라이드(모르는 id는 무시).
     public WorkbenchRun start(String memberId, String fileId, List<String> pipelineIds, String summaryModelId,
                               String generationModelId, Integer totalBudget, Map<String, Map<String, Object>> options) {
-        if (summaryModelId == null || summaryModelId.isBlank()) {
-            throw new IllegalArgumentException("summaryModelId는 필수입니다");
-        }
+        return start(memberId, fileId, pipelineIds, summaryModelId, generationModelId, totalBudget, options, null);
+    }
+
+    // generationModelId: null이면 프로덕션 기본 생성 모델. options: 파이프라인 id → 그 파이프라인 몫의 오버라이드(모르는 id는 무시).
+    // split: 실행 단위 청킹 오버라이드 — 분할은 1회라 모든 파이프라인에 같이 적용된다 (null이면 기본값).
+    public WorkbenchRun start(String memberId, String fileId, List<String> pipelineIds, String summaryModelId,
+                              String generationModelId, Integer totalBudget, Map<String, Map<String, Object>> options,
+                              SplitOptions split) {
+        return start(memberId, fileId, pipelineIds, summaryModelId, generationModelId, totalBudget, options, split,
+                null);
+    }
+
+    // 옛 형식 — 파이프라인 id마다 슬롯 하나(id별 옵션). label: 사용자 실행 메모(선택)
+    public WorkbenchRun start(String memberId, String fileId, List<String> pipelineIds, String summaryModelId,
+                              String generationModelId, Integer totalBudget, Map<String, Map<String, Object>> options,
+                              SplitOptions split, String label) {
         if (pipelineIds == null || pipelineIds.isEmpty()) {
             throw new IllegalArgumentException("pipelines는 하나 이상이어야 합니다");
         }
-        for (String id : pipelineIds) {
-            if (!pipelines.containsKey(id)) {
-                throw new IllegalArgumentException("알 수 없는 파이프라인: " + id + " (등록: " + pipelines.keySet() + ")");
+        return startSlots(memberId, fileId, summaryModelId, generationModelId, totalBudget, split, label,
+                RunSlot.fromPipelines(pipelineIds, options));
+    }
+
+    // 슬롯(파이프라인 + 옵션) 목록으로 시작 — 같은 파이프라인을 다른 옵션으로 여러 번 태운다. 키는 여기서 부여한다.
+    public WorkbenchRun startSlots(String memberId, String fileId, String summaryModelId, String generationModelId,
+                                   Integer totalBudget, SplitOptions split, String label, List<RunSlot> requested) {
+        if (summaryModelId == null || summaryModelId.isBlank()) {
+            throw new IllegalArgumentException("summaryModelId는 필수입니다");
+        }
+        if (requested == null || requested.isEmpty()) {
+            throw new IllegalArgumentException("슬롯은 하나 이상이어야 합니다");
+        }
+        if (requested.size() > MAX_SLOTS) {
+            throw new IllegalArgumentException("슬롯은 최대 " + MAX_SLOTS + "개입니다: " + requested.size());
+        }
+        for (RunSlot slot : requested) {
+            if (!pipelines.containsKey(slot.pipeline())) {
+                throw new IllegalArgumentException("알 수 없는 파이프라인: " + slot.pipeline() + " (등록: "
+                        + pipelines.keySet() + ")");
             }
         }
-        List<Chunk> chunks = splitPreviewService.preview(memberId, fileId, null, null, null);
+        List<RunSlot> slots = RunSlot.assignKeys(requested);
+        List<Chunk> chunks = split == null
+                ? splitPreviewService.preview(memberId, fileId, null, null, null)
+                : splitPreviewService.preview(memberId, fileId, split.minChars(), split.maxChars(),
+                        split.forceMergeChars());
 
-        WorkbenchRun run = WorkbenchRun.start(UUID.randomUUID().toString(), memberId, fileId, summaryModelId,
-                pipelineIds, chunks.size(), clock.instant());
+        WorkbenchRun run = WorkbenchRun.startSlots(UUID.randomUUID().toString(), memberId, fileId, summaryModelId,
+                slots, chunks.size(), clock.instant()).withSplit(split)
+                .withLabel(label == null || label.isBlank() ? null : label.strip());
         registry.put(run);
         int budget = totalBudget != null ? totalBudget : defaultBudget;
-        Map<String, Map<String, Object>> safeOptions = options == null ? Map.of() : options;
         String generationModel = generationModelId == null || generationModelId.isBlank() ? null : generationModelId.trim();
-        executor.execute(() -> orchestrate(run.runId(), chunks, pipelineIds, summaryModelId, generationModel, budget,
-                safeOptions));
+        executor.execute(() -> orchestrate(run.runId(), chunks, slots, summaryModelId, generationModel, budget));
         return run;
     }
 
@@ -115,15 +151,15 @@ public class WorkbenchRunService {
         return run;
     }
 
-    private void orchestrate(String runId, List<Chunk> chunks, List<String> pipelineIds, String summaryModelId,
-                             String generationModelId, int budget, Map<String, Map<String, Object>> options) {
+    private void orchestrate(String runId, List<Chunk> chunks, List<RunSlot> slots, String summaryModelId,
+                             String generationModelId, int budget) {
         try {
             Supplier<List<float[]>> sharedEmbeddings = memoize(
                     () -> embeddingClient.embedAll(chunks.stream().map(Chunk::getText).toList()));
-            List<CompletableFuture<Void>> futures = pipelineIds.stream()
-                    .map(id -> CompletableFuture.runAsync(() -> runPipeline(runId, id, chunks, new PipelineContext(
-                            sharedEmbeddings, summaryModelId, generationModelId, budget,
-                            options.getOrDefault(id, Map.of()))), executor))
+            List<CompletableFuture<Void>> futures = slots.stream()
+                    .map(slot -> CompletableFuture.runAsync(() -> runPipeline(runId, slot, chunks,
+                            new PipelineContext(sharedEmbeddings, summaryModelId, generationModelId, budget,
+                                    slot.options())), executor))
                     .toList();
             CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
 
@@ -138,6 +174,39 @@ public class WorkbenchRunService {
     }
 
     // LangSmith에서 이 실행의 LLM 호출 실사용량·비용을 불러와 파이프라인별로 합산해 저장한다 (내보내기 지연 — 재호출 가능)
+    // 사람 채점 저장 — 슬롯 키와 문항 인덱스가 실행에 있는 것만 받고 verdict는 PASS|FAIL. 통째 교체 후 파일에도 남긴다.
+    public WorkbenchRun grade(String memberId, String runId, Map<String, Map<String, String>> grades) {
+        WorkbenchRun run = get(memberId, runId);
+        Map<String, Map<String, String>> clean = new java.util.LinkedHashMap<>();
+        (grades == null ? Map.<String, Map<String, String>>of() : grades).forEach((slot, verdicts) -> {
+            PipelineOutcome outcome = run.outcomes().get(slot);
+            if (outcome == null) {
+                throw new IllegalArgumentException("실행에 없는 슬롯: " + slot);
+            }
+            int quizCount = outcome.result() == null ? 0 : outcome.result().quizzes().size();
+            Map<String, String> cleanVerdicts = new java.util.LinkedHashMap<>();
+            (verdicts == null ? Map.<String, String>of() : verdicts).forEach((index, verdict) -> {
+                int i;
+                try {
+                    i = Integer.parseInt(index);
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException("문항 인덱스가 정수가 아님: " + index);
+                }
+                if (i < 0 || i >= quizCount) {
+                    throw new IllegalArgumentException("슬롯 " + slot + "에 없는 문항 인덱스: " + index);
+                }
+                if (!"PASS".equals(verdict) && !"FAIL".equals(verdict)) {
+                    throw new IllegalArgumentException("verdict는 PASS 또는 FAIL: " + verdict);
+                }
+                cleanVerdicts.put(index, verdict);
+            });
+            clean.put(slot, cleanVerdicts);
+        });
+        WorkbenchRun updated = registry.update(runId, r -> r.withGrades(clean));
+        persist(updated);
+        return registry.find(runId).orElse(updated);
+    }
+
     public WorkbenchRun loadCosts(String memberId, String runId) {
         WorkbenchRun run = get(memberId, runId);
         Map<String, Integer> quizCounts = new java.util.LinkedHashMap<>();
@@ -156,11 +225,13 @@ public class WorkbenchRunService {
         return registry.find(runId).orElse(updated);
     }
 
-    private void runPipeline(String runId, String pipelineId, List<Chunk> chunks, PipelineContext context) {
+    // 슬롯 키가 결과·트레이스 식별자 — 같은 파이프라인의 다른 옵션 실행이 섞이지 않는다
+    private void runPipeline(String runId, RunSlot slot, List<Chunk> chunks, PipelineContext context) {
+        String pipelineId = slot.key();
         long start = System.nanoTime();
         WorkbenchTraceContext.enter(runId, pipelineId);
         try {
-            PipelineResult result = pipelines.get(pipelineId).run(chunks, context);
+            PipelineResult result = pipelines.get(slot.pipeline()).run(chunks, context);
             registry.update(runId, run -> run.withOutcome(pipelineId, PipelineOutcome.succeeded(result, elapsed(start))));
             log.info("워크벤치 파이프라인 완료 [runId={}, pipeline={}, quizzes={}, {}ms]",
                     runId, pipelineId, result.quizzes().size(), elapsed(start));

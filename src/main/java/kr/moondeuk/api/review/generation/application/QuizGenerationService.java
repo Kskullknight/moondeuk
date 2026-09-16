@@ -4,6 +4,7 @@ import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
 
 import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.review.generation.application.cluster.ClusterFileQuizGenerator;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.InvalidQuizChoicesException;
 import kr.moondeuk.api.content.repository.ContentRepository;
@@ -20,6 +21,7 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
+import io.micrometer.core.instrument.MeterRegistry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.extern.slf4j.Slf4j;
@@ -51,6 +53,11 @@ public class QuizGenerationService {
     private final ReviewCardService reviewCardService;
     private final PostHogAnalytics analytics;
     private final GenerationBillingService generationBillingService;
+    private final GenerationRouter router;
+    private final ClusterFileQuizGenerator clusterGenerator;
+    private final SlicedPdfQuizGenerator pdfGenerator;
+    private final PdfTranscribeQuizGenerator pdfTranscribeGenerator;
+    private final MeterRegistry meterRegistry;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
@@ -59,7 +66,12 @@ public class QuizGenerationService {
                                  @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
                                  ReviewCardService reviewCardService,
                                  PostHogAnalytics analytics,
-                                 GenerationBillingService generationBillingService) {
+                                 GenerationBillingService generationBillingService,
+                                 GenerationRouter router,
+                                 ClusterFileQuizGenerator clusterGenerator,
+                                 SlicedPdfQuizGenerator pdfGenerator,
+                                 PdfTranscribeQuizGenerator pdfTranscribeGenerator,
+                                 MeterRegistry meterRegistry) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
         this.contentRepository = contentRepository;
@@ -68,6 +80,11 @@ public class QuizGenerationService {
         this.reviewCardService = reviewCardService;
         this.analytics = analytics;
         this.generationBillingService = generationBillingService;
+        this.router = router;
+        this.clusterGenerator = clusterGenerator;
+        this.pdfGenerator = pdfGenerator;
+        this.pdfTranscribeGenerator = pdfTranscribeGenerator;
+        this.meterRegistry = meterRegistry;
     }
 
     // 잡 실행 동안 MDC에 jobId를 심는다 — 로그의 구조화 필드이자 Sentry 이벤트 태그(SentryMdcContextProcessor)가 된다.
@@ -105,7 +122,10 @@ public class QuizGenerationService {
                 }
                 // 파일 경계가 살아 있는 이 지점에서 커맨드에 출처를 태깅한다(DEV-373) —
                 // 커맨드가 폴더 단위로 풀링된 뒤에는 어느 파일에서 왔는지 알 수 없다.
-                commands.addAll(llmClient.generateQuizCommands(quizSource(content), "").stream()
+                GenerationRoute route = router.route(content);
+                log.info("퀴즈 생성 경로 [job={}, file={}, type={}, route={}]", jobId, file.getFileId(),
+                        content.getFileType(), route);
+                commands.addAll(generateByRoute(route, content).stream()
                         .map(command -> command.withSource(
                                 content.getId(), content.getName(), sourceTypeOf(content)))
                         .toList());
@@ -122,7 +142,7 @@ public class QuizGenerationService {
         if (!job.hasAnySucceededFile()) {
             job.fail(job.overallFailureCode(), overallFailureMessage(job));
             jobRepository.save(job);
-            analytics.quizGenerationFailed(job.getMemberId(), reasonOf(job.getFailureCode()));
+            recordFailure(job);
             generationBillingService.settle(job.getMemberId(), job.getChargeMethod(),
                     job.getId(), job.getFiles().size(), 0);
             return;
@@ -149,7 +169,7 @@ public class QuizGenerationService {
             log.error("퀴즈 폴더 생성 실패: {}", jobId, e);
             job.fail(QuizGenerationFailureCode.from(e),
                     e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
-            analytics.quizGenerationFailed(job.getMemberId(), reasonOf(job.getFailureCode()));
+            recordFailure(job);
         }
         jobRepository.save(job);
         // 정산 — 쿼터: 성공 파일 적립 / 크레딧: 실패 파일 환불. 잡 상태 저장 후 수행해
@@ -161,12 +181,43 @@ public class QuizGenerationService {
 
     // PostHog reason은 잡 failureCode의 소문자 — API 응답과 같은 사실을 같은 값으로 말한다 (DEV-470).
     // 파일 단계(전 파일 실패)·폴더 단계 모두 이 한 규칙이며, job.fail(...) 이후에 호출해야 한다.
+    // 같은 reason이 실패 카운터 태그로도 남는다 — Grafana 알림·집계는 이 메트릭을 본다.
+    // (요청 시점 거절의 stage=request 카운터는 ReviewService — 잡이 없어 이 경로를 타지 않는다.)
+    private void recordFailure(QuizGenerationJob job) {
+        String reason = reasonOf(job.getFailureCode());
+        analytics.quizGenerationFailed(job.getMemberId(), reason);
+        meterRegistry.counter("quiz.generation.failed", "stage", "job", "reason", reason).increment();
+    }
+
     private static String reasonOf(QuizGenerationFailureCode code) {
         return code.name().toLowerCase(Locale.ROOT);
     }
 
     private static SourceType sourceTypeOf(Content content) {
         return content.isFromNotion() ? SourceType.NOTION : SourceType.FILE;
+    }
+
+    // 라우터가 정한 경로로 파일 하나의 커맨드를 만든다 — 예외는 파일 실패 정책이 받는다 (DEV-422)
+    private List<QuizCommand> generateByRoute(GenerationRoute route, Content content) {
+        return switch (route) {
+            case V4 -> llmClient.generateQuizCommands(quizSource(content), "");
+            case CLUSTER -> {
+                logDroppedNotionImages(content);
+                yield clusterGenerator.generate(content);
+            }
+            case PDF_SLICES -> pdfGenerator.generate(content);
+            case PDF_TRANSCRIBE -> pdfTranscribeGenerator.generate(content);
+        };
+    }
+
+    // 클러스터 경로는 텍스트만 태우므로 노션에서 이관한 이미지는 버려진다(이미지→텍스트 정규화는 후속 티켓).
+    // 몇 장이 빠졌는지 남겨 "노션 문서인데 문항이 부실하다"는 제보를 추적할 수 있게 한다 (DEV-422)
+    private void logDroppedNotionImages(Content content) {
+        if (!content.isFromNotion()) {
+            return;
+        }
+        int images = notionImageRepository.findAllByFileIdOrderByImageOrderAsc(content.getId()).size();
+        log.info("클러스터 경로는 노션 이미지를 첨부하지 않는다 [file={}, images={}]", content.getId(), images);
     }
 
     // 노션 유래 콘텐츠면 이관된 이미지를 등장 순서대로 실어 보낸다. 첨부 가능 여부·상한은 어댑터가 판단한다.

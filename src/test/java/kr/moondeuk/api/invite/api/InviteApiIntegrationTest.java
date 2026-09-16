@@ -229,7 +229,7 @@ class InviteApiIntegrationTest extends AbstractApiIntegrationTest {
                 .andExpect(status().is2xxSuccessful());
 
         // 탈퇴 상태 재로그인은 자동 복구가 아니다(DEV-386) — deleted=true 토큰으로 명시적 복구 후 진행
-        String reloginToken = loginKeepingSeed(inviteeSubject);
+        String reloginToken = login(inviteeSubject);
         mockMvc.perform(patch("/api/members/me/restore")
                         .header("Authorization", "Bearer " + reloginToken))
                 .andExpect(status().is2xxSuccessful());

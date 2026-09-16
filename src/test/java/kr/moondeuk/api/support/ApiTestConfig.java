@@ -94,6 +94,13 @@ public class ApiTestConfig {
         return new FakePdfSliceStore();
     }
 
+    // PDF 전사 결과 캐시(S3PdfTranscriptStore)의 실 S3 호출을 막는다 — 키 규칙 동일, 메모리 보관
+    @Bean
+    @Primary
+    public FakePdfTranscriptStore fakePdfTranscriptStore() {
+        return new FakePdfTranscriptStore();
+    }
+
     @Bean
     @Primary
     public S3UploadUrlIssuer fakeS3UploadUrlIssuer() {

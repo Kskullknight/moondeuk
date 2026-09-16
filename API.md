@@ -415,7 +415,7 @@
 
 노션 페이지 또는 파일(md·pdf·txt·doc·docx·ppt·pptx)을 S3에 저장하고, 복습 생성(`POST /api/reviews`)의 입력이 되는 **콘텐츠(파일)** 를 만든다. 세 엔드포인트 모두 성공 시 **201 Created**.
 
-> **소스 크기 제한(DEV-261)**: 파일·노션 공통으로 소스 하나당 **4,718,592바이트(4.5MB, Bedrock Converse 문서당 한도)** 를 넘을 수 없다. 기준값은 서버 설정(`app.content.upload.max-source-size-bytes`, 환경변수 `MAX_SOURCE_SIZE_BYTES`)으로 배포 없이 조정된다.
+> **소스 크기 제한(DEV-261)**: 파일·노션 공통으로 소스 하나당 **31,457,280바이트(30MB)** 를 넘을 수 없다. 기준값은 서버 설정(`app.content.upload.max-source-size-bytes`, 환경변수 `MAX_SOURCE_SIZE_BYTES`)으로 배포 없이 조정된다.
 
 > **허용 형식(DEV-475)**: `md`·`pdf`·`txt`·`doc`·`docx`·`ppt`·`pptx`. txt·doc·docx는 올린 원본이 그대로 저장되고 퀴즈 생성 시 모델에 네이티브 문서로 전달된다(서버가 텍스트로 바꾸지 않음). 손상된 doc·docx는 업로드는 통과하고 **퀴즈 생성 요청 시점**에 400으로 거부된다. ppt·pptx는 `complete` 시점에 렌더링 PDF로 변환되어 저장된다(아래 `complete` 참조).
 
@@ -432,9 +432,9 @@
 ```json
 {
   "type": "about:blank", "title": "Bad Request", "status": 400,
-  "detail": "파일 크기가 업로드 한도를 초과했습니다. actual=5242880, limit=4718592",
+  "detail": "파일 크기가 업로드 한도를 초과했습니다. actual=33554432, limit=31457280",
   "instance": "/api/content/files/presign",
-  "code": "SOURCE_SIZE_EXCEEDED", "limit": 4718592, "actual": 5242880
+  "code": "SOURCE_SIZE_EXCEEDED", "limit": 31457280, "actual": 33554432
 }
 ```
 
@@ -585,6 +585,9 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 #### POST /api/reviews
 업로드된 콘텐츠(파일)들을 **폴더 단위로 묶어** 퀴즈 생성 잡을 시작한다. **폴더당 잡 1개**를 만들고 즉시 반환한다(비동기). 한 폴더에 여러 파일을 묶을 수 있다.
+
+> **생성 경로(DEV-422)**: 서버 설정 `app.review.generation.pipeline` 이 `cluster` 면 md·txt 는 청킹→임베딩→클러스터별 생성, pdf·pptx 는 페이지 슬라이스별 생성으로 문서당 최대 **20문항**을 만든다(doc·docx 는 통째 생성). `v4` 면 모든 파일이 통째 1회 생성(최대 20문항). 응답·잡 상태·실패 코드 계약은 두 경로가 같다. 문서 전체 입력 토큰 상한(`LLM_INPUT_TOKEN_EXCEEDED`)과 파싱 검사는 두 경로 모두 시작 시점에 동일하게 적용된다. 통째 경로(V4)는 추가로 문서 4.5MB 바이트 상한(`SOURCE_SIZE_EXCEEDED`)을 받는다. cluster 모드의 pdf·pptx 는 5페이지 창(1페이지 겹침)으로 전사(기본 Nova Lite)한 텍스트로 클러스터 생성한다. 전사 결과는 캐시된다.
+
 - 인증: **필요**
 - 성공 상태코드: **202 Accepted**
 
@@ -638,7 +641,8 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|
 | 400 | `folders` 누락 / 폴더의 `fileIds` 가 비어 있음 |
 | 400 | 콘텐츠의 LLM 입력 토큰 상한 초과(DEV-447) — `code=LLM_INPUT_TOKEN_EXCEEDED`, `fileId`·`limit`·`actual` 포함. 해당 파일만 빼고 재요청 가능 |
-| 400 | 콘텐츠 파일을 읽을 수 없음(손상·암호화 PDF, 손상 doc·docx, 잘못된 인코딩 텍스트 — DEV-475) — `code=SOURCE_PARSE_FAILED`, `fileId`·`fileName` 포함. 잡 생성·과금 전 거부. 해당 파일을 교체하거나 빼고 재요청 |
+| 400 | 통째 생성(V4) 경로 문서가 LLM 문서당 한도 초과(DEV-422) — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함. Bedrock Converse 문서당 한도(4.5MB)라 업로드 한도(30MB)와 별개이며, 분할 경로(`cluster` 모드의 md·txt·pdf·pptx)에는 적용되지 않는다 |
+| 400 | 콘텐츠 파일을 읽을 수 없음(손상·비밀번호로 보호된 PDF — 소유자 비밀번호만 걸린 파일은 허용, 손상 doc·docx, 잘못된 인코딩 텍스트 — DEV-475) — `code=SOURCE_PARSE_FAILED`, `fileId`·`fileName` 포함. 잡 생성·과금 전 거부. 해당 파일을 교체하거나 빼고 재요청 |
 | 403 | 콘텐츠 소유자가 아님 |
 | 403 | 크레딧 부족 — `code=INSUFFICIENT_CREDIT`(구독 월 쿼터 소진 시 팩 크레딧으로 폴백한 뒤에도 부족한 경우) |
 | 404 | 콘텐츠를 찾을 수 없음 |
@@ -1611,9 +1615,9 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 ## 4. 참고 · 문서 범위
 
 - 3장의 엔드포인트는 모두 **현재 호출 가능한 실제 구현**이며, 경로·상태코드·필드명은 컨트롤러/DTO(`record`) 정의를 근거로 한다. DTO에 `@JsonProperty` 가 없어 **JSON 필드명 = record 컴포넌트명** 이다.
-- 이 문서는 **앱 클라이언트용 API만** 다룬다. 다음 내부·실험용 엔드포인트는 범위에서 제외한다: 워크벤치(`/api/reviews/workbench/*`, `/api/workbench/config`), 생성 미리보기 실험 4종(`POST /api/reviews/split-preview`·`pdf-split-preview`·`stacked-generate-preview`·`token-count-preview`), RevenueCat 웹훅(`POST /api/webhooks/revenuecat` — 외부 결제 이벤트 수신 전용).
-- 수동 E2E 하네스(`src/test/resources/e2e/index.html`, `README.md`)는 3장의 실제 API와 정렬되어 있어, 브라우저에서 전체 흐름을 직접 호출·검증할 수 있다.
-- Swagger UI(springdoc)는 **dev 프로파일 한정**으로 노출된다(`--spring.profiles.active=dev`, `GET /v3/api-docs`, `/swagger-ui.html`). 모든 도메인(Exam 포함)이 OpenAPI 주석을 갖추고 있다.
+- 이 문서는 **앱 클라이언트용 API만** 다룬다. 다음 엔드포인트는 범위에서 제외한다: 개발자용 API(`/api/dev/**`) — 워크벤치(`/api/dev/workbench/*`), 개발자 콘솔 설정(`/api/dev/config`), 생성 미리보기 실험 4종(`POST /api/dev/previews/*` — `split`·`pdf-split`·`stacked-generate`·`token-count`). 개발자용 API는 `app.dev-api.enabled=true`(dev 프로파일)에서만 등록되며 운영에서는 404다. RevenueCat 웹훅(`POST /api/webhooks/revenuecat` — 외부 결제 이벤트 수신 전용)도 제외한다.
+- 개발자 콘솔(`/workbench`, `src/main/resources/devconsole/` — dev 프로파일/`app.dev-api.enabled=true`에서만 서빙, 운영 404)의 **앱 흐름 탭**은 3장의 실제 API와 정렬되어 있어, 브라우저에서 로그인부터 시험까지 전체 흐름을 같은 오리진에서 직접 호출·검증할 수 있다. 실행·사전 조건·트러블슈팅은 `src/main/resources/devconsole/README.md` 참고.
+- Swagger UI(springdoc)는 **dev 프로파일 한정**으로 노출된다(`--spring.profiles.active=dev`, `GET /v3/api-docs`, `/swagger-ui.html`). 문서는 그룹 `app`(앱 API, `/api/dev/**` 제외)과 `dev`(개발자용 API)로 나뉜다(`GET /v3/api-docs/app`, `/v3/api-docs/dev`). 모든 도메인(Exam 포함)이 OpenAPI 주석을 갖추고 있다.
 
 ---
 

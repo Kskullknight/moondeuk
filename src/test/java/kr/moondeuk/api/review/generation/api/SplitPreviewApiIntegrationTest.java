@@ -47,7 +47,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
                     "intro " + filler + "\n# A\nbodyA " + filler + "\n## B\nbodyB " + filler);
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -68,7 +68,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedMarkdown(subjectOf(token), "intro\n# A\nbodyA\n## B\nbodyB");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -87,7 +87,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedMarkdown(subjectOf(token), "intro\n# A\nbodyA\n## B\nbodyB");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -109,7 +109,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
                     "# A\na\n## A1\n" + "라".repeat(44) + "\n## A2\nx\n# B\n가나다라마바사아");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -129,7 +129,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedMarkdown(subjectOf(token), "# A\nbody");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -147,7 +147,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedMarkdown(subjectOf(token), "# 제목\n" + "가나다라 ".repeat(700));
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -164,7 +164,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedMarkdown(subjectOf(token), "본문 첫 줄\n본문 둘째 줄");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -185,7 +185,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String token = login("sub-split-nofile");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{}"))
@@ -198,7 +198,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String token = login("sub-split-blank");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"fileId\": \"   \"}"))
@@ -212,7 +212,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedMarkdown(subjectOf(token), "# A\nbody");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -228,7 +228,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedMarkdown(subjectOf(token), "# A\nbody");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -243,7 +243,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String token = login("sub-split-404");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"fileId\": \"ghost-file\"}"))
@@ -258,7 +258,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
             String fileId = seedMarkdown(subjectOf(ownerToken), "# A\nbody");
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + strangerToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
@@ -277,7 +277,7 @@ class SplitPreviewApiIntegrationTest extends AbstractApiIntegrationTest {
                     "https://test-bucket.s3.us-east-1.amazonaws.com/member/" + memberId + "/x.pdf"));
 
             // when & then
-            mockMvc.perform(post("/api/reviews/split-preview")
+            mockMvc.perform(post("/api/dev/previews/split")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""

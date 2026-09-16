@@ -323,6 +323,30 @@ class JtokkitConverseTokenCounterTest {
         }
 
         @Test
+        void 소유자_비밀번호만_걸린_PDF는_일반_PDF와_같이_계산한다() {
+            // given - 사용자 비밀번호가 비어 있으면 뷰어·Bedrock 모두 그냥 연다(2026-09-10 Converse 실측).
+            // 같은 본문의 비암호화 PDF와 텍스트·페이지 이미지 토큰이 같아야 한다.
+            byte[] plain = TokenCountFixtures.pdfWithPages("page one", "page two");
+            byte[] ownerOnly = TokenCountFixtures.ownerPasswordPdfWithPages("page one", "page two");
+
+            // when
+            TokenCountResult plainResult = counter.count(MODEL_ID, documentRequest(pdfDocument(plain)));
+            TokenCountResult ownerOnlyResult = counter.count(MODEL_ID, documentRequest(pdfDocument(ownerOnly)));
+
+            // then
+            assertThat(ownerOnlyResult.textTokens()).isEqualTo(plainResult.textTokens());
+            assertThat(ownerOnlyResult.imageTokens()).isEqualTo(plainResult.imageTokens()).isEqualTo(3136);
+        }
+
+        private DocumentBlock pdfDocument(byte[] pdf) {
+            return DocumentBlock.builder()
+                    .format(DocumentFormat.PDF)
+                    .name("lecture")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(pdf)))
+                    .build();
+        }
+
+        @Test
         void TXT_문서는_이름과_UTF8_본문을_합산한다() {
             // given
             String text = "plain text\n한글 메모";
@@ -606,6 +630,25 @@ class JtokkitConverseTokenCounterTest {
 
             // when & then
             assertFailure(requestOf(block), TokenCountException.FailureType.INVALID_MEDIA);
+        }
+
+        @Test
+        void 사용자_비밀번호_PDF는_미디어_오류로_거부한다() {
+            // given - 비밀번호 없이 열리지 않는 PDF는 Bedrock도 거부한다(password protected).
+            ContentBlock block = ContentBlock.fromDocument(DocumentBlock.builder()
+                    .format(DocumentFormat.PDF)
+                    .name("locked")
+                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(
+                            TokenCountFixtures.userPasswordPdfWithPages("secret page"))))
+                    .build());
+
+            // when & then
+            org.assertj.core.api.Assertions.assertThatExceptionOfType(TokenCountException.class)
+                    .isThrownBy(() -> counter.count(MODEL_ID, requestOf(block)))
+                    .satisfies(e -> {
+                        assertThat(e.failureType()).isEqualTo(TokenCountException.FailureType.INVALID_MEDIA);
+                        assertThat(e.getMessage()).contains("비밀번호");
+                    });
         }
 
         @Test

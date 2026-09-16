@@ -12,13 +12,13 @@ import java.io.UncheckedIOException;
 
 // PDF 분할 테스트 픽스처 — 바이너리 PDF를 리포에 넣지 않고 테스트 안에서 생성한다.
 // 표준 14 폰트(Helvetica)는 한글을 인코딩하지 못하므로 픽스처 텍스트는 ASCII 한 줄로 제한한다.
-final class PdfFixtures {
+public final class PdfFixtures {
 
     private PdfFixtures() {
     }
 
     // 페이지당 한 줄 텍스트로 PDF를 만든다. 빈 문자열이면 텍스트 없는 페이지(스캔본 흉내).
-    static PDDocument documentWithPages(String... pageTexts) {
+    public static PDDocument documentWithPages(String... pageTexts) {
         try {
             PDDocument document = new PDDocument();
             for (String text : pageTexts) {

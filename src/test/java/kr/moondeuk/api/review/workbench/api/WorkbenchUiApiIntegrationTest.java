@@ -15,7 +15,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-// 워크벤치 보조 API — 설정(무인증)·내 마크다운 파일 목록(인증). 정적 페이지는 삭제됨(develop 개발자 콘솔로 대체)
+// 개발자 콘솔이 쓰는 보조 API — 설정(무인증)·내 파일 목록(인증, fileType 생략 시 마크다운) + 구 /workbench 정적 페이지 제거 검증
 class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
 
     @Autowired
@@ -31,20 +31,29 @@ class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
 
         @Test
         void 구글_클라이언트_ID와_등록된_파이프라인을_인증_없이_반환한다() throws Exception {
-            mockMvc.perform(get("/api/workbench/config"))
+            mockMvc.perform(get("/api/dev/config"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.googleClientId").value("test-workbench-client-id.apps.googleusercontent.com"))
-                    .andExpect(jsonPath("$.pipelines", hasItems("baseline", "refine", "semantic")))
+                    .andExpect(jsonPath("$.pipelines", hasItems("baseline", "cluster", "refine", "semantic")))
                     .andExpect(jsonPath("$.summaryModels", hasItems("test.summary-model", "other.summary-model")))
                     .andExpect(jsonPath("$.generationModels", hasItems("test.generation-model")))
                     .andExpect(jsonPath("$.defaultGenerationModel").value("us.anthropic.claude-sonnet-4-5-20250929-v1:0"));
         }
+    }
+
+    @Nested
+    class 구_dev_경로 {
 
         @Test
-        void 정적_워크벤치_페이지는_더_이상_서빙하지_않는다() throws Exception {
-            // 페이지는 develop 의 개발자 콘솔(workbench/ui, 로컬 전용)로 대체됐다 — 배포 환경엔 파일이 없어 404
-            mockMvc.perform(get("/workbench/index.html")).andExpect(status().isNotFound());
-            mockMvc.perform(get("/workbench")).andExpect(status().isNotFound());
+        void 구_dev_경로는_더_이상_열리지_않는다() throws Exception {
+            // given — 콘솔은 /workbench 로 서빙된다(ALB 허용 목록). /dev 는 핸들러·permitAll 모두 없다
+            String token = login("sub-console-old-dev-path");
+
+            // when & then — 무인증은 401, 인증해도 정적 파일이 없어 404
+            mockMvc.perform(get("/dev/index.html")).andExpect(status().isUnauthorized());
+            mockMvc.perform(get("/dev/index.html").header("Authorization", "Bearer " + token))
+                    .andExpect(status().isNotFound());
+            mockMvc.perform(get("/dev")).andExpect(status().isUnauthorized());
         }
     }
 
@@ -52,7 +61,7 @@ class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
     class 파일_목록 {
 
         @Test
-        void 내_마크다운_파일만_최신순으로_반환한다() throws Exception {
+        void 형식_생략_시_마크다운만_반환한다() throws Exception {
             // given
             String token = login("sub-workbench-files");
             String me = subjectOf(token);
@@ -61,7 +70,7 @@ class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
             seed("someone-else", "남의노트.md", FileType.MD);
 
             // when & then
-            mockMvc.perform(get("/api/reviews/workbench/files").header("Authorization", "Bearer " + token))
+            mockMvc.perform(get("/api/dev/workbench/files").header("Authorization", "Bearer " + token))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.files.length()").value(1))
                     .andExpect(jsonPath("$.files[0].name").value("노트.md"))
@@ -70,8 +79,24 @@ class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
+        void 파일_형식을_지정하면_그_형식만_반환한다() throws Exception {
+            // given
+            String token = login("sub-workbench-files-pdf");
+            String me = subjectOf(token);
+            seed(me, "노트.md", FileType.MD);
+            seed(me, "강의.pdf", FileType.PDF);
+
+            // when & then
+            mockMvc.perform(get("/api/dev/workbench/files").param("fileType", "PDF")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.files.length()").value(1))
+                    .andExpect(jsonPath("$.files[0].name").value("강의.pdf"));
+        }
+
+        @Test
         void 인증_없이는_401() throws Exception {
-            mockMvc.perform(get("/api/reviews/workbench/files")).andExpect(status().isUnauthorized());
+            mockMvc.perform(get("/api/dev/workbench/files")).andExpect(status().isUnauthorized());
         }
     }
 }

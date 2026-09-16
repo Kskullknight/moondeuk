@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.GetUrlRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
 import java.nio.charset.StandardCharsets;
@@ -68,6 +69,11 @@ public class S3PdfSliceStore implements PdfSliceStore {
         } catch (JsonProcessingException e) {
             throw new PdfProcessingException("manifest 직렬화에 실패했습니다", e);
         }
+    }
+
+    @Override
+    public String urlOf(String s3Key) {
+        return s3Client.utilities().getUrl(GetUrlRequest.builder().bucket(bucket).key(s3Key).build()).toString();
     }
 
     private void put(String key, String contentType, byte[] bytes) {

@@ -26,6 +26,11 @@ public class FakePdfSliceStore implements PdfSliceStore {
                 List.copyOf(slices));
     }
 
+    @Override
+    public String urlOf(String s3Key) {
+        return "https://test-bucket.s3.us-east-1.amazonaws.com/" + s3Key;
+    }
+
     public byte[] sliceBytes(String key) {
         return objects.get(key);
     }

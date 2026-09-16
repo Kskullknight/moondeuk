@@ -17,7 +17,7 @@ import org.testcontainers.utility.DockerImageName;
  */
 public abstract class AbstractIntegrationTest {
 
-    static final MySQLContainer MYSQL =
+    protected static final MySQLContainer MYSQL =
             new MySQLContainer(DockerImageName.parse("mysql:8.4"))
                     .withUrlParam("useUnicode", "true")
                     .withUrlParam("characterEncoding", "utf8");
