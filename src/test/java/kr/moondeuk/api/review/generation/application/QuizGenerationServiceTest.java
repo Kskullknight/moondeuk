@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.application;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import kr.moondeuk.api.shared.analytics.PostHogProperties;
@@ -56,6 +57,7 @@ class QuizGenerationServiceTest {
     ClusterFileQuizGenerator clusterGenerator;
     SlicedPdfQuizGenerator pdfGenerator;
     PdfTranscribeQuizGenerator pdfTranscribeGenerator;
+    SimpleMeterRegistry meterRegistry;
     QuizGenerationService generationService;
 
     Content content;
@@ -73,6 +75,7 @@ class QuizGenerationServiceTest {
         clusterGenerator = mock(ClusterFileQuizGenerator.class);
         pdfGenerator = mock(SlicedPdfQuizGenerator.class);
         pdfTranscribeGenerator = mock(PdfTranscribeQuizGenerator.class);
+        meterRegistry = new SimpleMeterRegistry();
         generationService = serviceWith(new RecordingAnalytics());
 
         content = contentRepository.save(Content.create(
@@ -87,7 +90,7 @@ class QuizGenerationServiceTest {
         return new QuizGenerationService(
                 jobRepository, folderRepository, contentRepository, notionImageRepository, llmClient,
                 new ReviewCardService(reviewCardRepository), analytics, mock(GenerationBillingService.class),
-                router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator);
+                router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, meterRegistry);
     }
 
     // 유효한 객관식 퀴즈 커맨드(정답 포함 보기 4개)
@@ -556,6 +559,35 @@ class QuizGenerationServiceTest {
             assertThat(job.getFailureCode()).isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT);
             assertThat(analytics.events).containsExactly("quiz_generation_failed");
             assertThat(analytics.lastReason).isEqualTo("empty_content");
+        }
+
+        @Test
+        void 잡_실패_시_실패_카운터가_stage_job_reason과_함께_증가한다() {
+            // given
+            generationService = serviceWith(new RecordingAnalytics());
+            llmClient.error = new EmptyQuizSourceException();
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then — PostHog reason과 같은 값이 메트릭 태그로도 남아 Grafana 알림·집계에 쓰인다
+            assertThat(meterRegistry.counter("quiz.generation.failed",
+                    "stage", "job", "reason", "empty_content").count()).isEqualTo(1.0);
+        }
+
+        @Test
+        void 폴더_생성_단계_실패도_실패_카운터에_남는다() {
+            // given
+            generationService = serviceWith(new RecordingAnalytics());
+            llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
+            folderRepository.error = new RuntimeException("폴더 저장 실패");
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(meterRegistry.counter("quiz.generation.failed",
+                    "stage", "job", "reason", "unknown").count()).isEqualTo(1.0);
         }
 
         @Test

@@ -21,6 +21,7 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
+import io.micrometer.core.instrument.MeterRegistry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.extern.slf4j.Slf4j;
@@ -56,6 +57,7 @@ public class QuizGenerationService {
     private final ClusterFileQuizGenerator clusterGenerator;
     private final SlicedPdfQuizGenerator pdfGenerator;
     private final PdfTranscribeQuizGenerator pdfTranscribeGenerator;
+    private final MeterRegistry meterRegistry;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
@@ -68,7 +70,8 @@ public class QuizGenerationService {
                                  GenerationRouter router,
                                  ClusterFileQuizGenerator clusterGenerator,
                                  SlicedPdfQuizGenerator pdfGenerator,
-                                 PdfTranscribeQuizGenerator pdfTranscribeGenerator) {
+                                 PdfTranscribeQuizGenerator pdfTranscribeGenerator,
+                                 MeterRegistry meterRegistry) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
         this.contentRepository = contentRepository;
@@ -81,6 +84,7 @@ public class QuizGenerationService {
         this.clusterGenerator = clusterGenerator;
         this.pdfGenerator = pdfGenerator;
         this.pdfTranscribeGenerator = pdfTranscribeGenerator;
+        this.meterRegistry = meterRegistry;
     }
 
     // 잡 실행 동안 MDC에 jobId를 심는다 — 로그의 구조화 필드이자 Sentry 이벤트 태그(SentryMdcContextProcessor)가 된다.
@@ -138,7 +142,7 @@ public class QuizGenerationService {
         if (!job.hasAnySucceededFile()) {
             job.fail(job.overallFailureCode(), overallFailureMessage(job));
             jobRepository.save(job);
-            analytics.quizGenerationFailed(job.getMemberId(), reasonOf(job.getFailureCode()));
+            recordFailure(job);
             generationBillingService.settle(job.getMemberId(), job.getChargeMethod(),
                     job.getId(), job.getFiles().size(), 0);
             return;
@@ -165,7 +169,7 @@ public class QuizGenerationService {
             log.error("퀴즈 폴더 생성 실패: {}", jobId, e);
             job.fail(QuizGenerationFailureCode.from(e),
                     e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
-            analytics.quizGenerationFailed(job.getMemberId(), reasonOf(job.getFailureCode()));
+            recordFailure(job);
         }
         jobRepository.save(job);
         // 정산 — 쿼터: 성공 파일 적립 / 크레딧: 실패 파일 환불. 잡 상태 저장 후 수행해
@@ -177,6 +181,14 @@ public class QuizGenerationService {
 
     // PostHog reason은 잡 failureCode의 소문자 — API 응답과 같은 사실을 같은 값으로 말한다 (DEV-470).
     // 파일 단계(전 파일 실패)·폴더 단계 모두 이 한 규칙이며, job.fail(...) 이후에 호출해야 한다.
+    // 같은 reason이 실패 카운터 태그로도 남는다 — Grafana 알림·집계는 이 메트릭을 본다.
+    // (요청 시점 거절의 stage=request 카운터는 ReviewService — 잡이 없어 이 경로를 타지 않는다.)
+    private void recordFailure(QuizGenerationJob job) {
+        String reason = reasonOf(job.getFailureCode());
+        analytics.quizGenerationFailed(job.getMemberId(), reason);
+        meterRegistry.counter("quiz.generation.failed", "stage", "job", "reason", reason).increment();
+    }
+
     private static String reasonOf(QuizGenerationFailureCode code) {
         return code.name().toLowerCase(Locale.ROOT);
     }
