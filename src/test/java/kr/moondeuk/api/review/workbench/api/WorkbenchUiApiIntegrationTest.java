@@ -15,7 +15,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-// 브라우저 UI(static/workbench/index.html)가 쓰는 보조 API — 설정(무인증)·내 마크다운 파일 목록(인증)
+// 워크벤치 보조 API — 설정(무인증)·내 마크다운 파일 목록(인증). 정적 페이지는 삭제됨(develop 개발자 콘솔로 대체)
 class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
 
     @Autowired
@@ -41,15 +41,10 @@ class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
-        void 정적_UI_페이지는_인증_없이_열린다() throws Exception {
-            // 정적 리소스 응답엔 charset이 없어 MockMvc 기본 디코딩(ISO-8859-1)이 한글을 깨뜨린다 — 바이트를 UTF-8로 읽는다
-            String html = mockMvc.perform(get("/workbench/index.html"))
-                    .andExpect(status().isOk())
-                    .andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
-            org.assertj.core.api.Assertions.assertThat(html).contains("워크벤치").contains("/api/workbench/config");
-            // 디렉터리 경로는 index.html로 리다이렉트 (정적 핸들러는 하위 디렉터리 welcome page를 안 연다)
-            mockMvc.perform(get("/workbench/")).andExpect(status().is3xxRedirection());
-            mockMvc.perform(get("/workbench")).andExpect(status().is3xxRedirection());
+        void 정적_워크벤치_페이지는_더_이상_서빙하지_않는다() throws Exception {
+            // 페이지는 develop 의 개발자 콘솔(workbench/ui, 로컬 전용)로 대체됐다 — 배포 환경엔 파일이 없어 404
+            mockMvc.perform(get("/workbench/index.html")).andExpect(status().isNotFound());
+            mockMvc.perform(get("/workbench")).andExpect(status().isNotFound());
         }
     }
 
