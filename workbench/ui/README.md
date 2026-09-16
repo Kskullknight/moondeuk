@@ -60,16 +60,21 @@
 각 카드의 *fileId 직접 입력* 이 비어 있지 않으면 목록 선택보다 우선한다.
 
 ### 워크벤치 (`workbench.js`, 접두사 `wb-`)
-청킹 파이프라인 비교 실행 도구(DEV-442). 독립 로그인 후:
+청킹 파이프라인 비교 실행 도구(DEV-442 · 실행 슬롯·채점 DEV-417). 독립 로그인 후:
 
-1. **실행** — MD 파일, 요약 모델·생성 모델(`/api/dev/config` 의 `summaryModels`·`generationModels`·`defaultGenerationModel`), 총 문항 예산,
-   파이프라인 체크박스(`pipelines`), semantic 옵션(target/max/min 자) → `POST /api/dev/workbench/runs`.
-2. **진행** — `GET /api/dev/workbench/runs/{runId}` 를 `RUNNING` 동안 2초 간격 폴링(폴링 응답은 로그에 쌓지 않고 마지막 응답만 남김). 상태 칩 + 파이프라인별 소요 시간.
-3. **비교** — 지표 표(문항 수·위치 십분위·중복·추정 토큰·지연·그룹 수·LLM 호출), 세그먼트 타임라인, 배분 근거 표, 파이프라인별 문항(출처 청크 배지),
-   메타(semantic 인접 거리 막대·경계 판정 표·LLM 호출 표), 원본 JSON 보기/다운로드.
-4. **비용** — `POST /api/dev/workbench/runs/{runId}/costs` 로 LangSmith 실사용 토큰·비용·문항당 비용을 표에 반영(트레이스 지연 시 몇 초 뒤 재시도).
+1. **공통 조건** — MD 파일, 생성 모델·요약 모델(`/api/dev/config` 의 `generationModels`·`defaultGenerationModel`·`summaryModels`), 총 문항 예산,
+   청킹 병합 min/max/force(비우면 서버 기본값, 프리셋 버튼 "기본 300/3000/100"·"DEV-417 레시피 500/3000/150").
+2. **파이프라인 팔레트 → 실행 슬롯** — 팔레트 카드의 "슬롯에 추가"로 슬롯(최대 4개)을 만들고 슬롯 카드 안에서 옵션을 바꾼다
+   (refine: 경계 α·최소 세그먼트 청크 / semantic: target·max·min 자 / cluster: k 결정 방식·Leiden 해상도·이웃 수·클러스터당 문항).
+   같은 파이프라인을 다른 옵션으로 여러 번 넣을 수 있고, 서버가 `id#n` 키를 붙인다. 옵션 정의는 `PIPELINE_SPECS`(설정에만 있고 여기 없는 파이프라인은 옵션 없이 추가 가능).
+   실행 → `POST /api/dev/workbench/runs` body `{ fileId, summaryModelId, generationModelId, totalBudget?, split?, slots: [{pipeline, options}] }`.
+3. **진행** — `GET /api/dev/workbench/runs/{runId}` 를 `RUNNING` 동안 2초 간격 폴링(폴링 응답은 로그에 쌓지 않고 마지막 응답만 남김). 상태 칩(마우스 올리면 슬롯 옵션 요약) + 슬롯별 소요 시간.
+4. **비교** — 세그먼트 타임라인(cluster 는 청크마다 소속 클러스터 번호), 슬롯별 결과 열: 옵션 전부 한 줄씩(기본값은 "(기본)" 표기) · 지표 표(문항 수·위치 십분위·중복·추정 토큰·지연·그룹 수·LLM 호출·채점) ·
+   문항(출처 청크 배지 + PASS/FAIL 채점 버튼) · 배분 근거 · 메타(semantic 인접 거리 막대·refine 경계 판정 표·cluster k 결정·병합 거리·개념 목록·LLM 호출 표), 원본 JSON 보기/다운로드.
+5. **채점** — 문항의 PASS/FAIL 토글(같은 버튼 재클릭은 해제) → 400ms 디바운스로 `PUT /api/dev/workbench/runs/{runId}/grades` 저장. FAIL율이 지표 "채점" 행에 반영된다.
+6. **비용** — `POST /api/dev/workbench/runs/{runId}/costs` 로 LangSmith 실사용 토큰·비용·문항당 비용을 지표에 반영(트레이스 지연 시 몇 초 뒤 재시도).
 
-마지막에 고른 모델은 `dev.workbench.model`·`dev.workbench.genModel` 에 기억된다.
+마지막에 고른 모델·예산·청킹 값·슬롯 구성은 `dev.workbench.model`·`genModel`·`budget`·`split`·`slots` 에 기억된다.
 
 ## 구조
 
@@ -121,6 +126,7 @@ src/main/resources/devconsole/
 | `POST /api/dev/workbench/runs` | Bearer | 워크벤치 |
 | `GET /api/dev/workbench/runs/{runId}` | Bearer | 워크벤치(2초 폴링) |
 | `POST /api/dev/workbench/runs/{runId}/costs` | Bearer | 워크벤치 |
+| `PUT /api/dev/workbench/runs/{runId}/grades` | Bearer | 워크벤치(채점 저장) |
 | `POST /api/dev/previews/split` | Bearer | 미리보기 4.5 |
 | `POST /api/dev/previews/stacked-generate` | Bearer | 미리보기 4.6 |
 | `POST /api/dev/previews/pdf-split` | Bearer | 미리보기 4.7 |
