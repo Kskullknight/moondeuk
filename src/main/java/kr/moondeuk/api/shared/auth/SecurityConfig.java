@@ -50,7 +50,8 @@ public class SecurityConfig {
                         // 공개 차단은 ALB 리스너 규칙(/actuator/* → 404)이 담당.
                         .requestMatchers("/actuator/prometheus").permitAll()
                         .requestMatchers("/api/auth/**").permitAll()
-                        // 개발자 콘솔 페이지(/workbench)·부트스트랩 설정(/api/dev/config) — 페이지 안에서 탭마다 구글 로그인 후 API를 호출한다 (DEV-442).
+                        // 개발자 콘솔 페이지(/workbench)·부트스트랩 설정(/api/dev/config). 페이지 파일은 JAR 에 없고(workbench/ui)
+                        // 로컬 compose 가 마운트할 때만 존재한다 — 배포 환경에서는 정적 핸들러에 파일이 없어 404 (DEV-442).
                         // 실제 노출은 app.dev-api.enabled가 결정 — 꺼지면 핸들러/빈이 없어 404
                         .requestMatchers("/workbench/**", "/api/dev/config").permitAll()
                         // 노션 OAuth redirect는 브라우저가 토큰 없이 도착한다

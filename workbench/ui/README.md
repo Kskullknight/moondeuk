@@ -1,25 +1,25 @@
-# 문득 개발자 콘솔 (`/workbench`)
+# 문득 개발자 콘솔 (로컬 전용, `workbench/ui`)
 
 앱 API 흐름 검증·생성 미리보기 실험·청킹 파이프라인 비교를 한 페이지에서 하는 **개발자용 브라우저 콘솔**이다.
-빌드 없는 바닐라 HTML/CSS/JS 이며, 서버가 `classpath:/devconsole/` 을 `/workbench/**` 로 서빙한다. (경로가 `/dev` 가 아닌 이유: dev ALB 가 `/api/*`·`/workbench*`·swagger·health 밖의 경로를 404 로 끝낸다.)
+빌드 없는 바닐라 HTML/CSS/JS 이며, **서버 JAR 에 포함되지 않는다**. 리포 루트 `workbench/ui/` 에 두고 로컬 `docker/docker-compose.override.yml` 이 컨테이너에 마운트해 `spring.web.resources.static-locations` 로 `/workbench/**` 에 얹는다. dev·prod 배포 환경에는 이 파일이 없으므로 `/workbench` 는 404(무토큰 401)다.
 
 ## 목적·범위
 
 - **목적**: 앱이 쓰는 REST 엔드포인트를 같은 오리진에서 단계별로 호출해 계약을 눈으로 확인하고(앱 흐름),
   생성 파이프라인의 실험 API를 파일 단위로 돌려 보고(미리보기), 여러 청킹 파이프라인을 한 번에 비교한다(워크벤치).
-- **게이트**: `app.dev-api.enabled=true`(dev 프로파일 기본, 환경변수 `DEV_API_ENABLED`)일 때만 `DevConsoleWebConfig`·`/api/dev/**` 컨트롤러가 등록된다.
-  꺼져 있으면(운영 기본) `/dev`, `/dev/index.html`, `/api/dev/config` 전부 **404** 이고 `/api/dev/**` 는 무토큰 401·토큰 404 다.
-- **비범위**: 자동화된 UI 테스트는 없다. 통합 테스트(`DevConsolePageIntegrationTest`)는 리다이렉트·정적 파일 서빙만 검증하며, 탭 동작은 수동 체크리스트로 본다.
+- **게이트**: `app.dev-api.enabled=true`(dev 프로파일 기본, 환경변수 `DEV_API_ENABLED`)일 때만 `/api/dev/**` 컨트롤러가 등록된다.
+  꺼져 있으면(운영 기본) `/api/dev/config` 는 **404** 이고 `/api/dev/**` 는 무토큰 401·토큰 404 다. 페이지 자체는 게이트와 무관하게 서버가 서빙하지 않는다.
+- **비범위**: 자동화된 UI 테스트는 없다. 통합 테스트(`DevConsolePageIntegrationTest`)는 서버가 페이지를 서빙하지 않는 것만 검증하며, 탭 동작은 수동 체크리스트로 본다.
 
 ## 실행
 
 | 환경 | 방법 | 주소 |
 |------|------|------|
-| 로컬 | `docker compose up`(`docker/README.md`, `SPRING_PROFILES_ACTIVE=dev`) | `http://localhost:8080/workbench` |
-| dev | ECS dev 배포(task-def 에 `SPRING_PROFILES_ACTIVE=dev` 또는 `DEV_API_ENABLED=true`) | `https://api-dev.moondeuk.kr/workbench` |
+| 로컬 | `docker compose up`(`docker/README.md`, override 가 `workbench/ui` 마운트) | `http://localhost:8766/workbench/index.html` |
+| dev·prod | 서빙하지 않음 — 페이지가 JAR 에 없다 | 없음 |
 | 운영 유사 검증 | 프로파일 없이 `DEV_API_ENABLED=false` 로 기동 | `/dev`·`/api/dev/config` 가 404 인지, 앱 API 는 정상인지 확인 |
 
-`/workbench` 와 `/workbench/` 는 `/workbench/index.html` 로 리다이렉트된다. 정적 파일은 `Cache-Control: no-cache` 라 새로고침이면 최신이다.
+`/workbench/index.html` 을 직접 연다(리다이렉트 없음). 마운트된 파일이라 수정 후 새로고침이면 최신이다.
 
 ## 사전 조건
 
