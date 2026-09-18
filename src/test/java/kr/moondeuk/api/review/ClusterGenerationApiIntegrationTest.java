@@ -46,6 +46,19 @@ import kr.moondeuk.api.support.FakeS3ContentReader;
 class ClusterGenerationApiIntegrationTest extends AbstractApiIntegrationTest {
 
     @Autowired
+    private kr.moondeuk.api.review.generation.application.cluster.ConceptExtractor conceptExtractor;
+
+    @Autowired
+    private kr.moondeuk.api.review.generation.application.LlmInputTokenPolicy tokenPolicy;
+
+    @Test
+    void 개념_추출_상한은_기본적으로_요청_토큰_게이트와_같다() {
+        // 게이트는 통과했는데 개념 추출에서 넘쳐 잡이 실패하는 구간이 생기지 않게 한다 (2026-09-18: 게이트 200k·추출 100k)
+        assertThat(org.springframework.test.util.ReflectionTestUtils.getField(conceptExtractor, "maxInputTokens"))
+                .isEqualTo(tokenPolicy.maxInputTokens());
+    }
+
+    @Autowired
     ContentRepository contentRepository;
 
     @Autowired

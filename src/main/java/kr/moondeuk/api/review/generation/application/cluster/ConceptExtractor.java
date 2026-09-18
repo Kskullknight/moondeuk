@@ -44,7 +44,7 @@ public class ConceptExtractor {
                             ClusterPromptProvider promptProvider,
                             @Qualifier("virtualTaskExecutor") TaskExecutor executor,
                             BedrockConcurrencyLimiter limiter,
-                            @Value("${stacked.max-input-tokens:100000}") int maxInputTokens) {
+                            @Value("${app.review.generation.cluster.extract-max-input-tokens}") int maxInputTokens) {
         this.llmClient = llmClient;
         this.promptProvider = promptProvider;
         this.executor = executor;
@@ -52,7 +52,8 @@ public class ConceptExtractor {
         this.maxInputTokens = maxInputTokens;
     }
 
-    // 문서 전문 추출이 토큰 마진 안에 드는지 — 운영은 넘치면 개념 추출 없이 dendrogram 으로 k 를 정한다 (DEV-422)
+    // 문서 전문 추출이 토큰 마진 안에 드는지 — 운영 경로는 쓰지 않는다: 추출 상한을 요청 게이트(LLM_MAX_INPUT_TOKENS)와 같게 둬
+    // 게이트를 통과한 문서는 여기서 넘치지 않는다(2026-09-18). 상한을 게이트보다 낮추면 이걸로 dendrogram 대체 경로를 연결해야 한다
     public boolean fitsExtraction(List<Chunk> chunks) {
         String document = chunks.stream().map(Chunk::getText).collect(Collectors.joining("\n\n"));
         return TokenEstimator.estimateTokens(promptProvider.extractUserPrompt(document)) <= maxInputTokens;
