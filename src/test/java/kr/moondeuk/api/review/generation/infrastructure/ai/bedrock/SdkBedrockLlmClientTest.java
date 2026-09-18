@@ -944,9 +944,9 @@ class SdkBedrockLlmClientTest {
         }
     }
 
-    // PDF 전사(DEV-422) — transcribeDocument 전용 계약: 문서 블록 조립·빈 텍스트·MAX_TOKENS·오류 매핑
+    // PDF 텍스트 변환(DEV-422) — transcribeDocument 전용 계약: 문서 블록 조립·빈 텍스트·MAX_TOKENS·오류 매핑
     @Nested
-    class 전사 {
+    class 텍스트_변환 {
 
         private static final String DOCUMENT_URL = "https://bucket/study.pdf";
 
@@ -989,13 +989,13 @@ class SdkBedrockLlmClientTest {
         @Test
         void PDF_문서_블록과_사용자_프롬프트를_보내고_모델_시스템_상한을_설정한다() {
             // given
-            converse가_응답하도록(텍스트_응답("전사 결과", StopReason.END_TURN));
+            converse가_응답하도록(텍스트_응답("텍스트 변환 결과", StopReason.END_TURN));
 
             // when
             String result = llmClient.transcribeDocument("transcribe-model", DOCUMENT_URL, "system", "user", 2048);
 
             // then
-            assertThat(result).isEqualTo("전사 결과");
+            assertThat(result).isEqualTo("텍스트 변환 결과");
             ConverseRequest request = 요청_캡처();
             assertThat(request.modelId()).isEqualTo("transcribe-model");
             assertThat(request.system().get(0).text()).isEqualTo("system");
@@ -1027,14 +1027,14 @@ class SdkBedrockLlmClientTest {
 
         @Test
         void 출력이_상한에_잘려도_잘린_텍스트를_그대로_반환한다() {
-            // given — 전사는 요약과 달리 잘린 텍스트를 후처리하지 않는다(호출자가 로그로 관측)
-            converse가_응답하도록(텍스트_응답("잘린 전사", StopReason.MAX_TOKENS));
+            // given — 텍스트 변환은 요약과 달리 잘린 텍스트를 후처리하지 않는다(호출자가 로그로 관측)
+            converse가_응답하도록(텍스트_응답("잘린 텍스트", StopReason.MAX_TOKENS));
 
             // when
             String result = llmClient.transcribeDocument("transcribe-model", DOCUMENT_URL, "system", "user", 2048);
 
             // then
-            assertThat(result).isEqualTo("잘린 전사");
+            assertThat(result).isEqualTo("잘린 텍스트");
         }
 
         @Test

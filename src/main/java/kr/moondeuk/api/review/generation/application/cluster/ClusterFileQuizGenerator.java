@@ -64,7 +64,7 @@ public class ClusterFileQuizGenerator {
         return generateFromChunks(content, chunks);
     }
 
-    // 청킹이 이미 끝난 청크로 바로 이어간다 — PDF_TRANSCRIBE 경로(PdfTranscribeQuizGenerator)는 전사 단계에서
+    // 청킹이 이미 끝난 청크로 바로 이어간다 — PDF_TRANSCRIBE 경로(PdfTranscribeQuizGenerator)는 텍스트 변환 단계에서
     // 페이지 창 하나를 청크 하나로 만들어 넘기므로 여기서 다시 splitterFactory로 분할하지 않는다(DEV-422).
     public List<QuizCommand> generateFromChunks(Content content, List<Chunk> chunks) {
         if (chunks.isEmpty()) {

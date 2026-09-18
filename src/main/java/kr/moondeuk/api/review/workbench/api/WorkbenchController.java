@@ -45,7 +45,7 @@ public class WorkbenchController implements WorkbenchApi {
                     .toList();
             return WorkbenchRunStartedResponse.from(workbenchRunService.startSlots(jwt.getSubject(), request.fileId(),
                     request.summaryModelId(), request.generationModelId(), request.totalBudget(), request.split(),
-                    request.label(), slots));
+                    request.label(), slots, request.transcribeModelId()));
         }
         return WorkbenchRunStartedResponse.from(workbenchRunService.start(jwt.getSubject(), request.fileId(),
                 request.pipelines(), request.summaryModelId(), request.generationModelId(), request.totalBudget(),

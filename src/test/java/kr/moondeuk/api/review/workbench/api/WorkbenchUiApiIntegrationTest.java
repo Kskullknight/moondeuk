@@ -37,7 +37,9 @@ class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.pipelines", hasItems("baseline", "cluster", "refine", "semantic")))
                     .andExpect(jsonPath("$.summaryModels", hasItems("test.summary-model", "other.summary-model")))
                     .andExpect(jsonPath("$.generationModels", hasItems("test.generation-model")))
-                    .andExpect(jsonPath("$.defaultGenerationModel").value("us.anthropic.claude-sonnet-4-5-20250929-v1:0"));
+                    .andExpect(jsonPath("$.defaultGenerationModel").value("us.anthropic.claude-sonnet-4-5-20250929-v1:0"))
+                    .andExpect(jsonPath("$.transcribeModels", hasItems("test.transcribe-model", "other.transcribe-model")))
+                    .andExpect(jsonPath("$.defaultTranscribeModel").value("test.transcribe-model"));
         }
     }
 

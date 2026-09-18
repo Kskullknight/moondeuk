@@ -16,7 +16,7 @@ class PdfTranscribePromptProviderTest {
     }
 
     @Test
-    void 겹침_창은_첫_페이지를_전사하지_말라고_지시하고_첫_창은_전부_전사한다() {
+    void 겹침_창은_첫_페이지를_텍스트로_변환하지_말라고_지시하고_첫_창은_전부_텍스트로_변환한다() {
         assertThat(provider.userPrompt(true)).contains("첫 페이지").contains("전사하지");
         assertThat(provider.userPrompt(false)).doesNotContain("전사하지");
     }

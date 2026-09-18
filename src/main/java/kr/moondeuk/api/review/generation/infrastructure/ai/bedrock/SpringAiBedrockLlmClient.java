@@ -58,7 +58,7 @@ public class SpringAiBedrockLlmClient implements LlmClient {
     @Override
     public String transcribeDocument(String modelId, String documentUrl, String systemPrompt, String userPrompt,
                                      int maxOutputTokens) {
-        throw new UnsupportedOperationException("PDF 전사는 SDK 클라이언트만 지원한다");
+        throw new UnsupportedOperationException("PDF 텍스트 변환은 SDK 클라이언트만 지원한다");
     }
 
     private static final Duration PRESIGN_DURATION = Duration.ofMinutes(10);

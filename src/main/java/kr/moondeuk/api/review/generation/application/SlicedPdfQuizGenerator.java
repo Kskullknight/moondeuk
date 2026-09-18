@@ -25,7 +25,7 @@ import lombok.extern.slf4j.Slf4j;
 
 // 운영 PDF_SLICES 경로(DEV-422): pdf(·pptx 렌더 pdf) 를 페이지 슬라이스(≤4.5MB·≤N페이지)로 나눠 슬라이스마다 v4 호출,
 // 문항 수는 ceil(예산/슬라이스 수)씩 지시하고 슬라이스 순으로 합쳐 예산에서 절단한다. 슬라이스가 하나면 기존 v4 통째와 동일.
-// 슬라이스는 이미지 위주 PDF 라 텍스트 임베딩·클러스터링을 태울 수 없다 — 멀티모달 전사는 후속 티켓.
+// 슬라이스는 이미지 위주 PDF 라 텍스트 임베딩·클러스터링을 태울 수 없다 — 멀티모달 텍스트 변환은 후속 티켓.
 @Slf4j
 @Component
 public class SlicedPdfQuizGenerator {

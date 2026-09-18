@@ -23,7 +23,7 @@ class GenerationRouterTest {
     }
 
     @Test
-    void cluster_모드_전사_비활성이면_md_txt는_CLUSTER_pdf_ppt는_PDF_SLICES_doc_docx는_V4다() {
+    void cluster_모드_텍스트_변환_비활성이면_md_txt는_CLUSTER_pdf_ppt는_PDF_SLICES_doc_docx는_V4다() {
         GenerationRouter router = new GenerationRouter("cluster", false);
         assertThat(router.route(of(FileType.MD))).isEqualTo(GenerationRoute.CLUSTER);
         assertThat(router.route(of(FileType.TXT))).isEqualTo(GenerationRoute.CLUSTER);
@@ -34,7 +34,7 @@ class GenerationRouterTest {
     }
 
     @Test
-    void cluster_모드_전사_활성이면_pdf_ppt는_PDF_TRANSCRIBE다() {
+    void cluster_모드_텍스트_변환_활성이면_pdf_ppt는_PDF_TRANSCRIBE다() {
         GenerationRouter router = new GenerationRouter("cluster", true);
         assertThat(router.route(of(FileType.PDF))).isEqualTo(GenerationRoute.PDF_TRANSCRIBE);
         assertThat(router.route(of(FileType.PPT))).isEqualTo(GenerationRoute.PDF_TRANSCRIBE);

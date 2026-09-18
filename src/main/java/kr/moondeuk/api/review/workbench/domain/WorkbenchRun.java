@@ -19,6 +19,7 @@ public record WorkbenchRun(
         int chunkCount,
         SplitOptions split,
         String label,
+        String transcribeModelId,
         RunStatus status,
         Map<String, PipelineOutcome> outcomes,
         Map<String, PipelineMetrics> metrics,
@@ -49,47 +50,59 @@ public record WorkbenchRun(
             keys.add(slot.key());
         }
         return new WorkbenchRun(runId, memberId, fileId, summaryModelId, List.copyOf(keys), List.copyOf(slots),
-                chunkCount, null, null, RunStatus.RUNNING, Collections.unmodifiableMap(new LinkedHashMap<>(outcomes)), Map.of(), Map.of(), Map.of(), now, null,
+                chunkCount, null, null, null, RunStatus.RUNNING, Collections.unmodifiableMap(new LinkedHashMap<>(outcomes)), Map.of(), Map.of(), Map.of(), now, null,
                 null, null);
     }
 
     public WorkbenchRun withOutcome(String pipelineId, PipelineOutcome outcome) {
         Map<String, PipelineOutcome> next = new LinkedHashMap<>(outcomes);
         next.put(pipelineId, outcome);
-        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, status,
+        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, transcribeModelId, status,
                 Collections.unmodifiableMap(next), metrics, costs, grades, createdAt, finishedAt, error, persistError);
+    }
+
+    // 텍스트 변환(pdf·ppt·pptx)은 오케스트레이션에서 청크가 만들어져 시작 시점엔 0 — 텍스트 변환이 끝나면 채운다
+    public WorkbenchRun withChunkCount(int chunkCount) {
+        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, transcribeModelId, status,
+                outcomes, metrics, costs, grades, createdAt, finishedAt, error, persistError);
     }
 
     // LangSmith에서 불러온 비용 — 내보내기 지연 때문에 여러 번 갱신될 수 있다
     public WorkbenchRun withCosts(Map<String, PipelineCost> costs) {
-        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, status,
+        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, transcribeModelId, status,
                 outcomes, metrics, Map.copyOf(costs), grades, createdAt, finishedAt, error, persistError);
     }
 
     public WorkbenchRun completed(Map<String, PipelineMetrics> metrics, Instant now) {
-        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label,
+        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, transcribeModelId,
                 RunStatus.COMPLETED, outcomes, Map.copyOf(metrics), costs, grades, createdAt, now, error, persistError);
     }
 
     public WorkbenchRun failed(String error, Instant now) {
-        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label,
+        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, transcribeModelId,
                 RunStatus.FAILED, outcomes, metrics, costs, grades, createdAt, now, error, persistError);
     }
 
     public WorkbenchRun withPersistError(String persistError) {
-        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, status,
+        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, transcribeModelId, status,
                 outcomes, metrics, costs, grades, createdAt, finishedAt, error, persistError);
     }
 
     // 실행 조건 기록 — 시작 직후 1회 (파일 JSON에 남긴다)
     public WorkbenchRun withSplit(SplitOptions split) {
-        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, status,
+        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, transcribeModelId, status,
                 outcomes, metrics, costs, grades, createdAt, finishedAt, error, persistError);
     }
 
     // 사용자가 붙인 실행 메모 — 과거 결과를 구분하는 용도
+    // pdf·ppt·pptx 실행에서 실제로 쓴 텍스트 변환 모델(md·txt 는 null) — 모델을 바꿔 비교한 결과 파일을 구분한다
+    public WorkbenchRun withTranscribeModelId(String transcribeModelId) {
+        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, transcribeModelId, status,
+                outcomes, metrics, costs, grades, createdAt, finishedAt, error, persistError);
+    }
+
     public WorkbenchRun withLabel(String label) {
-        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, status,
+        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, transcribeModelId, status,
                 outcomes, metrics, costs, grades, createdAt, finishedAt, error, persistError);
     }
 
@@ -97,7 +110,7 @@ public record WorkbenchRun(
     public WorkbenchRun withGrades(Map<String, Map<String, String>> grades) {
         Map<String, Map<String, String>> copied = new LinkedHashMap<>();
         grades.forEach((slot, verdicts) -> copied.put(slot, Collections.unmodifiableMap(new LinkedHashMap<>(verdicts))));
-        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label,
+        return new WorkbenchRun(runId, memberId, fileId, summaryModelId, pipelineIds, slots, chunkCount, split, label, transcribeModelId,
                 status, outcomes, metrics, costs, Collections.unmodifiableMap(copied), createdAt, finishedAt, error,
                 persistError);
     }

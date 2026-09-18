@@ -20,8 +20,8 @@ import kr.moondeuk.api.review.generation.exception.S3DownloadException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.transcribe.PdfTranscript;
 import kr.moondeuk.api.review.generation.infrastructure.ai.transcribe.PdfTranscriptStore;
 
-// PDF 전사 결과(DEV-422)의 S3 캐시 구현 — PAGE_PDF 파생물(S3PdfSliceStore)과 같은 TTL 태그 패턴을 쓴다(I3, 값은 별도).
-// 프로필(페이지 창·모델·파일 크기)이 같은 한 재업로드 전까지 계속 유효해야 재생성 때 재전사를 피할 수 있다.
+// PDF 텍스트 변환 결과(DEV-422)의 S3 캐시 구현 — PAGE_PDF 파생물(S3PdfSliceStore)과 같은 TTL 태그 패턴을 쓴다(I3, 값은 별도).
+// 프로필(페이지 창·모델·파일 크기)이 같은 한 재업로드 전까지 계속 유효해야 재생성 때 재변환을 피할 수 있다.
 // 라이프사이클 규칙 배선·탈퇴 시 prefix 삭제는 이 태그를 기준으로 한 후속 작업(컨트롤러 판정).
 @Component
 public class S3PdfTranscriptStore implements PdfTranscriptStore {
@@ -70,7 +70,7 @@ public class S3PdfTranscriptStore implements PdfTranscriptStore {
         try {
             return Optional.of(objectMapper.readValue(bytes, PdfTranscript.class));
         } catch (IOException e) {
-            throw new PdfProcessingException("PDF 전사 캐시 역직렬화에 실패했습니다: " + key, e);
+            throw new PdfProcessingException("PDF 텍스트 변환 캐시 역직렬화에 실패했습니다: " + key, e);
         }
     }
 
@@ -81,7 +81,7 @@ public class S3PdfTranscriptStore implements PdfTranscriptStore {
         try {
             bytes = objectMapper.writeValueAsBytes(transcript);
         } catch (IOException e) {
-            throw new PdfProcessingException("PDF 전사 결과 직렬화에 실패했습니다", e);
+            throw new PdfProcessingException("PDF 텍스트 변환 결과 직렬화에 실패했습니다", e);
         }
         try {
             s3Client.putObject(
@@ -89,7 +89,7 @@ public class S3PdfTranscriptStore implements PdfTranscriptStore {
                             .tagging(TTL_TAG).build(),
                     RequestBody.fromBytes(bytes));
         } catch (Exception e) {
-            throw new PdfProcessingException("PDF 전사 결과 S3 저장에 실패했습니다: " + key, e);
+            throw new PdfProcessingException("PDF 텍스트 변환 결과 S3 저장에 실패했습니다: " + key, e);
         }
     }
 }

@@ -161,3 +161,10 @@ th { color: var(--muted); font-weight: 500; font-size: 12px; }
 #tab-workbench .grade button.on.fail { background: var(--bad); color: #0b1020; border-color: var(--bad); }
 #tab-workbench .quiz.graded-fail .question { color: var(--bad); }
 #tab-workbench .top-gap { margin-top: 6px; }
+/* 소스 준비 — 파일 업로드 · 노션 두 칸 가로 배치 */
+#tab-workbench .sources { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 0 0 14px; }
+#tab-workbench .sources .card { margin: 0; min-width: 0; }
+#tab-workbench .sources .err { grid-column: 1 / -1; margin: 0; }
+#tab-workbench .sources .list { max-height: 220px; overflow: auto; }
+#tab-workbench .sources .list:empty { display: none; }
+@media (max-width: 760px) { #tab-workbench .sources { grid-template-columns: 1fr; } }

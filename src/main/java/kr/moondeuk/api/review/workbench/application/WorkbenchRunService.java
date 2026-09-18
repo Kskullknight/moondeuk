@@ -1,6 +1,11 @@
 package kr.moondeuk.api.review.workbench.application;
 
+import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.review.generation.application.PdfTranscriptionService;
 import kr.moondeuk.api.review.generation.application.SplitPreviewService;
+import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.workbench.application.pipeline.PipelineContext;
@@ -34,12 +39,18 @@ import java.util.stream.Collectors;
 
 // 청킹 파이프라인 비교 워크벤치 (DEV-442) — 한 문서를 분할 1회 후 여러 파이프라인에 병렬로 태우고 결과·지표를 같은 형태로 남긴다.
 // 분할·소유권 검증은 요청 스레드에서(400/403/404가 그대로 매핑), 오케스트레이션은 가상 스레드 실행기에서.
+// pdf·ppt·pptx는 분할 대신 운영 텍스트 변환(PdfTranscriptionService, DEV-422)으로 청크를 만든다 — LLM 호출이라 오케스트레이션 쪽에서 돌고 실패는 run FAILED.
 // 파이프라인 실패는 격리되고(outcome FAILED), 실행 자체의 실패(지표 계산 등)만 run FAILED.
 @Slf4j
 @Service
 public class WorkbenchRunService {
 
+    // 텍스트 변환 LLM 호출의 트레이스 키 — 슬롯 키(파이프라인 id[#n])와 겹치지 않아 비용이 슬롯과 따로 집계된다
+    static final String TRANSCRIBE_TRACE_KEY = "transcribe";
+
     private final SplitPreviewService splitPreviewService;
+    private final ContentRepository contentRepository;
+    private final PdfTranscriptionService transcriptionService;
     private final Map<String, QuizPipeline> pipelines;
     private final EmbeddingClient embeddingClient;
     private final WorkbenchRunRegistry registry;
@@ -53,6 +64,8 @@ public class WorkbenchRunService {
     static final int MAX_SLOTS = 4;
 
     public WorkbenchRunService(SplitPreviewService splitPreviewService,
+                               ContentRepository contentRepository,
+                               PdfTranscriptionService transcriptionService,
                                List<QuizPipeline> pipelines,
                                EmbeddingClient embeddingClient,
                                WorkbenchRunRegistry registry,
@@ -63,6 +76,8 @@ public class WorkbenchRunService {
                                Clock clock,
                                @Value("${stacked.quiz.total-budget:30}") int defaultBudget) {
         this.splitPreviewService = splitPreviewService;
+        this.contentRepository = contentRepository;
+        this.transcriptionService = transcriptionService;
         this.pipelines = pipelines.stream().collect(Collectors.toMap(QuizPipeline::id, Function.identity()));
         this.embeddingClient = embeddingClient;
         this.registry = registry;
@@ -107,6 +122,14 @@ public class WorkbenchRunService {
     // 슬롯(파이프라인 + 옵션) 목록으로 시작 — 같은 파이프라인을 다른 옵션으로 여러 번 태운다. 키는 여기서 부여한다.
     public WorkbenchRun startSlots(String memberId, String fileId, String summaryModelId, String generationModelId,
                                    Integer totalBudget, SplitOptions split, String label, List<RunSlot> requested) {
+        return startSlots(memberId, fileId, summaryModelId, generationModelId, totalBudget, split, label, requested,
+                null);
+    }
+
+    // transcribeModelId: pdf·ppt·pptx 의 텍스트 변환 모델 오버라이드 — null·공백이면 서버 설정 모델. md·txt 실행에서는 무시한다
+    public WorkbenchRun startSlots(String memberId, String fileId, String summaryModelId, String generationModelId,
+                                   Integer totalBudget, SplitOptions split, String label, List<RunSlot> requested,
+                                   String transcribeModelId) {
         if (summaryModelId == null || summaryModelId.isBlank()) {
             throw new IllegalArgumentException("summaryModelId는 필수입니다");
         }
@@ -123,19 +146,61 @@ public class WorkbenchRunService {
             }
         }
         List<RunSlot> slots = RunSlot.assignKeys(requested);
-        List<Chunk> chunks = split == null
+        // 텍스트 변환 대상이면 청크는 오케스트레이션에서 만든다(chunkCount 0으로 시작) — 청킹 오버라이드는 페이지 창에 적용되지 않아 기록하지 않는다
+        Content transcribed = transcriptionSource(memberId, fileId);
+        List<Chunk> splitChunks = transcribed != null ? null : split == null
                 ? splitPreviewService.preview(memberId, fileId, null, null, null)
                 : splitPreviewService.preview(memberId, fileId, split.minChars(), split.maxChars(),
                         split.forceMergeChars());
 
         WorkbenchRun run = WorkbenchRun.startSlots(UUID.randomUUID().toString(), memberId, fileId, summaryModelId,
-                slots, chunks.size(), clock.instant()).withSplit(split)
+                slots, splitChunks == null ? 0 : splitChunks.size(), clock.instant())
+                .withSplit(transcribed != null ? null : split)
+                .withTranscribeModelId(transcribed == null ? null : transcribeModel(transcribeModelId))
                 .withLabel(label == null || label.isBlank() ? null : label.strip());
         registry.put(run);
         int budget = totalBudget != null ? totalBudget : defaultBudget;
         String generationModel = generationModelId == null || generationModelId.isBlank() ? null : generationModelId.trim();
-        executor.execute(() -> orchestrate(run.runId(), chunks, slots, summaryModelId, generationModel, budget));
+        Supplier<List<Chunk>> chunkSource = transcribed != null
+                ? () -> transcribe(run.runId(), transcribed, run.transcribeModelId())
+                : () -> splitChunks;
+        executor.execute(() -> orchestrate(run.runId(), chunkSource, slots, summaryModelId, generationModel, budget));
         return run;
+    }
+
+    // 운영 GenerationRouter의 텍스트 변환 대상(pdf·ppt·pptx — ppt 계열 Content는 업로드 때 렌더링된 PDF를 가리킨다)이면 소유권 확인 후 돌려준다.
+    // 그 밖(없는 파일·다른 형식 포함)은 null — 검증과 400/403/404는 기존 분할 경로가 맡는다.
+    private Content transcriptionSource(String memberId, String fileId) {
+        if (fileId == null || fileId.isBlank()) {
+            return null;
+        }
+        Content content = contentRepository.findById(fileId).orElse(null);
+        if (content == null || !isTranscribed(content.getFileType())) {
+            return null;
+        }
+        if (!content.isOwnedBy(memberId)) {
+            throw new ContentAccessDeniedException();
+        }
+        return content;
+    }
+
+    private static boolean isTranscribed(FileType fileType) {
+        return fileType == FileType.PDF || fileType == FileType.PPT || fileType == FileType.PPTX;
+    }
+
+    private String transcribeModel(String requested) {
+        return requested == null || requested.isBlank() ? transcriptionService.defaultModelId() : requested.strip();
+    }
+
+    private List<Chunk> transcribe(String runId, Content content, String modelId) {
+        WorkbenchTraceContext.enter(runId, TRANSCRIBE_TRACE_KEY);
+        try {
+            List<Chunk> chunks = transcriptionService.transcribe(content, modelId);
+            registry.update(runId, run -> run.withChunkCount(chunks.size()));
+            return chunks;
+        } finally {
+            WorkbenchTraceContext.exit();
+        }
     }
 
     // UI가 체크박스로 보여줄 등록 파이프라인 — 클러스터링 등 새 구현체가 붙으면 자동 포함
@@ -151,9 +216,10 @@ public class WorkbenchRunService {
         return run;
     }
 
-    private void orchestrate(String runId, List<Chunk> chunks, List<RunSlot> slots, String summaryModelId,
-                             String generationModelId, int budget) {
+    private void orchestrate(String runId, Supplier<List<Chunk>> chunkSource, List<RunSlot> slots,
+                             String summaryModelId, String generationModelId, int budget) {
         try {
+            List<Chunk> chunks = chunkSource.get();
             Supplier<List<float[]>> sharedEmbeddings = memoize(
                     () -> embeddingClient.embedAll(chunks.stream().map(Chunk::getText).toList()));
             List<CompletableFuture<Void>> futures = slots.stream()

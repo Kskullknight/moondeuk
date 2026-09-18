@@ -1,4 +1,4 @@
-/* 문득 개발자 콘솔 — 미리보기 탭 (구 E2E 하네스 카드 4.5·4.6·4.7·4.8 이식, /api/dev/previews/*).
+/* 문득 개발자 콘솔 — 청킹 미리보기 탭 (구 E2E 하네스 카드 4.5·4.6·4.7·4.8 이식, /api/dev/previews/*).
  * 이 IIFE는 #tab-previews 안의 DOM만 만지고, 로그인·토큰·파일 목록·로그는 전부 이 클로저 안에 산다(다른 탭과 공유 0).
  * 파일 목록은 GET /api/dev/workbench/files?fileType= 로 받고, 요약 모델 후보는 GET /api/dev/config 의 summaryModels 를 쓴다.
  */
@@ -83,7 +83,7 @@
     }
     files = r.json.files; filesType = type;
     setBadge("sFiles", `${type} · ${files.length}개`, "ok");
-    $("fileCount").textContent = files.length ? "" : "해당 형식 파일 없음 — 앱 흐름 탭 4단계나 앱에서 업로드 후 새로고침";
+    $("fileCount").textContent = files.length ? "" : "해당 형식 파일 없음 — 서버 워크플로우 탭 4단계나 앱에서 업로드 후 새로고침";
     CARDS.forEach(refreshFileSelect);
   }
   $("btnFiles").onclick = loadFiles;

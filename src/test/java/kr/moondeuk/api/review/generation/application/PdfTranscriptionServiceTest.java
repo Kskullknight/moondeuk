@@ -73,7 +73,7 @@ class PdfTranscriptionServiceTest {
     }
 
     @Test
-    void 슬라이스마다_전사해_창_순서대로_청크를_만들고_두_번째_창부터_첫_페이지_제외_지시를_보낸다() {
+    void 슬라이스마다_텍스트로_변환해_창_순서대로_청크를_만들고_두_번째_창부터_첫_페이지_제외_지시를_보낸다() {
         // given
         stubSlices(slice(1, 2, "k1"), slice(2, 3, "k2"), slice(3, 4, "k3"));
         llmClient.transcripts.put(sliceStore.urlOf("k1"), "1페이지 본문");
@@ -94,7 +94,7 @@ class PdfTranscriptionServiceTest {
     }
 
     @Test
-    void 빈_전사는_건너뛰고_전부_비면_빈_소스_예외다() {
+    void 빈_텍스트_변환은_건너뛰고_전부_비면_빈_소스_예외다() {
         // given — 표지처럼 텍스트가 없는 슬라이스는 건너뛰고, 나머지가 살아있으면 그 청크만 남는다
         stubSlices(slice(1, 2, "k1"), slice(2, 3, "k2"));
         llmClient.transcripts.put(sliceStore.urlOf("k1"), "   ");
@@ -111,7 +111,7 @@ class PdfTranscriptionServiceTest {
     }
 
     @Test
-    void 캐시가_있으면_슬라이스와_전사를_호출하지_않는다() {
+    void 캐시가_있으면_슬라이스와_텍스트_변환을_호출하지_않는다() {
         // given
         transcriptStore.save("m", "c1", "p2-o1-test.transcribe-model-30",
                 new PdfTranscript(MODEL_ID, 2, 1, List.of(new PdfTranscript.Page(1, 2, "캐시된 본문"))));
@@ -126,7 +126,7 @@ class PdfTranscriptionServiceTest {
     }
 
     @Test
-    void 캐시_미스면_전사_후_저장한다() {
+    void 캐시_미스면_텍스트_변환_후_저장한다() {
         // given
         stubSlices(slice(1, 2, "k1"), slice(2, 3, "k2"));
         llmClient.transcripts.put(sliceStore.urlOf("k1"), "1페이지 본문");
@@ -143,7 +143,23 @@ class PdfTranscriptionServiceTest {
     }
 
     @Test
-    void 캐시_비활성화면_전사_후_저장하지_않는다() {
+    void 모델을_지정하면_그_모델로_변환하고_캐시도_모델별_프로필로_따로_남긴다() {
+        // given — 워크벤치가 실행 단위로 텍스트 변환 모델을 바꿔 비교한다. 기본 모델 캐시와 섞이면 안 된다
+        stubSlices(slice(1, 2, "k1"));
+
+        // when
+        service(true).transcribe(PDF, "other.model:0");
+
+        // then
+        assertThat(llmClient.transcribeModelIds).containsExactly("other.model:0");
+        assertThat(transcriptStore.load("m", "c1", "p2-o1-other.model_0-30")).isPresent();
+        assertThat(transcriptStore.load("m", "c1", "p2-o1-test.transcribe-model-30")).isEmpty();
+        assertThat(transcriptStore.load("m", "c1", "p2-o1-other.model_0-30").orElseThrow().modelId())
+                .isEqualTo("other.model:0");
+    }
+
+    @Test
+    void 캐시_비활성화면_텍스트_변환_후_저장하지_않는다() {
         // given
         stubSlices(slice(1, 2, "k1"), slice(2, 3, "k2"));
         llmClient.transcripts.put(sliceStore.urlOf("k1"), "1페이지 본문");
@@ -157,10 +173,10 @@ class PdfTranscriptionServiceTest {
     }
 
     @Test
-    void 한_슬라이스_전사가_실패하면_원래_예외를_던진다() {
+    void 한_슬라이스_텍스트_변환이_실패하면_원래_예외를_던진다() {
         // given
         stubSlices(slice(1, 2, "k1"), slice(2, 3, "k2"));
-        RuntimeException failure = new IllegalStateException("전사 실패");
+        RuntimeException failure = new IllegalStateException("텍스트 변환 실패");
         llmClient.error = failure;
 
         // when & then
@@ -168,7 +184,7 @@ class PdfTranscriptionServiceTest {
     }
 
     @Test
-    void 슬라이스가_바이트_상한을_넘으면_전사_없이_즉시_실패한다() {
+    void 슬라이스가_바이트_상한을_넘으면_텍스트_변환_없이_즉시_실패한다() {
         // given — 스캔 PDF 흉내: 한 창이 maxSliceBytes(1000)를 넘는다(I1)
         stubSlices(slice(1, 2, "k1", MAX_SLICE_BYTES + 1), slice(2, 3, "k2"));
 
@@ -181,7 +197,7 @@ class PdfTranscriptionServiceTest {
     }
 
     @Test
-    void 캐시_조회가_실패해도_미스로_취급해_전사를_진행한다() {
+    void 캐시_조회가_실패해도_미스로_취급해_텍스트_변환을_진행한다() {
         // given — S3 조회 예외를 흉내낸다(I2)
         PdfTranscriptStore flaky = mock(PdfTranscriptStore.class);
         when(flaky.load(any(), any(), any())).thenThrow(new RuntimeException("S3 조회 실패"));
@@ -192,7 +208,7 @@ class PdfTranscriptionServiceTest {
         // when
         List<Chunk> chunks = service(true, flaky).transcribe(PDF);
 
-        // then — 전사가 정상 진행되어 결과가 나온다(캐시 조회 실패는 미스로 처리)
+        // then — 텍스트 변환이 정상 진행되어 결과가 나온다(캐시 조회 실패는 미스로 처리)
         assertThat(chunks).extracting(Chunk::getText).containsExactly("1페이지 본문", "2페이지 본문");
     }
 
@@ -210,13 +226,13 @@ class PdfTranscriptionServiceTest {
         // when
         List<Chunk> chunks = service(true, flaky).transcribe(PDF);
 
-        // then — 저장 실패를 무시하고 전사 결과를 그대로 반환한다
+        // then — 저장 실패를 무시하고 텍스트 변환 결과를 그대로 반환한다
         assertThat(chunks).extracting(Chunk::getText).containsExactly("1페이지 본문", "2페이지 본문");
     }
 
     @Test
     void overlap_pages가_1을_넘으면_기동_실패한다() {
-        // given — 프롬프트가 첫 페이지 1장만 제외를 지시하므로 2 이상은 중복 전사(I4)
+        // given — 프롬프트가 첫 페이지 1장만 제외를 지시하므로 2 이상은 중복 변환(I4)
         assertThatThrownBy(() -> new PdfTranscriptionService(slicing, sliceStore, transcriptStore, llmClient,
                 PdfTranscribePrompts.realProvider(), new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8),
                 5, 2, MODEL_ID, 8192, true, MAX_SLICE_BYTES))
