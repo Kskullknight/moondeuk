@@ -24,18 +24,25 @@ public class DevConfigController {
     private final List<String> summaryModels;
     private final List<String> generationModels;
     private final String defaultGenerationModel;
+    private final List<String> transcribeModels;
+    private final String defaultTranscribeModel;
 
     public DevConfigController(WorkbenchRunService workbenchRunService,
                                @Value("${app.workbench.google-client-id}") String googleClientId,
                                @Value("${app.workbench.summary-models}") String summaryModels,
                                @Value("${app.workbench.generation-models}") String generationModels,
-                               @Value("${app.ai.bedrock.sdk.model-id}") String defaultGenerationModel) {
+                               @Value("${app.ai.bedrock.sdk.model-id}") String defaultGenerationModel,
+                               @Value("${app.workbench.transcribe-models}") String transcribeModels,
+                               @Value("${app.review.generation.pdf.transcribe.model-id}")
+                               String defaultTranscribeModel) {
         this.workbenchRunService = workbenchRunService;
         // 워크벤치는 로컬 오리진이 등록된 웹 클라이언트(kpscrj…)로 고정 — 인증 aud 목록 순서에 의존하지 않는다
         this.googleClientId = googleClientId.trim();
         this.summaryModels = split(summaryModels);
         this.generationModels = split(generationModels);
         this.defaultGenerationModel = defaultGenerationModel;
+        this.transcribeModels = split(transcribeModels);
+        this.defaultTranscribeModel = defaultTranscribeModel;
     }
 
     private static List<String> split(String csv) {
@@ -46,11 +53,13 @@ public class DevConfigController {
     @GetMapping
     public DevConfigResponse config() {
         return new DevConfigResponse(googleClientId, workbenchRunService.pipelineIds(), summaryModels,
-                generationModels, defaultGenerationModel);
+                generationModels, defaultGenerationModel, transcribeModels, defaultTranscribeModel);
     }
 
-    // summaryModels·generationModels: UI 드롭다운 후보 (프로퍼티). defaultGenerationModel: 프로덕션 생성 모델
+    // summaryModels·generationModels·transcribeModels: UI 드롭다운 후보 (프로퍼티). defaultGenerationModel: 프로덕션 생성 모델.
+    // defaultTranscribeModel: 이 서버의 pdf 텍스트 변환 모델(PDF_TRANSCRIBE_MODEL_ID) — 워크벤치가 모델을 안 고르면 이걸 쓴다
     public record DevConfigResponse(String googleClientId, List<String> pipelines, List<String> summaryModels,
-                                          List<String> generationModels, String defaultGenerationModel) {
+                                          List<String> generationModels, String defaultGenerationModel,
+                                          List<String> transcribeModels, String defaultTranscribeModel) {
     }
 }

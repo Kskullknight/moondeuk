@@ -14,7 +14,9 @@ public record ClusterGeneration(List<ClusterQuizzes> clusters, String learningGo
                                 List<LlmCallRecord> contextCalls, int quizzesPerCluster,
                                 boolean injectLearningGoal) {
 
-    public record ClusterQuizzes(int index, List<Integer> members, List<QuizCommand> quizzes, LlmCallRecord call) {
+    // planned: 이 클러스터에 배분된 문항 수 — 목표 문항 수를 클러스터 원문 길이에 비례해 나눈 몫
+    public record ClusterQuizzes(int index, List<Integer> members, List<QuizCommand> quizzes, LlmCallRecord call,
+                                 int planned) {
     }
 
     public List<QuizCommand> allQuizzes() {

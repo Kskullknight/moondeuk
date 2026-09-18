@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -11,7 +12,12 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.review.generation.application.PdfTranscriptionService;
 import kr.moondeuk.api.review.generation.application.SplitPreviewService;
+import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -36,6 +42,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 class WorkbenchRunServiceTest {
@@ -45,7 +52,12 @@ class WorkbenchRunServiceTest {
     private static final List<Chunk> CHUNKS = List.of(Chunk.of("청크0"), Chunk.of("청크1"));
     private static final PipelineResult EMPTY = new PipelineResult(List.of(), List.of(), List.of(), Map.of());
 
+    private static final String PDF_FILE = "pdf-1";
+    private static final Content PDF = Content.create(PDF_FILE, MEMBER, "강의.pdf", FileType.PDF, 1024L, "s3://pdf");
+
     private SplitPreviewService splitPreviewService;
+    private ContentRepository contentRepository;
+    private PdfTranscriptionService transcriptionService;
     private EmbeddingClient embeddingClient;
     private WorkbenchMetricsService metricsService;
     private WorkbenchRunFileStore fileStore;
@@ -58,6 +70,9 @@ class WorkbenchRunServiceTest {
     void setUp() {
         splitPreviewService = mock(SplitPreviewService.class);
         when(splitPreviewService.preview(MEMBER, FILE, null, null, null)).thenReturn(CHUNKS);
+        contentRepository = mock(ContentRepository.class);
+        when(contentRepository.findById(PDF_FILE)).thenReturn(Optional.of(PDF));
+        transcriptionService = mock(PdfTranscriptionService.class);
         embeddingClient = mock(EmbeddingClient.class);
         when(embeddingClient.embedAll(anyList())).thenReturn(List.of(new float[]{1f}, new float[]{1f}));
         metricsService = mock(WorkbenchMetricsService.class);
@@ -86,7 +101,8 @@ class WorkbenchRunServiceTest {
     }
 
     private WorkbenchRunService service(QuizPipeline... pipelines) {
-        return new WorkbenchRunService(splitPreviewService, List.of(pipelines), embeddingClient, registry,
+        return new WorkbenchRunService(splitPreviewService, contentRepository, transcriptionService,
+                List.of(pipelines), embeddingClient, registry,
                 metricsService, fileStore, costSource, new SyncTaskExecutor(),
                 Clock.fixed(Instant.parse("2026-08-25T00:00:00Z"), ZoneOffset.UTC), 25);
     }
@@ -99,6 +115,87 @@ class WorkbenchRunServiceTest {
         // when & then
         assertThatThrownBy(() -> service(okPipeline).start(MEMBER, "없음", List.of("ok"), "model", Map.of()))
                 .isInstanceOf(ContentNotFoundException.class);
+        verify(fileStore, never()).save(any());
+    }
+
+    @Test
+    void PDF는_분할_대신_텍스트_변환_청크로_파이프라인을_돌리고_청킹_오버라이드는_무시한다() {
+        // given
+        java.util.List<String> traced = new java.util.ArrayList<>();
+        when(transcriptionService.transcribe(eq(PDF), any())).thenAnswer(invocation -> {
+            traced.add(WorkbenchTraceContext.runId() + "/" + WorkbenchTraceContext.pipeline());
+            return List.of(Chunk.of("1-4쪽"), Chunk.of("4-7쪽"), Chunk.of("7-9쪽"));
+        });
+        java.util.List<Integer> seenChunks = new java.util.ArrayList<>();
+        QuizPipeline probe = new QuizPipeline() {
+            @Override
+            public String id() {
+                return "probe";
+            }
+
+            @Override
+            public PipelineResult run(List<Chunk> chunks, PipelineContext context) {
+                seenChunks.add(chunks.size());
+                return EMPTY;
+            }
+        };
+
+        // when
+        WorkbenchRun started = service(probe).start(MEMBER, PDF_FILE, List.of("probe"), "model", null, null,
+                Map.of(), new SplitOptions(500, 3000, 150));
+        WorkbenchRun run = registry.find(started.runId()).orElseThrow();
+
+        // then — 텍스트 변환은 실행 id로 태깅되고(슬롯과 다른 키), 끝나면 청크 수가 갱신된다
+        assertThat(seenChunks).containsExactly(3);
+        assertThat(traced).containsExactly(run.runId() + "/transcribe");
+        assertThat(WorkbenchTraceContext.runId()).isNull();
+        assertThat(run.status()).isEqualTo(RunStatus.COMPLETED);
+        assertThat(run.chunkCount()).isEqualTo(3);
+        assertThat(run.split()).isNull();
+        verify(splitPreviewService, never()).preview(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void 텍스트_변환_모델을_지정하면_그_모델로_변환하고_실행에_기록한다_생략하면_서버_기본_모델이다() {
+        // given
+        when(transcriptionService.defaultModelId()).thenReturn("default-model");
+        when(transcriptionService.transcribe(eq(PDF), any())).thenReturn(List.of(Chunk.of("1-4쪽")));
+        List<RunSlot> slots = List.of(new RunSlot("ok", "ok", Map.of()));
+        WorkbenchRunService service = service(okPipeline);
+
+        // when
+        WorkbenchRun chosen = service.startSlots(MEMBER, PDF_FILE, "model", null, null, null, null, slots, " haiku ");
+        WorkbenchRun defaulted = service.startSlots(MEMBER, PDF_FILE, "model", null, null, null, null, slots, null);
+        WorkbenchRun markdown = service.startSlots(MEMBER, FILE, "model", null, null, null, null, slots, "haiku");
+
+        // then — md·txt 실행은 텍스트 변환을 안 하므로 기록하지 않는다
+        verify(transcriptionService).transcribe(PDF, "haiku");
+        verify(transcriptionService).transcribe(PDF, "default-model");
+        assertThat(chosen.transcribeModelId()).isEqualTo("haiku");
+        assertThat(defaulted.transcribeModelId()).isEqualTo("default-model");
+        assertThat(markdown.transcribeModelId()).isNull();
+    }
+
+    @Test
+    void PDF_텍스트_변환_실패는_실행을_FAILED로_만든다() {
+        // given
+        when(transcriptionService.transcribe(eq(PDF), any())).thenThrow(new IllegalStateException("텍스트 변환 모델 장애"));
+
+        // when
+        WorkbenchRun started = service(okPipeline).start(MEMBER, PDF_FILE, List.of("ok"), "model", Map.of());
+        WorkbenchRun run = registry.find(started.runId()).orElseThrow();
+
+        // then
+        assertThat(run.status()).isEqualTo(RunStatus.FAILED);
+        assertThat(run.error()).contains("텍스트 변환 모델 장애");
+        assertThat(WorkbenchTraceContext.runId()).isNull();
+    }
+
+    @Test
+    void 남의_PDF는_403_예외이고_텍스트_변환도_실행_등록도_하지_않는다() {
+        assertThatThrownBy(() -> service(okPipeline).start("other", PDF_FILE, List.of("ok"), "model", Map.of()))
+                .isInstanceOf(ContentAccessDeniedException.class);
+        verify(transcriptionService, never()).transcribe(any(), any());
         verify(fileStore, never()).save(any());
     }
 

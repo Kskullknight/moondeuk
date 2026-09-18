@@ -17,12 +17,14 @@ import org.springframework.security.oauth2.jwt.Jwt;
 public interface WorkbenchApi {
 
     @Operation(summary = "워크벤치 실행 시작",
-            description = "마크다운 파일을 1회 분할한 뒤 요청한 파이프라인(v4·structural·refine·semantic 등)을 병렬 실행한다. "
+            description = "마크다운·txt 파일을 1회 분할한 뒤 요청한 파이프라인(v4·structural·refine·semantic 등)을 병렬 실행한다. "
+                    + "pdf·ppt·pptx는 분할 대신 운영 텍스트 변환(페이지 창 → 텍스트)으로 청크를 만든다 — 텍스트 변환은 실행 시작 후 돌아 "
+                    + "그동안 chunkCount가 0이고, 실패하면 실행이 FAILED가 된다. split은 텍스트 변환 청크에 적용되지 않는다. "
                     + "즉시 runId를 반환하고 결과는 조회 API로 폴링한다. 완료 시 서버 파일(app.workbench.output-dir)에도 남는다. "
                     + "split{minChars,maxChars,forceMergeChars}로 분할 파라미터를 덮어쓸 수 있다(모든 파이프라인 공통).")
     @ApiResponses({
             @ApiResponse(responseCode = "202", description = "실행 시작", useReturnTypeSchema = true),
-            @ApiResponse(responseCode = "400", description = "fileId·summaryModelId 누락, 알 수 없는 파이프라인, 마크다운 아님"),
+            @ApiResponse(responseCode = "400", description = "fileId·summaryModelId 누락, 알 수 없는 파이프라인, 지원하지 않는 형식(doc·docx)"),
             @ApiResponse(responseCode = "403", description = "본인 소유가 아닌 파일"),
             @ApiResponse(responseCode = "404", description = "파일을 찾을 수 없음")
     })

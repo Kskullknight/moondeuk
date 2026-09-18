@@ -1,22 +1,24 @@
-/* 문득 개발자 콘솔 — 워크벤치 탭 (구 /workbench/index.html 이식 — 청킹 파이프라인 비교, DEV-442 · 실행 슬롯·채점 DEV-417).
- * 이 IIFE는 #tab-workbench 안의 DOM만 만지고, 로그인·토큰·설정·실행 결과·폴링 타이머·로그는 전부 이 클로저 안에 산다(다른 탭과 공유 0).
+/* 문득 개발자 콘솔 — 퀴즈 생성 테스트 탭 (구 /workbench/index.html 이식 — 청킹 파이프라인 비교, DEV-442 · 실행 슬롯·채점 DEV-417).
+ * 이 IIFE는 #tab-workbench 안의 DOM만 만지고, 로그인·토큰·설정·실행 결과·폴링 타이머는 전부 이 클로저 안에 산다(다른 탭과 공유 0). 요청/응답 로그 패널은 두지 않는다(logEl 없음 → api.js log()가 no-op).
  *
- * 경로: GET /api/dev/config · GET /api/dev/workbench/files?fileType=MD · POST /api/dev/workbench/runs
+ * 경로: GET /api/dev/config · GET /api/dev/workbench/files?fileType=MD|TXT|PDF|PPT|PPTX(형식별 호출 후 합침) · POST /api/dev/workbench/runs
+ *       · 소스 준비(앱 API): POST /api/content/files/presign·/{contentId}/complete · GET /api/connections(/notion/authorize-url)
+ *         · POST /api/connections/{id}/sync · GET /api/content/sources/notion/items · POST /api/content/notion
  *       · GET /api/dev/workbench/runs/{runId}(RUNNING 동안 2초 폴링) · PUT …/runs/{runId}/grades · POST …/runs/{runId}/costs
  * 실행 단위는 슬롯(파이프라인 + 옵션, 최대 4개) — 같은 파이프라인을 다른 옵션으로 여러 번 넣을 수 있고 전부 병렬로 돈다.
  * 요청 body: { fileId, summaryModelId, generationModelId, totalBudget?, split?, slots: [{pipeline, options}] }
  * api(): createApiClient.call(절대 throw 안 함) 위에 구 페이지 의미를 얹는다 —
  *        non-2xx는 throw, 401은 자동 로그아웃, 403 TERMS_NOT_AGREED는 약관 동의 후 1회 재시도.
- * localStorage: dev.workbench.tokens({accessToken, refreshToken}) · dev.workbench.model · dev.workbench.genModel
+ * localStorage: dev.workbench.tokens({accessToken, refreshToken}) · dev.workbench.model · dev.workbench.genModel · dev.workbench.trModel
  *               · dev.workbench.slots · dev.workbench.split · dev.workbench.budget
  */
 (function () {
   "use strict";
   const section = document.getElementById("tab-workbench");
   const $ = id => section.querySelector("#wb-" + id);
-  const client = window.createApiClient({ storageKey: "dev.workbench.tokens", logEl: $("log") });
+  const client = window.createApiClient({ storageKey: "dev.workbench.tokens", logEl: null });
   const loggedIn = () => !!client.getTokens()?.accessToken;
-  const PREF = { model: "dev.workbench.model", genModel: "dev.workbench.genModel", slots: "dev.workbench.slots",
+  const PREF = { model: "dev.workbench.model", genModel: "dev.workbench.genModel", trModel: "dev.workbench.trModel", slots: "dev.workbench.slots",
                  split: "dev.workbench.split", budget: "dev.workbench.budget" };
 
   let config = null;   // /api/dev/config 응답 (첫 표시 때 1회)
@@ -34,7 +36,6 @@
   function showErr(id, msg) { const el = $(id); el.textContent = msg || ""; el.hidden = !msg; }
   function pref(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
   function setPref(key, v) { try { localStorage.setItem(key, v); } catch (e) { /* 저장 불가 환경 — 무시 */ } }
-  $("btnClearLog").onclick = () => { $("log").innerHTML = '<p class="muted">아직 요청 없음</p>'; };
   $("origin").textContent = location.origin;
 
   /* ---------- API (구 페이지 api() 의미) ---------- */
@@ -69,7 +70,8 @@
     $("who").textContent = li ? "memberId " + decodeSub(client.getTokens().accessToken) : "";
     setBadge("sLogin", li ? "로그인됨" : "미완료", li ? "ok" : "");
     $("form").hidden = !li;
-    if (!li) { $("status").hidden = true; $("compare").hidden = true; }
+    $("sources").hidden = !li;
+    if (!li) { $("status").hidden = true; $("compare").hidden = true; clearInterval(authPoll); }
   }
 
   // 신규 가입은 현재 약관 버전을 요청에 실어야 회원이 생성된다(428 TERMS_AGREEMENT_REQUIRED → currentVersion으로 1회 재요청).
@@ -130,11 +132,9 @@
              { key: "maxChars", label: "최대(자)", type: "number", ph: "20000" },
              { key: "minChars", label: "최소(자)", type: "number", ph: "2000" }] },
     cluster: {
-      desc: "응집형/Leiden 클러스터링(순서 무관) → 클러스터마다 원문으로 생성(DEV-417). k 결정이 LLM 개념 수면 문서 전문 추출 1회(크기 제한 있음), 급증점·Leiden이면 요약 모델의 청크 그룹 요약으로 학습 목표만 만들어 크기 제한 없음. k ≤ 예산÷클러스터당 문항",
-      opts: [{ key: "kMethod", label: "클러스터 수 k 결정", type: "select", def: "concepts", choices: [["concepts", "LLM 개념 수 (채택)"], ["dendrogram", "덴드로그램 급증점"], ["leiden", "kNN + Leiden"]] },
-             { key: "leidenResolution", label: "Leiden 해상도", type: "number", ph: "1.0", step: "0.1", hint: "높일수록 잘게 (Leiden만)" },
-             { key: "leidenNeighbors", label: "Leiden 이웃 수", type: "number", ph: "10", hint: "줄일수록 잘게 (Leiden만)" },
-             { key: "quizzesPerCluster", label: "클러스터당 문항", type: "number", ph: "1" }] },
+      desc: "응집형 클러스터링(순서 무관) → 클러스터마다 원문으로 생성(DEV-417). k = min(LLM 개념 수, 예산÷클러스터당 문항, 청크 수−1) — 개념 추출은 문서 전문 1회(크기 제한 있음). 문항 수는 청크 수와 무관하게 min(개념 수, 예산)을 클러스터 분량에 비례해 나눈다",
+      // k 결정 방식(dendrogram·leiden)과 Leiden 해상도·이웃 수는 일단 UI 에서 뺐다 — 서버는 계속 받고 기본은 concepts(채택)
+      opts: [{ key: "quizzesPerCluster", label: "클러스터당 최소 문항", type: "number", ph: "1", hint: "나머지는 분량 비례 배분" }] },
   };
 
   /* ---------- 파이프라인 팔레트 + 실행 슬롯 ---------- */
@@ -212,24 +212,187 @@
     const gens = !c.defaultGenerationModel || gensRaw.includes(c.defaultGenerationModel) ? gensRaw : [c.defaultGenerationModel, ...gensRaw];
     const savedGen = pref(PREF.genModel) || c.defaultGenerationModel;
     $("genModel").innerHTML = gens.map(v => opt(v, v === savedGen)).join("");
+    // 텍스트 변환 모델 — 서버 설정 모델(PDF_TRANSCRIBE_MODEL_ID)을 후보 맨 앞에 두고 "(서버 기본)" 표기. 저장된 선택이 후보에 없으면 서버 기본으로
+    const trsRaw = c.transcribeModels || [];
+    const trs = !c.defaultTranscribeModel || trsRaw.includes(c.defaultTranscribeModel) ? trsRaw : [c.defaultTranscribeModel, ...trsRaw];
+    const savedTr = trs.includes(pref(PREF.trModel)) ? pref(PREF.trModel) : c.defaultTranscribeModel;
+    $("trModel").innerHTML = trs.map(v => `<option value="${esc(v)}"${v === savedTr ? " selected" : ""}>${esc(v)}${v === c.defaultTranscribeModel ? " (서버 기본)" : ""}</option>`).join("");
     try {
       const s = JSON.parse(pref(PREF.split) || "{}");
       $("spMin").value = s.minChars || ""; $("spMax").value = s.maxChars || ""; $("spForce").value = s.forceMergeChars || "";
     } catch (e) { /* 손상된 저장값 — 기본값 */ }
     $("budget").value = pref(PREF.budget) || "";
   }
-  async function loadFiles() {
+  // selectId: 소스 준비 카드에서 방금 확보한 fileId — 목록을 다시 읽은 뒤 그 항목을 선택한다.
+  // 실행이 받는 형식 — md·txt는 서버가 분할, pdf·ppt·pptx는 페이지 텍스트 변환(운영 DEV-422 경로)으로 청크를 만든다. 목록 API가 형식 하나씩이라 병렬로 불러 합친다.
+  const SPLIT_TYPES = ["MD", "TXT"], TRANSCRIBED_TYPES = ["PDF", "PPT", "PPTX"];
+  const FILE_TYPES = [...SPLIT_TYPES, ...TRANSCRIBED_TYPES];
+  let fileTypes = {};       // fileId → 형식 (텍스트 변환 안내·진행 표시용)
+  const isTranscribed = fileId => TRANSCRIBED_TYPES.includes(fileTypes[fileId]);
+  function syncSplitNote() { const tr = isTranscribed($("file").value); $("splitNote").hidden = !tr; $("trRow").hidden = !tr; }
+  async function loadFiles(selectId) {
     showErr("formErr", "");
     setBadge("sFiles", "조회 중…", "wait");
     try {
-      const { files } = await api("GET", "/api/dev/workbench/files?fileType=MD");
+      const lists = await Promise.all(FILE_TYPES.map(t => api("GET", "/api/dev/workbench/files?fileType=" + t)));
+      const files = lists.flatMap((l, i) => l.files.map(f => ({ ...f, type: FILE_TYPES[i] })))
+        .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      fileTypes = Object.fromEntries(files.map(f => [f.fileId, f.type]));
+      const keep = typeof selectId === "string" ? selectId : $("file").value;
       $("file").innerHTML = files.length
-        ? files.map(f => `<option value="${esc(f.fileId)}">${esc(f.name)} · ${(f.fileSize / 1024).toFixed(1)}KB · ${esc((f.createdAt || "").slice(0, 10))}</option>`).join("")
-        : '<option value="">(마크다운 파일 없음 — 앱 흐름 탭 4단계나 앱에서 업로드/노션 연동 후 새로고침)</option>';
-      setBadge("sFiles", `MD · ${files.length}개`, "ok");
+        ? files.map(f => `<option value="${esc(f.fileId)}">[${f.type}] ${esc(f.name)} · ${(f.fileSize / 1024).toFixed(1)}KB · ${esc((f.createdAt || "").slice(0, 10))}</option>`).join("")
+        : '<option value="">(파일 없음 — 위 소스 준비 카드나 앱에서 업로드/노션 연동 후 새로고침)</option>';
+      if (keep && fileTypes[keep]) $("file").value = keep;
+      syncSplitNote();
+      const counts = FILE_TYPES.map((t, i) => lists[i].files.length ? `${t} ${lists[i].files.length}` : "").filter(Boolean);
+      setBadge("sFiles", counts.join(" · ") || "0개", "ok");
     } catch (e) { setBadge("sFiles", "실패", "err"); showErr("formErr", e.message); }
   }
-  $("btnFiles").onclick = loadFiles;
+  $("btnFiles").onclick = () => loadFiles();
+  $("file").onchange = syncSplitNote;
+
+  /* ---------- 소스 준비: 파일 업로드 · 노션 → 콘텐츠 (서버 워크플로우 탭 2~4단계 축약, 이 탭 토큰·api() 래퍼 사용) ---------- */
+  let connections = [];     // GET /api/connections 결과
+  let selectedConn = "";    // 목록 클릭으로 고른 connectionId (비면 단일 연결 자동)
+  let pageItems = [];       // 노션 페이지 목록(전 페이지 합침)
+  let authPoll = null;      // 인가 후 연결 개수 변화 감지 타이머
+
+  // 확보한 콘텐츠 → 실행 카드 파일 목록 갱신 + 자동 선택. 노션 변환·업로드 둘 다 여기로 모인다.
+  async function onSourceReady(content, badgeId) {
+    setBadge(badgeId, `완료 · ${content.fileType} · ${content.name}`, "ok");
+    await loadFiles(content.fileId);
+    if ($("file").value !== content.fileId) showErr("sourceErr", "확보는 됐지만 실행 목록에 없습니다(fileType " + content.fileType + ") — 실행은 " + FILE_TYPES.join("·") + "만 받습니다");
+    else $("form").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  /* 파일 업로드 — presign → S3 직접 PUT → complete. .md는 브라우저가 MIME을 비우는 경우가 많아 확장자로 보정한다(e2e.js MIME_BY_EXT와 같은 값). */
+  const MIME_BY_EXT = { md: "text/markdown", markdown: "text/markdown", txt: "text/plain", pdf: "application/pdf",
+    ppt: "application/vnd.ms-powerpoint", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation" };
+  $("fileInput").onchange = () => { $("btnUpload").disabled = !$("fileInput").files.length; };
+  $("btnUpload").onclick = async () => {
+    const file = $("fileInput").files[0];
+    if (!file) return;
+    showErr("sourceErr", "");
+    const contentType = file.type || MIME_BY_EXT[file.name.split(".").pop().toLowerCase()] || "application/octet-stream";
+    try {
+      setBadge("sUpload", "presign 요청 중…", "wait");
+      const p = await api("POST", "/api/content/files/presign", { fileName: file.name, contentType, fileSize: file.size });
+      setBadge("sUpload", "S3 업로드 중…", "wait");
+      let put;
+      try { put = await fetch(p.uploadUrl, { method: "PUT", headers: { "Content-Type": contentType }, body: file }); }
+      catch (e) { throw new Error("S3 PUT 실패 — 버킷 CORS에 " + location.origin + " PUT 허용 여부 확인 (" + e + ")"); }
+      if (!put.ok) throw new Error("S3 PUT 실패 " + put.status);
+      setBadge("sUpload", "complete 요청 중…", "wait");
+      const c = await api("POST", "/api/content/files/" + encodeURIComponent(p.contentId) + "/complete", { fileName: file.name });
+      await onSourceReady(c, "sUpload");
+    } catch (e) { setBadge("sUpload", "실패", "err"); showErr("sourceErr", e.message); }
+  };
+
+  /* 노션 연결 */
+  function renderConnList() {
+    if (connections.length < 2) { $("connList").innerHTML = ""; return; }   // 1개면 자동 선택 — 목록 불필요
+    $("connList").innerHTML = connections.map(c => {
+      const on = c.connectionId === selectedConn;
+      return `<div class="tree-root"><div class="tree-row${on ? " selected" : ""}" data-conn="${esc(c.connectionId)}">
+        <span>${on ? "✅" : "🗂"}</span>
+        <div><div class="title">${esc(c.workspaceName || "(이름 없음)")}</div>
+          <div class="muted pid">${esc(c.connectionId)}${on ? " — 선택됨" : " (클릭해서 선택)"}</div></div>
+      </div></div>`;
+    }).join("");
+    $("connList").querySelectorAll("[data-conn]").forEach(el => { el.onclick = () => { selectedConn = el.dataset.conn; renderConnList(); }; });
+  }
+  // 반환값은 연결 개수(실패 -1) — 인가 감지는 "개수 증가"로 본다(같은 워크스페이스 재인가는 개수 불변).
+  async function refreshConnections(quiet = false) {
+    try {
+      connections = await api("GET", "/api/connections", undefined, { quiet });
+      if (!connections.some(c => c.connectionId === selectedConn)) selectedConn = connections.length === 1 ? connections[0].connectionId : "";
+      renderConnList();
+      setBadge("sConn", connections.length === 1 ? "연결됨 · " + (connections[0].workspaceName || "1개")
+        : connections.length ? `연결됨 · ${connections.length}개 — 아래에서 선택` : "연결 없음", connections.length ? "ok" : "wait");
+      return connections.length;
+    } catch (e) { setBadge("sConn", "조회 실패", "err"); showErr("sourceErr", e.message); return -1; }
+  }
+  function resolveConnectionId() { return selectedConn || (connections.length === 1 ? connections[0].connectionId : null); }
+  $("btnConnList").onclick = () => { showErr("sourceErr", ""); refreshConnections(); };
+  $("btnConnect").onclick = async () => {
+    showErr("sourceErr", "");
+    const win = window.open("", "_blank");   // 팝업 차단을 피하려고 클릭 동기 구간에서 먼저 연다
+    try {
+      const baseline = await refreshConnections(true);
+      const { authorizeUrl } = await api("GET", "/api/connections/notion/authorize-url");
+      win.location = authorizeUrl;
+      setBadge("sConn", "인가 대기 중…", "wait");
+      clearInterval(authPoll);
+      let tries = 0;
+      authPoll = setInterval(async () => {
+        if (++tries > 40) { clearInterval(authPoll); setBadge("sConn", "감지 시간 초과 — 워크스페이스 버튼으로 확인", "err"); return; }
+        const n = await refreshConnections(true);
+        if (n > Math.max(baseline, 0)) clearInterval(authPoll);
+      }, 3000);
+    } catch (e) { win.close(); setBadge("sConn", "실패", "err"); showErr("sourceErr", e.message); }
+  };
+
+  /* 노션 페이지 목록 → 콘텐츠 */
+  $("btnSync").onclick = async () => {
+    showErr("sourceErr", "");
+    const id = resolveConnectionId();
+    if (!id) { showErr("sourceErr", connections.length > 1 ? "워크스페이스를 선택하세요" : "노션 연결이 없습니다 — [워크스페이스]로 확인하거나 [연결 추가]"); return; }
+    try {
+      setBadge("sPages", "동기화 요청 중…", "wait");
+      await api("POST", "/api/connections/" + encodeURIComponent(id) + "/sync");
+      setBadge("sPages", "동기화 시작됨 — 잠시 후 페이지 목록", "ok");
+    } catch (e) {
+      // 409는 이미 진행 중이라는 에러 계약 — 목록 조회로 상태를 보면 된다.
+      setBadge("sPages", e.status === 409 ? "이미 동기화 중" : "실패", "err");
+      if (e.status !== 409) showErr("sourceErr", e.message);
+    }
+  };
+  async function fetchPageList() {
+    showErr("sourceErr", "");
+    setBadge("sPages", "조회 중…", "wait");
+    const q = selectedConn ? "&connectionId=" + encodeURIComponent(selectedConn) : "";
+    try {
+      const acc = [];
+      let pageNo = 0, r;
+      do {
+        r = await api("GET", "/api/content/sources/notion/items?page=" + pageNo + "&size=200" + q);
+        acc.push(...(r.items || []));
+        pageNo++;
+      } while (r.hasNext);
+      pageItems = acc;
+      const msg = { COMPLETED: [`성공 · ${r.totalElements}개`, "ok"], IN_PROGRESS: ["동기화 진행 중 — 잠시 후 다시", "wait"],
+                    FAILED: ["동기화 실패 — 재동기화", "err"], NEVER_SYNCED: ["동기화 필요", "err"] }[r.status] || [r.status, ""];
+      setBadge("sPages", msg[0], msg[1]);
+      renderPageList();
+    } catch (e) { pageItems = []; renderPageList(); setBadge("sPages", e.status === 409 ? "409 연결 필요" : "실패", "err"); showErr("sourceErr", e.message); }
+  }
+  function renderPageList() {
+    const f = $("pageFilter").value.trim().toLowerCase();
+    const shown = pageItems.filter(p => !f || (p.title || "").toLowerCase().includes(f));
+    $("pageCount").textContent = pageItems.length ? `${shown.length}/${pageItems.length}개` : "";
+    $("pageList").innerHTML = shown.map(p => `<div class="tree-root"><div class="tree-row page-item" data-id="${esc(p.id)}">
+      <span>📄</span><div><div class="title">${esc(p.title) || "(제목 없음)"}</div><div class="muted pid">${esc(p.id)}</div></div></div></div>`).join("");
+    $("pageList").querySelectorAll(".page-item").forEach(el => { el.onclick = () => {
+      $("pageInput").value = el.dataset.id; $("pageInput").dispatchEvent(new Event("input"));
+    }; });
+  }
+  $("btnPages").onclick = fetchPageList;
+  $("pageFilter").oninput = renderPageList;
+  function extractPageId(s) {
+    const m = (s || "").replace(/-/g, "").match(/[0-9a-f]{32}/i);
+    return m ? m[0].replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5").toLowerCase() : null;
+  }
+  $("pageInput").oninput = () => { $("btnNotionContent").disabled = !extractPageId($("pageInput").value); };
+  $("btnNotionContent").onclick = async () => {
+    showErr("sourceErr", "");
+    const notionPageId = extractPageId($("pageInput").value);
+    if (!notionPageId) return;
+    try {
+      setBadge("sNotion", "변환 중…", "wait");
+      const c = await api("POST", "/api/content/notion", { connectionId: resolveConnectionId(), notionPageId });
+      await onSourceReady(c, "sNotion");
+    } catch (e) { setBadge("sNotion", "실패", "err"); showErr("sourceErr", e.message); }
+  };
 
   /* ---------- 실행 ---------- */
   $("btnRun").onclick = async () => {
@@ -250,7 +413,8 @@
     if ($("spMin").value) split.minChars = +$("spMin").value;
     if ($("spMax").value) split.maxChars = +$("spMax").value;
     if ($("spForce").value) split.forceMergeChars = +$("spForce").value;
-    if (Object.keys(split).length) body.split = split;
+    if (isTranscribed(fileId) && $("trModel").value) { body.transcribeModelId = $("trModel").value; setPref(PREF.trModel, $("trModel").value); }
+    if (Object.keys(split).length && !isTranscribed(fileId)) body.split = split;   // 텍스트 변환 청크에는 병합 값이 적용되지 않는다
     setPref(PREF.split, JSON.stringify(split));
     try {
       $("btnRun").disabled = true;
@@ -267,12 +431,10 @@
     clearTimeout(timer);
     const path = "/api/dev/workbench/runs/" + encodeURIComponent(runId);
     try {
-      const t0 = performance.now();
       const r = await request("GET", path, undefined, { quiet: true });
       run = r.json;
       renderStatus(run);
       if (run.status === "RUNNING") { timer = setTimeout(() => poll(runId), 2000); return; }
-      client.log({ method: "GET", path, status: r.status, ms: Math.round(performance.now() - t0), resText: r.text });
       $("btnRun").disabled = false;
       if (run.status === "FAILED") showErr("runErr", "실행 실패: " + run.error);
       renderCompare(run);
@@ -310,8 +472,10 @@
   function renderStatus(r) {
     showErr("runErr", "");
     $("runId").textContent = (r.label ? `${r.label} · ` : "") + r.runId
-      + (r.split ? ` · 청킹 ${r.split.minChars ?? "-"}/${r.split.maxChars ?? "-"}/${r.split.forceMergeChars ?? "-"}` : " · 청킹 기본")
-      + ` · 청크 ${r.chunkCount}`;
+      + (r.transcribeModelId || isTranscribed(r.fileId) ? " · 페이지 텍스트 변환" + (r.transcribeModelId ? ` (${r.transcribeModelId})` : "")
+        : r.split ? ` · 청킹 ${r.split.minChars ?? "-"}/${r.split.maxChars ?? "-"}/${r.split.forceMergeChars ?? "-"}` : " · 청킹 기본")
+      + (isTranscribed(r.fileId) && r.status === "RUNNING" && !r.chunkCount ? " · 텍스트 변환 중…(캐시 없으면 수 분)" : ` · 청크 ${r.chunkCount}`)
+      + (r.costs && r.costs.transcribe ? ` · 텍스트 변환 비용 $${Number(r.costs.transcribe.costUsd).toFixed(4)} (${r.costs.transcribe.llmCalls}건)` : "");
     $("statusChips").innerHTML = `<span class="chip ${esc(r.status)}">${esc(r.status)}</span> ` +
       Object.entries(r.pipelines || {}).map(([id, p]) =>
         `<span class="chip ${esc(p.status)}" title="${esc(slotTitle(r, id))}">${dot(pipelineOf(r, id))}${esc(id)} ${esc(p.status)}${p.durationMs ? " · " + (p.durationMs / 1000).toFixed(1) + "s" : ""}</span>`).join(" ") +
@@ -395,7 +559,7 @@
       }
       if (meta.kMethod) {
         html += `<div class="muted">학습 목표 (${meta.learningGoalSource === "summaries" ? "청크 그룹 요약" : "개념 추출"})</div><div>${esc(meta.learningGoal || "")}</div>` +
-          `<div class="muted top-gap">k 결정 ${esc(meta.kMethod)} · k=${esc(meta.k)} (${esc(meta.kSource)})${meta.conceptCount !== undefined ? ` · 개념 ${esc(meta.conceptCount)}개` : ""} · 급증점 제안 k=${esc(meta.dendrogramK)}${meta.communities !== undefined ? ` · Leiden 커뮤니티 ${esc(meta.communities)}개(이웃 ${esc(meta.leidenNeighbors)}, 해상도 ${esc(meta.leidenResolution)})${meta.mergedToCap ? " → 상한까지 병합" : ""}` : ""} · 클러스터당 ${esc(meta.quizzesPerCluster)}문항 · 학습 목표 ${meta.injectLearningGoal ? "주입" : "미주입"}${meta.emptyClusters && meta.emptyClusters.length ? " · 빈 클러스터 " + esc(meta.emptyClusters.join(",")) : ""}</div>`;
+          `<div class="muted top-gap">k 결정 ${esc(meta.kMethod)} · k=${esc(meta.k)} (${esc(meta.kSource)})${meta.conceptCount !== undefined ? ` · 개념 ${esc(meta.conceptCount)}개` : ""} · 급증점 제안 k=${esc(meta.dendrogramK)}${meta.communities !== undefined ? ` · Leiden 커뮤니티 ${esc(meta.communities)}개(이웃 ${esc(meta.leidenNeighbors)}, 해상도 ${esc(meta.leidenResolution)})${meta.mergedToCap ? " → 상한까지 병합" : ""}` : ""} · 문항 배분 ${meta.plannedCounts ? `[${esc(meta.plannedCounts.join(", "))}]` : `클러스터당 ${esc(meta.quizzesPerCluster)}`} · 학습 목표 ${meta.injectLearningGoal ? "주입" : "미주입"}${meta.emptyClusters && meta.emptyClusters.length ? " · 빈 클러스터 " + esc(meta.emptyClusters.join(",")) : ""}</div>`;
         if (meta.mergeDistances && meta.mergeDistances.length) {
           const h = meta.mergeDistances, max = Math.max(...h, 1e-9), cut = h.length - meta.k;
           html += `<div class="muted top-gap">병합 거리 (응집형 순서) · ✂ = 현재 k 위치, 제안 k=${esc(meta.dendrogramK)}</div>` +

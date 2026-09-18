@@ -32,7 +32,7 @@ public interface LlmClient {
     // generationModelId가 null이면 프로덕션 기본 모델.
     ConceptExtraction extractConcepts(String generationModelId, String systemPrompt, String userPrompt);
 
-    // PDF 전사(DEV-422) — 문서 URL(S3)의 PDF 를 문서 블록으로 첨부해 텍스트를 받는다. 구조화 출력 없음.
+    // PDF 텍스트 변환(DEV-422) — 문서 URL(S3)의 PDF 를 문서 블록으로 첨부해 텍스트를 받는다. 구조화 출력 없음.
     // 텍스트 블록이 없으면 빈 문자열. 출력이 상한에 잘리면 잘린 대로 반환(호출자가 로그로 관측).
     String transcribeDocument(String modelId, String documentUrl, String systemPrompt, String userPrompt,
                               int maxOutputTokens);

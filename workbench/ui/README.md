@@ -5,8 +5,8 @@
 
 ## 목적·범위
 
-- **목적**: 앱이 쓰는 REST 엔드포인트를 같은 오리진에서 단계별로 호출해 계약을 눈으로 확인하고(앱 흐름),
-  생성 파이프라인의 실험 API를 파일 단위로 돌려 보고(미리보기), 여러 청킹 파이프라인을 한 번에 비교한다(워크벤치).
+- **목적**: 앱이 쓰는 REST 엔드포인트를 같은 오리진에서 단계별로 호출해 계약을 눈으로 확인하고(서버 워크플로우),
+  생성 파이프라인의 실험 API를 파일 단위로 돌려 보고(청킹 미리보기), 여러 청킹 파이프라인을 한 번에 비교한다(퀴즈 생성 테스트).
 - **게이트**: `app.dev-api.enabled=true`(dev 프로파일 기본, 환경변수 `DEV_API_ENABLED`)일 때만 `/api/dev/**` 컨트롤러가 등록된다.
   꺼져 있으면(운영 기본) `/api/dev/config` 는 **404** 이고 `/api/dev/**` 는 무토큰 401·토큰 404 다. 페이지 자체는 게이트와 무관하게 서버가 서빙하지 않는다.
 - **비범위**: 자동화된 UI 테스트는 없다. 통합 테스트(`DevConsolePageIntegrationTest`)는 서버가 페이지를 서빙하지 않는 것만 검증하며, 탭 동작은 수동 체크리스트로 본다.
@@ -27,12 +27,12 @@
    `http://localhost:8080` 과 `https://api-dev.moondeuk.kr` 이 등록돼 있어야 구글 로그인 버튼이 뜬다. (구 `http://localhost:8765` 는 더 이상 필요 없다.)
 2. **클라이언트 ID 허용 목록** — 같은 클라이언트 ID 가 `app.auth.google.client-ids`(`GOOGLE_WEB_CLIENT_ID`)에 포함돼야 `POST /api/auth/google` 이 401 을 내지 않는다.
    로컬 `docker/.env` 와 dev ECS 값이 같아야 한다.
-3. **S3 버킷 CORS** — 앱 흐름 탭 4단계 파일 업로드는 presign URL 로 브라우저가 S3 에 **직접 PUT** 한다. 버킷 CORS 가 위 두 오리진의 `PUT` 을 허용해야 한다.
+3. **S3 버킷 CORS** — 서버 워크플로우 탭 4단계 파일 업로드는 presign URL 로 브라우저가 S3 에 **직접 PUT** 한다. 버킷 CORS 가 위 두 오리진의 `PUT` 을 허용해야 한다.
 4. dev·로컬에서 실제 Bedrock 과금이 발생하는 카드(적층 생성, 워크벤치 실행)는 필요할 때만 누른다.
 
 ## 탭 설명
 
-### 앱 흐름 (`e2e.js`, id 접두사 `e2e-`)
+### 서버 워크플로우 (`e2e.js`, id 접두사 `e2e-`)
 앱 클라이언트가 호출하는 순서대로 카드가 놓여 있다. 각 카드의 결과가 다음 카드 입력을 자동으로 채운다.
 
 | 카드 | 내용 |
@@ -47,7 +47,7 @@
 | 7단계 · 시험 | 생성·목록·세션·답안 PATCH·제출·결과·재시작·삭제 |
 | 만능 요청 콘솔 | 전용 UI 없는 경로를 메서드·본문·인증 여부 골라 직접 호출 |
 
-### 미리보기 (`previews.js`, 접두사 `pv-`)
+### 청킹 미리보기 (`previews.js`, 접두사 `pv-`)
 독립 로그인 + 형식별 파일 목록(`GET /api/dev/workbench/files?fileType=MD|PDF|TXT|DOC|DOCX`) + 카드 4개.
 
 | 카드 | 엔드포인트 | 입력 |
@@ -59,16 +59,25 @@
 
 각 카드의 *fileId 직접 입력* 이 비어 있지 않으면 목록 선택보다 우선한다.
 
-### 워크벤치 (`workbench.js`, 접두사 `wb-`)
-청킹 파이프라인 비교 실행 도구(DEV-442 · 실행 슬롯·채점 DEV-417). 독립 로그인 후:
+### 퀴즈 생성 테스트 (`workbench.js`, 접두사 `wb-`)
+청킹 파이프라인 비교 실행 도구(DEV-442 · 실행 슬롯·채점 DEV-417). 이 탭에는 요청/응답 로그 패널이 없다(`createApiClient` 에 `logEl: null`). 독립 로그인 후:
 
-1. **공통 조건** — MD 파일, 생성 모델·요약 모델(`/api/dev/config` 의 `generationModels`·`defaultGenerationModel`·`summaryModels`), 총 문항 예산,
+0. **소스 준비** — 이 탭 안에서 파일 업로드(`POST /api/content/files/presign` → S3 직접 PUT → `/files/{contentId}/complete`, md·txt·pdf·ppt·pptx)
+   또는 노션 페이지 → 콘텐츠(`GET /api/connections`·`/notion/authorize-url`(새 탭 인가 후 3초 간격 연결 개수 감지)·`POST /api/connections/{id}/sync`·
+   `GET /api/content/sources/notion/items`(전 페이지 수집, 제목 로컬 필터)·`POST /api/content/notion`). 성공하면 파일 목록을 다시 읽어 새 fileId 를 자동 선택한다.
+   서버 워크플로우 탭 2~4단계의 축약판이며 이 탭 토큰·`api()` 래퍼(401 자동 로그아웃·약관 재시도)를 쓴다. 다른 탭과 상태 공유 없음.
+1. **공통 조건** — 파일(MD·TXT·PDF·PPT·PPTX 목록을 형식별로 불러 합침, `[형식]` 표기), 생성 모델·요약 모델(`/api/dev/config` 의 `generationModels`·`defaultGenerationModel`·`summaryModels`), 총 문항 예산,
    청킹 병합 min/max/force(비우면 서버 기본값, 프리셋 버튼 "기본 300/3000/100"·"DEV-417 레시피 500/3000/150").
+   **pdf·ppt·pptx 는 분할 대신 운영 페이지 텍스트 변환**(`PdfTranscriptionService`, DEV-422 — 창 크기·겹침·모델은 서버 설정)로 청크를 만든다.
+   텍스트 변환은 실행 시작(202) 뒤에 돌아 그동안 `chunkCount` 가 0("텍스트 변환 중…" 표시)이고, 실패하면 실행이 `FAILED` 다. 청킹 병합 값은 적용되지 않아 요청에 싣지 않는다.
+   **텍스트 변환 모델**은 pdf·ppt·pptx 를 고르면 나타나는 드롭다운에서 실행 단위로 고른다(`/api/dev/config` 의 `transcribeModels`·`defaultTranscribeModel`,
+   요청 `transcribeModelId`, 기억 키 `dev.workbench.trModel`). 생략 시 서버의 `PDF_TRANSCRIBE_MODEL_ID`. 실제 쓴 모델은 실행 결과 `transcribeModelId` 에 남는다.
+   같은 파일·같은 모델은 S3 텍스트 변환 캐시를 재사용한다. 텍스트 변환 LLM 비용은 LangSmith 에서 슬롯과 별도 키 `transcribe` 로 집계돼 상태 줄에 표시된다.
 2. **파이프라인 팔레트 → 실행 슬롯** — 팔레트 카드의 "슬롯에 추가"로 슬롯(최대 4개)을 만들고 슬롯 카드 안에서 옵션을 바꾼다
-   (refine: 경계 α·최소 세그먼트 청크 / semantic: target·max·min 자 / cluster: k 결정 방식·Leiden 해상도·이웃 수·클러스터당 문항).
+   (refine: 경계 α·최소 세그먼트 청크 / semantic: target·max·min 자 / cluster: 클러스터당 최소 문항 — 목표 min(개념 수, 예산)을 클러스터 분량 비례로 나누고, 배분은 결과 메타 "문항 배분 [..]"에 표시).
    같은 파이프라인을 다른 옵션으로 여러 번 넣을 수 있고, 서버가 `id#n` 키를 붙인다. 옵션 정의는 `PIPELINE_SPECS`(설정에만 있고 여기 없는 파이프라인은 옵션 없이 추가 가능).
    실행 → `POST /api/dev/workbench/runs` body `{ fileId, summaryModelId, generationModelId, totalBudget?, split?, slots: [{pipeline, options}] }`.
-3. **진행** — `GET /api/dev/workbench/runs/{runId}` 를 `RUNNING` 동안 2초 간격 폴링(폴링 응답은 로그에 쌓지 않고 마지막 응답만 남김). 상태 칩(마우스 올리면 슬롯 옵션 요약) + 슬롯별 소요 시간.
+3. **진행** — `GET /api/dev/workbench/runs/{runId}` 를 `RUNNING` 동안 2초 간격 폴링. 상태 칩(마우스 올리면 슬롯 옵션 요약) + 슬롯별 소요 시간.
 4. **비교** — 세그먼트 타임라인(cluster 는 청크마다 소속 클러스터 번호), 슬롯별 결과 열: 옵션 전부 한 줄씩(기본값은 "(기본)" 표기) · 지표 표(문항 수·위치 십분위·중복·추정 토큰·지연·그룹 수·LLM 호출·채점) ·
    문항(출처 청크 배지 + PASS/FAIL 채점 버튼) · 배분 근거 · 메타(semantic 인접 거리 막대·refine 경계 판정 표·cluster k 결정·병합 거리·개념 목록·LLM 호출 표), 원본 JSON 보기/다운로드.
 5. **채점** — 문항의 PASS/FAIL 토글(같은 버튼 재클릭은 해제) → 400ms 디바운스로 `PUT /api/dev/workbench/runs/{runId}/grades` 저장. FAIL율이 지표 "채점" 행에 반영된다.
@@ -84,9 +93,9 @@ src/main/resources/devconsole/
 ├── styles.css      # 다크 팔레트·카드·배지·로그·표 공통 + 워크벤치 전용(#tab-workbench 한정)
 ├── api.js          # window.createApiClient({storageKey, logEl}) → {call, getTokens, setTokens, clear, log}
 ├── auth.js         # window.mountGoogleLogin({clientId, container, onIdToken})
-├── e2e.js          # 앱 흐름 탭 (IIFE)
-├── previews.js     # 미리보기 탭 (IIFE)
-├── workbench.js    # 워크벤치 탭 (IIFE)
+├── e2e.js          # 서버 워크플로우 탭 (IIFE)
+├── previews.js     # 청킹 미리보기 탭 (IIFE)
+├── workbench.js    # 퀴즈 생성 테스트 탭 (IIFE)
 └── README.md
 ```
 
@@ -102,15 +111,15 @@ src/main/resources/devconsole/
 
   | 탭 | 키 |
   |----|----|
-  | 앱 흐름 | `dev.e2e.tokens` |
-  | 미리보기 | `dev.previews.tokens` |
-  | 워크벤치 | `dev.workbench.tokens`, `dev.workbench.model`, `dev.workbench.genModel` |
+  | 서버 워크플로우 | `dev.e2e.tokens` |
+  | 청킹 미리보기 | `dev.previews.tokens` |
+  | 퀴즈 생성 테스트 | `dev.workbench.tokens`, `dev.workbench.model`, `dev.workbench.genModel` |
 
   값은 `{accessToken, refreshToken}` JSON. 구 키(`moondeuk_tokens`, `wb.token`, `wb.model`, `wb.genModel`)는 읽지 않는다.
 
 ## 커버하는 엔드포인트
 
-**앱 API** (앱 흐름 탭, `API.md` 3장 기준): `POST /api/auth/google`·`/refresh`·`/logout`, `GET/POST /api/members/me/terms(/agree)`,
+**앱 API** (서버 워크플로우 탭, `API.md` 3장 기준 — 이 중 연결·노션 목록·콘텐츠·업로드 6종은 퀴즈 생성 테스트 탭 "소스 준비" 카드도 호출): `POST /api/auth/google`·`/refresh`·`/logout`, `GET/POST /api/members/me/terms(/agree)`,
 `GET /api/connections`, `GET /api/connections/notion/authorize-url`, `POST /api/connections/{id}/sync`, `GET /api/connections/{id}/pages/search`,
 `GET /api/content/sources/notion/items`, `POST /api/content/notion`, `POST /api/content/files/presign`·`/files/{contentId}/complete`,
 `POST /api/reviews`, `GET /api/reviews/jobs/{jobId}`, `GET /api/reviews/today`, `POST /api/reviews/cards/{quizId}/complete`,
@@ -122,15 +131,15 @@ src/main/resources/devconsole/
 | 메서드·경로 | 인증 | 쓰는 탭 |
 |-------------|------|---------|
 | `GET /api/dev/config` | 없음 | 세 탭 모두(클라이언트 ID·파이프라인·모델 후보) |
-| `GET /api/dev/workbench/files?fileType=` | Bearer | 미리보기(형식 선택), 워크벤치(MD 고정) |
-| `POST /api/dev/workbench/runs` | Bearer | 워크벤치 |
-| `GET /api/dev/workbench/runs/{runId}` | Bearer | 워크벤치(2초 폴링) |
-| `POST /api/dev/workbench/runs/{runId}/costs` | Bearer | 워크벤치 |
-| `PUT /api/dev/workbench/runs/{runId}/grades` | Bearer | 워크벤치(채점 저장) |
-| `POST /api/dev/previews/split` | Bearer | 미리보기 4.5 |
-| `POST /api/dev/previews/stacked-generate` | Bearer | 미리보기 4.6 |
-| `POST /api/dev/previews/pdf-split` | Bearer | 미리보기 4.7 |
-| `POST /api/dev/previews/token-count` | Bearer | 미리보기 4.8 |
+| `GET /api/dev/workbench/files?fileType=` | Bearer | 청킹 미리보기(형식 선택), 퀴즈 생성 테스트(MD·TXT·PDF·PPT·PPTX 각각 호출) |
+| `POST /api/dev/workbench/runs` | Bearer | 퀴즈 생성 테스트 |
+| `GET /api/dev/workbench/runs/{runId}` | Bearer | 퀴즈 생성 테스트(2초 폴링) |
+| `POST /api/dev/workbench/runs/{runId}/costs` | Bearer | 퀴즈 생성 테스트 |
+| `PUT /api/dev/workbench/runs/{runId}/grades` | Bearer | 퀴즈 생성 테스트(채점 저장) |
+| `POST /api/dev/previews/split` | Bearer | 청킹 미리보기 4.5 |
+| `POST /api/dev/previews/stacked-generate` | Bearer | 청킹 미리보기 4.6 |
+| `POST /api/dev/previews/pdf-split` | Bearer | 청킹 미리보기 4.7 |
+| `POST /api/dev/previews/token-count` | Bearer | 청킹 미리보기 4.8 |
 
 Swagger 는 dev 프로파일에서 그룹 `dev`(`/v3/api-docs/dev`)에 이 9개만, 그룹 `app` 에는 `/api/dev/**` 가 없다.
 
@@ -141,8 +150,8 @@ Swagger 는 dev 프로파일에서 그룹 `dev`(`/v3/api-docs/dev`)에 이 9개�
 | `/dev` 가 404 | 게이트가 꺼져 있다 — `SPRING_PROFILES_ACTIVE=dev` 또는 `DEV_API_ENABLED=true` 로 기동. `/api/dev/config` 도 함께 404 면 확실하다. |
 | 구글 버튼이 안 뜨거나 "origin not allowed" | GCP 승인된 자바스크립트 원본에 현재 오리진(로그인 카드에 표시) 추가. `설정 조회 실패` 문구면 게이트 문제. |
 | `POST /api/auth/google` 401 | 클라이언트 ID 가 `GOOGLE_WEB_CLIENT_ID`(`app.auth.google.client-ids`)에 없다. |
-| 워크벤치가 갑자기 로그인 화면으로 돌아감 | 액세스 토큰 만료(401) → **자동 로그아웃**. 다시 로그인하면 된다(토큰은 15분). 앱 흐름 탭은 재발급 버튼으로 연장 가능. |
-| 403 `TERMS_NOT_AGREED` | 약관 개정·미동의. 워크벤치·미리보기는 자동으로 `GET/POST /api/members/me/terms(/agree)` 후 1회 재시도, 앱 흐름은 1.5단계 버튼. |
+| 워크벤치가 갑자기 로그인 화면으로 돌아감 | 액세스 토큰 만료(401) → **자동 로그아웃**. 다시 로그인하면 된다(토큰은 15분). 서버 워크플로우 탭은 재발급 버튼으로 연장 가능. |
+| 403 `TERMS_NOT_AGREED` | 약관 개정·미동의. 워크벤치·미리보기는 자동으로 `GET/POST /api/members/me/terms(/agree)` 후 1회 재시도, 서버 워크플로우는 1.5단계 버튼. |
 | 4단계 파일 업로드가 S3 PUT 에서 실패(CORS/네트워크 오류, status 0) | 버킷 CORS 에 이 오리진의 `PUT` 허용. presign 은 성공하고 PUT 만 실패하면 거의 확실히 CORS. |
 | 탭 A 로그인 후 탭 B 에서 버튼을 눌렀는데 A 토큰이 바뀜 | GIS 재마운트 누락 버그 — 해당 탭이 `dev:tab-shown` 에서 `mountGoogleLogin` 을 부르는지 확인. |
 | 워크벤치 비용이 `미조회`/0건 | LangSmith 트레이스 지연 — 몇 초 뒤 "LangSmith 비용 불러오기" 재클릭. `⚠ 일부 미산정` 은 가격표 미등록 모델. |

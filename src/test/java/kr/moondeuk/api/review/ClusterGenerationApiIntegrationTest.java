@@ -46,6 +46,19 @@ import kr.moondeuk.api.support.FakeS3ContentReader;
 class ClusterGenerationApiIntegrationTest extends AbstractApiIntegrationTest {
 
     @Autowired
+    private kr.moondeuk.api.review.generation.application.cluster.ConceptExtractor conceptExtractor;
+
+    @Autowired
+    private kr.moondeuk.api.review.generation.application.LlmInputTokenPolicy tokenPolicy;
+
+    @Test
+    void 개념_추출_상한은_기본적으로_요청_토큰_게이트와_같다() {
+        // 게이트는 통과했는데 개념 추출에서 넘쳐 잡이 실패하는 구간이 생기지 않게 한다 (2026-09-18: 게이트 200k·추출 100k)
+        assertThat(org.springframework.test.util.ReflectionTestUtils.getField(conceptExtractor, "maxInputTokens"))
+                .isEqualTo(tokenPolicy.maxInputTokens());
+    }
+
+    @Autowired
     ContentRepository contentRepository;
 
     @Autowired
@@ -115,10 +128,10 @@ class ClusterGenerationApiIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     @Test
-    void pdf는_페이지_창으로_전사되어_짧은_문서_폴백으로_통째_생성되고_전사_결과는_캐시된다() throws Exception {
+    void pdf는_페이지_창으로_텍스트로_변환되어_짧은_문서_폴백으로_통째_생성되고_텍스트_변환_결과는_캐시된다() throws Exception {
         // given — 3페이지 PDF, 창 2페이지·겹침 1페이지 → 창 2개(1-2, 2-3)
         // 주의: 이 3페이지 픽스처는 창이 2개뿐이라 min-chunks(3) 미만이라 짧은 문서 폴백(통째 생성)을 탄다 —
-        // 전사 결과가 실제 클러스터 분기(청킹→클러스터링)를 타는지는 md 경로 테스트가 검증한다
+        // 텍스트 변환 결과가 실제 클러스터 분기(청킹→클러스터링)를 타는지는 md 경로 테스트가 검증한다
         String accessToken = login("sub-cluster-pdf");
         String memberId = subjectOf(accessToken);
         String url = "https://test-bucket.s3.us-east-1.amazonaws.com/member/" + memberId + "/deck.pdf";
@@ -133,9 +146,9 @@ class ClusterGenerationApiIntegrationTest extends AbstractApiIntegrationTest {
         // when — 최초 생성
         startAndFinish(accessToken, content.getId());
 
-        // then — 통째(v4) 호출 없이 슬라이스 URL 2개가 전사됐고(2개 < min-chunks(3) 이라 클러스터링 대신
-        // 통째 마크다운 생성으로 폴백한다), 두 번째 창은 겹친 첫 페이지를 전사에서 제외하라는 지시를 받는다.
-        // 병렬 전사라 완료 순서가 뒤바뀔 수 있어 순서 무관하게 "전사하지" 포함/미포함이 정확히 1개씩인지만 본다
+        // then — 통째(v4) 호출 없이 슬라이스 URL 2개가 텍스트로 변환됐고(2개 < min-chunks(3) 이라 클러스터링 대신
+        // 통째 마크다운 생성으로 폴백한다), 두 번째 창은 겹친 첫 페이지를 텍스트 변환에서 제외하라는 지시를 받는다.
+        // 병렬 텍스트 변환이라 완료 순서가 뒤바뀔 수 있어 순서 무관하게 "전사하지" 포함/미포함이 정확히 1개씩인지만 본다
         assertThat(fake.lastSource).isNull();
         assertThat(fake.transcribedUrls).hasSize(2)
                 .allMatch(u -> u.contains("/member/" + memberId + "/chunkingfile/"));
@@ -148,7 +161,7 @@ class ClusterGenerationApiIntegrationTest extends AbstractApiIntegrationTest {
         // when — 같은 파일을 한 번 더 생성
         startAndFinish(accessToken, content.getId());
 
-        // then — 캐시 히트라 재전사가 없다(전사 URL 목록이 늘지 않는다)
+        // then — 캐시 히트라 재변환이 없다(텍스트 변환 URL 목록이 늘지 않는다)
         assertThat(fake.transcribedUrls).hasSize(2);
     }
 }

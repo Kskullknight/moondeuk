@@ -72,7 +72,7 @@ class ClusterFileQuizGeneratorTest {
     private static ClusterGeneration generationOf(List<QuizCommand>... perCluster) {
         List<ClusterQuizzes> clusters = new java.util.ArrayList<>();
         for (int i = 0; i < perCluster.length; i++) {
-            clusters.add(new ClusterQuizzes(i + 1, List.of(i), perCluster[i], CALL));
+            clusters.add(new ClusterQuizzes(i + 1, List.of(i), perCluster[i], CALL, perCluster[i].size()));
         }
         return new ClusterGeneration(clusters, "목표", "extract", List.of("A"), "concepts", clusters.size(), "concepts",
                 2, new double[0], Map.of(), List.of(), 1, true);
@@ -139,7 +139,7 @@ class ClusterFileQuizGeneratorTest {
 
     @Test
     void generateFromChunks는_분할을_건너뛰고_전달받은_청크로_바로_클러스터_생성한다() {
-        // given — 전사 경로(PdfTranscribeQuizGenerator)처럼 청킹이 이미 끝난 청크를 직접 넘기는 경우
+        // given — 텍스트 변환 경로(PdfTranscribeQuizGenerator)처럼 청킹이 이미 끝난 청크를 직접 넘기는 경우
         List<Chunk> chunks = List.of(Chunk.of("a"), Chunk.of("b"));
         when(clusterGenerator.generate(eq(chunks), any(), any()))
                 .thenReturn(generationOf(List.of(quiz("q1")), List.of(quiz("q2"))));

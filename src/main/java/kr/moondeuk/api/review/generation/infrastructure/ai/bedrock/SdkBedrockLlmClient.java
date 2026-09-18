@@ -279,7 +279,7 @@ public class SdkBedrockLlmClient implements LlmClient {
         }
     }
 
-    // PDF 전사(DEV-422) — 문서 URL(S3)의 PDF 를 문서 블록으로 첨부해 텍스트를 받는다. 구조화 출력 없음.
+    // PDF 텍스트 변환(DEV-422) — 문서 URL(S3)의 PDF 를 문서 블록으로 첨부해 텍스트를 받는다. 구조화 출력 없음.
     @Override
     public String transcribeDocument(String transcribeModelId, String documentUrl, String systemPrompt,
                                      String userPrompt, int maxOutputTokens) {
@@ -312,7 +312,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                         .messages(Message.builder().role(ConversationRole.USER).content(blocks).build())
                         .inferenceConfig(config -> config.maxTokens(maxOutputTokens)));
             } catch (AwsServiceException e) {
-                log.error("Bedrock 전사 호출 실패 [{} / HTTP {} / model={}]", awsErrorCode(e), e.statusCode(),
+                log.error("Bedrock 텍스트 변환 호출 실패 [{} / HTTP {} / model={}]", awsErrorCode(e), e.statusCode(),
                         transcribeModelId, e);
                 throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
             } catch (SdkClientException e) {
@@ -326,7 +326,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                     .findFirst()
                     .orElse("");
             if (response.stopReason() == StopReason.MAX_TOKENS) {
-                log.warn("전사 출력이 상한에 잘림 [model={}, maxTokens={}, document={}]", transcribeModelId,
+                log.warn("텍스트 변환 출력이 상한에 잘림 [model={}, maxTokens={}, document={}]", transcribeModelId,
                         maxOutputTokens, extractFileName(documentUrl));
             }
             if (captureContent) {

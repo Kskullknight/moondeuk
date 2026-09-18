@@ -8,7 +8,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 
-// PDF 전사(DEV-422) 프롬프트 — 템플릿은 resources/prompts/ 소속 (StackedSummaryPromptProvider 컨벤션).
+// PDF 텍스트 변환(DEV-422) 프롬프트 — 템플릿은 resources/prompts/ 소속 (StackedSummaryPromptProvider 컨벤션).
 @Component
 public class PdfTranscribePromptProvider {
 
@@ -29,7 +29,7 @@ public class PdfTranscribePromptProvider {
         return systemPrompt;
     }
 
-    // 겹침 창(두 번째 창부터)은 첫 페이지가 이전 창의 마지막 페이지 — 문맥으로만 쓰고 전사에서 제외한다
+    // 겹침 창(두 번째 창부터)은 첫 페이지가 이전 창의 마지막 페이지 — 문맥으로만 쓰고 텍스트 변환에서 제외한다
     public String userPrompt(boolean skipFirstPage) {
         return skipFirstPage ? skipFirstTemplate : userTemplate;
     }

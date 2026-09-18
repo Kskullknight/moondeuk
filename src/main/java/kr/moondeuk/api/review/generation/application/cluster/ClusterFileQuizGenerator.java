@@ -22,7 +22,7 @@ import lombok.extern.slf4j.Slf4j;
 // 운영 CLUSTER 경로(DEV-422): 콘텐츠(md·txt) → 청킹(min 500) → 임베딩(지연·1회) → 클러스터 생성 → 병합·예산 절단.
 // 청크가 minChunks 보다 적은 짧은 노트는 클러스터링 대신 통째(v4 프롬프트) 생성으로 돌린다 — k≤1 이면 1문항으로 끝나기 때문.
 // 노션 이미지는 텍스트 경로라 첨부하지 않는다(이미지→텍스트 정규화는 후속 티켓). 실패는 예외 그대로 — 파일 단위 실패 정책은 호출자.
-// 문서 전체는 요청 시점 10만 토큰 게이트를 통과한 것만 온다(2026-09-14 결정).
+// 문서 전체는 요청 시점 토큰 게이트(LLM_MAX_INPUT_TOKENS)를 통과한 것만 오고, 개념 추출 상한도 같은 값이라 여기서 넘치지 않는다.
 @Slf4j
 @Component
 public class ClusterFileQuizGenerator {
@@ -64,7 +64,7 @@ public class ClusterFileQuizGenerator {
         return generateFromChunks(content, chunks);
     }
 
-    // 청킹이 이미 끝난 청크로 바로 이어간다 — PDF_TRANSCRIBE 경로(PdfTranscribeQuizGenerator)는 전사 단계에서
+    // 청킹이 이미 끝난 청크로 바로 이어간다 — PDF_TRANSCRIBE 경로(PdfTranscribeQuizGenerator)는 텍스트 변환 단계에서
     // 페이지 창 하나를 청크 하나로 만들어 넘기므로 여기서 다시 splitterFactory로 분할하지 않는다(DEV-422).
     public List<QuizCommand> generateFromChunks(Content content, List<Chunk> chunks) {
         if (chunks.isEmpty()) {

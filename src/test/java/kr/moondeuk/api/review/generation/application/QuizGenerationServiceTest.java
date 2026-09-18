@@ -118,7 +118,7 @@ class QuizGenerationServiceTest {
         }
 
         @Test
-        void cluster_모드의_pdf_파일은_전사_비활성이면_슬라이스_생성기를_쓰고_소스_태깅은_유지된다() {
+        void cluster_모드의_pdf_파일은_텍스트_변환_비활성이면_슬라이스_생성기를_쓰고_소스_태깅은_유지된다() {
             router = new GenerationRouter("cluster", false);
             generationService = serviceWith(new RecordingAnalytics());
             Content pdf = contentRepository.save(Content.create("file-2", "member-1", "강의.pdf", FileType.PDF, 9L,
@@ -137,21 +137,21 @@ class QuizGenerationServiceTest {
         }
 
         @Test
-        void cluster_모드의_pdf_파일은_전사_활성이면_전사_생성기를_쓴다() {
+        void cluster_모드의_pdf_파일은_텍스트_변환_활성이면_텍스트_변환_생성기를_쓴다() {
             router = new GenerationRouter("cluster", true);
             generationService = serviceWith(new RecordingAnalytics());
             Content pdf = contentRepository.save(Content.create("file-2", "member-1", "강의.pdf", FileType.PDF, 9L,
                     "https://test-bucket.s3.us-east-1.amazonaws.com/member-1/deck.pdf"));
             QuizGenerationJob pdfJob = jobRepository.save(QuizGenerationJob.start("member-1", "강의",
                     List.of(new QuizGenerationJob.JobFile(pdf.getId(), pdf.getName())), null));
-            when(pdfTranscribeGenerator.generate(any())).thenReturn(List.of(mcq("전사 문항", "답")));
+            when(pdfTranscribeGenerator.generate(any())).thenReturn(List.of(mcq("텍스트 변환 문항", "답")));
 
             generationService.generateAsync(pdfJob.getId());
 
             QuizGenerationJob saved = jobRepository.findById(pdfJob.getId()).orElseThrow();
             assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
             assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getQuizzes())
-                    .extracting(Quiz::getQuestion).containsExactly("전사 문항");
+                    .extracting(Quiz::getQuestion).containsExactly("텍스트 변환 문항");
             verifyNoInteractions(pdfGenerator);
         }
 

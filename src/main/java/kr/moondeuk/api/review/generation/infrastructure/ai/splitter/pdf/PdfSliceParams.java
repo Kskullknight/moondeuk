@@ -32,7 +32,7 @@ public record PdfSliceParams(long maxSliceBytes, Integer pagesPerSlice, int maxP
         return new PdfSliceParams(maxSliceBytes, null, maxPagesPerSlice, 0);
     }
 
-    // 운영 전사용(DEV-422) — 고정 페이지 창 + 인접 창 겹침. 겹친 페이지는 다음 창의 문맥이 된다
+    // 운영 텍스트 변환용(DEV-422) — 고정 페이지 창 + 인접 창 겹침. 겹친 페이지는 다음 창의 문맥이 된다
     public static PdfSliceParams fixedPages(int pagesPerSlice, int overlapPages) {
         if (pagesPerSlice < 1 || pagesPerSlice > PAGES_PER_SLICE_LIMIT) {
             throw new IllegalArgumentException(
