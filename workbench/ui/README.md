@@ -74,7 +74,7 @@
    요청 `transcribeModelId`, 기억 키 `dev.workbench.trModel`). 생략 시 서버의 `PDF_TRANSCRIBE_MODEL_ID`. 실제 쓴 모델은 실행 결과 `transcribeModelId` 에 남는다.
    같은 파일·같은 모델은 S3 텍스트 변환 캐시를 재사용한다. 텍스트 변환 LLM 비용은 LangSmith 에서 슬롯과 별도 키 `transcribe` 로 집계돼 상태 줄에 표시된다.
 2. **파이프라인 팔레트 → 실행 슬롯** — 팔레트 카드의 "슬롯에 추가"로 슬롯(최대 4개)을 만들고 슬롯 카드 안에서 옵션을 바꾼다
-   (refine: 경계 α·최소 세그먼트 청크 / semantic: target·max·min 자 / cluster: 클러스터당 문항).
+   (refine: 경계 α·최소 세그먼트 청크 / semantic: target·max·min 자 / cluster: 클러스터당 최소 문항 — 목표 min(개념 수, 예산)을 클러스터 분량 비례로 나누고, 배분은 결과 메타 "문항 배분 [..]"에 표시).
    같은 파이프라인을 다른 옵션으로 여러 번 넣을 수 있고, 서버가 `id#n` 키를 붙인다. 옵션 정의는 `PIPELINE_SPECS`(설정에만 있고 여기 없는 파이프라인은 옵션 없이 추가 가능).
    실행 → `POST /api/dev/workbench/runs` body `{ fileId, summaryModelId, generationModelId, totalBudget?, split?, slots: [{pipeline, options}] }`.
 3. **진행** — `GET /api/dev/workbench/runs/{runId}` 를 `RUNNING` 동안 2초 간격 폴링. 상태 칩(마우스 올리면 슬롯 옵션 요약) + 슬롯별 소요 시간.

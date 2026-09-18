@@ -19,7 +19,7 @@ public record ClusterOptions(String kMethod, int quizzesPerCluster, boolean inje
         }
     }
 
-    // 운영 기본 — 클러스터당 1문항, 학습 목표 주입, 프로덕션 생성 모델 (DEV-417 채택 레시피)
+    // 운영 기본 — 클러스터당 최소 1문항(나머지는 분량 비례 배분), 학습 목표 주입, 프로덕션 생성 모델 (DEV-417 채택 레시피)
     public static ClusterOptions production(int totalBudget, String kMethod, String summaryModelId) {
         return new ClusterOptions(kMethod, 1, true, 10, 1.0, totalBudget, null, summaryModelId);
     }

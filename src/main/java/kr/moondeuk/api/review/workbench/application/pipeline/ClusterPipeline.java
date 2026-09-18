@@ -54,7 +54,7 @@ public class ClusterPipeline implements QuizPipeline {
             cluster.quizzes().forEach(q -> quizzes.add(
                     new GeneratedQuiz(q.question(), q.answer(), q.choices(), provenance)));
             groups.add(new Group(cluster.index(), provenance.chunkStart(), provenance.chunkEnd(), 0, null,
-                    generation.quizzesPerCluster(), cluster.quizzes().size(), cluster.members()));
+                    cluster.planned(), cluster.quizzes().size(), cluster.members()));
             steps.add(cluster.call());
         }
         Map<String, Object> meta = new LinkedHashMap<>();
@@ -72,6 +72,7 @@ public class ClusterPipeline implements QuizPipeline {
         meta.putAll(generation.methodMeta());
         meta.put("quizzesPerCluster", generation.quizzesPerCluster());
         meta.put("injectLearningGoal", generation.injectLearningGoal());
+        meta.put("plannedCounts", generation.clusters().stream().map(ClusterQuizzes::planned).toList());
         meta.put("clusters", generation.clusterMembers());
         meta.put("emptyClusters", generation.emptyClusterIndexes());
         return new PipelineResult(quizzes, groups, steps, meta);

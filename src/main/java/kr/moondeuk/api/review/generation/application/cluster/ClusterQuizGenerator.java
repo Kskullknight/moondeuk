@@ -29,8 +29,12 @@ import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import lombok.extern.slf4j.Slf4j;
 
 // DEV-417 채택 레시피의 실행기 — 개념 추출(LLM 1회) → k = min(개념 수, 예산, 청크 수−1) → 응집형 클러스터링(LLM 0회) →
-// 클러스터마다 원문(문서 순서 연결)으로 정확히 quizzesPerCluster 문항 생성(학습 목표 주입). 워크벤치 ClusterPipeline 과
+// 클러스터마다 원문(문서 순서 연결)으로 배분된 수만큼 문항 생성(학습 목표 주입). 워크벤치 ClusterPipeline 과
 // 운영 ClusterFileQuizGenerator 가 같이 쓴다 (DEV-422).
+// 문항 수는 청크 수에 묶이지 않는다 — k 는 청크를 묶은 단위라 청크 수를 넘을 수 없지만, 목표 문항 수 min(개념 수, 예산)은
+// 클러스터 원문 길이에 비례해 나눠 준다(클러스터당 최소 quizzesPerCluster). 예전엔 문항 수 = k × quizzesPerCluster 라
+// 청크가 적은 문서(5쪽 창 PDF 16쪽 → 4청크 → 3문항, 헤더 적은 md)가 개념 수와 무관하게 몇 문항으로 끝났다(2026-09-18).
+// 개념 수가 없는 방식(dendrogram·leiden)은 k 자체가 주제 수 신호라 목표를 k × quizzesPerCluster 로 둔다.
 // k 하한: 클러스터 원문 합이 한 호출의 토큰 마진(maxInputTokens)을 넘지 않도록 ceil(총 추정 토큰 / 마진) 이상으로 올린다 —
 // 대용량 문서에서 k=1 클러스터가 컨텍스트를 넘겨 실패하는 것을 막는다(상한 cap 안에서).
 @Slf4j
@@ -110,14 +114,22 @@ public class ClusterQuizGenerator {
                         + "clusters={}, dendrogramK={}]",
                 kMethod, extraction == null ? "-" : extraction.concepts().size(), options.totalBudget(), perCluster,
                 chunks.size(), k.value(), k.source(), plan.size(), dendrogramK);
-        String instruction = promptProvider.generationInstruction(options.injectLearningGoal() ? learningGoal : null,
-                perCluster);
+        int target = extraction != null
+                ? Math.min(extraction.concepts().size(), options.totalBudget())
+                : plan.size() * perCluster;
+        int[] planned = allocate(target, perCluster, plan.clusters().stream()
+                .map(members -> members.stream().mapToInt(i -> chunks.get(i).getText().length()).sum())
+                .toList());
+        log.info("클러스터 문항 배분 [target={}, planned={}]", target, java.util.Arrays.toString(planned));
         List<CompletableFuture<ClusterQuizzes>> futures = new ArrayList<>();
         for (int i = 0; i < plan.size(); i++) {
             int index = i + 1;
+            int count = planned[i];
             List<Integer> members = plan.clusters().get(i);
+            String instruction = promptProvider.generationInstruction(
+                    options.injectLearningGoal() ? learningGoal : null, count);
             futures.add(CompletableFuture.supplyAsync(
-                    () -> limiter.run(() -> generateOne(index, members, chunks, instruction, perCluster,
+                    () -> limiter.run(() -> generateOne(index, members, chunks, instruction, count,
                             options.generationModelId())),
                     executor));
         }
@@ -133,6 +145,37 @@ public class ClusterQuizGenerator {
         return new ClusterGeneration(generated, learningGoal, extraction != null ? "extract" : "summaries",
                 extraction != null ? extraction.concepts() : List.of(), kMethod, k.value(), k.source(), dendrogramK,
                 mergeDistances, methodMeta, contextCalls, perCluster, options.injectLearningGoal());
+    }
+
+    // 클러스터마다 minEach 를 보장하고, 남는 몫(total − 보장 합)을 가중치 비례로 나눈다. 끝수는 나머지가 큰 순(동률은 앞 클러스터).
+    // total 이 보장 합보다 작으면 보장만 — 클러스터를 비우지 않는다. 가중치가 전부 0이면 균등.
+    public static int[] allocate(int total, int minEach, List<Integer> weights) {
+        int n = weights.size();
+        int[] result = new int[n];
+        java.util.Arrays.fill(result, minEach);
+        int rest = total - minEach * n;
+        if (n == 0 || rest <= 0) {
+            return result;
+        }
+        long weightSum = weights.stream().mapToLong(Integer::longValue).sum();
+        double[] remainders = new double[n];
+        int given = 0;
+        for (int i = 0; i < n; i++) {
+            double share = weightSum == 0 ? rest / (double) n : rest * (double) weights.get(i) / weightSum;
+            int whole = (int) Math.floor(share);
+            result[i] += whole;
+            remainders[i] = share - whole;
+            given += whole;
+        }
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            order.add(i);
+        }
+        order.sort((a, b) -> Double.compare(remainders[b], remainders[a]));
+        for (int i = 0; i < rest - given; i++) {
+            result[order.get(i % n)]++;
+        }
+        return result;
     }
 
     // k = min(개념 수, 예산, 청크 수−1), 최소 1. 동률은 concepts > budget > chunks 순으로 출처를 밝힌다 (관측용)
@@ -185,7 +228,7 @@ public class ClusterQuizGenerator {
         return new ClusterQuizzes(index, members, List.copyOf(quizzes),
                 new LlmCallRecord("generate", index, generationModelId,
                         TokenEstimator.estimateTokens(markdown) + TokenEstimator.estimateTokens(instruction),
-                        outputTokens, durationMs));
+                        outputTokens, durationMs), count);
     }
 
     public record KChoice(int value, String source) {

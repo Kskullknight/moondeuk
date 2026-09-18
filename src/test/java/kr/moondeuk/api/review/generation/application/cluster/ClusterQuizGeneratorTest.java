@@ -105,6 +105,54 @@ class ClusterQuizGeneratorTest {
     }
 
     @Test
+    void 청크가_적어도_문항_수는_개념_수와_예산으로_정하고_클러스터_분량에_비례해_나눈다() {
+        // given — 개념 10개·예산 20인데 청크는 4개뿐 → k=3. 문항 수는 청크 수와 무관하게 min(10, 20)=10
+        when(extractor.extract(eq(CHUNKS), eq(null))).thenReturn(new ConceptExtractor.Extraction("학습 목표",
+                java.util.stream.IntStream.range(0, 10).mapToObj(i -> "개념" + i).toList(), EXTRACT_CALL));
+        when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString()))
+                .thenAnswer(inv -> java.util.stream.IntStream.range(0, 20).mapToObj(i -> quiz("Q" + i)).toList());
+
+        // when
+        ClusterGeneration result = generator(100_000).generate(CHUNKS, () -> List.of(X, Y, X, Y),
+                ClusterOptions.production(20, "concepts", "summary-model"));
+
+        // then — 청크 2개짜리 클러스터가 가장 많이 받고, 합은 목표 문항 수(초과 생성은 배분 수로 절단)
+        assertThat(result.k()).isEqualTo(3);
+        assertThat(result.clusters()).extracting(ClusterGeneration.ClusterQuizzes::planned).containsExactly(4, 3, 3);
+        assertThat(result.allQuizzes()).hasSize(10);
+    }
+
+    @Test
+    void 클러스터별_생성_지시는_배분된_문항_수를_요구한다() {
+        // given
+        when(extractor.extract(eq(CHUNKS), eq(null))).thenReturn(new ConceptExtractor.Extraction("학습 목표",
+                java.util.stream.IntStream.range(0, 10).mapToObj(i -> "개념" + i).toList(), EXTRACT_CALL));
+        java.util.List<String> instructions = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenAnswer(inv -> {
+            instructions.add(inv.getArgument(1));
+            return List.of(quiz("Q"));
+        });
+
+        // when
+        generator(100_000).generate(CHUNKS, () -> List.of(X, Y, X, Y),
+                ClusterOptions.production(20, "concepts", "summary-model"));
+
+        // then
+        assertThat(instructions).anyMatch(text -> text.contains("정확히 4개"));
+        assertThat(instructions).filteredOn(text -> text.contains("정확히 3개")).hasSize(2);
+    }
+
+    @Test
+    void allocate는_최소_보장_후_나머지를_가중치_비례로_나누고_끝수는_큰_나머지부터_준다() {
+        assertThat(ClusterQuizGenerator.allocate(20, 1, List.of(8000, 8000, 6000))).containsExactly(7, 7, 6);
+        assertThat(ClusterQuizGenerator.allocate(10, 1, List.of(4, 2, 2))).containsExactly(4, 3, 3);
+        // 목표가 최소 보장 합보다 작으면 최소 보장만 — 클러스터를 비우지 않는다
+        assertThat(ClusterQuizGenerator.allocate(2, 1, List.of(5, 5, 5))).containsExactly(1, 1, 1);
+        // 가중치가 전부 0이어도 균등하게
+        assertThat(ClusterQuizGenerator.allocate(5, 1, List.of(0, 0))).containsExactly(3, 2);
+    }
+
+    @Test
     void chooseK는_개념_예산_청크_순으로_최솟값과_출처를_고른다() {
         assertThat(ClusterQuizGenerator.chooseK(5, 20, 10).value()).isEqualTo(5);
         assertThat(ClusterQuizGenerator.chooseK(5, 3, 10).source()).isEqualTo("budget");

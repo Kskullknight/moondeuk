@@ -132,9 +132,9 @@
              { key: "maxChars", label: "최대(자)", type: "number", ph: "20000" },
              { key: "minChars", label: "최소(자)", type: "number", ph: "2000" }] },
     cluster: {
-      desc: "응집형 클러스터링(순서 무관) → 클러스터마다 원문으로 생성(DEV-417). k = min(LLM 개념 수, 예산÷클러스터당 문항, 청크 수−1) — 개념 추출은 문서 전문 1회(크기 제한 있음)",
+      desc: "응집형 클러스터링(순서 무관) → 클러스터마다 원문으로 생성(DEV-417). k = min(LLM 개념 수, 예산÷클러스터당 문항, 청크 수−1) — 개념 추출은 문서 전문 1회(크기 제한 있음). 문항 수는 청크 수와 무관하게 min(개념 수, 예산)을 클러스터 분량에 비례해 나눈다",
       // k 결정 방식(dendrogram·leiden)과 Leiden 해상도·이웃 수는 일단 UI 에서 뺐다 — 서버는 계속 받고 기본은 concepts(채택)
-      opts: [{ key: "quizzesPerCluster", label: "클러스터당 문항", type: "number", ph: "1" }] },
+      opts: [{ key: "quizzesPerCluster", label: "클러스터당 최소 문항", type: "number", ph: "1", hint: "나머지는 분량 비례 배분" }] },
   };
 
   /* ---------- 파이프라인 팔레트 + 실행 슬롯 ---------- */
@@ -559,7 +559,7 @@
       }
       if (meta.kMethod) {
         html += `<div class="muted">학습 목표 (${meta.learningGoalSource === "summaries" ? "청크 그룹 요약" : "개념 추출"})</div><div>${esc(meta.learningGoal || "")}</div>` +
-          `<div class="muted top-gap">k 결정 ${esc(meta.kMethod)} · k=${esc(meta.k)} (${esc(meta.kSource)})${meta.conceptCount !== undefined ? ` · 개념 ${esc(meta.conceptCount)}개` : ""} · 급증점 제안 k=${esc(meta.dendrogramK)}${meta.communities !== undefined ? ` · Leiden 커뮤니티 ${esc(meta.communities)}개(이웃 ${esc(meta.leidenNeighbors)}, 해상도 ${esc(meta.leidenResolution)})${meta.mergedToCap ? " → 상한까지 병합" : ""}` : ""} · 클러스터당 ${esc(meta.quizzesPerCluster)}문항 · 학습 목표 ${meta.injectLearningGoal ? "주입" : "미주입"}${meta.emptyClusters && meta.emptyClusters.length ? " · 빈 클러스터 " + esc(meta.emptyClusters.join(",")) : ""}</div>`;
+          `<div class="muted top-gap">k 결정 ${esc(meta.kMethod)} · k=${esc(meta.k)} (${esc(meta.kSource)})${meta.conceptCount !== undefined ? ` · 개념 ${esc(meta.conceptCount)}개` : ""} · 급증점 제안 k=${esc(meta.dendrogramK)}${meta.communities !== undefined ? ` · Leiden 커뮤니티 ${esc(meta.communities)}개(이웃 ${esc(meta.leidenNeighbors)}, 해상도 ${esc(meta.leidenResolution)})${meta.mergedToCap ? " → 상한까지 병합" : ""}` : ""} · 문항 배분 ${meta.plannedCounts ? `[${esc(meta.plannedCounts.join(", "))}]` : `클러스터당 ${esc(meta.quizzesPerCluster)}`} · 학습 목표 ${meta.injectLearningGoal ? "주입" : "미주입"}${meta.emptyClusters && meta.emptyClusters.length ? " · 빈 클러스터 " + esc(meta.emptyClusters.join(",")) : ""}</div>`;
         if (meta.mergeDistances && meta.mergeDistances.length) {
           const h = meta.mergeDistances, max = Math.max(...h, 1e-9), cut = h.length - meta.k;
           html += `<div class="muted top-gap">병합 거리 (응집형 순서) · ✂ = 현재 k 위치, 제안 k=${esc(meta.dendrogramK)}</div>` +

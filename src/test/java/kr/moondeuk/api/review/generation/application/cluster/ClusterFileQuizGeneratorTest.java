@@ -72,7 +72,7 @@ class ClusterFileQuizGeneratorTest {
     private static ClusterGeneration generationOf(List<QuizCommand>... perCluster) {
         List<ClusterQuizzes> clusters = new java.util.ArrayList<>();
         for (int i = 0; i < perCluster.length; i++) {
-            clusters.add(new ClusterQuizzes(i + 1, List.of(i), perCluster[i], CALL));
+            clusters.add(new ClusterQuizzes(i + 1, List.of(i), perCluster[i], CALL, perCluster[i].size()));
         }
         return new ClusterGeneration(clusters, "목표", "extract", List.of("A"), "concepts", clusters.size(), "concepts",
                 2, new double[0], Map.of(), List.of(), 1, true);
