@@ -35,6 +35,8 @@ dependencies {
 	implementation 'org.springframework.ai:spring-ai-starter-model-openai'
 	implementation 'io.github.open-spaced-repetition:fsrs:1.0.0'
 	implementation 'com.posthog.java:posthog:1.1.1'
+	// FCM HTTP v1 OAuth2 (DEV-528) — 서비스 계정 토큰 발급만 쓴다(firebase-admin 전체는 과함). 버전 고정.
+	implementation 'com.google.auth:google-auth-library-oauth2-http:1.30.0'
 	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.0.3'
 	implementation 'org.springframework.boot:spring-boot-starter-flyway'
 	implementation 'net.logstash.logback:logstash-logback-encoder:8.1'

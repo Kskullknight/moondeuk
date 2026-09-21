@@ -82,4 +82,24 @@ public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEnti
             + "AND l.grade = kr.moondeuk.api.review.reviewlog.domain.Grade.GOOD "
             + "GROUP BY l.quizId")
     List<QuizGradedCountRow> countGradedByQuizIds(@Param("quizIds") Collection<String> quizIds);
+
+    // 푸시 발사 예약(DEV-528): 가장 이른 미래 due — 활성·소유 필터는 findDueBefore 와 동일.
+    @Query("SELECT MIN(c.dueAt) "
+            + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q "
+            + "WHERE c.quizId = q.id "
+            + "AND f.memberId = :memberId "
+            + "AND q.active = true AND q.deleted = false "
+            + "AND f.active = true AND f.deleted = false "
+            + "AND c.dueAt > :now")
+    Instant findNextDueAfter(@Param("memberId") String memberId, @Param("now") Instant now);
+
+    // 푸시 발사 직전 재검증(DEV-528): 지금 풀 카드가 실제로 있는지 — 없으면 빈 푸시를 쏘지 않는다.
+    @Query("SELECT MIN(c.dueAt) "
+            + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q "
+            + "WHERE c.quizId = q.id "
+            + "AND f.memberId = :memberId "
+            + "AND q.active = true AND q.deleted = false "
+            + "AND f.active = true AND f.deleted = false "
+            + "AND c.dueAt <= :now")
+    Instant findEarliestDueBefore(@Param("memberId") String memberId, @Param("now") Instant now);
 }
