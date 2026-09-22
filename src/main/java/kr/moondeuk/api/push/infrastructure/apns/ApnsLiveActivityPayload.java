@@ -33,12 +33,19 @@ final class ApnsLiveActivityPayload {
         contentState.put("totalCount", totalCount);
         contentState.put("quizId", first.quizId());
         contentState.put("promotesOnCorrect", multipleChoice && first.gradedCount() == 1);
+        // alert 필수: iOS 는 잠금·백그라운드에서 push-to-start 를 받으면 Activity 를 만들되
+        // alert 가 없으면 잠금화면에 표시하지 않는다(기기 로그 "Received start without an alert
+        // configuration", 실측 2026-09-22). 앱을 안 열어도 새 카드를 띄우는 게 이 기능의 목적이라
+        // alert 를 실어 화면에 올린다.
         return Map.of("aps", Map.of(
                 "timestamp", Instant.now().getEpochSecond(),
                 "event", "start",
                 "attributes-type", "ReviewActivityAttributes",
                 "attributes", Map.of("folderName", "오늘의 복습"),
-                "content-state", contentState
+                "content-state", contentState,
+                "alert", Map.of(
+                        "title", "복습할 시간이에요",
+                        "body", "오늘의 복습 카드가 준비됐어요")
         ));
     }
 }
