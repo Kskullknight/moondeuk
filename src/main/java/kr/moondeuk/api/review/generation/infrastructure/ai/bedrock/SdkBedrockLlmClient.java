@@ -60,7 +60,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     // Bedrock 네이티브 구조화 출력(constrained decoding)용 스키마. Claude 4.5 계열 이상에서만 지원된다.
     // s3Location 문서 참조는 Nova 전용이라 문서는 S3에서 바이트로 내려받아 첨부한다.
     // minItems/maxItems 등 배열 제약 키워드는 Bedrock 구조화 출력이 400으로 거부한다 —
-    // 개수 제약은 프롬프트(정확히 4개·최대 20문제) + sanitize 후처리로 강제한다.
+    // 개수 제약은 프롬프트(정확히 4개·최대 30문제) + sanitize 후처리로 강제한다.
     static final String QUIZZES_SCHEMA = """
             {
               "type": "object",
@@ -128,7 +128,7 @@ public class SdkBedrockLlmClient implements LlmClient {
             }
             """;
 
-    private static final int MAX_QUIZ_COUNT = 20;
+    private static final int MAX_QUIZ_COUNT = 30;
     private static final int CHOICE_COUNT = 4;
 
     private final BedrockRuntimeClient bedrockClient;
