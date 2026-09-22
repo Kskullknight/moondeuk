@@ -6,6 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public record CreditProperties(
         int signupBonus,
         int inviteReward,
-        int inviterRewardCap
+        int inviterRewardCap,
+        int adminGrantMax
 ) {
 }

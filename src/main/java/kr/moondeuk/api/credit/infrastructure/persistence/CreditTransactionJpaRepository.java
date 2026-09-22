@@ -25,4 +25,6 @@ public interface CreditTransactionJpaRepository extends JpaRepository<CreditTran
     List<CreditTransaction> findRecent(@Param("memberId") String memberId, Pageable pageable);
 
     void deleteAllByMemberId(String memberId);
+
+    java.util.Optional<CreditTransaction> findByTypeAndRefId(CreditTransactionType type, String refId);
 }

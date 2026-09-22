@@ -21,4 +21,7 @@ public interface CreditTransactionRepository {
 
     // 최신순 limit건
     List<CreditTransaction> findRecent(String memberId, int limit);
+
+    // 방금 적립한 ADMIN_GRANT 행의 id를 얻어 detail을 링크하기 위한 조회
+    java.util.Optional<CreditTransaction> findByTypeAndRefId(CreditTransactionType type, String refId);
 }
