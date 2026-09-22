@@ -232,6 +232,14 @@ class SyncRecoveryRunnerTest {
             return List.of();
         }
 
+        @Override
+        public java.util.Optional<kr.moondeuk.api.credit.domain.CreditTransaction> findByTypeAndRefId(
+                CreditTransactionType type, String refId) {
+            return records.stream()
+                    .filter(t -> type == t.getType() && refId.equals(t.getRefId()))
+                    .findFirst();
+        }
+
         long countByType(CreditTransactionType type) {
             return records.stream().filter(t -> type == t.getType()).count();
         }

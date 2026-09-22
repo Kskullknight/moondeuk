@@ -17,7 +17,7 @@ import static org.mockito.ArgumentMatchers.any;
 class CreditGrantListenerTest {
 
     private final CreditService creditService = mock(CreditService.class);
-    private final CreditProperties properties = new CreditProperties(6, 5, 10);
+    private final CreditProperties properties = new CreditProperties(6, 5, 10, 15);
     private final CreditGrantListener listener = new CreditGrantListener(creditService, properties);
 
     @Test

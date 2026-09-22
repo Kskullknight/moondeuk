@@ -23,6 +23,7 @@ import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.push.application.PushRescheduler;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -58,6 +59,7 @@ public class QuizGenerationService {
     private final SlicedPdfQuizGenerator pdfGenerator;
     private final PdfTranscribeQuizGenerator pdfTranscribeGenerator;
     private final MeterRegistry meterRegistry;
+    private final PushRescheduler pushRescheduler;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
@@ -71,7 +73,8 @@ public class QuizGenerationService {
                                  ClusterFileQuizGenerator clusterGenerator,
                                  SlicedPdfQuizGenerator pdfGenerator,
                                  PdfTranscribeQuizGenerator pdfTranscribeGenerator,
-                                 MeterRegistry meterRegistry) {
+                                 MeterRegistry meterRegistry,
+                                 PushRescheduler pushRescheduler) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
         this.contentRepository = contentRepository;
@@ -85,6 +88,7 @@ public class QuizGenerationService {
         this.pdfGenerator = pdfGenerator;
         this.pdfTranscribeGenerator = pdfTranscribeGenerator;
         this.meterRegistry = meterRegistry;
+        this.pushRescheduler = pushRescheduler;
     }
 
     // 잡 실행 동안 MDC에 jobId를 심는다 — 로그의 구조화 필드이자 Sentry 이벤트 태그(SentryMdcContextProcessor)가 된다.
@@ -165,6 +169,8 @@ public class QuizGenerationService {
             double durationSeconds = (System.nanoTime() - startNanos) / 1_000_000_000.0;
             analytics.quizGenerationCompleted(job.getMemberId(), folder.getQuizzes().size(),
                     durationSeconds, anyNotion ? "notion" : "file");
+            // 새 카드는 즉시 due — 앱이 죽어 있어도 다음 발사 틱에 푸시로 잠금화면을 깨운다 (DEV-528)
+            pushRescheduler.scheduleImmediate(job.getMemberId());
         } catch (Exception e) {
             log.error("퀴즈 폴더 생성 실패: {}", jobId, e);
             job.fail(QuizGenerationFailureCode.from(e),

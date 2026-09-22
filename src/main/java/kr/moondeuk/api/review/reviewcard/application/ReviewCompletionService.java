@@ -8,6 +8,7 @@ import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAccessDeniedExcepti
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAlreadyReviewedException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotActiveException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotFoundException;
+import kr.moondeuk.api.push.application.PushRescheduler;
 import kr.moondeuk.api.review.reviewcard.repository.QuizReviewAccess;
 import kr.moondeuk.api.review.reviewcard.repository.QuizReviewAccessReader;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepository;
@@ -28,15 +29,18 @@ public class ReviewCompletionService {
     private final ReviewCardRepository reviewCardRepository;
     private final ReviewLogRepository reviewLogRepository;
     private final ReviewScheduler reviewScheduler;
+    private final PushRescheduler pushRescheduler;
 
     public ReviewCompletionService(QuizReviewAccessReader accessReader,
                                    ReviewCardRepository reviewCardRepository,
                                    ReviewLogRepository reviewLogRepository,
-                                   ReviewScheduler reviewScheduler) {
+                                   ReviewScheduler reviewScheduler,
+                                   PushRescheduler pushRescheduler) {
         this.accessReader = accessReader;
         this.reviewCardRepository = reviewCardRepository;
         this.reviewLogRepository = reviewLogRepository;
         this.reviewScheduler = reviewScheduler;
+        this.pushRescheduler = pushRescheduler;
     }
 
     @Transactional
@@ -62,5 +66,6 @@ public class ReviewCompletionService {
         ReviewCard updated = reviewScheduler.review(card, grade, now);
         reviewCardRepository.save(updated);
         reviewLogRepository.save(ReviewLog.of(quizId, grade, dueBefore, now));
+        pushRescheduler.reschedule(memberId); // 다음 due 발사 예약 갱신 (DEV-528, 실패 삼킴)
     }
 }

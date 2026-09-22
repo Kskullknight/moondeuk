@@ -51,4 +51,9 @@ public class JpaCreditTransactionRepository implements CreditTransactionReposito
     public List<CreditTransaction> findRecent(String memberId, int limit) {
         return jpa.findRecent(memberId, PageRequest.of(0, limit));
     }
+
+    @Override
+    public java.util.Optional<CreditTransaction> findByTypeAndRefId(CreditTransactionType type, String refId) {
+        return jpa.findByTypeAndRefId(type, refId);
+    }
 }

@@ -90,7 +90,8 @@ class QuizGenerationServiceTest {
         return new QuizGenerationService(
                 jobRepository, folderRepository, contentRepository, notionImageRepository, llmClient,
                 new ReviewCardService(reviewCardRepository), analytics, mock(GenerationBillingService.class),
-                router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, meterRegistry);
+                router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, meterRegistry,
+                mock(kr.moondeuk.api.push.application.PushRescheduler.class));
     }
 
     // 유효한 객관식 퀴즈 커맨드(정답 포함 보기 4개)

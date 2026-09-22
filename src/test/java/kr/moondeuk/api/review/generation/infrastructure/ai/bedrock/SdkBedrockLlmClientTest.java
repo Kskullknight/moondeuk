@@ -103,25 +103,25 @@ class SdkBedrockLlmClientTest {
     }
 
     @Test
-    void sanitize_20문항_초과분은_절단한다() {
-        List<QuizCommand> twentyFive = IntStream.rangeClosed(1, 25)
+    void sanitize_30문항_초과분은_절단한다() {
+        List<QuizCommand> thirtyFive = IntStream.rangeClosed(1, 35)
                 .mapToObj(SdkBedrockLlmClientTest::validQuiz)
                 .toList();
 
-        List<QuizCommand> result = SdkBedrockLlmClient.sanitize(twentyFive);
+        List<QuizCommand> result = SdkBedrockLlmClient.sanitize(thirtyFive);
 
-        assertThat(result).hasSize(20);
+        assertThat(result).hasSize(30);
         assertThat(result.get(0).question()).isEqualTo("질문 1");
-        assertThat(result.get(19).question()).isEqualTo("질문 20");
+        assertThat(result.get(29).question()).isEqualTo("질문 30");
     }
 
     @Test
-    void sanitize_정확히_20문항은_잘리지_않는다() {
-        List<QuizCommand> twenty = IntStream.rangeClosed(1, 20)
+    void sanitize_정확히_30문항은_잘리지_않는다() {
+        List<QuizCommand> thirty = IntStream.rangeClosed(1, 30)
                 .mapToObj(SdkBedrockLlmClientTest::validQuiz)
                 .toList();
 
-        assertThat(SdkBedrockLlmClient.sanitize(twenty)).hasSize(20);
+        assertThat(SdkBedrockLlmClient.sanitize(thirty)).hasSize(30);
     }
 
     @Test

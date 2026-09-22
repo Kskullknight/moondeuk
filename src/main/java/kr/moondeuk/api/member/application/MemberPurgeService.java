@@ -19,6 +19,8 @@ import kr.moondeuk.api.member.domain.Member;
 import kr.moondeuk.api.member.domain.repository.AppleCredentialRepository;
 import kr.moondeuk.api.member.domain.repository.RefreshTokenRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.MemberJpaRepository;
+import kr.moondeuk.api.push.repository.PushScheduleStore;
+import kr.moondeuk.api.push.repository.PushTokenStore;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobJpaRepository;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderJpaEntity;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderJpaRepository;
@@ -60,6 +62,8 @@ public class MemberPurgeService {
     private final MemberCreditJpaRepository memberCreditJpaRepository;
     private final CreditTransactionJpaRepository creditTransactionJpaRepository;
     private final RevenueCatCustomerDeleter revenueCatCustomerDeleter;
+    private final PushTokenStore pushTokenStore;
+    private final PushScheduleStore pushScheduleStore;
 
     @Transactional(readOnly = true)
     public List<Member> findExpired(Instant threshold) {
@@ -140,6 +144,10 @@ public class MemberPurgeService {
         // 5.7. RevenueCat 고객 데이터 (best-effort — 개인정보처리방침 §5-1 "회원 탈퇴 시 파기" 이행.
         //      우리 쪽 웹훅 이벤트·구독 행은 거래 기록이라 보존, 원격 사본만 삭제한다)
         revenueCatCustomerDeleter.deleteQuietly(memberId);
+
+        // 5.8. 푸시 토큰·발사 예약 (DEV-528)
+        pushTokenStore.deleteAllByMemberId(memberId);
+        pushScheduleStore.delete(memberId);
 
         // 6. 토큰·회원 본체
         refreshTokenRepository.deleteAllByMemberId(memberId);
