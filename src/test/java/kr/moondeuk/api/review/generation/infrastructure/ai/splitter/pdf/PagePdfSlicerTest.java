@@ -215,6 +215,65 @@ class PagePdfSlicerTest {
     }
 
     @Nested
+    class 예산_초과_다운샘플 {
+
+        private final PdfSliceRasterizer rasterizer = new PdfSliceRasterizer(800, 500, 0.7f);
+
+        @Test
+        void 고정_페이지_모드에서_예산을_넘는_슬라이스는_다운샘플해_저장한다() throws IOException {
+            // given — 노이즈 이미지 3 페이지: 2 페이지 창은 예산(4.5MB)을 넘고 마지막 1 페이지 창은 넘지 않는다
+            FakePdfSliceStore store = new FakePdfSliceStore();
+            try (PDDocument source = PdfFixtures.documentWithImagePages(3, 1000, 1400)) {
+                long window = serializePages(source, 0, 1).length;
+                long single = serializePages(source, 2, 2).length;
+                assertThat(window).isGreaterThan(4_718_592L);
+                assertThat(single).isLessThan(4_718_592L);
+
+                // when
+                List<PdfSliceArtifact> slices = new PagePdfSlicer(store, rasterizer)
+                        .slice(source, PdfSliceParams.fixedPages(2, 0), MEMBER_ID, PREVIEW_ID);
+
+                // then — 초과 창만 줄어들고, 저장 바이트와 pdfByteSize 가 일치하며 페이지 수는 유지된다
+                assertThat(slices).hasSize(2);
+                PdfSliceArtifact first = slices.get(0);
+                byte[] firstBytes = store.slices.get(first.s3Key());
+                assertThat(first.pdfByteSize()).isEqualTo((long) firstBytes.length).isLessThan(window);
+                assertThat(pageCountOf(firstBytes)).isEqualTo(2);
+                PdfSliceArtifact last = slices.get(1);
+                assertThat(last.pdfByteSize()).isEqualTo(single);
+            }
+        }
+
+        @Test
+        void 바이트_예산_모드에서_단독_초과_페이지도_다운샘플한다() throws IOException {
+            FakePdfSliceStore store = new FakePdfSliceStore();
+            try (PDDocument source = PdfFixtures.documentWithImagePages(1, 1000, 1400)) {
+                long original = serializePages(source, 0, 0).length;
+                long budget = original / 2;
+
+                List<PdfSliceArtifact> slices = new PagePdfSlicer(store, rasterizer)
+                        .slice(source, PdfSliceParams.byteBudget(budget, 40), MEMBER_ID, PREVIEW_ID);
+
+                assertThat(slices).hasSize(1);
+                assertThat(slices.get(0).pdfByteSize()).isLessThanOrEqualTo(budget);
+            }
+        }
+
+        @Test
+        void 래스터라이저가_없으면_초과_바이트를_그대로_둔다() throws IOException {
+            FakePdfSliceStore store = new FakePdfSliceStore();
+            try (PDDocument source = PdfFixtures.documentWithImagePages(1, 1000, 1400)) {
+                long original = serializePages(source, 0, 0).length;
+
+                List<PdfSliceArtifact> slices = new PagePdfSlicer(store)
+                        .slice(source, PdfSliceParams.byteBudget(original / 2, 40), MEMBER_ID, PREVIEW_ID);
+
+                assertThat(slices.get(0).pdfByteSize()).isEqualTo(original);
+            }
+        }
+    }
+
+    @Nested
     class manifest_기록 {
 
         @Test
