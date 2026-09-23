@@ -564,7 +564,12 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.quizzes[0].dueAt").isNotEmpty())
                     .andExpect(jsonPath("$.quizzes[0].choices.length()").value(4))
                     .andExpect(jsonPath("$.quizzes[0].gradedCount").value(0))
-                    .andExpect(jsonPath("$.quizzes[0].example").value(false));
+                    .andExpect(jsonPath("$.quizzes[0].example").value(false))
+                    // seedCardDue 는 QuizCommand 를 출처 태깅(withSource) 없이 만들어 sourceName·sourceType 이
+                    // null 이다(실제 생성 파이프라인만 QuizGenerationService 에서 태깅). 매핑이 깨지지 않는지
+                    // (필드 자체는 존재)만 확인한다.
+                    .andExpect(jsonPath("$.quizzes[0].sourceType").value(org.hamcrest.Matchers.nullValue()))
+                    .andExpect(jsonPath("$.quizzes[0].sourceName").value(org.hamcrest.Matchers.nullValue()));
         }
 
         @Test
