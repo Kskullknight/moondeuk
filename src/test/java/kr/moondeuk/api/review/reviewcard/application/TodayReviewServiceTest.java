@@ -54,6 +54,8 @@ class TodayReviewServiceTest {
         String memberId;
         Instant end;
         List<TodayReviewRow> result = List.of();
+        List<TodayReviewRow> activeResult = List.of();
+        String activeMemberId;
 
         @Override
         public List<TodayReviewRow> findDueBefore(String memberId, Instant endExclusive) {
@@ -65,6 +67,12 @@ class TodayReviewServiceTest {
         @Override
         public List<TodayReviewRow> findDueInFolders(String memberId, List<String> folderIds, Instant nowInclusive) {
             return List.of();
+        }
+
+        @Override
+        public List<TodayReviewRow> findActive(String memberId) {
+            this.activeMemberId = memberId;
+            return activeResult;
         }
     }
 }
