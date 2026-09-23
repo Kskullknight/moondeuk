@@ -63,6 +63,38 @@ class TitanEmbeddingClientTest {
     }
 
     @Nested
+    class 입력_토큰_상한 {
+
+        // Titan Text Embeddings V2 입력 한도(고정)
+        private static final int TITAN_MAX_TOKENS = 8192;
+        // 한국어 최악 토크나이저 계수 — 운영 로그(DEV-538): 6,000자 마크다운 섹션 = 8,411토큰 ≈ 1.40토큰/자.
+        // 마진 위해 방어적으로 2.0토큰/자로 잡는다.
+        private static final double WORST_CASE_TOKENS_PER_CHAR = 2.0;
+
+        @Test
+        void 긴_한국어_청크는_토큰_한도_안으로_잘린다() {
+            // given — 운영 실패 재현: 마크다운 섹션 상한(6,000자)만큼의 한글
+            String korean = "가".repeat(6000);
+
+            // when
+            String capped = TitanEmbeddingClient.capForTitanInput(korean);
+
+            // then — 잘린 입력의 최악 토큰 수가 Titan 한도를 넘지 않는다
+            long worstCaseTokens = Math.round(capped.length() * WORST_CASE_TOKENS_PER_CHAR);
+            assertThat(worstCaseTokens).isLessThanOrEqualTo(TITAN_MAX_TOKENS);
+        }
+
+        @Test
+        void 한도_안의_입력은_그대로_둔다() {
+            // given
+            String text = "짧은 노트";
+
+            // when & then
+            assertThat(TitanEmbeddingClient.capForTitanInput(text)).isEqualTo(text);
+        }
+    }
+
+    @Nested
     class 인터페이스_기본_구현 {
 
         @Test

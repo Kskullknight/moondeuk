@@ -27,7 +27,9 @@ import java.util.concurrent.CompletionException;
 public class TitanEmbeddingClient implements EmbeddingClient {
 
     // Titan V2 입력 한도(8,192토큰) 방어 — 임베딩은 경계 "판정"용이라 앞부분만으로 충분하다.
-    private static final int MAX_INPUT_CHARS = 15_000;
+    // 한국어는 Titan 토크나이저에서 1자 ≈ 1.4토큰(운영 로그 DEV-538: 6,000자 = 8,411토큰)이라
+    // 문자 상한을 토큰 최악치(2.0토큰/자) 기준으로 잡는다: 4,000자 × 2.0 = 8,000 < 8,192.
+    private static final int MAX_INPUT_CHARS = 4_000;
 
     private final BedrockRuntimeClient bedrockClient;
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -64,9 +66,15 @@ public class TitanEmbeddingClient implements EmbeddingClient {
         }
     }
 
+    // Titan 입력 한도(8,192토큰)를 문자 상한으로 방어한다. 한국어는 Titan 토크나이저에서 1자가 1토큰을
+    // 넘을 수 있어(운영 로그 DEV-538: 6,000자 섹션 = 8,411토큰 ≈ 1.4토큰/자) 문자 상한을 토큰 최악치로 잡는다.
+    static String capForTitanInput(String text) {
+        return text.length() > MAX_INPUT_CHARS ? text.substring(0, MAX_INPUT_CHARS) : text;
+    }
+
     @Override
     public float[] embed(String text) {
-        String input = text.length() > MAX_INPUT_CHARS ? text.substring(0, MAX_INPUT_CHARS) : text;
+        String input = capForTitanInput(text);
         String body;
         try {
             body = objectMapper.writeValueAsString(
