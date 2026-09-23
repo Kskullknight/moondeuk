@@ -735,6 +735,32 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ---
 
+#### GET /api/reviews/practice
+**잠금화면 반복 모드(2026-09-22)** 전용 — 복습 주기(due)와 **무관하게** 회원의 활성 복습 카드 전부를 **무작위 순서**로 반환한다. 앱은 이 큐를 순환 출제하며 **풀이를 채점 API 로 보내지 않는다**(FSRS·`review_log`·스트릭·진척도·`gradedCount` 불변 — 모의고사와 같은 FSRS 미반영 경로). 실수로 `complete` 를 보내도 due 미래 카드는 409 로 걸러진다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+쿼리 파라미터
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| limit | query | int | X | 최대 개수. 기본 300, 상한 500(초과는 500 으로 절삭, 1 미만은 1). 서버가 전체를 섞은 뒤 앞에서 limit 개 |
+
+응답 필드: `{ quizzes: [...] }` (`PracticeReviewResponse` — `GET /api/reviews/today` 와 **동일한 `Quiz` 구조**: quizId·question·answer·dueAt·sourceName·sourceType·example·choices·gradedCount). `dueAt` 은 참고용이고 `gradedCount` 로 객관식/회상 단계를 기존 규칙대로 판정한다.
+
+대상 필터는 today 와 동일(활성·미삭제 퀴즈, 활성·미삭제 폴더)하되 due 조건만 없다.
+
+응답 예시 (200)
+```json
+{
+  "quizzes": [
+    { "quizId": "quiz-7", "question": "FSRS의 S는?", "answer": "Stability", "dueAt": "2026-10-30T09:00:00Z", "sourceName": "운영체제 3장", "sourceType": "NOTION", "example": false, "choices": ["Stability", "Retrievability", "Difficulty", "Interval"], "gradedCount": 2 }
+  ]
+}
+```
+
+---
+
 #### GET /api/reviews/cards
 선택한 폴더(들)에서 **복습 주기가 도래한(연체 포함)** 카드만 due 오름차순으로 반환한다. 홈의 폴더별 복습 진입에 사용한다. 없는 폴더·남의 폴더·빈 폴더는 조용히 걸러져 빈 목록이 된다.
 - 인증: **필요**
