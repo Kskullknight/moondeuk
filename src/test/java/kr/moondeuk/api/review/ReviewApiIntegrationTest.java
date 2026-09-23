@@ -542,6 +542,54 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     @Nested
+    class 반복_모드_연습_큐 {
+
+        @Test
+        void due_가_미래인_카드까지_전부_주고_today_와_같은_필드를_싣는다() throws Exception {
+            // given — 오늘 due 1건 + 30일 뒤 due 1건 (today 는 후자를 제외한다)
+            String token = login("sub-practice");
+            String memberId = subjectOf(token);
+            String dueNow = seedCardDue(memberId, Instant.now());
+            String farFuture = seedCardDue(memberId, Instant.now().plus(30, ChronoUnit.DAYS));
+
+            // when & then — 2건 전부, 순서는 무작위라 집합으로 비교
+            mockMvc.perform(get("/api/reviews/practice")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.quizzes.length()").value(2))
+                    .andExpect(jsonPath("$.quizzes[*].quizId").value(
+                            org.hamcrest.Matchers.containsInAnyOrder(dueNow, farFuture)))
+                    .andExpect(jsonPath("$.quizzes[0].question").isNotEmpty())
+                    .andExpect(jsonPath("$.quizzes[0].answer").isNotEmpty())
+                    .andExpect(jsonPath("$.quizzes[0].dueAt").isNotEmpty())
+                    .andExpect(jsonPath("$.quizzes[0].choices.length()").value(4))
+                    .andExpect(jsonPath("$.quizzes[0].gradedCount").value(0))
+                    .andExpect(jsonPath("$.quizzes[0].example").value(false));
+        }
+
+        @Test
+        void limit_만큼만_준다() throws Exception {
+            String token = login("sub-practice-limit");
+            String memberId = subjectOf(token);
+            seedCardDue(memberId, Instant.now());
+            seedCardDue(memberId, Instant.now().plus(1, ChronoUnit.DAYS));
+            seedCardDue(memberId, Instant.now().plus(2, ChronoUnit.DAYS));
+
+            mockMvc.perform(get("/api/reviews/practice")
+                            .param("limit", "2")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.quizzes.length()").value(2));
+        }
+
+        @Test
+        void 인증_없이는_401() throws Exception {
+            mockMvc.perform(get("/api/reviews/practice"))
+                    .andExpect(status().isUnauthorized());
+        }
+    }
+
+    @Nested
     class 폴더_복습 {
 
         @Test
