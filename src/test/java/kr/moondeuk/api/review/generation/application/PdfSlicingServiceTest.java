@@ -32,7 +32,7 @@ class PdfSlicingServiceTest {
     void 콘텐츠를_내려받아_슬라이스하고_manifest와_previewId를_돌려준다() throws IOException {
         byte[] bytes = pdfBytes("one", "two", "three");
         FakePdfSliceStore store = new FakePdfSliceStore();
-        PdfSlicingService service = new PdfSlicingService(url -> bytes, store);
+        PdfSlicingService service = new PdfSlicingService(url -> bytes, store, true, 1754, 1169, 0.7f);
         Content content = Content.create("c1", "m", "deck.pdf", FileType.PDF, bytes.length, URL);
 
         PdfSplitPreviewResult result = service.slice("m", content, PdfSliceParams.byteBudget(4_718_592L, 2));
