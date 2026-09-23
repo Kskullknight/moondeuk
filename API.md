@@ -740,11 +740,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 - 인증: **필요**
 - 성공 상태코드: **200**
 
-쿼리 파라미터
-
-| 이름 | 위치 | 타입 | 필수 | 설명 |
-|---|---|---|---|---|
-| limit | query | int | X | 최대 개수. 기본 300, 상한 500(초과는 500 으로 절삭, 1 미만은 1). 서버가 전체를 섞은 뒤 앞에서 limit 개 |
+쿼리 파라미터 없음 — **상한 없음**: 회원의 활성 카드 전부를 돌려준다(응답 크기는 퀴즈 수에 비례).
 
 응답 필드: `{ quizzes: [...] }` (`PracticeReviewResponse` — `GET /api/reviews/today` 와 **동일한 `Quiz` 구조**: quizId·question·answer·dueAt·sourceName·sourceType·example·choices·gradedCount). `dueAt` 은 참고용이고 `gradedCount` 로 객관식/회상 단계를 기존 규칙대로 판정한다.
 
