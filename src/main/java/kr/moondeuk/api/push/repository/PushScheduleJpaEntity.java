@@ -24,10 +24,4 @@ class PushScheduleJpaEntity {
 
     protected PushScheduleJpaEntity() {
     }
-
-    PushScheduleJpaEntity(String memberId, Instant nextDueAt, Instant updatedAt) {
-        this.memberId = memberId;
-        this.nextDueAt = nextDueAt;
-        this.updatedAt = updatedAt;
-    }
 }

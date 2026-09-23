@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.reviewcard.repository;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -28,6 +29,12 @@ public class ReviewCardRepositoryImpl implements ReviewCardRepository {
             jpa.save(toEntity(card));
         }
         return card;
+    }
+
+    @Override
+    public boolean saveIfDueUnchanged(ReviewCard card, Instant expectedDueAt) {
+        return jpa.updateIfDueMatches(card.getQuizId(), card.getStability(), card.getDifficulty(),
+                card.getState(), card.getDueAt(), card.getLastReviewedAt(), expectedDueAt) == 1;
     }
 
     @Override

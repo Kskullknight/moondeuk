@@ -349,6 +349,16 @@ class QuizServiceTest {
         }
 
         @Override
+        public boolean saveIfDueUnchanged(ReviewCard card, Instant expectedDueAt) {
+            ReviewCard current = store.get(card.getQuizId());
+            if (current == null || !current.getDueAt().equals(expectedDueAt)) {
+                return false;
+            }
+            store.put(card.getQuizId(), card);
+            return true;
+        }
+
+        @Override
         public Optional<ReviewCard> findByQuizId(String quizId) {
             return Optional.ofNullable(store.get(quizId));
         }

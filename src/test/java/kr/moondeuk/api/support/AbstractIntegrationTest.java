@@ -26,14 +26,22 @@ public abstract class AbstractIntegrationTest {
         MYSQL.start();
     }
 
+    /**
+     * 컨텍스트별 커넥션 풀 상한. 기본 2 — 여러 캐시 컨텍스트가 단일 컨테이너의
+     * max_connections(기본 151)를 고갈시키지 않도록 작게 제한한다.
+     *
+     * <p>동시성 테스트({@code AbstractConcurrencyIntegrationTest})만 6으로 올린다.
+     * @DynamicPropertySource 는 리프 클래스부터 실행돼 같은 키를 서브클래스에서 재등록해도
+     * 이 클래스 등록이 마지막에 덮어쓰므로, 키 대신 값을 필드로 열어 오버라이드한다.
+     */
+    protected static volatile int maxPoolSize = 2;
+
     @DynamicPropertySource
     static void mysqlProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", MYSQL::getJdbcUrl);
         registry.add("spring.datasource.username", MYSQL::getUsername);
         registry.add("spring.datasource.password", MYSQL::getPassword);
-        // 여러 @SpringBootTest 컨텍스트가 캐시되며 각자 커넥션 풀을 유지한다.
-        // 단일 컨테이너의 max_connections(기본 151) 고갈을 막기 위해 풀을 작게 제한한다.
-        registry.add("spring.datasource.hikari.maximum-pool-size", () -> 2);
+        registry.add("spring.datasource.hikari.maximum-pool-size", () -> maxPoolSize);
         // 운영과 동일하게: Flyway 로 스키마 생성 후 Hibernate 는 검증만
         registry.add("spring.flyway.enabled", () -> true);
         registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
