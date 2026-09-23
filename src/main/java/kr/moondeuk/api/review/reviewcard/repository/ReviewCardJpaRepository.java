@@ -81,18 +81,28 @@ public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEnti
                                           @Param("folderIds") List<String> folderIds,
                                           @Param("now") Instant now);
 
-    // 반복 모드(잠금화면 연습 큐): due 조건 없이 활성·미삭제 퀴즈 & 활성·미삭제 폴더의 카드 전부.
-    // 순서는 서비스가 섞으므로 여기서는 quizId 로 고정(결정적 → 테스트·페이징 안전).
+    // 반복 모드 연습 큐 1단계 — id 만 뽑아 서비스가 섞고 limit 절삭한 뒤 2단계로 보강한다(전체 보강 회피, 2026-09-23 최종 리뷰).
+    @Query("SELECT c.quizId "
+            + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q "
+            + "WHERE c.quizId = q.id "
+            + "AND f.memberId = :memberId "
+            + "AND q.active = true AND q.deleted = false "
+            + "AND f.active = true AND f.deleted = false")
+    List<String> findActiveQuizIds(@Param("memberId") String memberId);
+
+    // 반복 모드 연습 큐 2단계 — 1단계가 섞고 절삭한 id 들만 findDueBefore 와 동일한 조인·필터로 보강한다.
+    // f.memberId 조건은 id 가 이미 같은 회원 것이더라도 방어적으로 유지한다(2026-09-23 최종 리뷰).
     @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow("
             + "c.quizId, q.question, ch, c.dueAt, q.sourceName, q.sourceType, f.example) "
             + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q JOIN q.choices ch "
             + "WHERE c.quizId = q.id "
             + "AND INDEX(ch) = q.answerNumber "
             + "AND f.memberId = :memberId "
+            + "AND c.quizId IN :quizIds "
             + "AND q.active = true AND q.deleted = false "
-            + "AND f.active = true AND f.deleted = false "
-            + "ORDER BY c.quizId ASC")
-    List<TodayReviewRow> findActive(@Param("memberId") String memberId);
+            + "AND f.active = true AND f.deleted = false")
+    List<TodayReviewRow> findActiveByQuizIds(@Param("memberId") String memberId,
+                                             @Param("quizIds") Collection<String> quizIds);
 
     // 홈 요약(DEV-421)의 오늘 전체 카운트용 — findDueBefore와 같은 활성·소유 필터로 id만 투영한다.
     @Query("SELECT c.quizId "

@@ -10,7 +10,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -59,26 +64,30 @@ class TodayReviewServiceTest {
     void practice_는_활성_카드_전부를_섞어서_limit_개만_돌려준다() {
         // given — 활성 카드 10건
         CapturingReader reader = new CapturingReader();
-        reader.activeResult = java.util.stream.IntStream.range(0, 10)
-                .mapToObj(i -> row("q" + i)).toList();
+        reader.activeIds = IntStream.range(0, 10).mapToObj(i -> "q" + i).toList();
+        reader.activeRows = reader.activeIds.stream().map(TodayReviewServiceTest::row).toList();
         TodayReviewService service = new TodayReviewService(reader);
 
         // when
         List<TodayReviewQuiz> quizzes = service.practice("member-1", 4);
 
-        // then — 4건, 전부 원본 집합의 원소, 중복 없음, 리더에 memberId 전달
+        // then — 4건, 전부 원본 집합의 원소, 중복 없음, 리더에 memberId 와 4건짜리 요청 id 전달
         assertThat(reader.activeMemberId).isEqualTo("member-1");
+        assertThat(reader.requestedIds).hasSize(4);
         assertThat(quizzes).hasSize(4);
         assertThat(quizzes).extracting(TodayReviewQuiz::quizId).doesNotHaveDuplicates()
                 .allMatch(id -> id.startsWith("q"));
         assertThat(quizzes.get(0).choices()).hasSize(4);
+
+        // then — 리더는 순서를 바꿔서 돌려주지만(구현부 CapturingReader), 서비스가 섞인 요청 순서로 되돌려준다
+        assertThat(quizzes).extracting(TodayReviewQuiz::quizId).containsExactlyElementsOf(reader.requestedIds);
     }
 
     @Test
     void practice_limit_은_1_이상_500_이하로_절삭한다() {
         CapturingReader reader = new CapturingReader();
-        reader.activeResult = java.util.stream.IntStream.range(0, 600)
-                .mapToObj(i -> row("q" + i)).toList();
+        reader.activeIds = IntStream.range(0, 600).mapToObj(i -> "q" + i).toList();
+        reader.activeRows = reader.activeIds.stream().map(TodayReviewServiceTest::row).toList();
         TodayReviewService service = new TodayReviewService(reader);
 
         assertThat(service.practice("member-1", 9999)).hasSize(500);
@@ -89,7 +98,8 @@ class TodayReviewServiceTest {
     @Test
     void practice_는_카드가_limit_보다_적으면_전부_준다() {
         CapturingReader reader = new CapturingReader();
-        reader.activeResult = List.of(row("q0"), row("q1"));
+        reader.activeIds = List.of("q0", "q1");
+        reader.activeRows = List.of(row("q0"), row("q1"));
         TodayReviewService service = new TodayReviewService(reader);
 
         assertThat(service.practice("member-1", 300)).hasSize(2);
@@ -99,8 +109,10 @@ class TodayReviewServiceTest {
         String memberId;
         Instant end;
         List<TodayReviewRow> result = List.of();
-        List<TodayReviewRow> activeResult = List.of();
+        List<String> activeIds = List.of();
+        List<TodayReviewRow> activeRows = List.of();
         String activeMemberId;
+        List<String> requestedIds;
 
         @Override
         public List<TodayReviewRow> findDueBefore(String memberId, Instant endExclusive) {
@@ -115,9 +127,20 @@ class TodayReviewServiceTest {
         }
 
         @Override
-        public List<TodayReviewRow> findActive(String memberId) {
+        public List<String> findActiveQuizIds(String memberId) {
             this.activeMemberId = memberId;
-            return activeResult;
+            return activeIds;
+        }
+
+        @Override
+        public List<TodayReviewRow> findActiveByQuizIds(String memberId, Collection<String> quizIds) {
+            this.requestedIds = new ArrayList<>(quizIds);
+            // 요청 순서와 다르게 돌려줘서 서비스가 picked 순서로 재정렬하는지 실제로 검증한다.
+            List<TodayReviewRow> filtered = activeRows.stream()
+                    .filter(row -> quizIds.contains(row.quizId()))
+                    .collect(Collectors.toCollection(ArrayList::new));
+            Collections.reverse(filtered);
+            return filtered;
         }
     }
 }

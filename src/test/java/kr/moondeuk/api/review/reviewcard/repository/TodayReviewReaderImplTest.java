@@ -190,9 +190,9 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
         assertThat(rows.get(2).gradedCount()).isZero();
     }
 
-    // 반복 모드(잠금화면 연습 큐): due 와 무관하게 활성 카드 전부 — 미래 due 도 포함
+    // 반복 모드(잠금화면 연습 큐) 1단계: due 와 무관하게 활성 카드 id 전부 — 미래 due 도 포함
     @Test
-    void findActive_는_due_와_무관하게_활성_카드_전부를_주고_비활성_폴더는_제외한다() {
+    void findActiveQuizIds_는_due_와_무관하게_활성_카드_id_전부를_주고_비활성_폴더는_제외한다() {
         // given — 활성 폴더: 연체/오늘/한 달 뒤 due 각 1건, 비활성 폴더: 오늘 due 1건
         QuizFolder active = QuizFolder.create("member-1", SourceType.FILE, "file-8", "활성폴더",
                 List.of(new QuizCommand("q0", "a0", java.util.List.of("a0", "b0", "c0", "d0")),
@@ -212,14 +212,34 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
         folderRepository.save(inactive);
 
         // when
-        List<TodayReviewRow> rows = reader.findActive("member-1");
+        List<String> activeIds = reader.findActiveQuizIds("member-1");
 
-        // then — 활성 폴더 3건 전부(미래 due 포함), 비활성 폴더 제외, 보기·정답 횟수 채워짐
+        // then — 활성 폴더 3건 전부(미래 due 포함), 비활성 폴더 제외
+        assertThat(activeIds).containsExactlyInAnyOrderElementsOf(ids);
+    }
+
+    // 반복 모드 연습 큐 2단계: 요청한 id 들만 보기·정답 횟수까지 채워 돌려준다.
+    @Test
+    void findActiveByQuizIds_는_요청한_id_의_카드에_보기와_정답_횟수를_채운다() {
+        // given — 활성 폴더에 카드 2건, due 는 무관
+        QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-10", "폴더",
+                List.of(new QuizCommand("q0", "a0", java.util.List.of("a0", "b0", "c0", "d0")),
+                        new QuizCommand("q1", "a1", java.util.List.of("a1", "b1", "c1", "d1")))).folder();
+        folderRepository.save(folder);
+        List<String> ids = folder.getQuizzes().stream().map(q -> q.getId()).toList();
+        saveCard(ids.get(0), Instant.parse("2026-07-22T12:00:00Z"));
+        saveCard(ids.get(1), Instant.parse("2026-08-23T09:00:00Z"));
+
+        // when
+        List<TodayReviewRow> rows = reader.findActiveByQuizIds("member-1", ids);
+
+        // then — 요청한 2건 모두, 질문·보기·정답 횟수가 채워진다
         assertThat(rows).extracting(TodayReviewRow::quizId).containsExactlyInAnyOrderElementsOf(ids);
         assertThat(rows).allSatisfy(row -> {
             assertThat(row.choices()).hasSize(4);
             assertThat(row.gradedCount()).isZero();
         });
+        assertThat(rows).extracting(TodayReviewRow::question).containsExactlyInAnyOrder("q0", "q1");
     }
 
     private void saveCard(String quizId, Instant dueAt) {

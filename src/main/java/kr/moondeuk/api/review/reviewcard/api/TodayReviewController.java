@@ -43,7 +43,7 @@ public class TodayReviewController {
     @GetMapping("/practice")
     public PracticeReviewResponse practice(@AuthenticationPrincipal Jwt jwt,
             @Parameter(description = "최대 개수(기본 300, 상한 500)")
-            @RequestParam(defaultValue = "300") int limit) {
+            @RequestParam(defaultValue = TodayReviewService.PRACTICE_DEFAULT_LIMIT) int limit) {
         return PracticeReviewResponse.from(todayReviewService.practice(jwt.getSubject(), limit));
     }
 }
