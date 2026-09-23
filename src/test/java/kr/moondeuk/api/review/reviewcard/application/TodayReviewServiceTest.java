@@ -133,6 +133,24 @@ class TodayReviewServiceTest {
         assertThat(reader.requestedIds).isNullOrEmpty();
     }
 
+    @Test
+    void practice_는_2단계_보강에서_빠진_id_를_건너뛴다() {
+        // given — 1단계 id 는 3건(q0·q1·q2)이지만, 2단계(보기 조인 있음)에는 q1 이 없다
+        // (보기가 깨진 퀴즈 — 1단계엔 보기 조인이 없어 걸러지지 않고, 2단계엔 있어 빠진다)
+        CapturingReader reader = new CapturingReader();
+        reader.activeIds = List.of("q0", "q1", "q2");
+        reader.activeRows = List.of(row("q0"), row("q2"));
+        TodayReviewService service = new TodayReviewService(reader);
+
+        // when
+        List<TodayReviewQuiz> quizzes = service.practice("member-1", 10);
+
+        // then — q1 은 조용히 빠지고 예외 없이 2건만 돌아온다
+        assertThat(quizzes).hasSize(2);
+        assertThat(quizzes).extracting(TodayReviewQuiz::quizId)
+                .allMatch(id -> id.equals("q0") || id.equals("q2"));
+    }
+
     static class CapturingReader implements TodayReviewReader {
         String memberId;
         Instant end;

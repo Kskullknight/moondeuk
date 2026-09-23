@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 
 // 피처 3: 연체 포함, 모레 0시(KST) 전에 풀어야 하는 복습 카드를 조회한다.
@@ -59,6 +60,8 @@ public class TodayReviewService {
     // 반복 모드(잠금화면 연습 큐, 2026-09-23 최종 리뷰): due 와 무관하게 활성 카드 id 를 먼저 섞고
     // limit 만큼만 잘라, 그 id 들만 2단계로 보강한다(enrich 가 회원 전체 라이브러리를 도는 것을 회피).
     // 앱은 이 큐의 풀이를 서버에 보내지 않는다(FSRS 미반영 — 모의고사와 같은 부류).
+    // 1단계(id)엔 보기 조인이 없고 2단계엔 있어 보기가 깨진 퀴즈는 2단계에서 빠질 수 있다 — 그런 id 는 건너뛰므로
+    // 결과 건수가 limit(혹은 활성 카드 수)보다 적을 수 있다.
     @Transactional(readOnly = true)
     public List<TodayReviewQuiz> practice(String memberId, int limit) {
         int bounded = Math.max(1, Math.min(limit, PRACTICE_MAX_LIMIT));
@@ -73,6 +76,9 @@ public class TodayReviewService {
         }
         return picked.stream()
                 .map(rowsByQuizId::get)
+                // 1단계(id)엔 보기 조인이 없고 2단계엔 있다 — 보기가 깨진 퀴즈는 2단계에서 빠지므로
+                // 건너뛴다(today 와 같은 answer-resolvable 규칙)
+                .filter(Objects::nonNull)
                 .map(row -> new TodayReviewQuiz(row.quizId(), row.question(), row.answer(), row.dueAt(),
                         row.sourceName(), row.sourceType(), row.example(),
                         row.choices(), row.gradedCount()))
