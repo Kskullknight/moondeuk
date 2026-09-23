@@ -573,18 +573,20 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
-        void limit_만큼만_준다() throws Exception {
-            String token = login("sub-practice-limit");
+        void 카드가_많아도_전부_준다() throws Exception {
+            // given — due 가 제각각(연체/오늘/미래)인 카드 5건 — 상한 없이 전부 돌려받는지 확인
+            String token = login("sub-practice-many");
             String memberId = subjectOf(token);
+            seedCardDue(memberId, Instant.now().minus(1, ChronoUnit.DAYS));
             seedCardDue(memberId, Instant.now());
             seedCardDue(memberId, Instant.now().plus(1, ChronoUnit.DAYS));
-            seedCardDue(memberId, Instant.now().plus(2, ChronoUnit.DAYS));
+            seedCardDue(memberId, Instant.now().plus(10, ChronoUnit.DAYS));
+            seedCardDue(memberId, Instant.now().plus(30, ChronoUnit.DAYS));
 
             mockMvc.perform(get("/api/reviews/practice")
-                            .param("limit", "2")
                             .header("Authorization", "Bearer " + token))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.quizzes.length()").value(2));
+                    .andExpect(jsonPath("$.quizzes.length()").value(5));
         }
 
         @Test

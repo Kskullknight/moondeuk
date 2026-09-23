@@ -7,7 +7,7 @@ import kr.moondeuk.api.review.reviewcard.application.dto.TodayReviewQuiz;
 import java.time.Instant;
 import java.util.List;
 
-@Schema(description = "반복 모드 연습 큐 — due 와 무관한 활성 복습 카드 전부(무작위 순서, limit 상한)")
+@Schema(description = "반복 모드 연습 큐 — due 와 무관한 활성 복습 카드 전부(무작위 순서, 상한 없음)")
 public record PracticeReviewResponse(List<Quiz> quizzes) {
 
     // 필드는 GET /api/reviews/today 의 Quiz 와 동일 — 앱이 같은 파서·같은 2단계(객관식/회상) 판정을 재사용한다.

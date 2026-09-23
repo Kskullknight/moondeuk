@@ -3,7 +3,6 @@ package kr.moondeuk.api.review.reviewcard.repository;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -28,16 +27,8 @@ public class TodayReviewReaderImpl implements TodayReviewReader {
     }
 
     @Override
-    public List<String> findActiveQuizIds(String memberId) {
-        return jpa.findActiveQuizIds(memberId);
-    }
-
-    @Override
-    public List<TodayReviewRow> findActiveByQuizIds(String memberId, Collection<String> quizIds) {
-        if (quizIds.isEmpty()) {
-            return List.of();
-        }
-        return enrich(jpa.findActiveByQuizIds(memberId, quizIds));
+    public List<TodayReviewRow> findActive(String memberId) {
+        return enrich(jpa.findActive(memberId));
     }
 
     // 보기 목록·누적 정답 횟수를 배치 조회 2번으로 채운다(DEV-412) —

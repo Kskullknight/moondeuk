@@ -1,7 +1,6 @@
 package kr.moondeuk.api.review.reviewcard.repository;
 
 import java.time.Instant;
-import java.util.Collection;
 import java.util.List;
 
 // 회원의 복습 카드를 due 오름차순으로 조회한다.
@@ -15,10 +14,7 @@ public interface TodayReviewReader {
     // 폴더 복습(UC-14): today와 달리 연체 포함, 상한 없음.
     List<TodayReviewRow> findDueInFolders(String memberId, List<String> folderIds, Instant nowInclusive);
 
-    // 반복 모드 연습 큐 1단계(2026-09-23 최종 리뷰) — due 와 무관하게 회원의 활성 카드 id 전부.
-    // 서비스가 섞고 limit 만큼 자른 뒤 findActiveByQuizIds 로 그 id 들만 보강한다(전체 보강 회피).
-    List<String> findActiveQuizIds(String memberId);
-
-    // 반복 모드 연습 큐 2단계 — 1단계가 넘긴 id 들만 보기·정답 횟수까지 채워 돌려준다. 순서는 보장하지 않는다.
-    List<TodayReviewRow> findActiveByQuizIds(String memberId, Collection<String> quizIds);
+    // 반복 모드 연습 큐(사용자 확정 2026-09-23) — due 와 무관하게 회원의 활성 카드 전부. 상한 없음.
+    // 서비스가 섞는다. 순서는 보장하지 않는다.
+    List<TodayReviewRow> findActive(String memberId);
 }
