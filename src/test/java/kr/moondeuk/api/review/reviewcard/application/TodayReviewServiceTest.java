@@ -50,6 +50,51 @@ class TodayReviewServiceTest {
         assertThat(Duration.between(Instant.now(), reader.end).toHours()).isLessThanOrEqualTo(48);
     }
 
+    private static TodayReviewRow row(String id) {
+        return new TodayReviewRow(id, "질문" + id, "정답" + id, Instant.parse("2026-12-01T09:00:00Z"),
+                null, null, false, List.of("정답" + id, "b", "c", "d"), 0L);
+    }
+
+    @Test
+    void practice_는_활성_카드_전부를_섞어서_limit_개만_돌려준다() {
+        // given — 활성 카드 10건
+        CapturingReader reader = new CapturingReader();
+        reader.activeResult = java.util.stream.IntStream.range(0, 10)
+                .mapToObj(i -> row("q" + i)).toList();
+        TodayReviewService service = new TodayReviewService(reader);
+
+        // when
+        List<TodayReviewQuiz> quizzes = service.practice("member-1", 4);
+
+        // then — 4건, 전부 원본 집합의 원소, 중복 없음, 리더에 memberId 전달
+        assertThat(reader.activeMemberId).isEqualTo("member-1");
+        assertThat(quizzes).hasSize(4);
+        assertThat(quizzes).extracting(TodayReviewQuiz::quizId).doesNotHaveDuplicates()
+                .allMatch(id -> id.startsWith("q"));
+        assertThat(quizzes.get(0).choices()).hasSize(4);
+    }
+
+    @Test
+    void practice_limit_은_1_이상_500_이하로_절삭한다() {
+        CapturingReader reader = new CapturingReader();
+        reader.activeResult = java.util.stream.IntStream.range(0, 600)
+                .mapToObj(i -> row("q" + i)).toList();
+        TodayReviewService service = new TodayReviewService(reader);
+
+        assertThat(service.practice("member-1", 9999)).hasSize(500);
+        assertThat(service.practice("member-1", 0)).hasSize(1);
+        assertThat(service.practice("member-1", -5)).hasSize(1);
+    }
+
+    @Test
+    void practice_는_카드가_limit_보다_적으면_전부_준다() {
+        CapturingReader reader = new CapturingReader();
+        reader.activeResult = List.of(row("q0"), row("q1"));
+        TodayReviewService service = new TodayReviewService(reader);
+
+        assertThat(service.practice("member-1", 300)).hasSize(2);
+    }
+
     static class CapturingReader implements TodayReviewReader {
         String memberId;
         Instant end;
