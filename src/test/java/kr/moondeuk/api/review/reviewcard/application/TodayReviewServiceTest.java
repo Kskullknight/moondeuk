@@ -105,6 +105,34 @@ class TodayReviewServiceTest {
         assertThat(service.practice("member-1", 300)).hasSize(2);
     }
 
+    @Test
+    void practice_는_리더가_준_순서를_섞는다() {
+        // given — id 100건. 1/100! 확률로만 우연히 원래 순서와 같아지므로 사실상 셔플을 검증한다.
+        List<String> expectedIds = IntStream.range(0, 100).mapToObj(i -> "q" + i).toList();
+        CapturingReader reader = new CapturingReader();
+        reader.activeIds = expectedIds;
+        reader.activeRows = expectedIds.stream().map(TodayReviewServiceTest::row).toList();
+        TodayReviewService service = new TodayReviewService(reader);
+
+        // when
+        List<String> actualIds = service.practice("member-1", 100).stream()
+                .map(TodayReviewQuiz::quizId).toList();
+
+        // then — 집합은 같지만 순서는 다르다
+        assertThat(actualIds).containsExactlyInAnyOrderElementsOf(expectedIds)
+                .isNotEqualTo(expectedIds);
+    }
+
+    @Test
+    void practice_는_카드가_없으면_빈_목록() {
+        CapturingReader reader = new CapturingReader();
+        reader.activeIds = List.of();
+        TodayReviewService service = new TodayReviewService(reader);
+
+        assertThat(service.practice("member-1", 300)).isEmpty();
+        assertThat(reader.requestedIds).isNullOrEmpty();
+    }
+
     static class CapturingReader implements TodayReviewReader {
         String memberId;
         Instant end;

@@ -211,10 +211,32 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
         inactive.deactivate();
         folderRepository.save(inactive);
 
+        // 타인(member-2)의 카드 — 회원 스코프 제외
+        QuizFolder others = QuizFolder.create("member-2", SourceType.FILE, "file-11", "타인폴더",
+                List.of(new QuizCommand("q10", "a10", java.util.List.of("a10", "b10", "c10", "d10")))).folder();
+        folderRepository.save(others);
+        saveCard(others.getQuizzes().get(0).getId(), Instant.parse("2026-07-23T09:00:00Z"));
+
+        // 삭제된 폴더의 카드 — 제외
+        QuizFolder deletedFolder = QuizFolder.create("member-1", SourceType.FILE, "file-12", "삭제될폴더",
+                List.of(new QuizCommand("q11", "a11", java.util.List.of("a11", "b11", "c11", "d11")))).folder();
+        folderRepository.save(deletedFolder);
+        saveCard(deletedFolder.getQuizzes().get(0).getId(), Instant.parse("2026-07-23T09:00:00Z"));
+        markFolderDeleted(deletedFolder.getId());
+
+        // 소프트 삭제된 퀴즈의 카드 — 제외
+        QuizFolder withRemovedQuiz = QuizFolder.create("member-1", SourceType.FILE, "file-13", "폴더",
+                List.of(new QuizCommand("q12", "a12", java.util.List.of("a12", "b12", "c12", "d12")))).folder();
+        folderRepository.save(withRemovedQuiz);
+        String removedQuizId = withRemovedQuiz.getQuizzes().get(0).getId();
+        saveCard(removedQuizId, Instant.parse("2026-07-23T09:00:00Z"));
+        withRemovedQuiz.removeQuiz(removedQuizId);
+        folderRepository.save(withRemovedQuiz);
+
         // when
         List<String> activeIds = reader.findActiveQuizIds("member-1");
 
-        // then — 활성 폴더 3건 전부(미래 due 포함), 비활성 폴더 제외
+        // then — 활성 폴더 3건 전부(미래 due 포함), 비활성 폴더·타인 카드·삭제된 폴더·소프트삭제 퀴즈는 제외
         assertThat(activeIds).containsExactlyInAnyOrderElementsOf(ids);
     }
 
