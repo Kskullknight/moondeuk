@@ -3,15 +3,16 @@
 # 여기서는 이미 만들어진 실행 가능 fat jar(build/libs/*.jar)를 런타임 이미지로 감싸기만 한다.
 # → build/libs 에 jar 가 존재해야 빌드된다. 컨텍스트는 Dockerfile.runtime.dockerignore 가 build/libs 로 한정.
 FROM eclipse-temurin:21-jre
-# 슬라이드 렌더링(DEV-475)은 Java2D를 쓴다 — 슬림 JRE 이미지에는 fontconfig가 없어 AWT 폰트 초기화가 실패한다.
-# 한글 글꼴은 OS 폰트로도 설치해야 한다: POI가 텍스트런에 TextAttribute.FONT(원본 typeface로 만든 Font)를 넣는데,
-# 미설치 글꼴이면 logical Dialog로 떨어지고 FAMILY 기반 폰트 대체가 무시된다. Dialog 컴포지트는 fontconfig의
-# 설치 폰트로 구성되므로, jar 번들 등록(GraphicsEnvironment.registerFont)만으로는 한글이 tofu(□)로 그려진다.
-RUN apt-get update && apt-get install -y --no-install-recommends fontconfig unzip && rm -rf /var/lib/apt/lists/*
+# 슬라이드 변환은 LibreOffice(soffice --headless)에 위임한다 — POI 자체 렌더링 대체(2026-09-23 tofu·메모리 실사례).
+# fonts-noto-cjk: LibreOffice가 원본 글꼴(Pretendard 등) 부재 시 대체할 한글 OS 폰트.
+# 글꼴이 없으면 한글이 tofu(□)로 변환되므로 폰트 설치는 필수다.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        fontconfig unzip libreoffice-impress fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
 ENV JAVA_TOOL_OPTIONS="-Djava.awt.headless=true"
 WORKDIR /app
 COPY build/libs/*.jar app.jar
-# jar에 번들된 글꼴을 그대로 OS 폰트로 꺼내 쓴다 — 글꼴 원본을 한 곳(src/main/resources/fonts)으로 유지
+# jar에 번들된 글꼴도 OS 폰트로 꺼내 쓴다 — 글꼴 원본을 한 곳(src/main/resources/fonts)으로 유지
 RUN unzip -j -o app.jar 'BOOT-INF/classes/fonts/*' -d /usr/local/share/fonts && fc-cache -f
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "app.jar"]

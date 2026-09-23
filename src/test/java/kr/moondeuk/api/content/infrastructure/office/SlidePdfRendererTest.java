@@ -4,9 +4,7 @@ import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.exception.SourceConversionException;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.pdmodel.PDPage;
-import org.apache.pdfbox.pdmodel.PDResources;
-import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.poi.hslf.usermodel.HSLFSlideShow;
 import org.apache.poi.sl.usermodel.SlideShow;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
@@ -14,25 +12,23 @@ import org.apache.poi.xslf.usermodel.XSLFSlide;
 import org.apache.poi.xslf.usermodel.XSLFTextBox;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 
-import java.awt.*;
-import java.awt.image.BufferedImage;
+import java.awt.Rectangle;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.util.ArrayList;
-import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.within;
 
+// 변환은 LibreOffice(soffice)에 위임하므로 이 테스트는 soffice가 설치된 환경에서만 돈다.
+// CI(ubuntu 러너)와 배포 이미지에는 설치되어 있고, 로컬에 없으면 조용히 스킵된다:
+//   macOS: brew install --cask libreoffice 후 soffice가 PATH에 있어야 한다.
+@EnabledIf("kr.moondeuk.api.content.infrastructure.office.SlidePdfRendererTest#sofficeAvailable")
 class SlidePdfRendererTest {
 
-    static final int LONG_EDGE = 1280;
-    static final float JPEG_QUALITY = 0.8f;
-
-    private final SlidePdfRenderer renderer = new SlidePdfRenderer(LONG_EDGE, JPEG_QUALITY);
+    private final SlidePdfRenderer renderer = new SlidePdfRenderer("soffice", 120);
 
     @Nested
     class pptx {
@@ -51,47 +47,15 @@ class SlidePdfRendererTest {
         }
 
         @Test
-        void 페이지_비율은_슬라이드_비율을_따르고_이미지_장변은_규격_픽셀이다() {
-            // given: XMLSlideShow 기본 슬라이드 크기 720×540(4:3)
-            byte[] pptx = pptxWithSlides("본문");
-
-            // when
-            SlidePdfRenderer.RenderedPdf result = renderer.render(FileType.PPTX, pptx);
-
-            // then
-            PDImageXObject image;
-            try (PDDocument doc = Loader.loadPDF(result.bytes())) {
-                PDPage page = doc.getPage(0);
-                assertThat(page.getMediaBox().getWidth() / page.getMediaBox().getHeight())
-                        .isCloseTo(720f / 540f, within(0.01f));
-                image = firstImage(page);
-                assertThat(Math.max(image.getWidth(), image.getHeight())).isEqualTo(LONG_EDGE);
-                assertThat((double) image.getWidth() / image.getHeight()).isCloseTo(720.0 / 540.0, within(0.01));
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
-        }
-
-        @Test
-        void 한글_텍스트가_글자로_그려진다() {
-            // given: 슬라이드 폰트("맑은 고딕")가 없는 환경(CI)에서도 번들 폰트로 폴백되어 빈 화면이 아니어야 한다
+        void 한글_텍스트가_실제_텍스트_레이어로_남는다() {
+            // given: 슬라이드 글꼴이 없는 환경에서도 설치된 한글 글꼴로 대체되어 글자가 보존되어야 한다
             byte[] pptx = pptxWithSlides("에빙하우스 망각 곡선");
 
             // when
             SlidePdfRenderer.RenderedPdf result = renderer.render(FileType.PPTX, pptx);
 
-            // then
-            assertThat(darkPixelCount(result.bytes())).isGreaterThan(200);
-        }
-
-        @Test
-        void 슬라이드가_없으면_SourceConversionException을_던진다() {
-            // given
-            byte[] pptx = pptxWithSlides();
-
-            // when & then
-            assertThatThrownBy(() -> renderer.render(FileType.PPTX, pptx))
-                    .isInstanceOf(SourceConversionException.class);
+            // then: POI 렌더링(이미지)과 달리 텍스트 추출이 가능하다
+            assertThat(textOf(result.bytes())).contains("에빙하우스 망각 곡선");
         }
 
         @Test
@@ -117,16 +81,6 @@ class SlidePdfRendererTest {
             assertThat(result.pageCount()).isEqualTo(2);
             assertThat(pageCountOf(result.bytes())).isEqualTo(2);
         }
-
-        @Test
-        void pptx_바이트를_ppt로_읽으면_SourceConversionException을_던진다() {
-            // given: 확장자와 실제 형식이 다른 파일
-            byte[] pptx = pptxWithSlides("본문");
-
-            // when & then
-            assertThatThrownBy(() -> renderer.render(FileType.PPT, pptx))
-                    .isInstanceOf(SourceConversionException.class);
-        }
     }
 
     @Test
@@ -134,6 +88,20 @@ class SlidePdfRendererTest {
         // when & then
         assertThatThrownBy(() -> renderer.render(FileType.PDF, new byte[0]))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    public static boolean sofficeAvailable() {
+        try {
+            Process process = new ProcessBuilder("soffice", "--version")
+                    .redirectErrorStream(true).start();
+            process.getInputStream().readAllBytes();
+            return process.waitFor() == 0;
+        } catch (IOException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     static byte[] pptxWithSlides(String... texts) {
@@ -175,31 +143,9 @@ class SlidePdfRendererTest {
         }
     }
 
-    private static PDImageXObject firstImage(PDPage page) throws IOException {
-        PDResources resources = page.getResources();
-        List<PDImageXObject> images = new ArrayList<>();
-        for (var name : resources.getXObjectNames()) {
-            if (resources.getXObject(name) instanceof PDImageXObject image) {
-                images.add(image);
-            }
-        }
-        assertThat(images).hasSize(1);
-        return images.get(0);
-    }
-
-    // 첫 페이지 이미지에서 어두운 픽셀 수 — 글자가 그려졌는지의 근사 지표(빈 흰 화면이면 0에 가깝다)
-    private static int darkPixelCount(byte[] pdf) {
+    private static String textOf(byte[] pdf) {
         try (PDDocument doc = Loader.loadPDF(pdf)) {
-            BufferedImage image = firstImage(doc.getPage(0)).getImage();
-            int dark = 0;
-            for (int y = 0; y < image.getHeight(); y += 2) {
-                for (int x = 0; x < image.getWidth(); x += 2) {
-                    int rgb = image.getRGB(x, y);
-                    int luminance = ((rgb >> 16) & 0xFF) + ((rgb >> 8) & 0xFF) + (rgb & 0xFF);
-                    if (luminance < 3 * 100) dark++;
-                }
-            }
-            return dark;
+            return new PDFTextStripper().getText(doc);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

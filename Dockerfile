@@ -9,10 +9,11 @@ COPY src src
 RUN ./gradlew --no-daemon bootJar -x test
 
 FROM eclipse-temurin:21-jre
-# 슬라이드 렌더링(Java2D)용 fontconfig + 한글 OS 폰트 (DEV-475)
-# jar 번들 글꼴 등록만으로는 부족하다: POI가 원본 typeface로 TextAttribute.FONT를 만들어 logical Dialog로
-# 떨어지면 FAMILY 기반 대체가 무시되므로, fontconfig가 찾는 OS 폰트 경로에 한글 글꼴이 있어야 한다.
-RUN apt-get update && apt-get install -y --no-install-recommends fontconfig && rm -rf /var/lib/apt/lists/*
+# 슬라이드 변환은 LibreOffice(soffice --headless)에 위임한다 — POI 자체 렌더링 대체(2026-09-23 tofu·메모리 실사례).
+# fonts-noto-cjk: 원본 글꼴(Pretendard 등) 부재 시 대체할 한글 OS 폰트 — 없으면 한글이 tofu(□)로 변환된다.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        fontconfig libreoffice-impress fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/src/main/resources/fonts/ /usr/local/share/fonts/
 RUN fc-cache -f
 ENV JAVA_TOOL_OPTIONS="-Djava.awt.headless=true"
