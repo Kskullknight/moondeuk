@@ -12,7 +12,6 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
-import kr.moondeuk.api.billing.domain.ChargeMethod;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFileStatus;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
@@ -61,11 +60,6 @@ class QuizGenerationJobJpaEntity {
     @Column(name = "updated_at")
     Instant updatedAt;
 
-    // V25 마이그레이션으로 추가된 컬럼 — 이 배포 이전 잡은 null(레거시 쿼터 정산).
-    @Enumerated(EnumType.STRING)
-    @Column(name = "charge_method", length = 10)
-    ChargeMethod chargeMethod;
-
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "quiz_generation_job_file", joinColumns = @JoinColumn(name = "job_id"))
     @OrderColumn(name = "file_order")
@@ -77,7 +71,7 @@ class QuizGenerationJobJpaEntity {
     QuizGenerationJobJpaEntity(String id, String memberId, String folderName,
                                QuizGenerationStatus status, int progress, String folderId,
                                QuizGenerationFailureCode failureCode, String errorMessage, Instant createdAt,
-                               List<JobFileEmbeddable> files, ChargeMethod chargeMethod) {
+                               List<JobFileEmbeddable> files) {
         this.id = id;
         this.memberId = memberId;
         this.folderName = folderName;
@@ -89,7 +83,6 @@ class QuizGenerationJobJpaEntity {
         this.createdAt = createdAt;
         this.updatedAt = createdAt;
         this.files = files != null ? files : new ArrayList<>();
-        this.chargeMethod = chargeMethod;
     }
 
     static QuizGenerationJobJpaEntity from(QuizGenerationJob job) {
@@ -98,7 +91,7 @@ class QuizGenerationJobJpaEntity {
                 .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
         return new QuizGenerationJobJpaEntity(job.getId(), job.getMemberId(), job.getFolderName(),
                 job.getStatus(), job.getProgress(), job.getFolderId(), job.getFailureCode(),
-                job.getErrorMessage(), job.getCreatedAt(), files, job.getChargeMethod());
+                job.getErrorMessage(), job.getCreatedAt(), files);
     }
 
     QuizGenerationJob toQuizGenerationJob() {
@@ -106,7 +99,7 @@ class QuizGenerationJobJpaEntity {
                 .map(JobFileEmbeddable::toDomain)
                 .toList();
         return QuizGenerationJob.reconstitute(id, memberId, folderName,
-                status, progress, folderId, failureCode, errorMessage, createdAt, domainFiles, chargeMethod);
+                status, progress, folderId, failureCode, errorMessage, createdAt, domainFiles);
     }
 
     /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. */

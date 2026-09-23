@@ -135,6 +135,128 @@ class FlywayRestrictedUserMigrationTest extends AbstractIntegrationTest {
         }
     }
 
+    // DEV-518 — V9(확장 단계): 버킷 컬럼 추가 + 월쿼터 잔여분을 구독 크레딧으로 전환. 아무것도 지우지 않는다.
+    @Nested
+    class V9_구독_크레딧_확장 {
+
+        // 활성 구독의 만료 시각(초) — 기간 키는 앱이 만들던 그대로 epoch millis 문자열
+        private static final long ACTIVE_EXPIRY = 2_082_758_400L; // 2036-01-01T00:00:00Z (TIMESTAMP 상한 2038 이내)
+        private static final String ACTIVE_KEY = ACTIVE_EXPIRY * 1000 + "";
+
+        @BeforeEach
+        void migrateToV8AndSeed() throws SQLException {
+            restrictedFlyway("8").migrate();
+            try (Connection c = restrictedConnection(); Statement st = c.createStatement()) {
+                // 구독자 A — 이번 주기 4개 사용(그중 2개는 미완료 QUOTA 잡의 예약분) → 예약 해제 후 잔여 8
+                st.execute(insertSubscription("sub-a", "FROM_UNIXTIME(" + ACTIVE_EXPIRY + ")"));
+                st.execute(insertUsage("sub-a", ACTIVE_KEY, 4));
+                st.execute(insertUsage("sub-a", "1000", 9)); // 지난 주기 사용량 — 무시돼야 한다
+                st.execute(insertJob("job-quota", "sub-a", "RUNNING", "'QUOTA'"));
+                st.execute(insertJobFile("job-quota", 0));
+                st.execute(insertJobFile("job-quota", 1));
+                // 구독자 B — 이번 주기 미사용(사용량 행 없음) → 10
+                st.execute(insertSubscription("sub-b", "FROM_UNIXTIME(" + ACTIVE_EXPIRY + ")"));
+                // 구독자 C — 한도 소진 → 지급 없음
+                st.execute(insertSubscription("sub-c", "FROM_UNIXTIME(" + ACTIVE_EXPIRY + ")"));
+                st.execute(insertUsage("sub-c", ACTIVE_KEY, 10));
+                // 만료된 구독자 — 지급 없음
+                st.execute(insertSubscription("sub-expired", "DATE_SUB(NOW(), INTERVAL 1 DAY)"));
+                // 무료 회원 — 잔액 3, 미완료 CREDIT 잡(2파일)과 이미 끝난 CREDIT 잡(1파일)
+                st.execute("INSERT INTO member_credit (member_id, balance, updated_at) VALUES ('free-1', 3, NOW(6))");
+                st.execute("INSERT INTO credit_transaction (member_id, amount, type, ref_id, created_at)"
+                        + " VALUES ('free-1', 6, 'SIGNUP', 'free-1', NOW(6))");
+                st.execute(insertJob("job-credit", "free-1", "PENDING", "'CREDIT'"));
+                st.execute(insertJobFile("job-credit", 0));
+                st.execute(insertJobFile("job-credit", 1));
+                st.execute(insertJob("job-done", "free-1", "SUCCEEDED", "'CREDIT'"));
+                st.execute(insertJobFile("job-done", 0));
+            }
+        }
+
+        @Test
+        void 기존_원장은_유효기간_없는_버킷이_되고_잔액_컬럼은_그대로_남는다() throws SQLException {
+            restrictedFlyway(null).migrate();
+
+            try (Connection c = restrictedConnection()) {
+                assertThat(ids(c, "SELECT bucket FROM credit_transaction WHERE type = 'SIGNUP'"))
+                        .containsExactly("PURCHASED");
+                assertThat(ids(c, "SELECT column_name FROM information_schema.columns WHERE table_schema = '"
+                        + DATABASE + "' AND table_name = 'member_credit' ORDER BY ordinal_position"))
+                        .containsExactly("member_id", "subscription_balance", "balance", "updated_at");
+                assertThat(ids(c, "SELECT index_name FROM information_schema.statistics WHERE table_schema = '"
+                        + DATABASE + "' AND table_name = 'credit_transaction' AND non_unique = 0"
+                        + " AND index_name LIKE 'uk_%' GROUP BY index_name"))
+                        .containsExactly("uk_credit_transaction_type_ref_bucket");
+            }
+        }
+
+        @Test
+        void 활성_구독자는_잔여_한도만큼_구독_크레딧을_1회_지급받는다() throws SQLException {
+            restrictedFlyway(null).migrate();
+
+            try (Connection c = restrictedConnection()) {
+                assertThat(count(c, subscriptionBalanceOf("sub-a"))).isEqualTo(8); // 10 - (4 - 예약 2)
+                assertThat(count(c, subscriptionBalanceOf("sub-b"))).isEqualTo(10);
+                assertThat(count(c, "SELECT COUNT(*) FROM member_credit WHERE member_id IN ('sub-c', 'sub-expired')"))
+                        .isZero();
+                assertThat(ids(c, "SELECT CONCAT(member_id, ':', amount, ':', ref_id) FROM credit_transaction"
+                        + " WHERE type = 'SUBSCRIPTION_GRANT' AND bucket = 'SUBSCRIPTION' ORDER BY member_id"))
+                        .containsExactly("sub-a:8:migration:v9:sub-a", "sub-b:10:migration:v9:sub-b");
+            }
+        }
+
+        @Test
+        void 미완료_CREDIT_잡은_새_환불_키로_전량_환불되고_끝난_잡은_건드리지_않는다() throws SQLException {
+            restrictedFlyway(null).migrate();
+
+            try (Connection c = restrictedConnection()) {
+                assertThat(count(c, "SELECT balance FROM member_credit WHERE member_id = 'free-1'"))
+                        .isEqualTo(5); // 3 + 미완료 잡 2파일
+                assertThat(ids(c, "SELECT CONCAT(ref_id, ':', bucket, ':', amount) FROM credit_transaction"
+                        + " WHERE type = 'GENERATION_REFUND'")).containsExactly("job:job-credit:PURCHASED:2");
+            }
+        }
+
+        // 확장 단계의 약속 — 구버전이 쓰는 월쿼터 구조를 남겨 둔다(블루/그린 배포 창). 제거는 수축 단계 마이그레이션.
+        @Test
+        void 월쿼터_구조는_남겨_둔다() throws SQLException {
+            restrictedFlyway(null).migrate();
+
+            try (Connection c = restrictedConnection()) {
+                assertThat(count(c, "SELECT file_count FROM generation_usage WHERE member_id = 'sub-a'"
+                        + " AND period_key = '" + ACTIVE_KEY + "'")).isEqualTo(2); // 예약 2 해제
+                assertThat(ids(c, "SELECT column_name FROM information_schema.columns WHERE table_schema = '"
+                        + DATABASE + "' AND table_name = 'quiz_generation_job' AND column_name = 'charge_method'"))
+                        .containsExactly("charge_method");
+            }
+        }
+
+        private static String subscriptionBalanceOf(String memberId) {
+            return "SELECT subscription_balance FROM member_credit WHERE member_id = '" + memberId + "'";
+        }
+
+        private static String insertSubscription(String memberId, String expiresAtSql) {
+            return "INSERT INTO member_subscription (member_id, entitlement, store, environment, expires_at, updated_at)"
+                    + " VALUES ('" + memberId + "', 'premium', 'PLAY_STORE', 'PRODUCTION', " + expiresAtSql + ", NOW())";
+        }
+
+        private static String insertUsage(String memberId, String periodKey, int fileCount) {
+            return "INSERT INTO generation_usage (member_id, period_key, file_count)"
+                    + " VALUES ('" + memberId + "', '" + periodKey + "', " + fileCount + ")";
+        }
+
+        private static String insertJob(String jobId, String memberId, String status, String chargeMethodSql) {
+            return "INSERT INTO quiz_generation_job (job_id, member_id, status, progress, created_at, folder_name,"
+                    + " charge_method) VALUES ('" + jobId + "', '" + memberId + "', '" + status + "', 0, NOW(), 'f', "
+                    + chargeMethodSql + ")";
+        }
+
+        private static String insertJobFile(String jobId, int order) {
+            return "INSERT INTO quiz_generation_job_file (job_id, file_order, file_id, file_name, status)"
+                    + " VALUES ('" + jobId + "', " + order + ", 'file-" + order + "', 'n', 'PENDING')";
+        }
+    }
+
     private static Flyway restrictedFlyway(String target) {
         var config = Flyway.configure()
                 .dataSource(jdbcUrl(DATABASE), USER, PASSWORD)

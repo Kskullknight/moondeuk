@@ -644,7 +644,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 400 | 통째 생성(V4) 경로 문서가 LLM 문서당 한도 초과(DEV-422) — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함. Bedrock Converse 문서당 한도(4.5MB)라 업로드 한도(30MB)와 별개이며, 분할 경로(`cluster` 모드의 md·txt·pdf·pptx)에는 적용되지 않는다 |
 | 400 | 콘텐츠 파일을 읽을 수 없음(손상·비밀번호로 보호된 PDF — 소유자 비밀번호만 걸린 파일은 허용, 손상 doc·docx, 잘못된 인코딩 텍스트 — DEV-475) — `code=SOURCE_PARSE_FAILED`, `fileId`·`fileName` 포함. 잡 생성·과금 전 거부. 해당 파일을 교체하거나 빼고 재요청 |
 | 403 | 콘텐츠 소유자가 아님 |
-| 403 | 크레딧 부족 — `code=INSUFFICIENT_CREDIT`(구독 월 쿼터 소진 시 팩 크레딧으로 폴백한 뒤에도 부족한 경우) |
+| 403 | 크레딧 부족 — `code=INSUFFICIENT_CREDIT`, `balance`(차감 가능한 합계)·`requested` 포함. 구독 크레딧 + 유효기간 없는 크레딧의 **합계**가 요청 파일 수보다 적을 때만 발생(§3.8) |
 | 404 | 콘텐츠를 찾을 수 없음 |
 | 502 | 토큰 계산 provider 호출 실패 — `code=TOKEN_COUNT_FAILED`(`failureType=PROVIDER_FAILURE`). 파일 문제가 아니므로 재시도 안내 |
 
@@ -1488,7 +1488,14 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ### 3.8 구독·크레딧 (Billing·Credits)
 
-퀴즈 생성의 과금 재화를 조회한다. **무료 회원은 크레딧**(파일당 1 차감), **구독(premium) 회원은 결제 주기당 쿼터**(소진 시 크레딧으로 폴백)로 생성이 게이트되며, 부족하면 생성 요청(`POST /api/reviews`)이 `403` + `{"code":"INSUFFICIENT_CREDIT","balance":...,"requested":...}` 로 거부된다.
+퀴즈 생성의 과금 재화를 조회한다. 생성은 **파일당 크레딧 1**로 게이트되며 크레딧은 두 버킷으로 나뉜다.
+
+| 버킷 | 지급 | 유효기간 |
+|---|---|---|
+| `SUBSCRIPTION` (구독 크레딧) | 구독 결제(최초·갱신)마다 10 | **이월 없음** — 다음 결제 시 미사용분 소멸, 구독 만료·환불 시 소멸. 해지(자동 갱신 끄기)해도 기간 말까지 사용 가능 |
+| `PURCHASED` (유효기간 없는 크레딧) | 크레딧 팩 구매·가입 보너스·초대 보상 | 없음 |
+
+차감은 **구독 크레딧 먼저**, 부족분은 유효기간 없는 크레딧에서 나간다(한 요청에서 두 버킷을 섞어 쓸 수 있다). **두 버킷의 합계가 부족할 때만** 생성 요청(`POST /api/reviews`)이 `403` + `{"code":"INSUFFICIENT_CREDIT","balance":...,"requested":...}` 로 거부된다(`balance` = 차감 가능한 합계). 생성에 실패한 파일분은 차감된 버킷으로 환불된다.
 
 #### GET /api/members/me/entitlement
 내 **플랜과 생성 재화 요약**을 조회한다. 사용량/구독 화면 상단 요약용.
@@ -1500,18 +1507,20 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 필드 | 타입 | 설명 |
 |---|---|---|
 | tier | string | `free` \| `premium` |
-| credit.balance | number | 크레딧 잔액 |
-| monthlyQuota | object \| null | 구독 회원의 결제 주기당 생성 쿼터(결제일 리셋). **무료 회원은 `null`** |
-| monthlyQuota.limit | number | 주기당 한도 |
-| monthlyQuota.used | number | 이번 주기 사용량 |
-| monthlyQuota.remaining | number | 잔여량 |
+| credit.subscription | number | 구독 크레딧 잔액(이번 결제 주기분, 이월 없음). 구독한 적 없으면 `0` |
+| credit.purchased | number | 유효기간 없는 크레딧 잔액(팩·가입·초대). 팩 환불 회수로 음수가 될 수 있다 |
+| credit.total | number | 두 버킷 합계 |
+| credit.balance | number | **deprecated** — 종전 의미 그대로 유효기간 없는 크레딧(`credit.purchased` 와 같은 값). 구버전 앱 호환용 |
+| monthlyQuota | object \| null | **deprecated** — 구독 크레딧을 종전 월쿼터 게이지 형태로 내려준다. `remaining` = `credit.subscription`, `limit` = 결제 주기당 지급량(10), `used` = `limit - remaining`. **무료 회원은 `null`**. 구버전 앱 호환용 |
+
+> **변경(DEV-518, 비파괴)**: `credit.{subscription, purchased, total}` 추가. 구독 회원의 "이번 달 남은 횟수"는 `credit.subscription` 이다. 출시된 앱이 `credit.balance`·`monthlyQuota` 를 읽고 있어 두 필드는 종전 의미로 유지하며, 클라이언트 전환 후 제거한다.
 
 응답 예시 (200)
 ```json
 {
   "tier": "premium",
-  "credit": { "balance": 7 },
-  "monthlyQuota": { "limit": 100, "used": 12, "remaining": 88 }
+  "credit": { "balance": 12, "subscription": 7, "purchased": 12, "total": 19 },
+  "monthlyQuota": { "limit": 10, "used": 3, "remaining": 7 }
 }
 ```
 
@@ -1526,9 +1535,10 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
-| balance | number | 현재 잔액 |
+| balance | number | 유효기간 없는 크레딧 잔액(종전 의미 유지). 구독 크레딧을 포함한 버킷별 잔액은 `GET /api/members/me/entitlement` 의 `credit` 을 쓴다 |
 | transactions[] | array | 최근 내역(최신순, 최대 50건) |
-| transactions[].type | string | `SIGNUP`(가입 보너스) \| `INVITE_INVITEE`(초대 귀속 — 피초대자 보상) \| `INVITE_INVITER`(초대자 보상) \| `GENERATION_SPEND`(퀴즈 생성 차감) \| `GENERATION_REFUND`(생성 실패 환불) \| `PURCHASE`(크레딧 팩 구매) \| `PURCHASE_REVOKE`(환불 회수) |
+| transactions[].type | string | `SIGNUP`(가입 보너스) \| `INVITE_INVITEE`(초대 귀속 — 피초대자 보상) \| `INVITE_INVITER`(초대자 보상) \| `GENERATION_SPEND`(퀴즈 생성 차감) \| `GENERATION_REFUND`(생성 실패 환불) \| `PURCHASE`(크레딧 팩 구매) \| `PURCHASE_REVOKE`(환불 회수) \| `SUBSCRIPTION_GRANT`(구독 크레딧 지급) \| `SUBSCRIPTION_EXPIRE`(구독 크레딧 소멸 — 갱신 시 미사용분·만료·환불) |
+| transactions[].bucket | string | `SUBSCRIPTION` \| `PURCHASED` — 증감이 일어난 버킷. 한 번의 생성이 두 버킷에서 차감되면 `GENERATION_SPEND` 가 버킷별로 1건씩 내려온다 |
 | transactions[].amount | number | 증감량(적립 양수, 차감 음수) |
 | transactions[].occurredAt | string | 발생 시각(ISO-8601) |
 
@@ -1537,9 +1547,10 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 {
   "balance": 9,
   "transactions": [
-    { "type": "GENERATION_SPEND", "amount": -1, "occurredAt": "2026-08-30T02:11:00Z" },
-    { "type": "INVITE_INVITER", "amount": 5, "occurredAt": "2026-08-29T11:40:00Z" },
-    { "type": "SIGNUP", "amount": 5, "occurredAt": "2026-08-20T09:00:00Z" }
+    { "type": "GENERATION_SPEND", "bucket": "PURCHASED", "amount": -2, "occurredAt": "2026-08-30T02:11:00Z" },
+    { "type": "GENERATION_SPEND", "bucket": "SUBSCRIPTION", "amount": -3, "occurredAt": "2026-08-30T02:11:00Z" },
+    { "type": "INVITE_INVITER", "bucket": "PURCHASED", "amount": 5, "occurredAt": "2026-08-29T11:40:00Z" },
+    { "type": "SIGNUP", "bucket": "PURCHASED", "amount": 6, "occurredAt": "2026-08-20T09:00:00Z" }
   ]
 }
 ```

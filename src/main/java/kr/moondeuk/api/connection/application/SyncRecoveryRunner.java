@@ -29,21 +29,20 @@ public class SyncRecoveryRunner {
             log.warn("IN_PROGRESS 잔류 커넥션 {}건을 FAILED로 정리했습니다.", connections);
         }
 
-        // 크레딧 정산은 bulk-fail 전에 수행한다 — bulk UPDATE 후에는 chargeMethod를 알 수 없어 환불 불가.
+        // 크레딧 정산은 bulk-fail 전에 수행한다 — bulk UPDATE 후에는 어느 잡이 미완료였는지 알 수 없어 환불 불가.
         // 미완료 잡은 전부 실패 처리이므로 succeeded = 0(전량 환불). 정산 실패가 한 건 있어도 나머지 복구를 계속한다.
         List<QuizGenerationJob> unfinished = jobRepository.findAllUnfinished();
         for (QuizGenerationJob job : unfinished) {
             try {
                 generationBillingService.settle(
                         job.getMemberId(),
-                        job.getChargeMethod(),
                         job.getId(),
                         job.getFiles().size(),
                         0 // 재기동으로 중단된 잡 — 성공 파일 없음, 전량 환불
                 );
             } catch (Exception e) {
-                log.warn("잡 {} 크레딧 정산 실패 — 복구는 계속됩니다. (memberId={}, chargeMethod={})",
-                        job.getId(), job.getMemberId(), job.getChargeMethod(), e);
+                log.warn("잡 {} 크레딧 정산 실패 — 복구는 계속됩니다. (memberId={})",
+                        job.getId(), job.getMemberId(), e);
             }
         }
 

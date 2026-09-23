@@ -1,145 +1,77 @@
 package kr.moondeuk.api.billing.application;
 
-import kr.moondeuk.api.billing.domain.ChargeMethod;
 import kr.moondeuk.api.credit.application.CreditService;
-import kr.moondeuk.api.credit.domain.CreditTransactionType;
+import kr.moondeuk.api.credit.application.CreditService.JobCharge;
 import kr.moondeuk.api.credit.exception.InsufficientCreditException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
 
 class GenerationBillingServiceTest {
 
+    private static final List<JobCharge> CHARGES = List.of(new JobCharge("j1", 2), new JobCharge("j2", 3));
+
     private final SubscriptionService subscriptionService = mock(SubscriptionService.class);
-    private final QuotaService quotaService = mock(QuotaService.class);
     private final CreditService creditService = mock(CreditService.class);
     private final GenerationBillingService service =
-            new GenerationBillingService(subscriptionService, quotaService, creditService);
+            new GenerationBillingService(subscriptionService, creditService);
 
     @Test
-    @DisplayName("구독 회원 과금 — 월쿼터 예약에 성공하면 QUOTA, 크레딧은 건드리지 않는다")
-    void charge_premium_reservesQuota() {
+    @DisplayName("구독 회원 과금 — 구독 크레딧을 소멸시키지 않고 잡별로 선차감한다")
+    void charge_premium_spendsWithoutExpiring() {
         when(subscriptionService.isPremium("m")).thenReturn(true);
-        when(quotaService.tryReserve("m", 3)).thenReturn(true);
 
-        assertThat(service.charge("m", 3)).isEqualTo(ChargeMethod.QUOTA);
+        service.charge("m", CHARGES);
 
-        verifyNoInteractions(creditService);
+        verify(creditService).spendForJobs("m", CHARGES);
+        verify(creditService, never()).expireSubscription(any(), any());
     }
 
     @Test
-    @DisplayName("구독 회원 쿼터 소진(예약 실패) — 팩 크레딧 선차감으로 폴백(약관 제5조의2③)")
-    void charge_premium_quotaExhausted_fallsBackToCredit() {
-        when(subscriptionService.isPremium("m")).thenReturn(true);
-        when(quotaService.tryReserve("m", 3)).thenReturn(false);
-
-        assertThat(service.charge("m", 3)).isEqualTo(ChargeMethod.CREDIT);
-
-        verify(creditService).spend("m", 3);
-    }
-
-    @Test
-    @DisplayName("구독 회원 쿼터 소진 + 크레딧 부족 — INSUFFICIENT_CREDIT 그대로 전파")
-    void charge_premium_quotaExhausted_insufficientCredit_propagates() {
-        when(subscriptionService.isPremium("m")).thenReturn(true);
-        when(quotaService.tryReserve("m", 3)).thenReturn(false);
-        doThrow(new InsufficientCreditException(0, 3)).when(creditService).spend("m", 3);
-
-        assertThatThrownBy(() -> service.charge("m", 3))
-                .isInstanceOf(InsufficientCreditException.class);
-    }
-
-    @Test
-    @DisplayName("무료 회원 과금 — 크레딧 선차감 후 CREDIT")
-    void charge_free_spendsCredit() {
+    @DisplayName("안전망 — 구독이 끝났으면 남은 구독 크레딧을 차감 전에 소멸시킨다(만료 웹훅 누락 방어)")
+    void charge_notPremium_expiresStaleSubscriptionCreditFirst() {
         when(subscriptionService.isPremium("m")).thenReturn(false);
 
-        assertThat(service.charge("m", 3)).isEqualTo(ChargeMethod.CREDIT);
+        service.charge("m", CHARGES);
 
-        verify(creditService).spend("m", 3);
-        verify(quotaService, never()).tryReserve(anyString(), anyInt());
+        InOrder order = inOrder(creditService);
+        order.verify(creditService).expireSubscription("m", null);
+        order.verify(creditService).spendForJobs("m", CHARGES);
     }
 
     @Test
-    @DisplayName("QUOTA 잡 저장 실패 — 예약을 해제한다")
-    void cancelCharge_quota_releasesReservation() {
-        service.cancelCharge("m", ChargeMethod.QUOTA, 3);
+    @DisplayName("크레딧 부족 — 차감 예외를 그대로 전파한다(403 INSUFFICIENT_CREDIT)")
+    void charge_insufficient_propagates() {
+        when(subscriptionService.isPremium("m")).thenReturn(true);
+        doThrow(new InsufficientCreditException(1, 5)).when(creditService).spendForJobs("m", CHARGES);
 
-        verify(quotaService).release("m", 3);
-        verifyNoInteractions(creditService);
+        assertThatThrownBy(() -> service.charge("m", CHARGES)).isInstanceOf(InsufficientCreditException.class);
     }
 
     @Test
-    @DisplayName("CREDIT 잡 저장 실패 — 선차감 크레딧을 복구한다")
-    void cancelCharge_credit_refunds() {
-        service.cancelCharge("m", ChargeMethod.CREDIT, 3);
+    @DisplayName("과금 취소 — 그 잡의 선차감 전량을 환불한다")
+    void cancelCharge_refundsWholeJob() {
+        service.cancelCharge("m", "j1", 2);
 
-        verify(creditService).refundCharge("m", 3);
-        verify(quotaService, never()).release(anyString(), anyInt());
+        verify(creditService).refundJob("m", "j1", 2);
     }
 
     @Test
-    @DisplayName("무료 회원 잔액 부족 — 예외 그대로 전파")
-    void charge_free_insufficient_propagates() {
-        when(subscriptionService.isPremium("m")).thenReturn(false);
-        doThrow(new InsufficientCreditException(1, 3)).when(creditService).spend("m", 3);
+    @DisplayName("정산 — 실패 파일분만 환불한다(순비용 = 성공 파일)")
+    void settle_refundsFailedFiles() {
+        service.settle("m", "j1", 5, 3);
 
-        assertThatThrownBy(() -> service.charge("m", 3))
-                .isInstanceOf(InsufficientCreditException.class);
-    }
-
-    @Test
-    @DisplayName("QUOTA 정산 — 실패 파일분 예약을 해제한다(순소비 = 성공 파일)")
-    void settle_quota_releasesFailed() {
-        service.settle("m", ChargeMethod.QUOTA, "job-1", 3, 2);
-
-        verify(quotaService).release("m", 1);
-        verify(quotaService, never()).recordFilesProcessed(anyString(), anyInt());
-        verifyNoInteractions(creditService);
-    }
-
-    @Test
-    @DisplayName("QUOTA 정산 — 전부 실패면 예약 전량 해제")
-    void settle_quota_allFailed_releasesAll() {
-        service.settle("m", ChargeMethod.QUOTA, "job-1", 3, 0);
-
-        verify(quotaService).release("m", 3);
-    }
-
-    @Test
-    @DisplayName("정산 — chargeMethod null(배포 전 잡)은 예약 없이 시작됐으므로 성공 파일만 적립")
-    void settle_legacyNull_recordsSucceeded() {
-        service.settle("m", null, "job-1", 3, 3);
-
-        verify(quotaService).recordFilesProcessed("m", 3);
-        verify(quotaService, never()).release(anyString(), anyInt());
-    }
-
-    @Test
-    @DisplayName("CREDIT 정산 — 실패 파일 수만큼 잡 멱등 키로 환불")
-    void settle_credit_refundsFailed() {
-        service.settle("m", ChargeMethod.CREDIT, "job-1", 3, 1);
-
-        verify(creditService).grant("m", CreditTransactionType.GENERATION_REFUND, "job:job-1", 2);
-        verify(quotaService, never()).release(anyString(), anyInt());
-    }
-
-    @Test
-    @DisplayName("CREDIT 정산 — 전부 성공이면 환불 없음")
-    void settle_credit_allSucceeded_noRefund() {
-        service.settle("m", ChargeMethod.CREDIT, "job-1", 3, 3);
-
-        verify(creditService, never()).grant(anyString(), any(), anyString(), anyInt());
+        verify(creditService).refundJob("m", "j1", 2);
     }
 }

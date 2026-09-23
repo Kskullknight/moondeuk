@@ -2,7 +2,7 @@ package kr.moondeuk.api.review.generation.application;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import kr.moondeuk.api.billing.application.GenerationBillingService;
-import kr.moondeuk.api.billing.domain.ChargeMethod;
+import kr.moondeuk.api.credit.application.CreditService.JobCharge;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
@@ -90,30 +90,34 @@ public class ReviewService {
             throw recordRejection(memberId, "token_count_failed", e);
         }
 
-        // 과금은 검증 통과 후·잡 생성 전 — 구독: 월쿼터 검사, 무료: 크레딧 선차감(파일당 1).
+        // 잡 객체를 먼저 만들어 잡 ID를 확보한다(아직 저장 전) — 과금 원장이 잡 ID를 키로 버킷별 차감 행을 남기고,
+        // 정산·취소가 그 행을 되읽어 차감된 버킷으로 환불하기 때문이다(DEV-518).
         // 같은 파일이 여러 폴더에 들어가면 폴더마다 생성(LLM 호출)이 일어나므로 중복 제거 없이 센다.
-        int requestedFileCount = folders.stream().mapToInt(folder -> folder.fileIds().size()).sum();
-        ChargeMethod chargeMethod = generationBillingService.charge(memberId, requestedFileCount);
+        List<QuizGenerationJob> jobs = new ArrayList<>();
+        for (FolderPlan folder : folders) {
+            List<QuizGenerationJob.JobFile> files = folder.fileIds().stream()
+                    .map(fileId -> new QuizGenerationJob.JobFile(fileId, contents.get(fileId).getName()))
+                    .toList();
+            jobs.add(QuizGenerationJob.start(memberId, resolveName(folder, contents), files));
+        }
+
+        // 과금은 검증 통과 후·잡 저장 전 — 파일당 1크레딧 선차감(구독 크레딧 먼저). 합계 부족이면 403이고 잡은 없다.
+        generationBillingService.charge(memberId, jobs.stream()
+                .map(job -> new JobCharge(job.getId(), job.getFiles().size()))
+                .toList());
 
         // 잡 저장 실패 시 선차감 크레딧을 복구한다. 트랜잭션이 없어 앞선 폴더는 이미 커밋됐을 수 있는데,
         // 커밋된 잡은 재기동 복구(SyncRecoveryRunner)가 job:{id} 멱등 키로 정산·환불한다. 따라서 여기서는
-        // 아직 커밋되지 않은 파일분만 환불해야 한다 — 전체를 환불하면 복구 정산과 겹쳐 이중 환불된다(리뷰 C1).
-        // QUOTA·null은 cancelCharge가 no-op이므로 항상 안전하게 호출된다.
+        // 아직 커밋되지 않은 잡만 취소한다 — 저장이 실패한 잡도 환불 키가 같아 복구 정산과 겹쳐도 이중 환불이 없다.
         List<StartedJob> started = new ArrayList<>();
-        int committedFileCount = 0;
         try {
-            for (FolderPlan folder : folders) {
-                String folderName = resolveName(folder, contents);
-                List<QuizGenerationJob.JobFile> files = folder.fileIds().stream()
-                        .map(fileId -> new QuizGenerationJob.JobFile(fileId, contents.get(fileId).getName()))
-                        .toList();
-                QuizGenerationJob job = jobRepository.save(
-                        QuizGenerationJob.start(memberId, folderName, files, chargeMethod));
-                started.add(new StartedJob(folderName, job.getId(), job.getStatus()));
-                committedFileCount += folder.fileIds().size();
+            for (QuizGenerationJob job : jobs) {
+                QuizGenerationJob saved = jobRepository.save(job);
+                started.add(new StartedJob(saved.getFolderName(), saved.getId(), saved.getStatus()));
             }
         } catch (Exception e) {
-            generationBillingService.cancelCharge(memberId, chargeMethod, requestedFileCount - committedFileCount);
+            jobs.stream().skip(started.size()).forEach(job ->
+                    generationBillingService.cancelCharge(memberId, job.getId(), job.getFiles().size()));
             throw e;
         }
 

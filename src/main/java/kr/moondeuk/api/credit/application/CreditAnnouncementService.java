@@ -20,7 +20,7 @@ public class CreditAnnouncementService {
     public AnnouncementsResponse pending(String memberId) {
         return new AnnouncementsResponse(
                 detailRepository.findPending(memberId),
-                creditService.balanceOf(memberId));
+                creditService.balances(memberId).purchased());
     }
 
     // CTA 탭 — 회원 소유·미확인 행만 스탬프. 멱등(이미 확인된 건 0건 반영).
