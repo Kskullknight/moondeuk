@@ -16,7 +16,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/src/main/resources/fonts/ /usr/local/share/fonts/
 RUN fc-cache -f
-ENV JAVA_TOOL_OPTIONS="-Djava.awt.headless=true"
+# 힙 = 컨테이너 램의 40% (2GB 태스크 기준 ~820MB). 디폴트 25%(512MB)에서는 minor GC가 4초에 1번·
+# humongous 할당 GC 1,689회/일로 과빈발했다. 50%로 안 올린 이유: soffice(LibreOffice) 변환 프로세스가
+# 같은 컨테이너 램을 피크 수백 MB 쓴다 — 힙+비힙(~440MB)+soffice 합이 2GB를 넘으면 태스크가 OOMKill 된다.
+# G1HeapRegionSize=8m: 문서 버퍼(수 MB byte[])가 humongous(리전 절반 초과) 판정을 피하도록 리전 확대.
+ENV JAVA_TOOL_OPTIONS="-Djava.awt.headless=true -XX:MaxRAMPercentage=40.0 -XX:InitialRAMPercentage=40.0 -XX:G1HeapRegionSize=8m"
 WORKDIR /app
 COPY --from=builder /app/build/libs/*.jar app.jar
 EXPOSE 8080
