@@ -1,5 +1,6 @@
 package kr.moondeuk.api.credit.infrastructure.persistence;
 
+import kr.moondeuk.api.credit.domain.CreditBucket;
 import kr.moondeuk.api.credit.domain.CreditTransaction;
 import kr.moondeuk.api.credit.domain.CreditTransactionType;
 import kr.moondeuk.api.credit.domain.repository.CreditTransactionRepository;
@@ -21,7 +22,7 @@ public class JpaCreditTransactionRepository implements CreditTransactionReposito
         // 이미 지급된 키는 예외 없이 걸러낸다 — flush에서 UNIQUE 충돌을 내면 호출측(가입·귀속)
         // 트랜잭션이 rollback-only로 마킹돼 본 작업까지 무산된다. 예외 catch는 exists 검사를
         // 통과한 동시 실행 race의 최종 방어선일 뿐이다 (markProcessed와 같은 패턴).
-        if (jpa.existsByTypeAndRefId(transaction.getType(), transaction.getRefId())) {
+        if (isRecorded(transaction.getType(), transaction.getRefId(), transaction.getBucket())) {
             return false;
         }
         try {
@@ -35,6 +36,16 @@ public class JpaCreditTransactionRepository implements CreditTransactionReposito
     @Override
     public void record(CreditTransaction transaction) {
         jpa.save(transaction);
+    }
+
+    @Override
+    public boolean isRecorded(CreditTransactionType type, String refId, CreditBucket bucket) {
+        return jpa.existsByTypeAndRefIdAndBucket(type, refId, bucket);
+    }
+
+    @Override
+    public List<CreditTransaction> findAllByTypeAndRefId(CreditTransactionType type, String refId) {
+        return jpa.findAllByTypeAndRefId(type, refId);
     }
 
     @Override

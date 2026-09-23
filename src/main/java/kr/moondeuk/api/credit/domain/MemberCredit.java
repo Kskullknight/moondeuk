@@ -22,8 +22,12 @@ public class MemberCredit {
     @Column(name = "member_id")
     private String memberId;
 
-    @Column(nullable = false)
-    private int balance;
+    @Column(name = "subscription_balance", nullable = false)
+    private int subscriptionBalance;
+
+    // 유효기간 없는 크레딧 — 컬럼명은 종전 `balance` 그대로(확장 단계: 구버전과 스키마를 공유). 수축 단계에서 개명 예정
+    @Column(name = "balance", nullable = false)
+    private int purchasedBalance;
 
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;

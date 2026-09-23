@@ -46,7 +46,7 @@ public class AdminCreditService {
                     txId, cmd.reasonCode(), cmd.memo(), cmd.grantedBy(), cmd.displayMessage()));
         }
 
-        return new GrantResult(granted, creditService.balanceOf(cmd.memberId()));
+        return new GrantResult(granted, creditService.balances(cmd.memberId()).purchased());
     }
 
     // 정정 — 잘못 준 증정을 음수 ADMIN_GRANT로 되돌린다(원장 수정/삭제 금지). CORRECTION detail 기록.
@@ -74,6 +74,6 @@ public class AdminCreditService {
                     txId, kr.moondeuk.api.credit.domain.ReasonCode.CORRECTION, memo, grantedBy, null));
         }
 
-        return new GrantResult(reversed, creditService.balanceOf(memberId));
+        return new GrantResult(reversed, creditService.balances(memberId).purchased());
     }
 }

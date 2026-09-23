@@ -1,6 +1,5 @@
 package kr.moondeuk.api.support;
 
-import kr.moondeuk.api.billing.infrastructure.persistence.JpaGenerationUsageRepository;
 import kr.moondeuk.api.billing.infrastructure.persistence.JpaMemberSubscriptionRepository;
 import kr.moondeuk.api.billing.infrastructure.persistence.JpaRevenueCatEventRepository;
 import kr.moondeuk.api.credit.infrastructure.persistence.JpaCreditTransactionRepository;
@@ -57,7 +56,6 @@ import org.springframework.context.annotation.Import;
         QuizGenerationJobRepositoryImpl.class,
         ExamRepositoryImpl.class,
         JpaMemberSubscriptionRepository.class,
-        JpaGenerationUsageRepository.class,
         JpaRevenueCatEventRepository.class,
         JpaMemberCreditRepository.class,
         JpaCreditTransactionRepository.class

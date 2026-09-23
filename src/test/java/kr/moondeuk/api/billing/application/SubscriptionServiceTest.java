@@ -22,6 +22,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SubscriptionServiceTest {
@@ -32,13 +34,18 @@ class SubscriptionServiceTest {
     private final CreditService creditService = mock(CreditService.class);
     private final BillingProperties properties = new BillingProperties(
             new BillingProperties.RevenueCatProperties("token", null),
-            new BillingProperties.QuotaProperties(10),
+            new BillingProperties.SubscriptionProperties(10),
             new BillingProperties.CreditPackProperties("moondeuk_credit_10", 10));
     private final SubscriptionService service =
             new SubscriptionService(eventRepository, subscriptionRepository, memberRepository, creditService, properties);
 
     private static RevenueCatWebhookRequest.Event event(String id, String memberId, Long expirationAtMs) {
         return new RevenueCatWebhookRequest.Event(id, "INITIAL_PURCHASE", memberId,
+                List.of("premium"), expirationAtMs, "moondeuk_basic:monthly", "NORMAL", "GPA.1", "PLAY_STORE", "SANDBOX", null);
+    }
+
+    private static RevenueCatWebhookRequest.Event typedEvent(String id, String type, Long expirationAtMs) {
+        return new RevenueCatWebhookRequest.Event(id, type, "m1",
                 List.of("premium"), expirationAtMs, "moondeuk_basic:monthly", "NORMAL", "GPA.1", "PLAY_STORE", "SANDBOX", null);
     }
 
@@ -180,6 +187,105 @@ class SubscriptionServiceTest {
         service.handleWebhookEvent(packEvent("evt-3", "m1", "moondeuk_credit_10"));
 
         verify(creditService, never()).grant(any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    // 활성 구독(만료 = now + remainingSeconds)을 가진 회원 m1 에게 이벤트가 도착하는 상황
+    private void givenSubscribed(String eventId, long remainingSeconds) {
+        when(eventRepository.markProcessed(eventId)).thenReturn(true);
+        when(memberRepository.findById("m1")).thenReturn(Optional.of(member()));
+        when(subscriptionRepository.findById("m1")).thenReturn(Optional.of(MemberSubscription.of(
+                "m1", "premium", "PLAY_STORE", "SANDBOX", Instant.now().plusSeconds(remainingSeconds))));
+    }
+
+    private static long msFromNow(long seconds) {
+        return Instant.now().plusSeconds(seconds).toEpochMilli();
+    }
+
+    @Test
+    @DisplayName("구독 크레딧 — 최초 결제(구독 행 없음)는 웹훅 이벤트를 멱등 키로 구독 크레딧을 지급한다")
+    void initialPurchase_grantsSubscriptionCredit() {
+        when(eventRepository.markProcessed("evt-1")).thenReturn(true);
+        when(memberRepository.findById("m1")).thenReturn(Optional.of(member()));
+        when(subscriptionRepository.findById("m1")).thenReturn(Optional.empty());
+
+        service.handleWebhookEvent(event("evt-1", "m1", msFromNow(30 * 86_400)));
+
+        verify(creditService).renewSubscription("m1", "rc:evt-1", 10);
+    }
+
+    @Test
+    @DisplayName("구독 크레딧 — RENEWAL 이 만료를 앞으로 옮기면 지급한다(미사용분 소멸은 renewSubscription 이 처리)")
+    void renewal_advancingExpiry_grants() {
+        givenSubscribed("evt-r", 3600);
+
+        service.handleWebhookEvent(typedEvent("evt-r", "RENEWAL", msFromNow(30 * 86_400)));
+
+        verify(creditService).renewSubscription("m1", "rc:evt-r", 10);
+        verify(creditService, never()).expireSubscription(any(), any());
+    }
+
+    @Test
+    @DisplayName("구독 크레딧 — 같은 만료값의 RENEWAL 재수신(다른 이벤트 ID)은 새 결제 주기가 아니라 지급하지 않는다")
+    void renewal_sameExpiry_doesNotGrant() {
+        givenSubscribed("evt-r2", 3600);
+
+        service.handleWebhookEvent(typedEvent("evt-r2", "RENEWAL", msFromNow(3600)));
+
+        verify(creditService, never()).renewSubscription(any(), any(), anyInt());
+    }
+
+    @Test
+    @DisplayName("구독 크레딧 — 결제 없이 만료만 늘어나는 이벤트(SUBSCRIPTION_EXTENDED)는 구독만 갱신하고 지급하지 않는다")
+    void extensionWithoutPayment_doesNotGrant() {
+        givenSubscribed("evt-x", 3600);
+
+        service.handleWebhookEvent(typedEvent("evt-x", "SUBSCRIPTION_EXTENDED", msFromNow(7 * 86_400)));
+
+        verify(creditService, never()).renewSubscription(any(), any(), anyInt());
+        verify(creditService, never()).expireSubscription(any(), any());
+    }
+
+    @Test
+    @DisplayName("구독 크레딧 — 해지(UNSUBSCRIBE)는 기간 말까지 쓸 수 있게 크레딧을 건드리지 않는다")
+    void unsubscribe_keepsSubscriptionCredit() {
+        givenSubscribed("evt-u", 3600);
+
+        service.handleWebhookEvent(cancellationEvent(
+                "evt-u", "m1", "moondeuk_basic:monthly", "UNSUBSCRIBE", msFromNow(3600)));
+
+        verify(creditService, never()).renewSubscription(any(), any(), anyInt());
+        verify(creditService, never()).expireSubscription(any(), any());
+    }
+
+    @Test
+    @DisplayName("구독 크레딧 — EXPIRATION(과거 만료)은 남은 구독 크레딧을 소멸시킨다")
+    void expiration_expiresSubscriptionCredit() {
+        givenSubscribed("evt-e", 3600);
+
+        service.handleWebhookEvent(typedEvent("evt-e", "EXPIRATION", msFromNow(-60)));
+
+        verify(creditService).expireSubscription("m1", "rc:evt-e");
+    }
+
+    @Test
+    @DisplayName("구독 크레딧 — 환불(CUSTOMER_SUPPORT)은 미래 만료값이 실려 와도 즉시 소멸시킨다")
+    void subscriptionRefund_expiresSubscriptionCreditImmediately() {
+        givenSubscribed("evt-f", 3600);
+
+        service.handleWebhookEvent(cancellationEvent(
+                "evt-f", "m1", "moondeuk_basic:monthly", "CUSTOMER_SUPPORT", msFromNow(3600)));
+
+        verify(creditService).expireSubscription("m1", "rc:evt-f");
+    }
+
+    @Test
+    @DisplayName("구독 크레딧 — 재전송된 이벤트는 멱등 게이트에서 걸려 지급·소멸 모두 일어나지 않는다")
+    void duplicateEvent_doesNotTouchSubscriptionCredit() {
+        when(eventRepository.markProcessed("evt-1")).thenReturn(false);
+
+        service.handleWebhookEvent(typedEvent("evt-1", "RENEWAL", msFromNow(30 * 86_400)));
+
+        verifyNoInteractions(creditService);
     }
 
     private static Member member() {

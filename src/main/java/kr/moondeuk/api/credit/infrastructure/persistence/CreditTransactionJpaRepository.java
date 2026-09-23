@@ -1,5 +1,6 @@
 package kr.moondeuk.api.credit.infrastructure.persistence;
 
+import kr.moondeuk.api.credit.domain.CreditBucket;
 import kr.moondeuk.api.credit.domain.CreditTransaction;
 import kr.moondeuk.api.credit.domain.CreditTransactionType;
 import org.springframework.data.domain.Pageable;
@@ -11,7 +12,9 @@ import java.util.List;
 
 public interface CreditTransactionJpaRepository extends JpaRepository<CreditTransaction, Long> {
 
-    boolean existsByTypeAndRefId(CreditTransactionType type, String refId);
+    boolean existsByTypeAndRefIdAndBucket(CreditTransactionType type, String refId, CreditBucket bucket);
+
+    List<CreditTransaction> findAllByTypeAndRefId(CreditTransactionType type, String refId);
 
     long countByMemberIdAndType(String memberId, CreditTransactionType type);
 

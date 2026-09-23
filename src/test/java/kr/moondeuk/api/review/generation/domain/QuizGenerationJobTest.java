@@ -12,7 +12,7 @@ class QuizGenerationJobTest {
 
     QuizGenerationJob job() {
         return QuizGenerationJob.start("member-1", "1주차 노트",
-                List.of(new QuizGenerationJob.JobFile("file-1", "노트.pdf")), null);
+                List.of(new QuizGenerationJob.JobFile("file-1", "노트.pdf")));
     }
 
     @Nested
@@ -114,7 +114,7 @@ class QuizGenerationJobTest {
             // given
             QuizGenerationJob job = QuizGenerationJob.start("member-1", "폴더명",
                     List.of(new QuizGenerationJob.JobFile("file-1", "노트.pdf"),
-                            new QuizGenerationJob.JobFile("file-2", "슬라이드.pptx")), null);
+                            new QuizGenerationJob.JobFile("file-2", "슬라이드.pptx")));
             job.run();
 
             // when
@@ -132,7 +132,7 @@ class QuizGenerationJobTest {
             // given
             QuizGenerationJob job = QuizGenerationJob.start("member-1", "폴더명",
                     List.of(new QuizGenerationJob.JobFile("file-1", "노트.pdf"),
-                            new QuizGenerationJob.JobFile("file-2", "슬라이드.pptx")), null);
+                            new QuizGenerationJob.JobFile("file-2", "슬라이드.pptx")));
             job.run();
 
             // when
@@ -197,7 +197,7 @@ class QuizGenerationJobTest {
         @Test
         void 전_파일_사유가_하나로_모이면_그_코드가_잡_전체_코드다() {
             QuizGenerationJob job = QuizGenerationJob.start("member-1", "폴더",
-                    List.of(new QuizGenerationJob.JobFile("f1", "a"), new QuizGenerationJob.JobFile("f2", "b")), null);
+                    List.of(new QuizGenerationJob.JobFile("f1", "a"), new QuizGenerationJob.JobFile("f2", "b")));
             job.fileFailed("f1", QuizGenerationFailureCode.EMPTY_CONTENT, "x");
             job.fileFailed("f2", QuizGenerationFailureCode.EMPTY_CONTENT, "x");
 
@@ -207,7 +207,7 @@ class QuizGenerationJobTest {
         @Test
         void 사유가_갈리면_UNKNOWN이다() {
             QuizGenerationJob job = QuizGenerationJob.start("member-1", "폴더",
-                    List.of(new QuizGenerationJob.JobFile("f1", "a"), new QuizGenerationJob.JobFile("f2", "b")), null);
+                    List.of(new QuizGenerationJob.JobFile("f1", "a"), new QuizGenerationJob.JobFile("f2", "b")));
             job.fileFailed("f1", QuizGenerationFailureCode.EMPTY_CONTENT, "x");
             job.fileFailed("f2", QuizGenerationFailureCode.AI_ERROR, "y");
 

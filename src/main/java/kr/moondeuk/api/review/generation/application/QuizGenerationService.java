@@ -147,8 +147,7 @@ public class QuizGenerationService {
             job.fail(job.overallFailureCode(), overallFailureMessage(job));
             jobRepository.save(job);
             recordFailure(job);
-            generationBillingService.settle(job.getMemberId(), job.getChargeMethod(),
-                    job.getId(), job.getFiles().size(), 0);
+            generationBillingService.settle(job.getMemberId(), job.getId(), job.getFiles().size(), 0);
             return;
         }
 
@@ -178,10 +177,9 @@ public class QuizGenerationService {
             recordFailure(job);
         }
         jobRepository.save(job);
-        // 정산 — 쿼터: 성공 파일 적립 / 크레딧: 실패 파일 환불. 잡 상태 저장 후 수행해
+        // 정산 — 실패 파일분을 차감된 버킷으로 환불한다. 잡 상태 저장 후 수행해
         // 정산 실패가 잡 결과를 깨지 않게 한다.
-        generationBillingService.settle(job.getMemberId(), job.getChargeMethod(), job.getId(),
-                job.getFiles().size(),
+        generationBillingService.settle(job.getMemberId(), job.getId(), job.getFiles().size(),
                 job.getStatus() == QuizGenerationStatus.SUCCEEDED ? job.succeededFileIds().size() : 0);
     }
 

@@ -1,7 +1,7 @@
 package kr.moondeuk.api.review.generation.application;
 
 import kr.moondeuk.api.billing.application.GenerationBillingService;
-import kr.moondeuk.api.billing.domain.ChargeMethod;
+import kr.moondeuk.api.credit.application.CreditService.JobCharge;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -43,6 +43,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 
 class ReviewServiceTest {
 
@@ -210,7 +211,7 @@ class ReviewServiceTest {
         @Test
         void 크레딧_부족이면_잡을_만들지_않는다() {
             doThrow(new kr.moondeuk.api.credit.exception.InsufficientCreditException(0, 2))
-                    .when(billingService).charge("member-1", 2);
+                    .when(billingService).charge(eq("member-1"), anyList());
 
             assertThatThrownBy(() -> reviewService.startGeneration("member-1",
                     List.of(new FolderPlan(null, List.of(file1.getId(), file2.getId())))))
@@ -221,10 +222,21 @@ class ReviewServiceTest {
         }
 
         @Test
-        void CREDIT_과금_후_잡_저장_실패_시_cancelCharge를_호출하고_예외를_재전파한다() {
-            // given — charge가 CREDIT을 반환하도록 설정
-            when(billingService.charge("member-1", 1)).thenReturn(ChargeMethod.CREDIT);
-            // 잡 저장 실패 시뮬레이션
+        void 과금은_저장될_잡의_ID와_파일_수로_잡별로_청구된다() {
+            // when — 2폴더(2파일 + 1파일)
+            List<StartedJob> started = reviewService.startGeneration("member-1", List.of(
+                    new FolderPlan(null, List.of(file1.getId(), file2.getId())),
+                    new FolderPlan(null, List.of(file1.getId()))));
+
+            // then — 원장이 잡 ID를 키로 쓰므로 과금의 잡 ID는 실제 저장된 잡 ID와 같아야 한다
+            assertThat(chargedJobs()).containsExactly(
+                    new JobCharge(started.get(0).jobId(), 2),
+                    new JobCharge(started.get(1).jobId(), 1));
+        }
+
+        @Test
+        void 과금_후_잡_저장_실패_시_그_잡의_과금을_취소하고_예외를_재전파한다() {
+            // given — 잡 저장 실패 시뮬레이션
             jobRepository.failOnSave = true;
 
             // when & then — 예외 재전파
@@ -232,14 +244,13 @@ class ReviewServiceTest {
                     List.of(new FolderPlan(null, List.of(file1.getId())))))
                     .isInstanceOf(RuntimeException.class);
 
-            // cancelCharge가 CREDIT, 파일 1개로 호출되어야 한다
-            verify(billingService).cancelCharge("member-1", ChargeMethod.CREDIT, 1);
+            JobCharge charged = chargedJobs().getFirst();
+            verify(billingService).cancelCharge("member-1", charged.jobId(), 1);
         }
 
         @Test
-        void 일부_폴더_커밋_후_실패_시_cancelCharge는_미커밋분만_환불한다() {
+        void 일부_폴더_커밋_후_실패_시_cancelCharge는_미커밋_잡만_취소한다() {
             // given — 3파일 요청(폴더1=2파일 커밋, 폴더2=1파일 저장 실패)
-            when(billingService.charge("member-1", 3)).thenReturn(ChargeMethod.CREDIT);
             jobRepository.failAfterSaves = 1; // 첫 폴더는 커밋, 둘째 폴더 저장에서 실패
 
             assertThatThrownBy(() -> reviewService.startGeneration("member-1", List.of(
@@ -247,26 +258,11 @@ class ReviewServiceTest {
                     new FolderPlan(null, List.of(file1.getId())))))
                     .isInstanceOf(RuntimeException.class);
 
-            // 커밋된 잡(2파일)은 복구 정산(job:{id} 멱등)이 환불하므로, 여기서는 미커밋분(1파일)만 환불해야 한다.
-            // 전체(3)를 환불하면 복구 정산과 겹쳐 이중 환불된다.
-            verify(billingService).cancelCharge("member-1", ChargeMethod.CREDIT, 1);
+            // 커밋된 잡(2파일)은 복구 정산(job:{id} 멱등)이 환불하므로, 여기서는 미커밋 잡(1파일)만 취소한다.
+            List<JobCharge> charged = chargedJobs();
+            verify(billingService).cancelCharge("member-1", charged.get(1).jobId(), 1);
+            verify(billingService, never()).cancelCharge(eq("member-1"), eq(charged.get(0).jobId()), anyInt());
             assertThat(jobRepository.count()).isEqualTo(1); // 커밋된 잡은 남아 복구 대상이 된다
-        }
-
-        @Test
-        void QUOTA_과금_후_잡_저장_실패_시_cancelCharge는_호출되지_않는다() {
-            // given — charge가 QUOTA를 반환하도록 설정
-            when(billingService.charge("member-1", 1)).thenReturn(ChargeMethod.QUOTA);
-            jobRepository.failOnSave = true;
-
-            // when & then — 예외 재전파
-            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
-                    List.of(new FolderPlan(null, List.of(file1.getId())))))
-                    .isInstanceOf(RuntimeException.class);
-
-            // QUOTA는 선차감이 없으므로 cancelCharge는 여전히 호출되지만 내부는 no-op
-            // 실제로 cancelCharge는 호출된다 (QUOTA 분기에서 no-op)
-            verify(billingService).cancelCharge("member-1", ChargeMethod.QUOTA, 1);
         }
 
         @Test
@@ -316,7 +312,7 @@ class ReviewServiceTest {
                     .isInstanceOf(LlmInputTokenLimitExceededException.class);
             assertThat(jobRepository.count()).isZero();
             assertThat(generationService.firedJobIds).isEmpty();
-            verify(billingService, never()).charge(anyString(), anyInt());
+            verify(billingService, never()).charge(anyString(), anyList());
         }
 
         @Test
@@ -354,7 +350,7 @@ class ReviewServiceTest {
 
             assertRejectionRecorded("llm_input_token_exceeded");
             assertThat(generationService.firedJobIds).isEmpty();
-            verify(billingService, never()).charge(anyString(), anyInt());
+            verify(billingService, never()).charge(anyString(), anyList());
         }
 
         @Test
@@ -411,7 +407,7 @@ class ReviewServiceTest {
             // given
             QuizGenerationJob job = jobRepository.save(
                     QuizGenerationJob.start("member-1", "1주차",
-                            List.of(new QuizGenerationJob.JobFile(file1.getId(), "1주차")), null));
+                            List.of(new QuizGenerationJob.JobFile(file1.getId(), "1주차"))));
 
             // when
             QuizGenerationJob found = reviewService.getJob("member-1", job.getId());
@@ -432,12 +428,20 @@ class ReviewServiceTest {
             // given
             QuizGenerationJob job = jobRepository.save(
                     QuizGenerationJob.start("member-1", "1주차",
-                            List.of(new QuizGenerationJob.JobFile(file1.getId(), "1주차")), null));
+                            List.of(new QuizGenerationJob.JobFile(file1.getId(), "1주차"))));
 
             // when & then
             assertThatThrownBy(() -> reviewService.getJob("member-2", job.getId()))
                     .isInstanceOf(ContentAccessDeniedException.class);
         }
+    }
+
+    // 과금 호출에 실린 잡별 청구 내역
+    @SuppressWarnings("unchecked")
+    private List<JobCharge> chargedJobs() {
+        ArgumentCaptor<List<JobCharge>> captor = ArgumentCaptor.forClass(List.class);
+        verify(billingService).charge(eq("member-1"), captor.capture());
+        return captor.getValue();
     }
 
     static class RecordingGenerationService extends QuizGenerationService {

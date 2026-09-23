@@ -1,13 +1,14 @@
 package kr.moondeuk.api.connection.application;
 
 import kr.moondeuk.api.billing.application.GenerationBillingService;
-import kr.moondeuk.api.billing.application.QuotaService;
 import kr.moondeuk.api.billing.application.SubscriptionService;
-import kr.moondeuk.api.billing.domain.ChargeMethod;
 import kr.moondeuk.api.connection.domain.NotionConnection;
 import kr.moondeuk.api.connection.domain.SyncStatus;
 import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
 import kr.moondeuk.api.credit.application.CreditService;
+import kr.moondeuk.api.credit.application.CreditService.JobCharge;
+import kr.moondeuk.api.credit.domain.CreditBalances;
+import kr.moondeuk.api.credit.domain.CreditBucket;
 import kr.moondeuk.api.credit.domain.CreditTransactionType;
 import kr.moondeuk.api.credit.domain.repository.CreditTransactionRepository;
 import kr.moondeuk.api.credit.domain.repository.MemberCreditRepository;
@@ -34,10 +35,10 @@ class SyncRecoveryRunnerTest {
     private static GenerationBillingService billingServiceWith(InMemoryCreditRepository creditRepo,
                                                                InMemoryTransactionRepository txRepo) {
         SubscriptionService subscriptionService = mock(SubscriptionService.class);
-        when(subscriptionService.isPremium(org.mockito.ArgumentMatchers.anyString())).thenReturn(false);
-        QuotaService quotaService = mock(QuotaService.class);
+        // 구독 중 — 구독 크레딧이 차감 시점 안전망에 소멸되지 않는다
+        when(subscriptionService.isPremium(org.mockito.ArgumentMatchers.anyString())).thenReturn(true);
         CreditService creditService = new CreditService(creditRepo, txRepo);
-        return new GenerationBillingService(subscriptionService, quotaService, creditService);
+        return new GenerationBillingService(subscriptionService, creditService);
     }
 
     @Nested
@@ -68,7 +69,7 @@ class SyncRecoveryRunnerTest {
             // given
             InMemoryJobRepository jobRepository = new InMemoryJobRepository();
             QuizGenerationJob running = QuizGenerationJob.start("member-1", "페이지1",
-                    java.util.List.of(new QuizGenerationJob.JobFile("page-1", "페이지1")), null);
+                    java.util.List.of(new QuizGenerationJob.JobFile("page-1", "페이지1")));
             running.run();
             jobRepository.save(running);
             GenerationBillingService billing = billingServiceWith(new InMemoryCreditRepository(), new InMemoryTransactionRepository());
@@ -82,47 +83,50 @@ class SyncRecoveryRunnerTest {
         }
 
         @Test
-        void CREDIT_과금된_미완료_잡은_크레딧을_환불하고_FAILED로_정리한다() {
-            // given
+        void 과금된_미완료_잡은_차감된_버킷으로_전량_환불하고_FAILED로_정리한다() {
+            // given — 구독 크레딧 2 + 유효기간 없는 크레딧 4
             InMemoryCreditRepository creditRepo = new InMemoryCreditRepository();
             InMemoryTransactionRepository txRepo = new InMemoryTransactionRepository();
-            creditRepo.set("member-1", 3); // 초기 잔액
+            creditRepo.set("member-1", new CreditBalances(2, 4));
 
             InMemoryJobRepository jobRepository = new InMemoryJobRepository();
-            // CREDIT으로 차감된 3-파일 잡 — 아직 PENDING
+            // 3-파일 잡 — 구독 2 + 유효기간 없는 1로 선차감된 채 아직 PENDING
             QuizGenerationJob job = QuizGenerationJob.start("member-1", "페이지1",
                     List.of(
                             new QuizGenerationJob.JobFile("f1", "파일1"),
                             new QuizGenerationJob.JobFile("f2", "파일2"),
                             new QuizGenerationJob.JobFile("f3", "파일3")
-                    ), ChargeMethod.CREDIT);
+                    ));
             jobRepository.save(job);
 
             GenerationBillingService billing = billingServiceWith(creditRepo, txRepo);
+            billing.charge("member-1", List.of(new JobCharge(job.getId(), 3)));
+            assertThat(creditRepo.balancesOf("member-1")).isEqualTo(new CreditBalances(0, 3));
             SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing);
 
-            // when
+            // when — 재기동 복구가 두 번 돌아도(정산 후 bulk-fail 전에 다시 죽은 경우)
             runner.recover();
+            billing.settle("member-1", job.getId(), 3, 0);
 
             // then — 잡 FAILED 정리
             assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
-            // GENERATION_REFUND 트랜잭션이 잡 멱등 키로 기록되어야 한다
-            assertThat(txRepo.countByType(CreditTransactionType.GENERATION_REFUND)).isEqualTo(1);
-            // 잔액이 3 복구되어 6이 되어야 한다
-            assertThat(creditRepo.balanceOf("member-1")).isEqualTo(6);
+            // GENERATION_REFUND 가 잡 멱등 키로 버킷별 1행씩만 기록되고
+            assertThat(txRepo.countByType(CreditTransactionType.GENERATION_REFUND)).isEqualTo(2);
+            // 잔액은 차감 전 그대로 — 왔던 버킷으로 돌아간다
+            assertThat(creditRepo.balancesOf("member-1")).isEqualTo(new CreditBalances(2, 4));
         }
 
         @Test
-        void null_chargeMethod_레거시_잡은_크레딧을_건드리지_않는다() {
+        void 차감_내역이_없는_잡은_크레딧을_건드리지_않는다() {
             // given
             InMemoryCreditRepository creditRepo = new InMemoryCreditRepository();
             InMemoryTransactionRepository txRepo = new InMemoryTransactionRepository();
-            creditRepo.set("member-1", 5);
+            creditRepo.set("member-1", new CreditBalances(0, 5));
 
             InMemoryJobRepository jobRepository = new InMemoryJobRepository();
-            // null chargeMethod — 이 배포 이전 레거시 잡
+            // 버킷 원장 도입(DEV-518) 이전에 시작된 잡 — 잡 ID로 남긴 차감 행이 없다(마이그레이션이 이미 정산)
             QuizGenerationJob legacyJob = QuizGenerationJob.start("member-1", "페이지1",
-                    List.of(new QuizGenerationJob.JobFile("f1", "파일1")), null);
+                    List.of(new QuizGenerationJob.JobFile("f1", "파일1")));
             jobRepository.save(legacyJob);
 
             GenerationBillingService billing = billingServiceWith(creditRepo, txRepo);
@@ -132,7 +136,7 @@ class SyncRecoveryRunnerTest {
             runner.recover();
 
             // then — 잔액 변화 없음, GENERATION_REFUND 없음
-            assertThat(creditRepo.balanceOf("member-1")).isEqualTo(5);
+            assertThat(creditRepo.balancesOf("member-1")).isEqualTo(new CreditBalances(0, 5));
             assertThat(txRepo.countByType(CreditTransactionType.GENERATION_REFUND)).isZero();
             assertThat(legacyJob.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
         }
@@ -172,27 +176,39 @@ class SyncRecoveryRunnerTest {
 
     static class InMemoryCreditRepository implements MemberCreditRepository {
 
-        private final Map<String, Integer> balances = new HashMap<>();
+        private final Map<String, CreditBalances> balances = new HashMap<>();
 
-        void set(String memberId, int amount) {
-            balances.put(memberId, amount);
+        void set(String memberId, CreditBalances value) {
+            balances.put(memberId, value);
         }
 
         @Override
-        public int balanceOf(String memberId) {
-            return balances.getOrDefault(memberId, 0);
+        public CreditBalances balancesOf(String memberId) {
+            return balances.getOrDefault(memberId, CreditBalances.ZERO);
         }
 
         @Override
-        public void add(String memberId, int amount) {
-            balances.merge(memberId, amount, Integer::sum);
+        public CreditBalances lockBalances(String memberId) {
+            // 단일 스레드 인메모리 페이크 — 잠금 불필요
+            return balancesOf(memberId);
         }
 
         @Override
-        public boolean trySpend(String memberId, int amount) {
-            int balance = balanceOf(memberId);
-            if (balance < amount) return false;
-            balances.put(memberId, balance - amount);
+        public void add(String memberId, CreditBucket bucket, int amount) {
+            CreditBalances current = balancesOf(memberId);
+            balances.put(memberId, bucket == CreditBucket.SUBSCRIPTION
+                    ? new CreditBalances(current.subscription() + amount, current.purchased())
+                    : new CreditBalances(current.subscription(), current.purchased() + amount));
+        }
+
+        @Override
+        public boolean trySpend(String memberId, int subscription, int purchased) {
+            CreditBalances current = balancesOf(memberId);
+            if (current.subscription() < subscription || (purchased > 0 && current.purchased() < purchased)) {
+                return false;
+            }
+            balances.put(memberId, new CreditBalances(
+                    current.subscription() - subscription, current.purchased() - purchased));
             return true;
         }
 
@@ -208,8 +224,23 @@ class SyncRecoveryRunnerTest {
 
         @Override
         public boolean tryRecord(kr.moondeuk.api.credit.domain.CreditTransaction transaction) {
+            if (isRecorded(transaction.getType(), transaction.getRefId(), transaction.getBucket())) {
+                return false;
+            }
             records.add(transaction);
             return true;
+        }
+
+        @Override
+        public boolean isRecorded(CreditTransactionType type, String refId, CreditBucket bucket) {
+            return records.stream().anyMatch(t -> type == t.getType() && bucket == t.getBucket()
+                    && refId != null && refId.equals(t.getRefId()));
+        }
+
+        @Override
+        public List<kr.moondeuk.api.credit.domain.CreditTransaction> findAllByTypeAndRefId(
+                CreditTransactionType type, String refId) {
+            return records.stream().filter(t -> type == t.getType() && refId.equals(t.getRefId())).toList();
         }
 
         @Override

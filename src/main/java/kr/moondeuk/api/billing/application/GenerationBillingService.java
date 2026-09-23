@@ -1,62 +1,41 @@
 package kr.moondeuk.api.billing.application;
 
-import kr.moondeuk.api.billing.domain.ChargeMethod;
 import kr.moondeuk.api.credit.application.CreditService;
-import kr.moondeuk.api.credit.domain.CreditTransactionType;
+import kr.moondeuk.api.credit.application.CreditService.JobCharge;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-// 생성 과금의 단일 분기점 — 구독: 월쿼터, 무료: 크레딧(파일당 1).
+import java.util.List;
+
+// 생성 과금의 단일 진입점 — 파일당 1크레딧, 구독 크레딧 먼저·부족분은 유효기간 없는 크레딧에서(약관 제5조의2③).
+// 구독 회원과 무료 회원의 차이는 구독 크레딧 잔액이 있느냐뿐이다(DEV-518, 월쿼터 제거).
 @Service
 @RequiredArgsConstructor
 public class GenerationBillingService {
 
     private final SubscriptionService subscriptionService;
-    private final QuotaService quotaService;
     private final CreditService creditService;
 
-    // 시작 전 과금 — 구독: 월쿼터가 요청 전체를 감당하면 QUOTA, 소진이면 팩 크레딧으로 폴백(약관 제5조의2③
-    // "구독 크레딧이 없을 때 팩 크레딧을 사용"). 폴백 단위는 요청 전체다 — 쿼터 잔여분과 크레딧을 한 요청에서
-    // 섞어 쓰지 않는다(과금 방식이 잡 단위 스냅샷이라 분할은 정산 모델 변경이 필요, 잔여 쿼터는 다음 요청에서 쓰인다).
-    // 무료: 원자적 선차감. 크레딧 부족은 양쪽 모두 403 INSUFFICIENT_CREDIT — 선차감이라 동시 요청에도 잔액 초과 생성이 불가하다.
-    public ChargeMethod charge(String memberId, int fileCount) {
-        // 구독: 요청 전체를 원자적으로 예약(선차감). 동시 요청도 한도를 넘겨 예약할 수 없다.
-        if (subscriptionService.isPremium(memberId) && quotaService.tryReserve(memberId, fileCount)) {
-            return ChargeMethod.QUOTA;
+    // 시작 전 과금 — 요청의 모든 잡을 한 트랜잭션에서 선차감한다. 합계가 부족하면 403 INSUFFICIENT_CREDIT 이고
+    // 한 건도 차감되지 않는다. 선차감이라 동시 요청에도 잔액 초과 생성이 불가하다.
+    // 안전망: 구독이 끝났는데 구독 크레딧이 남아 있으면(만료 웹훅 누락) 차감 전에 그 자리에서 소멸시킨다.
+    @Transactional
+    public void charge(String memberId, List<JobCharge> charges) {
+        if (!subscriptionService.isPremium(memberId)) {
+            creditService.expireSubscription(memberId, null);
         }
-        creditService.spend(memberId, fileCount);
-        return ChargeMethod.CREDIT;
+        creditService.spendForJobs(memberId, charges);
     }
 
-    // 잡 생성 실패 시 과금 취소 — 시작 전 선차감을 되돌린다. CREDIT은 크레딧 복구, QUOTA는 예약 해제.
-    public void cancelCharge(String memberId, ChargeMethod chargeMethod, int fileCount) {
-        if (chargeMethod == ChargeMethod.CREDIT) {
-            creditService.refundCharge(memberId, fileCount);
-        } else if (chargeMethod == ChargeMethod.QUOTA) {
-            quotaService.release(memberId, fileCount);
-        }
+    // 잡 저장 실패 시 과금 취소 — 그 잡의 선차감 전량을 차감된 버킷으로 되돌린다.
+    public void cancelCharge(String memberId, String jobId, int fileCount) {
+        creditService.refundJob(memberId, jobId, fileCount);
     }
 
-    // 잡 종료 시 정산 — 시작 시 요청 전체를 선차감했으므로 실패 파일분을 되돌린다(순비용 = 성공 파일).
-    // QUOTA: 실패분 예약 해제, CREDIT: 실패분 환불(잡 ID 멱등 키 — 재정산에도 이중 환불 없음).
-    // chargeMethod null은 이 배포 이전에 시작된 잡 — 예약 없이 시작됐으므로 종전대로 성공 파일만 적립한다.
-    public void settle(String memberId, ChargeMethod chargeMethod, String jobId,
-                       int totalFiles, int succeededFiles) {
-        int failedFiles = totalFiles - succeededFiles;
-        if (chargeMethod == ChargeMethod.CREDIT) {
-            if (failedFiles > 0) {
-                creditService.grant(memberId, CreditTransactionType.GENERATION_REFUND,
-                        "job:" + jobId, failedFiles);
-            }
-            return;
-        }
-        if (chargeMethod == ChargeMethod.QUOTA) {
-            quotaService.release(memberId, failedFiles);
-            return;
-        }
-        // 레거시(null) — 예약 없이 시작된 잡이라 성공 파일만 적립
-        if (succeededFiles > 0) {
-            quotaService.recordFilesProcessed(memberId, succeededFiles);
-        }
+    // 잡 종료 시 정산 — 시작 시 잡 전체를 선차감했으므로 실패 파일분을 되돌린다(순비용 = 성공 파일).
+    // 환불은 잡 ID + 버킷이 멱등 키 — 재기동 복구와 겹쳐 재정산돼도 이중 환불이 없다.
+    public void settle(String memberId, String jobId, int totalFiles, int succeededFiles) {
+        creditService.refundJob(memberId, jobId, totalFiles - succeededFiles);
     }
 }

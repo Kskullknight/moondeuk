@@ -83,7 +83,7 @@ class QuizGenerationServiceTest {
                 "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/uuid.md"));
         job = jobRepository.save(
                 QuizGenerationJob.start("member-1", "공부 노트",
-                        List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName())), null));
+                        List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()))));
     }
 
     QuizGenerationService serviceWith(PostHogAnalytics analytics) {
@@ -125,7 +125,7 @@ class QuizGenerationServiceTest {
             Content pdf = contentRepository.save(Content.create("file-2", "member-1", "강의.pdf", FileType.PDF, 9L,
                     "https://test-bucket.s3.us-east-1.amazonaws.com/member-1/deck.pdf"));
             QuizGenerationJob pdfJob = jobRepository.save(QuizGenerationJob.start("member-1", "강의",
-                    List.of(new QuizGenerationJob.JobFile(pdf.getId(), pdf.getName())), null));
+                    List.of(new QuizGenerationJob.JobFile(pdf.getId(), pdf.getName()))));
             when(pdfGenerator.generate(any())).thenReturn(List.of(mcq("슬라이스 문항", "답")));
 
             generationService.generateAsync(pdfJob.getId());
@@ -144,7 +144,7 @@ class QuizGenerationServiceTest {
             Content pdf = contentRepository.save(Content.create("file-2", "member-1", "강의.pdf", FileType.PDF, 9L,
                     "https://test-bucket.s3.us-east-1.amazonaws.com/member-1/deck.pdf"));
             QuizGenerationJob pdfJob = jobRepository.save(QuizGenerationJob.start("member-1", "강의",
-                    List.of(new QuizGenerationJob.JobFile(pdf.getId(), pdf.getName())), null));
+                    List.of(new QuizGenerationJob.JobFile(pdf.getId(), pdf.getName()))));
             when(pdfTranscribeGenerator.generate(any())).thenReturn(List.of(mcq("텍스트 변환 문항", "답")));
 
             generationService.generateAsync(pdfJob.getId());
@@ -262,7 +262,7 @@ class QuizGenerationServiceTest {
                     NotionImage.create("img-0", notionContent.getId(), 0, "k/0.png", "https://s3/0.png", ImageType.PNG, 10L, false),
                     NotionImage.create("img-1", notionContent.getId(), 1, "k/1.svg", "https://s3/1.svg", ImageType.OTHER, 20L, false)));
             QuizGenerationJob notionJob = jobRepository.save(QuizGenerationJob.start("member-1", "노션 노트",
-                    List.of(new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName())), null));
+                    List.of(new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName()))));
             llmClient.commands = List.of(mcq("q", "a"));
 
             // when
@@ -297,7 +297,7 @@ class QuizGenerationServiceTest {
         @Test
         void 파일을_처리할_때마다_progress가_파일_비율로_오른다() {
             QuizGenerationJob multiJob = QuizGenerationJob.start("m", "폴더",
-                    List.of(new QuizGenerationJob.JobFile("f1", "a"), new QuizGenerationJob.JobFile("f2", "b")), null);
+                    List.of(new QuizGenerationJob.JobFile("f1", "a"), new QuizGenerationJob.JobFile("f2", "b")));
             multiJob.fileSucceeded("f1");
             assertThat(multiJob.getProgress()).isEqualTo(50);
             multiJob.fileFailed("f2", "err");
@@ -315,7 +315,7 @@ class QuizGenerationServiceTest {
                     "https://test-bucket.s3.us-east-1.amazonaws.com/m/notion/page-1.md", "page-1"));
             QuizGenerationJob mixedJob = jobRepository.save(QuizGenerationJob.start("member-1", "혼합 폴더",
                     List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
-                            new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName())), null));
+                            new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName()))));
             llmClient.commands = List.of(mcq("q", "a"));
 
             // when
@@ -350,7 +350,7 @@ class QuizGenerationServiceTest {
                     QuizGenerationJob.start("member-1", "반쪽 폴더",
                             List.of(
                                     new QuizGenerationJob.JobFile(failContent.getId(), failContent.getName()),
-                                    new QuizGenerationJob.JobFile(okContent.getId(), okContent.getName())), null));
+                                    new QuizGenerationJob.JobFile(okContent.getId(), okContent.getName()))));
             llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
             llmClient.failOnce = true;  // 첫 번째 LLM 호출만 실패
 
@@ -377,7 +377,7 @@ class QuizGenerationServiceTest {
             // given
             QuizGenerationJob orphan = jobRepository.save(
                     QuizGenerationJob.start("member-1", "고아 폴더",
-                            List.of(new QuizGenerationJob.JobFile("unknown-file", "unknown")), null));
+                            List.of(new QuizGenerationJob.JobFile("unknown-file", "unknown"))));
 
             // when
             generationService.generateAsync(orphan.getId());
@@ -454,7 +454,7 @@ class QuizGenerationServiceTest {
             QuizGenerationJob multiJob = jobRepository.save(
                     QuizGenerationJob.start("member-1", "빈 폴더",
                             List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
-                                    new QuizGenerationJob.JobFile(second.getId(), second.getName())), null));
+                                    new QuizGenerationJob.JobFile(second.getId(), second.getName()))));
             llmClient.error = new EmptyQuizSourceException();
 
             // when
@@ -472,7 +472,7 @@ class QuizGenerationServiceTest {
             QuizGenerationJob multiJob = jobRepository.save(
                     QuizGenerationJob.start("member-1", "빈 폴더",
                             List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
-                                    new QuizGenerationJob.JobFile("unknown-file", "유령 노트")), null));
+                                    new QuizGenerationJob.JobFile("unknown-file", "유령 노트"))));
             llmClient.error = new EmptyQuizSourceException();
 
             // when
@@ -491,7 +491,7 @@ class QuizGenerationServiceTest {
                     "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/other.md"));
             QuizGenerationJob failing = jobRepository.save(
                     QuizGenerationJob.start("member-1", "두번째 폴더",
-                            List.of(new QuizGenerationJob.JobFile(other.getId(), other.getName())), null));
+                            List.of(new QuizGenerationJob.JobFile(other.getId(), other.getName()))));
             llmClient.commands = List.of(mcq("q", "a"));
             llmClient.failOnce = true;
 
@@ -517,7 +517,7 @@ class QuizGenerationServiceTest {
                     "https://test-bucket.s3.us-east-1.amazonaws.com/file/member-1/note.md"));
             QuizGenerationJob fileJob = jobRepository.save(
                     QuizGenerationJob.start("member-1", "파일 노트",
-                            List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName())), null));
+                            List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()))));
             llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
 
             generationService.generateAsync(fileJob.getId());
@@ -537,7 +537,7 @@ class QuizGenerationServiceTest {
                     "notion-page-123"));
             QuizGenerationJob notionJob = jobRepository.save(
                     QuizGenerationJob.start("member-1", "노션 노트",
-                            List.of(new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName())), null));
+                            List.of(new QuizGenerationJob.JobFile(notionContent.getId(), notionContent.getName()))));
             llmClient.commands = List.of(mcq("개념이란?", "추상화"));
 
             generationService.generateAsync(notionJob.getId());
@@ -599,7 +599,7 @@ class QuizGenerationServiceTest {
             QuizGenerationJob multiJob = jobRepository.save(
                     QuizGenerationJob.start("member-1", "빈 폴더",
                             List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
-                                    new QuizGenerationJob.JobFile("unknown-file", "유령 노트")), null));
+                                    new QuizGenerationJob.JobFile("unknown-file", "유령 노트"))));
             llmClient.error = new EmptyQuizSourceException();
 
             // when

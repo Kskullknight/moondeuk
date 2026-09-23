@@ -8,35 +8,60 @@ import org.springframework.data.repository.query.Param;
 
 import java.util.Optional;
 
+// `balance` 컬럼 = 유효기간 없는(PURCHASED) 크레딧. 구버전 코드와 컬럼을 공유해야 하는 확장 단계라 이름을 바꾸지 않았다.
 public interface MemberCreditJpaRepository extends JpaRepository<MemberCredit, String> {
 
-    @Query("select c.balance from MemberCredit c where c.memberId = :memberId")
-    Optional<Integer> findBalance(@Param("memberId") String memberId);
+    // 엔티티가 아닌 컬럼 투영으로 읽는다 — 증감이 전부 네이티브 UPDATE라 1차 캐시의 엔티티는 낡은 값일 수 있다.
+    interface BalanceRow {
 
-    // MySQL 전용 원자적 upsert — 이벤트 리스너 동시 실행에도 갱신 유실이 없어야 한다.
-    @Modifying
+        int getSubscriptionBalance();
+
+        int getPurchasedBalance();
+    }
+
     @Query(value = """
-            INSERT INTO member_credit (member_id, balance, updated_at)
-            VALUES (:memberId, :amount, NOW(6))
-            ON DUPLICATE KEY UPDATE balance = balance + :amount, updated_at = NOW(6)
+            SELECT subscription_balance AS subscriptionBalance, balance AS purchasedBalance
+            FROM member_credit WHERE member_id = :memberId
             """, nativeQuery = true)
-    void add(@Param("memberId") String memberId, @Param("amount") int amount);
+    Optional<BalanceRow> findBalances(@Param("memberId") String memberId);
 
-    // 조건부 차감 — 잔액이 부족하면 0행 갱신(음수 잔액 불가)
-    @Modifying
+    // 잠금 읽기 — REPEATABLE READ 스냅샷을 우회해 최신 커밋 잔액을 읽고, 트랜잭션 끝까지 행을 잡는다.
     @Query(value = """
-            UPDATE member_credit SET balance = balance - :amount, updated_at = NOW(6)
-            WHERE member_id = :memberId AND balance >= :amount
+            SELECT subscription_balance AS subscriptionBalance, balance AS purchasedBalance
+            FROM member_credit WHERE member_id = :memberId FOR UPDATE
             """, nativeQuery = true)
-    int trySpend(@Param("memberId") String memberId, @Param("amount") int amount);
+    Optional<BalanceRow> findBalancesForUpdate(@Param("memberId") String memberId);
 
-    // 회원 행에 배타 잠금 — 잔액은 그대로 두고(+0) 행 X-lock 만 획득한다. 행이 없으면 0으로 생성.
-    // ON DUPLICATE KEY UPDATE 는 매칭된 행을 배타 잠금하고 트랜잭션 종료까지 유지하므로,
-    // 이후 상한 count 는 앞선 트랜잭션의 커밋 결과를 반영한다(검사-후-지급 race 차단).
+    // 원자적 upsert — 행이 없으면 만들고, 있으면 버킷별로 더한다(음수 허용: 회수·소멸).
     @Modifying
     @Query(value = """
-            INSERT INTO member_credit (member_id, balance, updated_at)
-            VALUES (:memberId, 0, NOW(6))
+            INSERT INTO member_credit (member_id, subscription_balance, balance, updated_at)
+            VALUES (:memberId, :subscription, :purchased, NOW(6))
+            ON DUPLICATE KEY UPDATE subscription_balance = subscription_balance + :subscription,
+                balance = balance + :purchased, updated_at = NOW(6)
+            """, nativeQuery = true)
+    void add(@Param("memberId") String memberId, @Param("subscription") int subscription,
+             @Param("purchased") int purchased);
+
+    // 버킷별 조건부 차감 — 두 버킷 모두 충분할 때만 한 문장으로 내린다. 영향 행 수로 성공 여부 판정.
+    // purchased 를 쓰지 않는 차감(:purchased = 0)은 회수 부채로 음수인 purchased 잔액에 막히지 않는다.
+    @Modifying
+    @Query(value = """
+            UPDATE member_credit
+            SET subscription_balance = subscription_balance - :subscription,
+                balance = balance - :purchased, updated_at = NOW(6)
+            WHERE member_id = :memberId AND subscription_balance >= :subscription
+              AND (:purchased = 0 OR balance >= :purchased)
+            """, nativeQuery = true)
+    int trySpend(@Param("memberId") String memberId, @Param("subscription") int subscription,
+                 @Param("purchased") int purchased);
+
+    // 회원 행에 배타 잠금을 건다(없으면 0으로 생성) — 자기 자신을 갱신하는 upsert 라 항상 X-lock 을 잡는다.
+    // 같은 회원의 동시 적립·차감을 직렬화하는 용도.
+    @Modifying
+    @Query(value = """
+            INSERT INTO member_credit (member_id, subscription_balance, balance, updated_at)
+            VALUES (:memberId, 0, 0, NOW(6))
             ON DUPLICATE KEY UPDATE updated_at = NOW(6)
             """, nativeQuery = true)
     void lockRow(@Param("memberId") String memberId);

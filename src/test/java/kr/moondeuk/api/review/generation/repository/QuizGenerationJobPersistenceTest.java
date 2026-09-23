@@ -17,7 +17,7 @@ class QuizGenerationJobPersistenceTest extends AbstractPersistenceTest {
     void 잡을_저장하고_조회한다() {
         // given
         QuizGenerationJob job = QuizGenerationJob.start("member-1", "노션 노트",
-                java.util.List.of(new QuizGenerationJob.JobFile("notion-page-1", "노션 노트")), null);
+                java.util.List.of(new QuizGenerationJob.JobFile("notion-page-1", "노션 노트")));
 
         // when
         jobRepository.save(job);
@@ -30,7 +30,7 @@ class QuizGenerationJobPersistenceTest extends AbstractPersistenceTest {
     void 잡_상태_변경을_저장하면_조회에_반영된다() {
         // given
         QuizGenerationJob job = QuizGenerationJob.start("member-1", "노션 노트",
-                java.util.List.of(new QuizGenerationJob.JobFile("notion-page-1", "노션 노트")), null);
+                java.util.List.of(new QuizGenerationJob.JobFile("notion-page-1", "노션 노트")));
         jobRepository.save(job);
 
         // when
@@ -50,13 +50,13 @@ class QuizGenerationJobPersistenceTest extends AbstractPersistenceTest {
         // given
         QuizGenerationJob pending = jobRepository.save(
                 QuizGenerationJob.start("member-1", "페이지1",
-                        java.util.List.of(new QuizGenerationJob.JobFile("page-1", "페이지1")), null));
+                        java.util.List.of(new QuizGenerationJob.JobFile("page-1", "페이지1"))));
         QuizGenerationJob running = QuizGenerationJob.start("member-1", "페이지2",
-                java.util.List.of(new QuizGenerationJob.JobFile("page-2", "페이지2")), null);
+                java.util.List.of(new QuizGenerationJob.JobFile("page-2", "페이지2")));
         running.run();
         jobRepository.save(running);
         QuizGenerationJob succeeded = QuizGenerationJob.start("member-1", "페이지3",
-                java.util.List.of(new QuizGenerationJob.JobFile("page-3", "페이지3")), null);
+                java.util.List.of(new QuizGenerationJob.JobFile("page-3", "페이지3")));
         succeeded.run();
         succeeded.fileSucceeded("page-3");
         succeeded.succeed("folder-1");
