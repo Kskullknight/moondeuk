@@ -81,6 +81,18 @@ public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEnti
                                           @Param("folderIds") List<String> folderIds,
                                           @Param("now") Instant now);
 
+    // 반복 모드 연습 큐 — due 조건 없이 활성·미삭제 퀴즈 & 활성·미삭제 폴더의 카드 전부.
+    // 상한 없음(사용자 확정 2026-09-23), 순서는 서비스가 섞는다.
+    @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow("
+            + "c.quizId, q.question, ch, c.dueAt, q.sourceName, q.sourceType, f.example) "
+            + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q JOIN q.choices ch "
+            + "WHERE c.quizId = q.id "
+            + "AND INDEX(ch) = q.answerNumber "
+            + "AND f.memberId = :memberId "
+            + "AND q.active = true AND q.deleted = false "
+            + "AND f.active = true AND f.deleted = false")
+    List<TodayReviewRow> findActive(@Param("memberId") String memberId);
+
     // 홈 요약(DEV-421)의 오늘 전체 카운트용 — findDueBefore와 같은 활성·소유 필터로 id만 투영한다.
     @Query("SELECT c.quizId "
             + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q "
