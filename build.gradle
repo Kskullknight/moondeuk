@@ -46,6 +46,9 @@ dependencies {
 	implementation 'com.twelvemonkeys.imageio:imageio-webp:3.12.0'
 	// PDF 분할 실험(DEV-423) — 페이지 텍스트 추출·페이지 단위 부분 PDF 생성. 재현성 위해 버전 고정.
 	implementation 'org.apache.pdfbox:pdfbox:3.0.8'
+	// 스캔 PDF 이미지 코덱(DEV-557) — pdfbox가 라이선스 문제로 미동봉하는 JPEG2000·JBIG2 디코더. 없으면 해당 이미지가 백지로 렌더된다.
+	implementation 'com.github.jai-imageio:jai-imageio-jpeg2000:1.4.0'
+	implementation 'org.apache.pdfbox:jbig2-imageio:3.0.4'
 	// 오피스 문서 텍스트 추출(DEV-475) — docx는 poi-ooxml, 구형 doc은 poi-scratchpad. 토큰 계산·빈 문서 판정에만 쓴다. 버전 고정.
 	implementation 'org.apache.poi:poi-ooxml:5.5.1'
 	implementation 'org.apache.poi:poi-scratchpad:5.5.1'
