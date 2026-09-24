@@ -742,7 +742,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 쿼리 파라미터 없음 — **상한 없음**: 회원의 활성 카드 전부를 돌려준다(응답 크기는 퀴즈 수에 비례).
 
-응답 필드: `{ quizzes: [...] }` (`PracticeReviewResponse` — `GET /api/reviews/today` 와 **동일한 `Quiz` 구조**: quizId·question·answer·dueAt·sourceName·sourceType·example·choices·gradedCount). `dueAt` 은 참고용이고 `gradedCount` 로 객관식/회상 단계를 기존 규칙대로 판정한다.
+응답 필드: `{ quizzes: [...] }` (`PracticeReviewResponse` — `GET /api/reviews/today` 와 **동일한 `Quiz` 구조**: quizId·question·answer·dueAt·sourceName·sourceType·example·choices·gradedCount). `dueAt` 은 참고용이다. `gradedCount` 의 의미는 today 와 같지만(서버 `review_log` 의 GOOD 횟수) **단계 판정은 클라이언트 정책**이다 — Android 반복 모드는 이 큐를 **객관식 고정**으로 내고 회상형 전환을 하지 않는다(간격 없는 반복은 "간격을 두고 2번 맞힘"의 근거가 못 되기 때문, 2026-09-23 확정).
 
 대상 필터는 today 와 동일(활성·미삭제 퀴즈, 활성·미삭제 폴더)하되 due 조건만 없다.
 
