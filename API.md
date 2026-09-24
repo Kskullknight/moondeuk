@@ -15,7 +15,7 @@
   - **Members** (`/api/members/*`) — 온보딩·약관 동의·탈퇴/복구
   - **Connections** (`/api/connections/*`, `/api/content/sources/notion/*`) — 노션 워크스페이스 연동·페이지 조회
   - **Content** (`/api/content/*`) — 노션 페이지·파일을 S3에 저장해 복습 생성에 쓸 **콘텐츠(파일)** 를 만든다
-  - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점, 홈 복습 요약
+  - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점, 홈 복습 요약, 반복 모드 연습 큐
   - **Quiz Folders** (`/api/quiz-folders/*`) — 생성된 퀴즈 폴더·퀴즈의 관리(조회·수동 추가·수정·삭제·활성/비활성)
   - **Exam** (`/api/exams/*`) — 폴더(복습 묶음)로 시험 세션을 만들어 풀이·채점
   - **Billing·Credits** (`/api/members/me/entitlement`, `/api/members/me/credits`) — 플랜(무료/구독)과 생성 재화(크레딧 잔액·내역, 구독 쿼터) 조회
@@ -729,6 +729,28 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 {
   "quizzes": [
     { "quizId": "quiz-1", "question": "FSRS의 R은?", "answer": "Retrievability", "dueAt": "2026-07-23T09:00:00Z", "sourceName": "운영체제 3장", "sourceType": "NOTION", "example": false, "choices": ["Retrievability", "Stability", "Difficulty", "Interval"], "gradedCount": 1 }
+  ]
+}
+```
+
+---
+
+#### GET /api/reviews/practice
+**잠금화면 반복 모드(2026-09-22)** 전용 — 복습 주기(due)와 **무관하게** 회원의 활성 복습 카드 전부를 **무작위 순서**로 반환한다. 앱은 이 큐를 순환 출제하며 **풀이를 채점 API 로 보내지 않는다**(FSRS·`review_log`·스트릭·진척도·`gradedCount` 불변 — 모의고사와 같은 FSRS 미반영 경로). 실수로 `complete` 를 보내도 due 미래 카드는 409 로 걸러진다. **연체 카드는 서버가 막지 못하므로, 이 큐의 풀이를 보내지 않는 것은 전적으로 클라이언트 보장이다.**
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+쿼리 파라미터 없음 — **상한 없음**: 회원의 활성 카드 전부를 돌려준다(응답 크기는 퀴즈 수에 비례).
+
+응답 필드: `{ quizzes: [...] }` (`PracticeReviewResponse` — `GET /api/reviews/today` 와 **동일한 `Quiz` 구조**: quizId·question·answer·dueAt·sourceName·sourceType·example·choices·gradedCount). `dueAt` 은 참고용이다. `gradedCount` 의 의미는 today 와 같지만(서버 `review_log` 의 GOOD 횟수) **단계 판정은 클라이언트 정책**이다 — Android 반복 모드는 이 큐를 **객관식 고정**으로 내고 회상형 전환을 하지 않는다(간격 없는 반복은 "간격을 두고 2번 맞힘"의 근거가 못 되기 때문, 2026-09-23 확정).
+
+대상 필터는 today 와 동일(활성·미삭제 퀴즈, 활성·미삭제 폴더)하되 due 조건만 없다.
+
+응답 예시 (200)
+```json
+{
+  "quizzes": [
+    { "quizId": "quiz-7", "question": "FSRS의 S는?", "answer": "Stability", "dueAt": "2026-10-30T09:00:00Z", "sourceName": "운영체제 3장", "sourceType": "NOTION", "example": false, "choices": ["Stability", "Retrievability", "Difficulty", "Interval"], "gradedCount": 2 }
   ]
 }
 ```

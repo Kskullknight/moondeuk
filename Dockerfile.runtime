@@ -3,11 +3,20 @@
 # 여기서는 이미 만들어진 실행 가능 fat jar(build/libs/*.jar)를 런타임 이미지로 감싸기만 한다.
 # → build/libs 에 jar 가 존재해야 빌드된다. 컨텍스트는 Dockerfile.runtime.dockerignore 가 build/libs 로 한정.
 FROM eclipse-temurin:21-jre
-# 슬라이드 렌더링(DEV-475)은 Java2D를 쓴다 — 슬림 JRE 이미지에는 fontconfig가 없어 AWT 폰트 초기화가 실패한다.
-# 한글 글꼴은 jar에 번들(Noto Sans KR)되어 있으므로 OS 폰트 패키지는 설치하지 않는다.
-RUN apt-get update && apt-get install -y --no-install-recommends fontconfig && rm -rf /var/lib/apt/lists/*
-ENV JAVA_TOOL_OPTIONS="-Djava.awt.headless=true"
+# 슬라이드 변환은 LibreOffice(soffice --headless)에 위임한다 — POI 자체 렌더링 대체(2026-09-23 tofu·메모리 실사례).
+# fonts-noto-cjk: LibreOffice가 원본 글꼴(Pretendard 등) 부재 시 대체할 한글 OS 폰트.
+# 글꼴이 없으면 한글이 tofu(□)로 변환되므로 폰트 설치는 필수다.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        fontconfig unzip libreoffice-impress fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
+# 힙 = 컨테이너 램의 40% (2GB 태스크 기준 ~820MB). 디폴트 25%(512MB)에서는 minor GC가 4초에 1번·
+# humongous 할당 GC 1,689회/일로 과빈발했다. 50%로 안 올린 이유: soffice(LibreOffice) 변환 프로세스가
+# 같은 컨테이너 램을 피크 수백 MB 쓴다 — 힙+비힙(~440MB)+soffice 합이 2GB를 넘으면 태스크가 OOMKill 된다.
+# G1HeapRegionSize=8m: 문서 버퍼(수 MB byte[])가 humongous(리전 절반 초과) 판정을 피하도록 리전 확대.
+ENV JAVA_TOOL_OPTIONS="-Djava.awt.headless=true -XX:MaxRAMPercentage=40.0 -XX:InitialRAMPercentage=40.0 -XX:G1HeapRegionSize=8m"
 WORKDIR /app
 COPY build/libs/*.jar app.jar
+# jar에 번들된 글꼴도 OS 폰트로 꺼내 쓴다 — 글꼴 원본을 한 곳(src/main/resources/fonts)으로 유지
+RUN unzip -j -o app.jar 'BOOT-INF/classes/fonts/*' -d /usr/local/share/fonts && fc-cache -f
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "app.jar"]

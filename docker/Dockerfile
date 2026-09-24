@@ -18,7 +18,8 @@ RUN ./gradlew bootJar -x test --no-daemon
 FROM eclipse-temurin:21-jre AS runtime
 # 슬라이드 렌더링(Java2D)용 fontconfig — 글꼴은 jar에 번들(DEV-475). 비루트 전환 전에 설치한다.
 RUN apt-get update && apt-get install -y --no-install-recommends fontconfig && rm -rf /var/lib/apt/lists/*
-ENV JAVA_TOOL_OPTIONS="-Djava.awt.headless=true"
+# 운영 이미지(Dockerfile.runtime)와 JVM 옵션 동일하게 유지 — 로컬에서도 같은 GC 특성으로 재현되도록.
+ENV JAVA_TOOL_OPTIONS="-Djava.awt.headless=true -XX:MaxRAMPercentage=40.0 -XX:InitialRAMPercentage=40.0 -XX:G1HeapRegionSize=8m"
 WORKDIR /app
 
 # 비루트 유저

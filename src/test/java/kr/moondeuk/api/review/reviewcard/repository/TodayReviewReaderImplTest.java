@@ -190,6 +190,61 @@ class TodayReviewReaderImplTest extends AbstractPersistenceTest {
         assertThat(rows.get(2).gradedCount()).isZero();
     }
 
+    // 반복 모드(잠금화면 연습 큐, 사용자 확정 2026-09-23): due 와 무관하게 활성 카드 전부 — 미래 due 도 포함, 상한 없음.
+    @Test
+    void findActive_는_due_와_무관하게_활성_카드_전부를_주고_비활성_폴더는_제외한다() {
+        // given — 활성 폴더: 연체/오늘/한 달 뒤 due 각 1건, 비활성 폴더: 오늘 due 1건
+        QuizFolder active = QuizFolder.create("member-1", SourceType.FILE, "file-8", "활성폴더",
+                List.of(new QuizCommand("q0", "a0", java.util.List.of("a0", "b0", "c0", "d0")),
+                        new QuizCommand("q1", "a1", java.util.List.of("a1", "b1", "c1", "d1")),
+                        new QuizCommand("q2", "a2", java.util.List.of("a2", "b2", "c2", "d2")))).folder();
+        folderRepository.save(active);
+        List<String> ids = active.getQuizzes().stream().map(q -> q.getId()).toList();
+        saveCard(ids.get(0), Instant.parse("2026-07-22T12:00:00Z")); // 연체
+        saveCard(ids.get(1), Instant.parse("2026-07-23T09:00:00Z")); // 오늘
+        saveCard(ids.get(2), Instant.parse("2026-08-23T09:00:00Z")); // 한 달 뒤 — today 는 제외, practice 는 포함
+
+        QuizFolder inactive = QuizFolder.create("member-1", SourceType.FILE, "file-9", "비활성폴더",
+                List.of(new QuizCommand("q9", "a9", java.util.List.of("a9", "b9", "c9", "d9")))).folder();
+        folderRepository.save(inactive);
+        saveCard(inactive.getQuizzes().get(0).getId(), Instant.parse("2026-07-23T09:00:00Z"));
+        inactive.deactivate();
+        folderRepository.save(inactive);
+
+        // 타인(member-2)의 카드 — 회원 스코프 제외
+        QuizFolder others = QuizFolder.create("member-2", SourceType.FILE, "file-11", "타인폴더",
+                List.of(new QuizCommand("q10", "a10", java.util.List.of("a10", "b10", "c10", "d10")))).folder();
+        folderRepository.save(others);
+        saveCard(others.getQuizzes().get(0).getId(), Instant.parse("2026-07-23T09:00:00Z"));
+
+        // 삭제된 폴더의 카드 — 제외
+        QuizFolder deletedFolder = QuizFolder.create("member-1", SourceType.FILE, "file-12", "삭제될폴더",
+                List.of(new QuizCommand("q11", "a11", java.util.List.of("a11", "b11", "c11", "d11")))).folder();
+        folderRepository.save(deletedFolder);
+        saveCard(deletedFolder.getQuizzes().get(0).getId(), Instant.parse("2026-07-23T09:00:00Z"));
+        markFolderDeleted(deletedFolder.getId());
+
+        // 소프트 삭제된 퀴즈의 카드 — 제외
+        QuizFolder withRemovedQuiz = QuizFolder.create("member-1", SourceType.FILE, "file-13", "폴더",
+                List.of(new QuizCommand("q12", "a12", java.util.List.of("a12", "b12", "c12", "d12")))).folder();
+        folderRepository.save(withRemovedQuiz);
+        String removedQuizId = withRemovedQuiz.getQuizzes().get(0).getId();
+        saveCard(removedQuizId, Instant.parse("2026-07-23T09:00:00Z"));
+        withRemovedQuiz.removeQuiz(removedQuizId);
+        folderRepository.save(withRemovedQuiz);
+
+        // when
+        List<TodayReviewRow> rows = reader.findActive("member-1");
+
+        // then — 활성 폴더 3건 전부(미래 due 포함), 비활성 폴더·타인 카드·삭제된 폴더·소프트삭제 퀴즈는 제외.
+        // 질문·보기·정답 횟수(2단계 없이 enrich 로 채워짐)도 함께 확인한다.
+        assertThat(rows).extracting(TodayReviewRow::quizId).containsExactlyInAnyOrderElementsOf(ids);
+        assertThat(rows).allSatisfy(row -> {
+            assertThat(row.choices()).hasSize(4);
+            assertThat(row.gradedCount()).isZero();
+        });
+    }
+
     private void saveCard(String quizId, Instant dueAt) {
         cardRepository.save(ReviewCard.reconstitute(quizId, null, null,
                 ReviewCardState.LEARNING, dueAt, null));

@@ -64,7 +64,11 @@ public class ReviewCompletionService {
         Instant dueBefore = card.getDueAt();
 
         ReviewCard updated = reviewScheduler.review(card, grade, now);
-        reviewCardRepository.save(updated);
+        // 조건부 갱신(DEV-536): 위 due 검사는 읽기라 동시 요청을 못 거른다 — due 가 읽은 값
+        // 그대로일 때만 쓰고, 놓쳤으면 다른 요청이 먼저 채점한 것이므로 409 로 거른다.
+        if (!reviewCardRepository.saveIfDueUnchanged(updated, dueBefore)) {
+            throw new ReviewCardAlreadyReviewedException(quizId);                 // 409
+        }
         reviewLogRepository.save(ReviewLog.of(quizId, grade, dueBefore, now));
         pushRescheduler.reschedule(memberId); // 다음 due 발사 예약 갱신 (DEV-528, 실패 삼킴)
     }

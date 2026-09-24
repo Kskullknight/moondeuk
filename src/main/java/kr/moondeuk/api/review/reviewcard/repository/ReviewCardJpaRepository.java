@@ -1,6 +1,7 @@
 package kr.moondeuk.api.review.reviewcard.repository;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -9,10 +10,36 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
+import kr.moondeuk.api.review.reviewcard.domain.ReviewCardState;
+
 public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEntity, String> {
 
     // 하드 삭제 purge 용
     void deleteAllByQuizIdIn(Collection<String> quizIds);
+
+    // 채점 반영 조건부 갱신(DEV-536) — due 가 읽은 값 그대로일 때만 쓴다. 읽기-검사(DEV-253)는
+    // 동시 요청을 못 거르므로, 갱신 자체를 낙관적 잠금으로 삼아 영향 행 수로 승패를 가른다.
+    // max_stability 는 엔티티 updateFrom 의 단조 증가 규칙(DEV-412)을 CASE 로 그대로 옮겼다.
+    @Modifying
+    @Query("UPDATE ReviewCardJpaEntity c SET "
+            + "c.stability = :stability, "
+            + "c.difficulty = :difficulty, "
+            + "c.maxStability = CASE "
+            + "  WHEN c.maxStability IS NULL THEN :stability "
+            + "  WHEN :stability IS NULL THEN c.maxStability "
+            + "  WHEN c.maxStability < :stability THEN :stability "
+            + "  ELSE c.maxStability END, "
+            + "c.state = :state, "
+            + "c.dueAt = :dueAt, "
+            + "c.lastReviewedAt = :lastReviewedAt "
+            + "WHERE c.quizId = :quizId AND c.dueAt = :expectedDueAt")
+    int updateIfDueMatches(@Param("quizId") String quizId,
+                           @Param("stability") Double stability,
+                           @Param("difficulty") Double difficulty,
+                           @Param("state") ReviewCardState state,
+                           @Param("dueAt") Instant dueAt,
+                           @Param("lastReviewedAt") Instant lastReviewedAt,
+                           @Param("expectedDueAt") Instant expectedDueAt);
 
 
     // 채점 대상 퀴즈의 소유자·활성/삭제 상태를 조인해 읽기 모델로 투영한다.
@@ -53,6 +80,18 @@ public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEnti
     List<TodayReviewRow> findDueInFolders(@Param("memberId") String memberId,
                                           @Param("folderIds") List<String> folderIds,
                                           @Param("now") Instant now);
+
+    // 반복 모드 연습 큐 — due 조건 없이 활성·미삭제 퀴즈 & 활성·미삭제 폴더의 카드 전부.
+    // 상한 없음(사용자 확정 2026-09-23), 순서는 서비스가 섞는다.
+    @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow("
+            + "c.quizId, q.question, ch, c.dueAt, q.sourceName, q.sourceType, f.example) "
+            + "FROM ReviewCardJpaEntity c, QuizFolderJpaEntity f JOIN f.quizzes q JOIN q.choices ch "
+            + "WHERE c.quizId = q.id "
+            + "AND INDEX(ch) = q.answerNumber "
+            + "AND f.memberId = :memberId "
+            + "AND q.active = true AND q.deleted = false "
+            + "AND f.active = true AND f.deleted = false")
+    List<TodayReviewRow> findActive(@Param("memberId") String memberId);
 
     // 홈 요약(DEV-421)의 오늘 전체 카운트용 — findDueBefore와 같은 활성·소유 필터로 id만 투영한다.
     @Query("SELECT c.quizId "

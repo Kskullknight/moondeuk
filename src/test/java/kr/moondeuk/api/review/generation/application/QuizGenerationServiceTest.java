@@ -783,6 +783,17 @@ class QuizGenerationServiceTest {
         }
 
         @Override
+        public boolean saveIfDueUnchanged(kr.moondeuk.api.review.reviewcard.domain.ReviewCard card,
+                                          java.time.Instant expectedDueAt) {
+            kr.moondeuk.api.review.reviewcard.domain.ReviewCard current = store.get(card.getQuizId());
+            if (current == null || !current.getDueAt().equals(expectedDueAt)) {
+                return false;
+            }
+            store.put(card.getQuizId(), card);
+            return true;
+        }
+
+        @Override
         public Optional<kr.moondeuk.api.review.reviewcard.domain.ReviewCard> findByQuizId(String quizId) {
             return Optional.ofNullable(store.get(quizId));
         }

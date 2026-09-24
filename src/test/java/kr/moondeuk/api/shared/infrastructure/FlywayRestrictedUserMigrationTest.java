@@ -175,7 +175,7 @@ class FlywayRestrictedUserMigrationTest extends AbstractIntegrationTest {
 
         @Test
         void 기존_원장은_유효기간_없는_버킷이_되고_잔액_컬럼은_그대로_남는다() throws SQLException {
-            restrictedFlyway(null).migrate();
+            restrictedFlyway("9").migrate();
 
             try (Connection c = restrictedConnection()) {
                 assertThat(ids(c, "SELECT bucket FROM credit_transaction WHERE type = 'SIGNUP'"))
@@ -192,7 +192,7 @@ class FlywayRestrictedUserMigrationTest extends AbstractIntegrationTest {
 
         @Test
         void 활성_구독자는_잔여_한도만큼_구독_크레딧을_1회_지급받는다() throws SQLException {
-            restrictedFlyway(null).migrate();
+            restrictedFlyway("9").migrate();
 
             try (Connection c = restrictedConnection()) {
                 assertThat(count(c, subscriptionBalanceOf("sub-a"))).isEqualTo(8); // 10 - (4 - 예약 2)
@@ -207,7 +207,7 @@ class FlywayRestrictedUserMigrationTest extends AbstractIntegrationTest {
 
         @Test
         void 미완료_CREDIT_잡은_새_환불_키로_전량_환불되고_끝난_잡은_건드리지_않는다() throws SQLException {
-            restrictedFlyway(null).migrate();
+            restrictedFlyway("9").migrate();
 
             try (Connection c = restrictedConnection()) {
                 assertThat(count(c, "SELECT balance FROM member_credit WHERE member_id = 'free-1'"))
@@ -217,10 +217,10 @@ class FlywayRestrictedUserMigrationTest extends AbstractIntegrationTest {
             }
         }
 
-        // 확장 단계의 약속 — 구버전이 쓰는 월쿼터 구조를 남겨 둔다(블루/그린 배포 창). 제거는 수축 단계 마이그레이션.
+        // 확장 단계의 약속 — 구버전이 쓰는 월쿼터 구조를 남겨 둔다(블루/그린 배포 창). 제거는 V10(수축 단계).
         @Test
         void 월쿼터_구조는_남겨_둔다() throws SQLException {
-            restrictedFlyway(null).migrate();
+            restrictedFlyway("9").migrate();
 
             try (Connection c = restrictedConnection()) {
                 assertThat(count(c, "SELECT file_count FROM generation_usage WHERE member_id = 'sub-a'"
@@ -254,6 +254,54 @@ class FlywayRestrictedUserMigrationTest extends AbstractIntegrationTest {
         private static String insertJobFile(String jobId, int order) {
             return "INSERT INTO quiz_generation_job_file (job_id, file_order, file_id, file_name, status)"
                     + " VALUES ('" + jobId + "', " + order + ", 'file-" + order + "', 'n', 'PENDING')";
+        }
+    }
+
+    // DEV-518 — V10(수축 단계): V9 가 남겨 둔 월쿼터 구조를 제거한다. 잔액·원장은 건드리지 않는다.
+    @Nested
+    class V10_구독_크레딧_수축 {
+
+        @BeforeEach
+        void migrateToV9AndSeed() throws SQLException {
+            restrictedFlyway("9").migrate();
+            try (Connection c = restrictedConnection(); Statement st = c.createStatement()) {
+                st.execute("INSERT INTO member_credit (member_id, subscription_balance, balance, updated_at)"
+                        + " VALUES ('m1', 4, 7, NOW(6))");
+                st.execute("INSERT INTO credit_transaction (member_id, amount, type, bucket, ref_id, created_at)"
+                        + " VALUES ('m1', 7, 'SIGNUP', 'PURCHASED', 'm1', NOW(6))");
+                st.execute("INSERT INTO generation_usage (member_id, period_key, file_count) VALUES ('m1', 'k', 3)");
+            }
+        }
+
+        @Test
+        void 월쿼터_테이블과_과금_방식_컬럼을_제거하고_잔액과_원장은_그대로_둔다() throws SQLException {
+            restrictedFlyway(null).migrate();
+
+            try (Connection c = restrictedConnection()) {
+                assertThat(ids(c, "SELECT table_name FROM information_schema.tables WHERE table_schema = '"
+                        + DATABASE + "' AND table_name = 'generation_usage'")).isEmpty();
+                assertThat(ids(c, "SELECT column_name FROM information_schema.columns WHERE table_schema = '"
+                        + DATABASE + "' AND table_name = 'quiz_generation_job' AND column_name = 'charge_method'"))
+                        .isEmpty();
+                assertThat(ids(c, "SELECT column_name FROM information_schema.columns WHERE table_schema = '"
+                        + DATABASE + "' AND table_name = 'member_credit' ORDER BY ordinal_position"))
+                        .containsExactly("member_id", "subscription_balance", "balance", "updated_at");
+                assertThat(ids(c, "SELECT CONCAT(subscription_balance, ':', balance) FROM member_credit"))
+                        .containsExactly("4:7");
+                assertThat(count(c, "SELECT COUNT(*) FROM credit_transaction WHERE bucket = 'PURCHASED'")).isEqualTo(1);
+            }
+        }
+
+        @Test
+        void bucket_기본값이_사라져_버킷_없는_INSERT는_거부된다() throws SQLException {
+            restrictedFlyway(null).migrate();
+
+            try (Connection c = restrictedConnection(); Statement st = c.createStatement()) {
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> st.execute(
+                        "INSERT INTO credit_transaction (member_id, amount, type, ref_id, created_at)"
+                                + " VALUES ('m1', 1, 'SIGNUP', 'x', NOW(6))"))
+                        .isInstanceOf(SQLException.class);
+            }
         }
     }
 

@@ -51,6 +51,17 @@ class ReviewCardServiceTest {
         }
 
         @Override
+        public boolean saveIfDueUnchanged(ReviewCard card, Instant expectedDueAt) {
+            boolean matches = findByQuizId(card.getQuizId())
+                    .map(c -> c.getDueAt().equals(expectedDueAt))
+                    .orElse(false);
+            if (matches) {
+                saved.add(card);
+            }
+            return matches;
+        }
+
+        @Override
         public Optional<ReviewCard> findByQuizId(String quizId) {
             return saved.stream().filter(c -> c.getQuizId().equals(quizId)).findFirst();
         }

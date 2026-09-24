@@ -424,7 +424,7 @@ class FileUploadServiceTest {
         RuntimeException failure;
 
         StubSlidePdfRenderer() {
-            super(1280, 0.8f);
+            super("soffice", 180);
         }
 
         @Override
