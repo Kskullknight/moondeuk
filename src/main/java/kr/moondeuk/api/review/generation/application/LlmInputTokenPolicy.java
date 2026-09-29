@@ -58,6 +58,8 @@ public class LlmInputTokenPolicy {
 
     // 상한과 같은 값은 허용 — 초과는 strict >. 소유권 검증은 호출자 책임.
     // 문서 해석 실패(INVALID_MEDIA)만 파일 문제로 바꿔 던진다 — provider 장애·미지원 입력은 우리/외부 문제라 그대로 둔다.
+    // provider 가 "너무 길다"며 계산을 거절(INPUT_TOO_LONG)하면 상한과 비교하지 않고 무조건 상한 초과로 본다 —
+    // 계산조차 거절된 입력은 모델에도 못 넣는다(DEV-552). actual 은 거절 응답의 토큰 수(+이미지 토큰)다.
     // 문서 전체 토큰 상한(DEV-447)은 경로와 무관하게 전 파일에 적용된다(2026-09-14 결정).
     public void check(Content content) {
         TokenCountPreview count;
@@ -66,6 +68,9 @@ public class LlmInputTokenPolicy {
         } catch (TokenCountException e) {
             if (e.failureType() == TokenCountException.FailureType.INVALID_MEDIA) {
                 throw new SourceParseException(content.getId(), content.getName(), e);
+            }
+            if (e.failureType() == TokenCountException.FailureType.INPUT_TOO_LONG) {
+                throw new LlmInputTokenLimitExceededException(content.getId(), e.inputTokens(), maxInputTokens);
             }
             throw e;
         }
