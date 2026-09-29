@@ -60,6 +60,10 @@ dependencies {
 	implementation 'io.opentelemetry:opentelemetry-exporter-otlp'
 	implementation 'io.sentry:sentry-spring-boot-4-starter:8.51.0'
 	implementation 'io.sentry:sentry-logback:8.51.0'
+	// DB 쿼리를 트랜잭션 span으로 쪼개 개별 쿼리 지연·N+1을 Sentry에서 보이게 한다.
+	// p6spy 기반: DataSourceP6SpyWrapper 가 HikariDataSource 를 P6DataSource 로 감싸고,
+	// sentry-jdbc 가 ServiceLoader 로 등록한 SentryJdbcEventListener 가 활성 트랜잭션에만 span 을 붙인다.
+	implementation 'io.sentry:sentry-jdbc:8.51.0'
 	compileOnly 'org.projectlombok:lombok'
 	runtimeOnly 'com.mysql:mysql-connector-j'
 	runtimeOnly 'org.flywaydb:flyway-mysql'
