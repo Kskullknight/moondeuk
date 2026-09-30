@@ -32,7 +32,8 @@ public class AsyncConfig {
         };
     }
 
-    // 청킹 실험(DEV-441/442)의 블로킹 I/O 팬아웃 전용 — 임베딩 배치·세그먼트 요약·워크벤치 파이프라인 병렬 실행.
+    // 블로킹 I/O 팬아웃 전용 — 청킹 실험(DEV-441/442)의 임베딩 배치·세그먼트 요약·워크벤치 파이프라인에 더해,
+    // 운영 퀴즈 생성 잡의 파일별 병렬 처리(QuizGenerationService)와 클러스터·PDF 슬라이스 팬아웃도 이 실행기를 쓴다.
     // "커스텀 풀 임의 추가 금지" 원칙의 단일 예외: 크기가 있는 풀이 아니라 Java 21 가상 스레드라 튜닝·누수 대상이 없고,
     // Boot 기본 applicationTaskExecutor(코어 8)에서 팬아웃 안의 팬아웃이 join으로 서로를 기다리면 데드락이 나며
     // 운영 퀴즈 생성 잡(@Async)까지 굶기기 때문. 상세: docs/architecture/2026-08-25-virtual-thread-executor.md

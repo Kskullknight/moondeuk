@@ -24,6 +24,7 @@ import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.content.domain.ImageType;
 import kr.moondeuk.api.content.domain.NotionImage;
 import kr.moondeuk.api.content.repository.NotionImageRepository;
+import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage;
@@ -32,12 +33,20 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import org.slf4j.MDC;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
+import org.springframework.core.task.SyncTaskExecutor;
+import org.springframework.core.task.TaskExecutor;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -87,12 +96,25 @@ class QuizGenerationServiceTest {
                         List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()))));
     }
 
+    // 기본은 동기 실행기 — 파일 팬아웃이 호출 스레드에서 순차로 돌아 기존 테스트가 실행 순서에 의존하지 않는다
     QuizGenerationService serviceWith(PostHogAnalytics analytics) {
+        return serviceWith(new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8), analytics);
+    }
+
+    QuizGenerationService serviceWith(TaskExecutor executor, BedrockConcurrencyLimiter limiter,
+                                      PostHogAnalytics analytics) {
         return new QuizGenerationService(
                 jobRepository, folderRepository, contentRepository, notionImageRepository, llmClient,
                 new ReviewCardService(reviewCardRepository), analytics, mock(GenerationBillingService.class),
                 router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, meterRegistry,
-                mock(kr.moondeuk.api.push.application.PushRescheduler.class));
+                mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter);
+    }
+
+    // 운영과 같은 가상 스레드 실행기 — 파일 팬아웃이 실제로 병렬인지 검증할 때만 쓴다
+    static TaskExecutor virtualThreads() {
+        SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor("test-vt-");
+        executor.setVirtualThreads(true);
+        return executor;
     }
 
     // 유효한 객관식 퀴즈 커맨드(정답 포함 보기 4개)
@@ -367,6 +389,160 @@ class QuizGenerationServiceTest {
             QuizFolder folder = folderRepository.findById(multiJob.getFolderId()).orElseThrow();
             assertThat(folder.getSources()).hasSize(1);
             assertThat(folder.getSources().get(0).fileId()).isEqualTo(okContent.getId());
+        }
+    }
+
+    @Nested
+    class 병렬_처리 {
+
+        static final long WAIT_SECONDS = 5;
+
+        Content fileA;
+        Content fileB;
+        QuizGenerationJob twoFileJob;
+
+        @BeforeEach
+        void twoFiles() {
+            fileA = contentRepository.save(Content.create(
+                    "file-a", "member-1", "A 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/a.md"));
+            fileB = contentRepository.save(Content.create(
+                    "file-b", "member-1", "B 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/b.md"));
+            twoFileJob = jobRepository.save(QuizGenerationJob.start("member-1", "두 파일 폴더", List.of(
+                    new QuizGenerationJob.JobFile(fileA.getId(), fileA.getName()),
+                    new QuizGenerationJob.JobFile(fileB.getId(), fileB.getName()))));
+        }
+
+        // 두 호출이 모두 들어올 때까지 각 호출을 잡아 둔다 — 순차 구현이면 첫 호출이 시간 초과로 실패한다
+        @Test
+        void 한_잡의_파일들은_동시에_LLM을_탄다() {
+            CountDownLatch bothEntered = new CountDownLatch(2);
+            LlmClient gate = new GatedLlmClient(source -> {
+                bothEntered.countDown();
+                if (!bothEntered.await(WAIT_SECONDS, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("두 파일이 동시에 LLM 을 타지 않았다");
+                }
+                return List.of(mcq(source.documentUrl(), "정답"));
+            });
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+
+            parallel.generateAsync(twoFileJob.getId());
+
+            assertThat(twoFileJob.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(twoFileJob.failedFileNames()).isEmpty();
+        }
+
+        // B 가 먼저 끝나도 폴더 문항은 파일 순서(A → B)를 유지한다
+        @Test
+        void 뒤_파일이_먼저_끝나도_문항은_파일_순서대로_폴더에_담긴다() {
+            CountDownLatch bDone = new CountDownLatch(1);
+            LlmClient gate = new GatedLlmClient(source -> {
+                if (source.documentUrl().endsWith("/a.md")) {
+                    if (!bDone.await(WAIT_SECONDS, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("B 가 끝나기를 기다리다 시간 초과");
+                    }
+                    return List.of(mcq("A 질문", "A 정답"));
+                }
+                List<QuizCommand> b = List.of(mcq("B 질문", "B 정답"));
+                bDone.countDown();
+                return b;
+            });
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+
+            parallel.generateAsync(twoFileJob.getId());
+
+            QuizFolder folder = folderRepository.findById(twoFileJob.getFolderId()).orElseThrow();
+            assertThat(folder.getQuizzes()).extracting(Quiz::getQuestion, Quiz::getSourceFileId)
+                    .containsExactly(tuple("A 질문", fileA.getId()), tuple("B 질문", fileB.getId()));
+        }
+
+        // A 가 끝나고 B 가 아직 도는 중에 잡을 조회하면 progress 50 이 이미 저장되어 있어야 한다
+        @Test
+        void 먼저_끝난_파일은_나머지가_도는_중에도_잡_progress에_반영된다() throws Exception {
+            CountDownLatch bEntered = new CountDownLatch(1);
+            CountDownLatch releaseB = new CountDownLatch(1);
+            LlmClient gate = new GatedLlmClient(source -> {
+                if (source.documentUrl().endsWith("/b.md")) {
+                    bEntered.countDown();
+                    if (!releaseB.await(WAIT_SECONDS, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("B 해제를 기다리다 시간 초과");
+                    }
+                }
+                return List.of(mcq(source.documentUrl(), "정답"));
+            });
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+
+            Thread jobThread = new Thread(() -> parallel.generateAsync(twoFileJob.getId()));
+            jobThread.start();
+            try {
+                assertThat(bEntered.await(WAIT_SECONDS, TimeUnit.SECONDS)).as("B 가 LLM 에 진입").isTrue();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+                while (jobRepository.findById(twoFileJob.getId()).orElseThrow().getProgress() < 50
+                        && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                }
+                assertThat(jobRepository.findById(twoFileJob.getId()).orElseThrow().getProgress()).isEqualTo(50);
+                assertThat(twoFileJob.getStatus()).isEqualTo(QuizGenerationStatus.RUNNING);
+            } finally {
+                releaseB.countDown();
+                jobThread.join(TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
+            }
+            assertThat(twoFileJob.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(twoFileJob.getProgress()).isEqualTo(100);
+        }
+
+        @Test
+        void 병렬에서도_한_파일_실패는_부분_성공으로_남고_성공_파일만_폴더에_담긴다() {
+            LlmClient gate = new GatedLlmClient(source -> {
+                if (source.documentUrl().endsWith("/a.md")) {
+                    throw new EmptyQuizSourceException();
+                }
+                return List.of(mcq("B 질문", "B 정답"));
+            });
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+
+            parallel.generateAsync(twoFileJob.getId());
+
+            assertThat(twoFileJob.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(twoFileJob.failedFileNames()).containsExactly("A 노트");
+            assertThat(twoFileJob.failedFileDetails()).extracting(QuizGenerationJob.FailedFile::failureCode)
+                    .containsExactly(QuizGenerationFailureCode.EMPTY_CONTENT);
+            QuizFolder folder = folderRepository.findById(twoFileJob.getFolderId()).orElseThrow();
+            assertThat(folder.getSources()).extracting(fileSource -> fileSource.fileId())
+                    .containsExactly(fileB.getId());
+        }
+
+        // 통째(V4) 호출도 다른 경로처럼 Bedrock 세마포어를 거쳐야 한다 — 퍼밋 1 이면 두 파일이 겹쳐 나가지 못한다
+        @Test
+        void V4_통째_호출은_Bedrock_동시성_상한을_거친다() {
+            AtomicInteger inFlight = new AtomicInteger();
+            AtomicInteger maxInFlight = new AtomicInteger();
+            LlmClient gate = new GatedLlmClient(source -> {
+                int now = inFlight.incrementAndGet();
+                maxInFlight.accumulateAndGet(now, Math::max);
+                try {
+                    Thread.sleep(100);
+                } finally {
+                    inFlight.decrementAndGet();
+                }
+                return List.of(mcq(source.documentUrl(), "정답"));
+            });
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(1));
+
+            parallel.generateAsync(twoFileJob.getId());
+
+            assertThat(twoFileJob.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(maxInFlight.get()).as("동시에 나간 LLM 호출 수").isEqualTo(1);
+        }
+
+        QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter) {
+            return new QuizGenerationService(
+                    jobRepository, folderRepository, contentRepository, notionImageRepository, client,
+                    new ReviewCardService(reviewCardRepository), new RecordingAnalytics(),
+                    mock(GenerationBillingService.class), router, clusterGenerator, pdfGenerator,
+                    pdfTranscribeGenerator, meterRegistry,
+                    mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter);
         }
     }
 
@@ -698,8 +874,8 @@ class QuizGenerationServiceTest {
 
     static class InMemoryJobRepository implements QuizGenerationJobRepository {
 
-        private final Map<String, QuizGenerationJob> store = new HashMap<>();
-        final List<Integer> progressHistory = new ArrayList<>();
+        private final Map<String, QuizGenerationJob> store = new ConcurrentHashMap<>();
+        final List<Integer> progressHistory = new CopyOnWriteArrayList<>();
 
         @Override
         public QuizGenerationJob save(QuizGenerationJob job) {
@@ -849,6 +1025,30 @@ class QuizGenerationServiceTest {
         @Override
         public void deleteByFileId(String fileId) {
             throw new UnsupportedOperationException();
+        }
+    }
+
+    // 호출마다 테스트가 준 함수를 실행한다 — 래치로 호출을 잡아 두어 동시성·순서·중간 상태를 관찰한다
+    static class GatedLlmClient extends StubLlmClient {
+
+        interface Call {
+            List<QuizCommand> apply(QuizSourceDocument source) throws InterruptedException;
+        }
+
+        private final Call call;
+
+        GatedLlmClient(Call call) {
+            this.call = call;
+        }
+
+        @Override
+        public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
+            try {
+                return call.apply(source);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("대기 중 인터럽트", e);
+            }
         }
     }
 
