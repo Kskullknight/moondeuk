@@ -61,7 +61,10 @@ class Dev568RefusalE2eTest {
         llm = new SdkBedrockLlmClient(bedrock, quizPrompts, url -> readLocal(url),
                 OpenTelemetry.noop().getTracer("dev568-e2e"),
                 new kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata("langsmith.metadata.", Map.of()),
-                GENERATION_MODEL, 8192, 8192, false, new ImageDeliveryLimits(8000, 3_932_160L, 20));
+                GENERATION_MODEL, 8192, 8192, false, new ImageDeliveryLimits(8000, 3_932_160L, 20),
+                // E2E 는 실 Bedrock 을 한 번만 부른다 — 재시도(DEV-576)는 단위 테스트에서 검증
+                new BedrockGenerationRetry(0, java.time.Duration.ZERO,
+                        new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
     }
 
     private static byte[] readLocal(String url) {
