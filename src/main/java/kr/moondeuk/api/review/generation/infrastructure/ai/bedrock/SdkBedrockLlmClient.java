@@ -18,6 +18,7 @@ import kr.moondeuk.api.review.generation.exception.BedrockApiException;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.domain.McqPremisePolicy;
+import kr.moondeuk.api.review.generation.domain.RefusalQuizPolicy;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata;
@@ -845,11 +846,25 @@ public class SdkBedrockLlmClient implements LlmClient {
 
     // 스키마가 개수를 강제하지 못하므로 여기서 정제한다 — 불량 문항은 드롭, 상한 초과는 절단.
     // 정제 후 남은 문항은 서비스단 requireValidChoices 불변식(전 문항 유효)을 통과한다.
+    // 빈 배열·거절 안내 문항은 "학습할 내용 없음" 선언으로 보고 EmptyQuizSourceException(EMPTY_CONTENT·재시도 무의미),
+    // 구조 불량으로 전부 드롭되면 NoValidQuizException(AI_ERROR·재시도 가능) — 두 실패의 사유 코드가 다르다 (DEV-568).
     static List<QuizCommand> sanitize(List<QuizCommand> quizzes) {
         if (quizzes == null) {
             throw new NoValidQuizException();
         }
-        List<QuizCommand> valid = quizzes.stream()
+        if (quizzes.isEmpty()) {
+            throw new EmptyQuizSourceException();
+        }
+        List<QuizCommand> content = quizzes.stream()
+                .filter(quiz -> !RefusalQuizPolicy.isRefusal(quiz))
+                .toList();
+        if (content.size() < quizzes.size()) {
+            log.warn("생성 거절 안내 문항 드롭 [dropped={}, remaining={}]", quizzes.size() - content.size(), content.size());
+        }
+        if (content.isEmpty()) {
+            throw new EmptyQuizSourceException();
+        }
+        List<QuizCommand> valid = content.stream()
                 .filter(QuizCommand::isValid)
                 .filter(quiz -> quiz.choices().size() == CHOICE_COUNT && quiz.hasValidChoices())
                 .limit(MAX_QUIZ_COUNT)

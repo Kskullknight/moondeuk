@@ -11,6 +11,7 @@ import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.exception.S3DownloadException;
 import kr.moondeuk.api.review.generation.exception.TokenCountException;
+import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 
 /**
  * 퀴즈 생성 잡(파일 단위·폴더 단위) 실패 사유 코드 — 클라이언트 분기용 안정 식별자.
@@ -45,7 +46,8 @@ public enum QuizGenerationFailureCode {
         if (e instanceof ContentNotFoundException || e instanceof ContentAccessDeniedException
                 || e instanceof S3DownloadException) return SOURCE_UNAVAILABLE;
         if (e instanceof BedrockApiException || e instanceof AiResponseException
-                || e instanceof QuizJsonParseException || e instanceof TokenCountException) return AI_ERROR;
+                || e instanceof QuizJsonParseException || e instanceof TokenCountException
+                || e instanceof NoValidQuizException) return AI_ERROR;
         if (e instanceof InvalidQuizChoicesException) return INVALID_CHOICES;
         return UNKNOWN;
     }

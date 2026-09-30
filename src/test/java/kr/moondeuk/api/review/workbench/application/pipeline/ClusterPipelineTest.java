@@ -20,6 +20,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.core.task.SyncTaskExecutor;
 
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
+import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -142,9 +143,9 @@ class ClusterPipelineTest {
         when(extractor.extract(eq(CHUNKS), any()))
                 .thenReturn(new ConceptExtractor.Extraction("", List.of(), EXTRACT_CALL));
 
+        // DEV-568 — 판독 불가 자료는 EMPTY_CONTENT로 분류돼야 하므로 EmptyQuizSourceException을 던진다
         assertThatThrownBy(() -> pipeline().run(CHUNKS, context(25, "gen-model")))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("개념");
+                .isInstanceOf(EmptyQuizSourceException.class);
         verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString(), anyString(), anyString());
     }
 

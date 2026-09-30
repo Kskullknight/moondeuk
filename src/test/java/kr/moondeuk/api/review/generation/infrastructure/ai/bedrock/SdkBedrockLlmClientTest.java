@@ -132,6 +132,39 @@ class SdkBedrockLlmClientTest {
                 .isInstanceOf(NoValidQuizException.class);
     }
 
+    // DEV-568 — 모델이 "학습할 내용 없음"을 선언하는 채널: 빈 배열. EMPTY_CONTENT(재시도 무의미)로 분류돼야 하므로
+    // 구조 불량(NoValidQuiz·재시도 가능)과 다른 예외를 던진다.
+    @Test
+    void sanitize_모델이_빈_배열을_반환하면_EmptyQuizSource예외를_던진다() {
+        assertThatThrownBy(() -> SdkBedrockLlmClient.sanitize(List.of()))
+                .isInstanceOf(EmptyQuizSourceException.class);
+    }
+
+    @Test
+    void sanitize_거절_안내_문항만_있으면_EmptyQuizSource예외를_던진다() {
+        // 관측 사례(DEV-568) — 거절 안내가 유효한 4지선다 구조로 나와 구조 검증을 통과했다.
+        QuizCommand refusal = quiz(
+                "학습 자료에서 추출할 수 있는 핵심 개념이 없어 문제를 만들 수 없습니다. 유효한 자료를 제공해 주세요.",
+                "유효한 자료 없음",
+                List.of("방향 오류", "정상 스캔 필요", "유효한 자료 없음", "텍스트 인식 불가"));
+
+        assertThatThrownBy(() -> SdkBedrockLlmClient.sanitize(List.of(refusal)))
+                .isInstanceOf(EmptyQuizSourceException.class);
+    }
+
+    @Test
+    void sanitize_거절_안내_문항은_드롭하고_정상_문항만_남긴다() {
+        QuizCommand refusal = quiz(
+                "자료가 부족해 문제를 생성할 수 없습니다.",
+                "유효한 자료 없음",
+                List.of("유효한 자료 없음", "A", "B", "C"));
+        QuizCommand valid = validQuiz(1);
+
+        List<QuizCommand> result = SdkBedrockLlmClient.sanitize(List.of(refusal, valid));
+
+        assertThat(result).containsExactly(valid);
+    }
+
     @Nested
     class LLM_호출_스팬_계측 {
 
