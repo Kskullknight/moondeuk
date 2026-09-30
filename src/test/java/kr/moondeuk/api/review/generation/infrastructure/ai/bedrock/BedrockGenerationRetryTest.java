@@ -1,0 +1,190 @@
+package kr.moondeuk.api.review.generation.infrastructure.ai.bedrock;
+
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import kr.moondeuk.api.review.generation.exception.BedrockApiException;
+import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
+import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.core.exception.SdkClientException;
+import software.amazon.awssdk.services.bedrockruntime.model.BedrockRuntimeException;
+import software.amazon.awssdk.services.bedrockruntime.model.ThrottlingException;
+import software.amazon.awssdk.services.bedrockruntime.model.ValidationException;
+
+import java.io.IOException;
+import java.net.SocketTimeoutException;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+// 생성 호출 재시도(DEV-576) — 일시 오류만, 리프 호출 단위로, 상한 안에서 다시 부른다.
+class BedrockGenerationRetryTest {
+
+    private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+
+    private BedrockGenerationRetry retry(int maxRetries) {
+        return new BedrockGenerationRetry(maxRetries, Duration.ZERO, meterRegistry);
+    }
+
+    // 예외 목록을 순서대로 던지고 그 뒤에는 값을 돌려주는 호출 — 시도 횟수를 센다
+    private static final class Flaky {
+        final AtomicInteger calls = new AtomicInteger();
+        final Deque<RuntimeException> failures;
+
+        Flaky(RuntimeException... failures) {
+            this.failures = new ArrayDeque<>(List.of(failures));
+        }
+
+        String call() {
+            calls.incrementAndGet();
+            RuntimeException next = failures.poll();
+            if (next != null) {
+                throw next;
+            }
+            return "ok";
+        }
+    }
+
+    private static BedrockApiException throttled() {
+        ThrottlingException aws = ThrottlingException.builder().statusCode(429).message("Too many requests").build();
+        return new BedrockApiException("ThrottlingException", 429, aws);
+    }
+
+    private static BedrockApiException serverError() {
+        BedrockRuntimeException aws = (BedrockRuntimeException) BedrockRuntimeException.builder()
+                .statusCode(503).message("Service unavailable").build();
+        return new BedrockApiException("ServiceUnavailableException", 503, aws);
+    }
+
+    private static BedrockApiException connectionReset() {
+        return new BedrockApiException(SdkClientException.create("connection reset", new IOException("reset")));
+    }
+
+    private static BedrockApiException readTimeout() {
+        return new BedrockApiException(
+                SdkClientException.create("Read timed out", new SocketTimeoutException("Read timed out")));
+    }
+
+    private static BedrockApiException badRequest() {
+        ValidationException aws = ValidationException.builder().statusCode(400).message("invalid input").build();
+        return new BedrockApiException("ValidationException", 400, aws);
+    }
+
+    private double retried(String reason) {
+        return meterRegistry.counter("quiz.generation.retried", "operation", "generate", "reason", reason).count();
+    }
+
+    @Test
+    void 스로틀_429_는_재시도_후_성공하고_throttle_사유로_계측된다() {
+        Flaky flaky = new Flaky(throttled());
+
+        String result = retry(2).run("generate", flaky::call);
+
+        assertThat(result).isEqualTo("ok");
+        assertThat(flaky.calls.get()).isEqualTo(2);
+        assertThat(retried("throttle")).isEqualTo(1);
+    }
+
+    @Test
+    void 서버_5xx_는_재시도한다() {
+        Flaky flaky = new Flaky(serverError());
+
+        assertThat(retry(2).run("generate", flaky::call)).isEqualTo("ok");
+        assertThat(flaky.calls.get()).isEqualTo(2);
+        assertThat(retried("server_error")).isEqualTo(1);
+    }
+
+    @Test
+    void 연결_끊김은_재시도한다() {
+        Flaky flaky = new Flaky(connectionReset());
+
+        assertThat(retry(2).run("generate", flaky::call)).isEqualTo("ok");
+        assertThat(flaky.calls.get()).isEqualTo(2);
+        assertThat(retried("client_error")).isEqualTo(1);
+    }
+
+    @Test
+    void 입력_거부_400_은_재시도_없이_즉시_실패한다() {
+        BedrockApiException failure = badRequest();
+        Flaky flaky = new Flaky(failure);
+
+        assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(failure);
+        assertThat(flaky.calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void 읽기_타임아웃은_재시도하지_않는다() {
+        BedrockApiException failure = readTimeout();
+        Flaky flaky = new Flaky(failure);
+
+        assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(failure);
+        assertThat(flaky.calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void 응답_JSON_파싱_실패는_다른_일시_오류와_같은_상한까지_재시도한다() {
+        Flaky flaky = new Flaky(new QuizJsonParseException("end_turn", new IOException("bad json")),
+                new QuizJsonParseException("end_turn", new IOException("bad json")));
+
+        assertThat(retry(2).run("generate", flaky::call)).isEqualTo("ok");
+        assertThat(flaky.calls.get()).isEqualTo(3);
+        assertThat(retried("json_parse")).isEqualTo(2);
+    }
+
+    @Test
+    void 응답_JSON_파싱_실패도_상한을_소진하면_마지막_예외를_던진다() {
+        QuizJsonParseException last = new QuizJsonParseException("end_turn", new IOException("bad json"));
+        Flaky flaky = new Flaky(new QuizJsonParseException("end_turn", new IOException("bad json")),
+                new QuizJsonParseException("end_turn", new IOException("bad json")), last);
+
+        assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(last);
+        assertThat(flaky.calls.get()).isEqualTo(3);
+    }
+
+    @Test
+    void 출력_상한에_잘린_파싱_실패는_재시도하지_않는다() {
+        QuizJsonParseException failure = new QuizJsonParseException("max_tokens", new IOException("truncated"));
+        Flaky flaky = new Flaky(failure);
+
+        assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(failure);
+        assertThat(flaky.calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void 재시도를_소진하면_마지막_예외를_그대로_던진다() {
+        BedrockApiException last = throttled();
+        Flaky flaky = new Flaky(throttled(), throttled(), last);
+
+        assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(last);
+        assertThat(flaky.calls.get()).isEqualTo(3);
+        assertThat(retried("throttle")).isEqualTo(2);
+    }
+
+    @Test
+    void 최대_재시도_0_이면_비활성이다() {
+        BedrockApiException failure = throttled();
+        Flaky flaky = new Flaky(failure);
+
+        assertThatThrownBy(() -> retry(0).run("generate", flaky::call)).isSameAs(failure);
+        assertThat(flaky.calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void 재시도_대상이_아닌_도메인_예외는_그대로_던진다() {
+        NoValidQuizException failure = new NoValidQuizException();
+        Flaky flaky = new Flaky(failure);
+
+        assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(failure);
+        assertThat(flaky.calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void 음수_재시도_횟수는_기동을_거부한다() {
+        assertThatThrownBy(() -> new BedrockGenerationRetry(-1, Duration.ZERO, meterRegistry))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+}

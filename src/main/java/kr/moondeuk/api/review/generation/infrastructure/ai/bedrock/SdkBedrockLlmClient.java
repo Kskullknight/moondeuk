@@ -144,6 +144,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     private final int summaryMaxTokens;
     private final boolean captureContent;
     private final ImageDeliveryLimits imageDeliveryLimits;
+    private final BedrockGenerationRetry retry;
 
     public SdkBedrockLlmClient(BedrockRuntimeClient bedrockClient,
                                QuizPromptProvider promptProvider,
@@ -154,7 +155,8 @@ public class SdkBedrockLlmClient implements LlmClient {
                                @Value("${app.ai.bedrock.sdk.max-tokens}") int maxTokens,
                                @Value("${app.ai.bedrock.stacked.summary-max-tokens:8192}") int summaryMaxTokens,
                                @Value("${app.observability.genai.capture-content}") boolean captureContent,
-                               ImageDeliveryLimits imageDeliveryLimits) {
+                               ImageDeliveryLimits imageDeliveryLimits,
+                               BedrockGenerationRetry retry) {
         this.bedrockClient = bedrockClient;
         this.promptProvider = promptProvider;
         this.s3ContentReader = s3ContentReader;
@@ -165,6 +167,7 @@ public class SdkBedrockLlmClient implements LlmClient {
         this.summaryMaxTokens = summaryMaxTokens;
         this.captureContent = captureContent;
         this.imageDeliveryLimits = imageDeliveryLimits;
+        this.retry = retry;
     }
 
     @Override
@@ -234,24 +237,25 @@ public class SdkBedrockLlmClient implements LlmClient {
             if (captureContent) {
                 span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
             }
-            ConverseResponse response;
-            try {
-                response = bedrockClient.converse(request -> request
-                        .modelId(summaryModelId)
-                        .system(SystemContentBlock.fromText(systemPrompt))
-                        .messages(Message.builder()
-                                .role(ConversationRole.USER)
-                                .content(ContentBlock.fromText(userPrompt))
-                                .build())
-                        .inferenceConfig(config -> config.maxTokens(effectiveMaxTokens)));
-            } catch (AwsServiceException e) {
-                log.error("Bedrock 요약 호출 실패 [{} / HTTP {} / model={}]",
-                        awsErrorCode(e), e.statusCode(), summaryModelId, e);
-                throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
-            } catch (SdkClientException e) {
-                log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
-                throw new BedrockApiException(e);
-            }
+            ConverseResponse response = retry.run("summarize", () -> {
+                try {
+                    return bedrockClient.converse(request -> request
+                            .modelId(summaryModelId)
+                            .system(SystemContentBlock.fromText(systemPrompt))
+                            .messages(Message.builder()
+                                    .role(ConversationRole.USER)
+                                    .content(ContentBlock.fromText(userPrompt))
+                                    .build())
+                            .inferenceConfig(config -> config.maxTokens(effectiveMaxTokens)));
+                } catch (AwsServiceException e) {
+                    log.error("Bedrock 요약 호출 실패 [{} / HTTP {} / model={}]",
+                            awsErrorCode(e), e.statusCode(), summaryModelId, e);
+                    throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
+                } catch (SdkClientException e) {
+                    log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
+                    throw new BedrockApiException(e);
+                }
+            });
             tagUsage(span, response, summaryModelId);
             String summary = response.output().message().content().stream()
                     .map(ContentBlock::text)
@@ -305,21 +309,22 @@ public class SdkBedrockLlmClient implements LlmClient {
                     .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(documentBytes)))
                     .build()));
             blocks.add(ContentBlock.fromText(userPrompt));
-            ConverseResponse response;
-            try {
-                response = bedrockClient.converse(request -> request
-                        .modelId(transcribeModelId)
-                        .system(SystemContentBlock.fromText(systemPrompt))
-                        .messages(Message.builder().role(ConversationRole.USER).content(blocks).build())
-                        .inferenceConfig(config -> config.maxTokens(maxOutputTokens)));
-            } catch (AwsServiceException e) {
-                log.error("Bedrock 텍스트 변환 호출 실패 [{} / HTTP {} / model={}]", awsErrorCode(e), e.statusCode(),
-                        transcribeModelId, e);
-                throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
-            } catch (SdkClientException e) {
-                log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
-                throw new BedrockApiException(e);
-            }
+            ConverseResponse response = retry.run("transcribe", () -> {
+                try {
+                    return bedrockClient.converse(request -> request
+                            .modelId(transcribeModelId)
+                            .system(SystemContentBlock.fromText(systemPrompt))
+                            .messages(Message.builder().role(ConversationRole.USER).content(blocks).build())
+                            .inferenceConfig(config -> config.maxTokens(maxOutputTokens)));
+                } catch (AwsServiceException e) {
+                    log.error("Bedrock 텍스트 변환 호출 실패 [{} / HTTP {} / model={}]", awsErrorCode(e),
+                            e.statusCode(), transcribeModelId, e);
+                    throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
+                } catch (SdkClientException e) {
+                    log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
+                    throw new BedrockApiException(e);
+                }
+            });
             tagUsage(span, response, transcribeModelId);
             String text = response.output().message().content().stream()
                     .map(ContentBlock::text)
@@ -524,31 +529,33 @@ public class SdkBedrockLlmClient implements LlmClient {
             if (captureContent) {
                 span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
             }
-            ConverseResponse response;
-            try {
-                response = bedrockClient.converse(request -> request
-                        .modelId(generationModelId)
-                        .system(SystemContentBlock.fromText(systemPrompt))
-                        .messages(Message.builder()
-                                .role(ConversationRole.USER)
-                                .content(ContentBlock.fromText(userPrompt))
-                                .build())
-                        .outputConfig(output -> output.textFormat(format -> format
-                                .type(OutputFormatType.JSON_SCHEMA)
-                                .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
-                                        .name("concepts")
-                                        .description("학습 목표와 핵심 개념 목록")
-                                        .schema(CONCEPT_SCHEMA)))))
-                        .inferenceConfig(config -> config.maxTokens(maxTokens)));
-            } catch (AwsServiceException e) {
-                log.error("Bedrock 개념 추출 호출 실패 [{} / HTTP {}]", awsErrorCode(e), e.statusCode(), e);
-                throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
-            } catch (SdkClientException e) {
-                log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
-                throw new BedrockApiException(e);
-            }
-            tagUsage(span, response, generationModelId);
-            return extractConcepts(response, span);
+            return retry.run("extract_concepts", () -> {
+                ConverseResponse response;
+                try {
+                    response = bedrockClient.converse(request -> request
+                            .modelId(generationModelId)
+                            .system(SystemContentBlock.fromText(systemPrompt))
+                            .messages(Message.builder()
+                                    .role(ConversationRole.USER)
+                                    .content(ContentBlock.fromText(userPrompt))
+                                    .build())
+                            .outputConfig(output -> output.textFormat(format -> format
+                                    .type(OutputFormatType.JSON_SCHEMA)
+                                    .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
+                                            .name("concepts")
+                                            .description("학습 목표와 핵심 개념 목록")
+                                            .schema(CONCEPT_SCHEMA)))))
+                            .inferenceConfig(config -> config.maxTokens(maxTokens)));
+                } catch (AwsServiceException e) {
+                    log.error("Bedrock 개념 추출 호출 실패 [{} / HTTP {}]", awsErrorCode(e), e.statusCode(), e);
+                    throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
+                } catch (SdkClientException e) {
+                    log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
+                    throw new BedrockApiException(e);
+                }
+                tagUsage(span, response, generationModelId);
+                return extractConcepts(response, span);
+            });
         } catch (RuntimeException e) {
             span.recordException(e);
             span.setStatus(StatusCode.ERROR);
@@ -651,35 +658,38 @@ public class SdkBedrockLlmClient implements LlmClient {
                 .content(blocks)
                 .build();
 
-        ConverseResponse response;
-        long converseStart = System.nanoTime();
-        try {
-            response = bedrockClient.converse(request -> request
-                    .modelId(modelId)
-                    .system(SystemContentBlock.fromText(systemPrompt))
-                    .messages(message)
-                    .outputConfig(output -> output.textFormat(format -> format
-                            .type(OutputFormatType.JSON_SCHEMA)
-                            .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
-                                    .name("quizzes")
-                                    .description("생성된 퀴즈 목록")
-                                    .schema(QUIZZES_SCHEMA)))))
-                    .inferenceConfig(config -> config.maxTokens(maxTokens)));
-        } catch (AwsServiceException e) {
-            // 에러코드는 도메인 예외 메시지에 담아 잡 상태 API까지 전달하고, AWS 상세 메시지는 로그로만 남긴다.
-            String errorCode = awsErrorCode(e);
-            String awsMessage = e.awsErrorDetails() != null
-                    ? e.awsErrorDetails().errorMessage() : e.getMessage();
-            log.error("Bedrock 호출 실패 [{} / HTTP {}]: {}", errorCode, e.statusCode(), awsMessage, e);
-            throw new BedrockApiException(errorCode, e.statusCode(), e);
-        } catch (SdkClientException e) {
-            log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
-            throw new BedrockApiException(e);
-        }
+        // 재시도 단위는 converse + 파싱 — 문서 다운로드·블록 구성은 위에서 끝나 다시 하지 않는다 (DEV-576)
+        return retry.run("generate", () -> {
+            ConverseResponse response;
+            long converseStart = System.nanoTime();
+            try {
+                response = bedrockClient.converse(request -> request
+                        .modelId(modelId)
+                        .system(SystemContentBlock.fromText(systemPrompt))
+                        .messages(message)
+                        .outputConfig(output -> output.textFormat(format -> format
+                                .type(OutputFormatType.JSON_SCHEMA)
+                                .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
+                                        .name("quizzes")
+                                        .description("생성된 퀴즈 목록")
+                                        .schema(QUIZZES_SCHEMA)))))
+                        .inferenceConfig(config -> config.maxTokens(maxTokens)));
+            } catch (AwsServiceException e) {
+                // 에러코드는 도메인 예외 메시지에 담아 잡 상태 API까지 전달하고, AWS 상세 메시지는 로그로만 남긴다.
+                String errorCode = awsErrorCode(e);
+                String awsMessage = e.awsErrorDetails() != null
+                        ? e.awsErrorDetails().errorMessage() : e.getMessage();
+                log.error("Bedrock 호출 실패 [{} / HTTP {}]: {}", errorCode, e.statusCode(), awsMessage, e);
+                throw new BedrockApiException(errorCode, e.statusCode(), e);
+            } catch (SdkClientException e) {
+                log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
+                throw new BedrockApiException(e);
+            }
 
-        metadata.tag(span, "bedrock_ms", elapsedMs(converseStart));
-        tagUsage(span, response);
-        return extractQuizCommands(response, span);
+            metadata.tag(span, "bedrock_ms", elapsedMs(converseStart));
+            tagUsage(span, response);
+            return extractQuizCommands(response, span);
+        });
     }
 
     // 워크벤치 실행 중이면 스팬에 run·파이프라인을 남긴다 — 관측 플랫폼에서 실행별 비용을 골라내는 키 (DEV-442)
