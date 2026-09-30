@@ -18,8 +18,9 @@ import java.util.function.Supplier;
 // 않기 위해서다. 대신 여기서 사유를 가려 리프 호출 단위로만 다시 부른다(파일 단위 재시도는 클러스터 하나의 429 에
 // 임베딩·요약·생성 전체를 반복하므로 제외).
 //  - 스로틀(429)·5xx·연결 오류: maxRetries 까지. 첫 호출이 거절된 것이라 추가 과금 없음
-//  - 응답 JSON 파싱 실패(stopReason 이 max_tokens 가 아닌 경우): 1회만. 출력이 비결정적이라 재호출로 대개 정상이지만
-//    두 번 과금이라 상한을 따로 둔다. max_tokens 절단은 다시 불러도 같은 길이에서 잘리므로 제외
+//  - 응답 JSON 파싱 실패(stopReason 이 max_tokens 가 아닌 경우): 같은 상한. 구조화 출력이 어긋난 드문 사건이라 재호출로
+//    대개 정상이고, 재과금 비용은 빈도가 낮아 무시할 수준(2026-09-30 결정). max_tokens 절단은 다시 불러도 같은 길이에서
+//    잘리므로 제외
 //  - 타임아웃·400·403·404·도메인 예외: 즉시 실패(BedrockTransientErrors)
 // 재시도로 살아난 건은 Sentry 에 가지 않으므로 WARN 로그와 quiz.generation.retried 카운터(operation·reason)로 관측한다.
 @Slf4j
@@ -27,7 +28,6 @@ import java.util.function.Supplier;
 public class BedrockGenerationRetry {
 
     static final String METRIC = "quiz.generation.retried";
-    private static final int JSON_PARSE_MAX_RETRIES = 1;
 
     private final int maxRetries;
     private final Duration delay;
@@ -50,21 +50,15 @@ public class BedrockGenerationRetry {
     // call 은 "converse + 응답 파싱" 한 단위. 준비 단계(S3 다운로드 등)는 밖에 두어 다시 하지 않는다.
     public <T> T run(String operation, Supplier<T> call) {
         int retries = 0;
-        int jsonParseRetries = 0;
         while (true) {
             try {
                 return call.get();
             } catch (RuntimeException e) {
                 String reason = retryReason(e);
-                boolean exhausted = reason == null || retries >= maxRetries
-                        || ("json_parse".equals(reason) && jsonParseRetries >= JSON_PARSE_MAX_RETRIES);
-                if (exhausted) {
+                if (reason == null || retries >= maxRetries) {
                     throw e;
                 }
                 retries++;
-                if ("json_parse".equals(reason)) {
-                    jsonParseRetries++;
-                }
                 meterRegistry.counter(METRIC, "operation", operation, "reason", reason).increment();
                 log.warn("Bedrock {} 재시도 [reason={}, attempt={}/{}]: {}", operation, reason,
                         retries + 1, maxRetries + 1, e.getMessage());

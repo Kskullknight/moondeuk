@@ -126,13 +126,23 @@ class BedrockGenerationRetryTest {
     }
 
     @Test
-    void 응답_JSON_파싱_실패는_한_번만_재시도한다() {
-        QuizJsonParseException second = new QuizJsonParseException("end_turn", new IOException("bad json"));
-        Flaky flaky = new Flaky(new QuizJsonParseException("end_turn", new IOException("bad json")), second);
+    void 응답_JSON_파싱_실패는_다른_일시_오류와_같은_상한까지_재시도한다() {
+        Flaky flaky = new Flaky(new QuizJsonParseException("end_turn", new IOException("bad json")),
+                new QuizJsonParseException("end_turn", new IOException("bad json")));
 
-        assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(second);
-        assertThat(flaky.calls.get()).isEqualTo(2);
-        assertThat(retried("json_parse")).isEqualTo(1);
+        assertThat(retry(2).run("generate", flaky::call)).isEqualTo("ok");
+        assertThat(flaky.calls.get()).isEqualTo(3);
+        assertThat(retried("json_parse")).isEqualTo(2);
+    }
+
+    @Test
+    void 응답_JSON_파싱_실패도_상한을_소진하면_마지막_예외를_던진다() {
+        QuizJsonParseException last = new QuizJsonParseException("end_turn", new IOException("bad json"));
+        Flaky flaky = new Flaky(new QuizJsonParseException("end_turn", new IOException("bad json")),
+                new QuizJsonParseException("end_turn", new IOException("bad json")), last);
+
+        assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(last);
+        assertThat(flaky.calls.get()).isEqualTo(3);
     }
 
     @Test
