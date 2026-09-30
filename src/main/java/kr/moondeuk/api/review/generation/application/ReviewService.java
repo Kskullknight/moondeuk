@@ -73,9 +73,9 @@ public class ReviewService {
         // 분할 경로(cluster·PDF 슬라이스)도 문서 전체 토큰 상한을 그대로 적용한다(2026-09-14 결정) — 대용량 문서는 문 앞에서 거부.
         try {
             contents.values().forEach(content -> {
-                // 문서 바이트 상한(4.5MB)은 통째(V4) 경로에만 건다 — 분할 경로 PDF 는 슬라이스가 4.5MB 이하이고,
+                // 문서 바이트 상한(4.5MB)은 통째(WHOLE_FILE) 경로에만 건다 — 분할 경로 PDF 는 슬라이스가 4.5MB 이하이고,
                 // 이미지 위주 대용량 PDF 가 토큰 게이트는 통과할 수 있다(DEV-422).
-                if (router.route(content) == GenerationRoute.V4) {
+                if (router.route(content) == GenerationRoute.WHOLE_FILE) {
                     tokenPolicy.checkDocumentBytes(content);
                 }
                 tokenPolicy.check(content);
