@@ -266,7 +266,7 @@ class ReviewServiceTest {
         }
 
         @Test
-        void cluster_모드에서도_모든_파일에_토큰_검사를_하고_바이트_가드는_V4_파일에만_건다() {
+        void cluster_모드에서도_모든_파일에_토큰_검사를_하고_바이트_가드는_WHOLE_FILE_파일에만_건다() {
             ReviewService clusterMode = new ReviewService(contentRepository, jobRepository, generationService,
                     new FolderNamingPolicy(255, "제목 없음"), billingService, tokenPolicy,
                     new GenerationRouter("cluster", false), analytics, meterRegistry);
@@ -278,8 +278,8 @@ class ReviewServiceTest {
 
             verify(tokenPolicy).check(file1);   // md → CLUSTER 지만 토큰 검사는 그대로
             verify(tokenPolicy).check(file2);   // pdf → PDF_SLICES 지만 토큰 검사는 그대로
-            verify(tokenPolicy).check(docx);    // docx → V4
-            verify(tokenPolicy).checkDocumentBytes(docx);          // 바이트 가드는 V4 파일에만
+            verify(tokenPolicy).check(docx);    // docx → WHOLE_FILE
+            verify(tokenPolicy).checkDocumentBytes(docx);          // 바이트 가드는 WHOLE_FILE 파일에만
             verify(tokenPolicy, never()).checkDocumentBytes(file1);
         }
     }

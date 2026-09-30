@@ -264,10 +264,10 @@ public class QuizGenerationService {
 
     // 라우터가 정한 경로로 파일 하나의 커맨드를 만든다 — 예외는 파일 실패 정책이 받는다 (DEV-422)
     // 세마포어는 LLM 리프 호출에서만 잡는다. 파일 처리 전체를 감싸면 안에서 다시 퍼밋을 잡는 CLUSTER·PDF 경로와
-    // 중첩되어 바깥이 퍼밋을 전부 쥔 채 안쪽을 기다리는 데드락이 난다. V4 는 리프가 이 호출 자체라 여기서 잡는다.
+    // 중첩되어 바깥이 퍼밋을 전부 쥔 채 안쪽을 기다리는 데드락이 난다. WHOLE_FILE 은 리프가 이 호출 자체라 여기서 잡는다.
     private List<QuizCommand> generateByRoute(GenerationRoute route, Content content) {
         return switch (route) {
-            case V4 -> limiter.run(() -> llmClient.generateQuizCommands(quizSource(content), ""));
+            case WHOLE_FILE -> limiter.run(() -> llmClient.generateQuizCommands(quizSource(content), ""));
             case CLUSTER -> {
                 logDroppedNotionImages(content);
                 yield clusterGenerator.generate(content);

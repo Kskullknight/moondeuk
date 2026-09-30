@@ -23,8 +23,8 @@ import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import lombok.extern.slf4j.Slf4j;
 
-// 운영 PDF_SLICES 경로(DEV-422): pdf(·pptx 렌더 pdf) 를 페이지 슬라이스(≤4.5MB·≤N페이지)로 나눠 슬라이스마다 v4 호출,
-// 문항 수는 ceil(예산/슬라이스 수)씩 지시하고 슬라이스 순으로 합쳐 예산에서 절단한다. 슬라이스가 하나면 기존 v4 통째와 동일.
+// 운영 PDF_SLICES 경로(DEV-422): pdf(·pptx 렌더 pdf) 를 페이지 슬라이스(≤4.5MB·≤N페이지)로 나눠 슬라이스마다 통째(WHOLE_FILE 과 같은 프롬프트) 호출,
+// 문항 수는 ceil(예산/슬라이스 수)씩 지시하고 슬라이스 순으로 합쳐 예산에서 절단한다. 슬라이스가 하나면 WHOLE_FILE 과 동일.
 // 슬라이스는 이미지 위주 PDF 라 텍스트 임베딩·클러스터링을 태울 수 없다 — 멀티모달 텍스트 변환은 후속 티켓.
 @Slf4j
 @Component
@@ -71,7 +71,7 @@ public class SlicedPdfQuizGenerator {
                 PdfSliceParams.byteBudget(maxSliceBytes, maxPagesPerSlice));
         List<PdfSliceArtifact> slices = sliced.slices();
         if (slices.size() <= 1) {
-            // 분할이 무의미하면 기존 v4 와 같은 통째 호출 — 슬라이스 파생물은 TTL 로 정리된다
+            // 분할이 무의미하면 WHOLE_FILE 과 같은 통째 호출 — 슬라이스 파생물은 TTL 로 정리된다
             return llmClient.generateQuizCommands(QuizSourceDocument.withoutImages(content.getUrl()), "");
         }
         int perSlice = (int) Math.ceil(totalBudget / (double) slices.size());
@@ -101,7 +101,7 @@ public class SlicedPdfQuizGenerator {
         return merged.size() > totalBudget ? List.copyOf(merged.subList(0, totalBudget)) : List.copyOf(merged);
     }
 
-    // 슬라이스 하나의 v4 호출. 표지·목차처럼 유효 문항이 0개인 슬라이스가 있어도 파일 전체를 실패시키지 않는다 —
+    // 슬라이스 하나의 통째 호출. 표지·목차처럼 유효 문항이 0개인 슬라이스가 있어도 파일 전체를 실패시키지 않는다 —
     // 빈 목록으로 두고 전부 비었을 때만 호출자가 NoValidQuizException 을 던진다 (DEV-422).
     // 계약(perSlice) 초과분은 절단한다 — 앞 슬라이스가 예산을 독식해 뒤 슬라이스가 버려지는 것을 막는다.
     private List<QuizCommand> generateSlice(int index, String url, String instruction, int perSlice) {

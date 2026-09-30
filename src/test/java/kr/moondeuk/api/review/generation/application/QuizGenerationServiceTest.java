@@ -513,9 +513,9 @@ class QuizGenerationServiceTest {
                     .containsExactly(fileB.getId());
         }
 
-        // 통째(V4) 호출도 다른 경로처럼 Bedrock 세마포어를 거쳐야 한다 — 퍼밋 1 이면 두 파일이 겹쳐 나가지 못한다
+        // 통째(WHOLE_FILE) 호출도 다른 경로처럼 Bedrock 세마포어를 거쳐야 한다 — 퍼밋 1 이면 두 파일이 겹쳐 나가지 못한다
         @Test
-        void V4_통째_호출은_Bedrock_동시성_상한을_거친다() {
+        void 통째_파일_호출은_Bedrock_동시성_상한을_거친다() {
             AtomicInteger inFlight = new AtomicInteger();
             AtomicInteger maxInFlight = new AtomicInteger();
             LlmClient gate = new GatedLlmClient(source -> {
