@@ -13,6 +13,7 @@ import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
+import kr.moondeuk.api.review.generation.domain.GenerationSource;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
@@ -544,6 +545,27 @@ class QuizGenerationServiceTest {
 
             assertThat(analytics.events).containsExactly("quiz_generation_completed");
             assertThat(analytics.lastSourceType).isEqualTo("notion");
+        }
+
+        @Test
+        void 이미지_출처_잡_성공_시_source_type이_image() {
+            // 촬영·앨범 이미지는 클라에서 스캔 PDF로 올라오므로 서버는 파일과 못 가른다 —
+            // 잡에 실린 클라이언트 선언 출처(IMAGE)로 계측한다(DEV-571).
+            RecordingAnalytics analytics = new RecordingAnalytics();
+            generationService = serviceWith(analytics);
+            content = contentRepository.save(Content.create(
+                    "file-image-evt", "member-1", "필기 사진", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/file/member-1/scan.md"));
+            QuizGenerationJob imageJob = jobRepository.save(
+                    QuizGenerationJob.start("member-1", "필기 사진",
+                            List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName())),
+                            GenerationSource.IMAGE));
+            llmClient.commands = List.of(mcq("광합성이란?", "빛으로 양분 합성"));
+
+            generationService.generateAsync(imageJob.getId());
+
+            assertThat(analytics.events).containsExactly("quiz_generation_completed");
+            assertThat(analytics.lastSourceType).isEqualTo("image");
         }
 
         @Test

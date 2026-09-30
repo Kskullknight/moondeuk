@@ -98,7 +98,7 @@ public class ReviewService {
             List<QuizGenerationJob.JobFile> files = folder.fileIds().stream()
                     .map(fileId -> new QuizGenerationJob.JobFile(fileId, contents.get(fileId).getName()))
                     .toList();
-            jobs.add(QuizGenerationJob.start(memberId, resolveName(folder, contents), files));
+            jobs.add(QuizGenerationJob.start(memberId, resolveName(folder, contents), files, folder.source()));
         }
 
         // 과금은 검증 통과 후·잡 저장 전 — 파일당 1크레딧 선차감(구독 크레딧 먼저). 합계 부족이면 403이고 잡은 없다.

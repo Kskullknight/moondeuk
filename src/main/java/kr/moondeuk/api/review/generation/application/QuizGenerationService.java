@@ -166,8 +166,10 @@ public class QuizGenerationService {
                     folder.getQuizzes().stream().map(Quiz::getId).toList(), Instant.now());
             job.succeed(folder.getId());
             double durationSeconds = (System.nanoTime() - startNanos) / 1_000_000_000.0;
+            // 노션은 서버가 콘텐츠로 판정하므로 우선. 아니면 클라이언트가 선언한 출처(file·image)를 그대로 계측한다(DEV-571).
+            String sourceType = anyNotion ? "notion" : job.getSource().analyticsValue();
             analytics.quizGenerationCompleted(job.getMemberId(), folder.getQuizzes().size(),
-                    durationSeconds, anyNotion ? "notion" : "file");
+                    durationSeconds, sourceType);
             // 새 카드는 즉시 due — 앱이 죽어 있어도 다음 발사 틱에 푸시로 잠금화면을 깨운다 (DEV-528)
             pushRescheduler.scheduleImmediate(job.getMemberId());
         } catch (Exception e) {

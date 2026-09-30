@@ -13,6 +13,10 @@ public record GenerateReviewRequest(
             @Schema(description = "폴더 이름 — 생략하면 자동 명명(파일 1개: 콘텐츠명, N개: \"{첫 콘텐츠명} 외 N-1개\")")
             String name,
             @Schema(description = "폴더로 묶을 파일(콘텐츠) ID 목록", requiredMode = Schema.RequiredMode.REQUIRED)
-            List<String> fileIds) {
+            List<String> fileIds,
+            @Schema(description = "업로드 출처 계측용(DEV-571) — 촬영·앨범 이미지를 스캔 PDF로 올린 경우 \"image\". "
+                    + "생략하면 일반 파일로 간주. 노션 경로는 서버가 판정하므로 보낼 필요 없음.",
+                    allowableValues = {"image", "file"})
+            String sourceType) {
     }
 }

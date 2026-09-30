@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.repository;
 
+import kr.moondeuk.api.review.generation.domain.GenerationSource;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.support.AbstractPersistenceTest;
@@ -24,6 +25,23 @@ class QuizGenerationJobPersistenceTest extends AbstractPersistenceTest {
 
         // then
         assertThat(jobRepository.findById(job.getId())).isPresent();
+    }
+
+    @Test
+    void 이미지_출처를_저장하고_복원한다() {
+        // 기본(미지정)은 FILE, 명시하면 IMAGE 로 왕복된다(DEV-571).
+        QuizGenerationJob fileJob = QuizGenerationJob.start("member-1", "파일 노트",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-1", "파일 노트")));
+        QuizGenerationJob imageJob = QuizGenerationJob.start("member-1", "필기 사진",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-2", "필기 사진")),
+                GenerationSource.IMAGE);
+        jobRepository.save(fileJob);
+        jobRepository.save(imageJob);
+
+        assertThat(jobRepository.findById(fileJob.getId()).orElseThrow().getSource())
+                .isEqualTo(GenerationSource.FILE);
+        assertThat(jobRepository.findById(imageJob.getId()).orElseThrow().getSource())
+                .isEqualTo(GenerationSource.IMAGE);
     }
 
     @Test

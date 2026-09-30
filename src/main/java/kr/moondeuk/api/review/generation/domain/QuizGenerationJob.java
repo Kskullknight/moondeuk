@@ -52,8 +52,16 @@ public class QuizGenerationJob {
     private String errorMessage;
     private Instant createdAt;
     private List<JobFile> files;
+    // 클라이언트가 선언한 업로드 출처(파일 계열). PostHog source_type 계측용(DEV-571) — 노션은 생성 시점에
+    // 콘텐츠로 판정하므로 여기 담기지 않는다(기본 FILE).
+    private GenerationSource source;
 
     public static QuizGenerationJob start(String memberId, String folderName, List<JobFile> files) {
+        return start(memberId, folderName, files, GenerationSource.FILE);
+    }
+
+    public static QuizGenerationJob start(String memberId, String folderName, List<JobFile> files,
+                                          GenerationSource source) {
         QuizGenerationJob job = new QuizGenerationJob();
         job.id = UUID.randomUUID().toString();
         job.memberId = memberId;
@@ -62,6 +70,7 @@ public class QuizGenerationJob {
         job.status = QuizGenerationStatus.PENDING;
         job.progress = 0;
         job.createdAt = Instant.now();
+        job.source = source != null ? source : GenerationSource.FILE;
         return job;
     }
 
@@ -69,13 +78,13 @@ public class QuizGenerationJob {
                                                  QuizGenerationStatus status, int progress, String folderId,
                                                  String errorMessage, Instant createdAt, List<JobFile> files) {
         return reconstitute(id, memberId, folderName, status, progress, folderId, null, errorMessage,
-                createdAt, files);
+                createdAt, files, GenerationSource.FILE);
     }
 
     public static QuizGenerationJob reconstitute(String id, String memberId, String folderName,
                                                  QuizGenerationStatus status, int progress, String folderId,
                                                  QuizGenerationFailureCode failureCode, String errorMessage,
-                                                 Instant createdAt, List<JobFile> files) {
+                                                 Instant createdAt, List<JobFile> files, GenerationSource source) {
         QuizGenerationJob job = new QuizGenerationJob();
         job.id = id;
         job.memberId = memberId;
@@ -87,6 +96,8 @@ public class QuizGenerationJob {
         job.errorMessage = errorMessage;
         job.createdAt = createdAt;
         job.files = files;
+        // V11 이전 잡 행은 source 컬럼이 null — 파일로 간주(계측 값 공백 방지).
+        job.source = source != null ? source : GenerationSource.FILE;
         return job;
     }
 
