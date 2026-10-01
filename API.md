@@ -596,14 +596,18 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
 | folders | object[] | O | 생성할 폴더 목록(폴더당 잡 1개). 빈 배열 불가 |
-| folders[].name | string | - | 폴더 이름. 생략하면 자동 명명(아래 규칙 참조) |
+| folders[].name | string | - | 폴더 이름. 생략하면 자동 명명(아래 규칙 참조). **사용자가 직접 입력한 경우에만 보낼 것** — 보내면 생성 완료 후에도 그 이름이 유지되고 AI 제목(DEV-567)이 적용되지 않는다 |
 | folders[].fileIds | string[] | O | 폴더로 묶을 콘텐츠(파일) ID 목록. `Content` 응답의 `fileId` 를 그대로 사용 |
+| folders[].sourceType | string | - | 업로드 출처 `"image"` / `"file"`(DEV-571 계측 + DEV-567 명명). 촬영·앨범 이미지를 스캔 PDF로 올렸으면 `"image"`. 생략 시 일반 파일. 노션은 서버가 판정하므로 보낼 필요 없음 |
 
-폴더 이름 규칙 (DEV-293)
+폴더 이름 규칙 (DEV-293 · DEV-567)
 
-- **자동 명명**(`name` 생략): 첫 콘텐츠 이름을 기반으로 하고, 파일이 2개 이상이면 `" 외 N개"` 접미사를 붙인다(파일 1개: `첫 콘텐츠명`, N개: `"{첫 콘텐츠명} 외 N-1개"`).
+- **자동 명명**(`name` 생략):
+  - **이미지**(`sourceType="image"`): `"MM/dd 사진 문제집"`(KST 날짜) — 클라 합성 PDF 파일명이 무의미해 서버가 짓는다(DEV-567).
+  - 그 외: 첫 콘텐츠 이름을 기반으로 하고, 파일이 2개 이상이면 `" 외 N개"` 접미사를 붙인다(파일 1개: `첫 콘텐츠명`, N개: `"{첫 콘텐츠명} 외 N-1개"`).
   - **파일 업로드 유래** 콘텐츠는 이름에서 **마지막 확장자를 제거**한다(`note.pdf` → `note`). **노션 유래**는 페이지 제목을 그대로 쓴다.
   - 결과가 빈 문자열이면 기본값 **`"제목 없음"`** 을 쓴다.
+- **AI 제목**(DEV-567): **이미지 폴더**(`sourceType="image"` + `name` 생략)는 생성 `SUCCEEDED` 시점에 생성된 퀴즈 내용 기반 AI 제목으로 바뀐다 — `"MM/dd 사진 문제집"`은 생성 중 표시용 임시 이름이다. AI 제목 생성이 실패하면 임시 이름이 그대로 남는다. 파일·노션 유래 자동 명명 이름은 그대로 유지된다(전 소스 확대는 후속).
 - 이름이 **255자(UTF-16)** 를 넘으면 **자소(grapheme) 경계에서 절단**한다 — 이모지·결합 문자가 중간에서 깨지지 않는다. 자동 명명의 `" 외 N개"` 접미사는 절단 시에도 보존되고 앞부분이 줄어든다.
 - `name` 을 직접 지정한 경우에도 앞뒤 공백 제거(trim)와 255자 절단은 동일하게 적용된다(확장자 제거는 없음).
 
@@ -621,7 +625,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
-| jobs[].folderName | string | 해당 잡이 만들 폴더 이름(자동 명명 포함) |
+| jobs[].folderName | string | 해당 잡이 만들 폴더 이름(자동 명명 포함). 자동 명명 **이미지** 잡은 생성 완료 시 AI 제목으로 바뀌므로 임시 이름으로 취급할 것(DEV-567) |
 | jobs[].jobId | string | 생성된 잡 식별자(폴링에 사용) |
 | jobs[].status | `QuizGenerationStatus` | 접수 직후 상태(`PENDING`) |
 
@@ -668,7 +672,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | status | `QuizGenerationStatus` | PENDING / RUNNING / SUCCEEDED / FAILED |
 | progress | int | 진행률 0–100 |
 | folderId | string \| null | 성공 시 생성된 퀴즈 폴더 id, 그 외 `null` |
-| folderName | string \| null | 확정된 폴더 이름 |
+| folderName | string \| null | 폴더 이름. **자동 명명 이미지 잡은 `SUCCEEDED` 시점에 생성 내용 기반 AI 제목으로 바뀐다**(DEV-567) — 완료 후에는 시작 응답의 이름 대신 이 값을 쓸 것. 사용자 지정·파일·노션 유래 이름은 그대로 유지 |
 | failedFiles | string[] | 생성에 실패한 파일 이름 목록(부분 실패 시 채워짐, 없으면 빈 배열) |
 | failedFileDetails | object[] | 실패 파일별 상세 — `{ fileName, failureCode, errorMessage }`(없으면 빈 배열) |
 | failureCode | `QuizGenerationFailureCode` \| null | **실패 사유 코드(클라이언트 분기용)** — `EMPTY_CONTENT` / `PDF_PARSE_FAILED` / `PDF_PROCESSING_FAILED` / `SOURCE_UNAVAILABLE` / `AI_ERROR` / `INVALID_CHOICES` / `UNKNOWN`. 전 파일이 같은 코드로 실패하면 그 코드, 갈리면 `UNKNOWN`(→ `failedFileDetails` 참조). 성공·진행 중과 V28 이전 실패 잡은 `null`. `errorMessage` 는 표시용 문장이라 분기에 쓰지 말 것 |

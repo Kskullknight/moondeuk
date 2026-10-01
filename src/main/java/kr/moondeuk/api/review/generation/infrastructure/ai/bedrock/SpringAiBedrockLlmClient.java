@@ -61,6 +61,11 @@ public class SpringAiBedrockLlmClient implements LlmClient {
         throw new UnsupportedOperationException("PDF 텍스트 변환은 SDK 클라이언트만 지원한다");
     }
 
+    @Override
+    public String generateFolderTitle(String modelId, String systemPrompt, String userPrompt) {
+        throw new UnsupportedOperationException("폴더 제목 생성(DEV-567)은 SDK 클라이언트만 지원한다");
+    }
+
     private static final Duration PRESIGN_DURATION = Duration.ofMinutes(10);
 
     private final ChatClient chatClient;

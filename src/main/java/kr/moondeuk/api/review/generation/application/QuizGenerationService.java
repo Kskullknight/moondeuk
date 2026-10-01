@@ -67,6 +67,7 @@ public class QuizGenerationService {
     private final TaskExecutor executor;
     private final BedrockConcurrencyLimiter limiter;
     private final LlmFileTrace fileTrace;
+    private final FolderTitleGenerator titleGenerator;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
@@ -84,7 +85,8 @@ public class QuizGenerationService {
                                  PushRescheduler pushRescheduler,
                                  @Qualifier("virtualTaskExecutor") TaskExecutor executor,
                                  BedrockConcurrencyLimiter limiter,
-                                 LlmFileTrace fileTrace) {
+                                 LlmFileTrace fileTrace,
+                                 FolderTitleGenerator titleGenerator) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
         this.contentRepository = contentRepository;
@@ -102,6 +104,7 @@ public class QuizGenerationService {
         this.executor = executor;
         this.limiter = limiter;
         this.fileTrace = fileTrace;
+        this.titleGenerator = titleGenerator;
     }
 
     // 잡 실행 동안 MDC에 jobId를 심는다 — 로그의 구조화 필드이자 Sentry 이벤트 태그(SentryMdcContextProcessor)가 된다.
@@ -169,6 +172,12 @@ public class QuizGenerationService {
                     .map(fileId -> new QuizFolderSource(fileId,
                             sourceTypeOf(loadedContents.get(fileId))))
                     .toList();
+            // 폴더 생성 직전에 AI 제목으로 교체한다(DEV-567) — 폴더는 이 아래에서 처음 생기므로 사용자
+            // rename 과 경합이 없다. 사용자 지정 이름은 건드리지 않고, 제목 생성 실패는 기존 이름 폴백.
+            // 적용 대상은 이미지 소스만(파일명이 무의미한 소스) — shouldAutoTitle 참조.
+            if (job.shouldAutoTitle()) {
+                job.applyGeneratedTitle(titleGenerator.generate(job.getFolderName(), commands));
+            }
             QuizFolder folder = QuizFolder.create(job.getMemberId(), job.getFolderName(),
                     sources, commands).folder();
             folderRepository.save(folder);

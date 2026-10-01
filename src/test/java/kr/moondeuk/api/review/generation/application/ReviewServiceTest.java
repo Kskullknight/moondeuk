@@ -15,6 +15,7 @@ import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
 import kr.moondeuk.api.review.generation.application.dto.StartedJob;
 import kr.moondeuk.api.review.generation.domain.FolderNamingPolicy;
+import kr.moondeuk.api.review.generation.domain.GenerationSource;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
@@ -68,9 +69,11 @@ class ReviewServiceTest {
         tokenPolicy = mock(LlmInputTokenPolicy.class);
         analytics = new QuizGenerationServiceTest.RecordingAnalytics();
         meterRegistry = new SimpleMeterRegistry();
+        // 고정 클럭 — UTC 2026-09-27T20:00 = KST 2026-09-28 05:00. 사진 임시 이름의 KST 날짜 경계를 같이 검증한다.
         reviewService = new ReviewService(contentRepository, jobRepository, generationService,
                 new FolderNamingPolicy(255, "제목 없음"), billingService, tokenPolicy, new GenerationRouter("v4", false),
-                analytics, meterRegistry);
+                analytics, meterRegistry,
+                java.time.Clock.fixed(java.time.Instant.parse("2026-09-27T20:00:00Z"), java.time.ZoneOffset.UTC));
 
         file1 = contentRepository.save(Content.create("file-1", "member-1", "1주차", FileType.MD, 10L, "https://s3/1.md"));
         file2 = contentRepository.save(Content.create("file-2", "member-1", "2주차", FileType.PDF, 20L, "https://s3/2.pdf"));
@@ -175,6 +178,43 @@ class ReviewServiceTest {
             assertThat(started.get(0).folderName()).isEqualTo("내 폴더");
         }
 
+        // DEV-567 — 이미지(스캔 PDF) 소스는 서버가 사진 임시 이름을 짓는다. 클라는 이름을 보내지 않는다.
+        // 날짜는 KST — 고정 클럭 2026-09-27T20:00Z 는 KST 로 09-28 이다.
+        @Test
+        void 이미지_소스가_이름을_생략하면_사진_임시_이름으로_자동_명명한다() {
+            List<StartedJob> started = reviewService.startGeneration(
+                    "member-1", List.of(new FolderPlan(null, List.of(file1.getId()), GenerationSource.IMAGE)));
+
+            assertThat(started.get(0).folderName()).isEqualTo("09/28 사진 문제집");
+            assertThat(jobRepository.findById(started.get(0).jobId()).orElseThrow().isAutoNamed()).isTrue();
+        }
+
+        @Test
+        void 이미지_소스도_이름을_지정하면_그_이름을_쓰고_USER다() {
+            List<StartedJob> started = reviewService.startGeneration(
+                    "member-1", List.of(new FolderPlan("내 사진첩", List.of(file1.getId()), GenerationSource.IMAGE)));
+
+            assertThat(started.get(0).folderName()).isEqualTo("내 사진첩");
+            assertThat(jobRepository.findById(started.get(0).jobId()).orElseThrow().isAutoNamed()).isFalse();
+        }
+
+        // DEV-567 — 이름 출처를 잡에 남긴다. 사용자 지정 이름은 AI 제목으로 덮어쓰지 않기 위해서다.
+        @Test
+        void 지정_이름_잡은_이름_출처가_USER다() {
+            List<StartedJob> started = reviewService.startGeneration(
+                    "member-1", List.of(new FolderPlan("내 폴더", List.of(file1.getId()))));
+
+            assertThat(jobRepository.findById(started.get(0).jobId()).orElseThrow().isAutoNamed()).isFalse();
+        }
+
+        @Test
+        void 이름_생략_잡은_이름_출처가_AUTO다() {
+            List<StartedJob> started = reviewService.startGeneration(
+                    "member-1", List.of(new FolderPlan(null, List.of(file1.getId()))));
+
+            assertThat(jobRepository.findById(started.get(0).jobId()).orElseThrow().isAutoNamed()).isTrue();
+        }
+
         @Test
         void 없는_파일이면_ContentNotFoundException을_던진다() {
             // when & then
@@ -269,7 +309,8 @@ class ReviewServiceTest {
         void cluster_모드에서도_모든_파일에_토큰_검사를_하고_바이트_가드는_WHOLE_FILE_파일에만_건다() {
             ReviewService clusterMode = new ReviewService(contentRepository, jobRepository, generationService,
                     new FolderNamingPolicy(255, "제목 없음"), billingService, tokenPolicy,
-                    new GenerationRouter("cluster", false), analytics, meterRegistry);
+                    new GenerationRouter("cluster", false), analytics, meterRegistry,
+                    java.time.Clock.systemUTC());
             Content docx = contentRepository.save(Content.create("file-3", "member-1", "3주차", FileType.DOCX, 30L,
                     "https://s3/3.docx"));
 
@@ -449,7 +490,8 @@ class ReviewServiceTest {
         final List<String> firedJobIds = new ArrayList<>();
 
         RecordingGenerationService() {
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                    null);
         }
 
         @Override

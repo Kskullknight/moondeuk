@@ -89,6 +89,21 @@ public class SdkBedrockLlmClient implements LlmClient {
             }
             """;
 
+    // 폴더 제목 생성(DEV-567) — 제목 하나 응답 스키마. 길이 제약은 프롬프트 + FolderNamingPolicy 절단으로 강제한다.
+    static final String FOLDER_TITLE_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "title": {"type": "string", "description": "자료 주제를 요약한 간결한 명사구 제목 (15자 내외, 최대 30자)"}
+              },
+              "required": ["title"],
+              "additionalProperties": false
+            }
+            """;
+
+    // 제목은 짧다 — 공용 상한(maxTokens)을 쓰지 않고 작게 잡아 모델 폭주를 차단한다.
+    static final int FOLDER_TITLE_MAX_TOKENS = 256;
+
     // 클러스터 실험(DEV-417) — 학습 목표·핵심 개념 목록 추출 응답 스키마
     static final String CONCEPT_SCHEMA = """
             {
@@ -563,6 +578,77 @@ public class SdkBedrockLlmClient implements LlmClient {
             throw e;
         } finally {
             span.end();
+        }
+    }
+
+    // 폴더 제목 생성(DEV-567) — 퀴즈 질문 목록 1회 호출로 제목 하나를 JSON 스키마로 강제 추출.
+    @Override
+    public String generateFolderTitle(String titleModelId, String systemPrompt, String userPrompt) {
+        Span span = tracer.spanBuilder("chat " + titleModelId).startSpan();
+        tagWorkbench(span);
+        try (Scope ignored = span.makeCurrent()) {
+            span.setAttribute("gen_ai.system", "aws.bedrock");
+            metadata.tagDefaults(span);
+            span.setAttribute("gen_ai.operation.name", "chat");
+            span.setAttribute("gen_ai.request.model", titleModelId);
+            span.setAttribute("gen_ai.request.max_tokens", FOLDER_TITLE_MAX_TOKENS);
+            if (captureContent) {
+                span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
+            }
+            return retry.run("folder_title", () -> {
+                ConverseResponse response;
+                try {
+                    response = bedrockClient.converse(request -> request
+                            .modelId(titleModelId)
+                            .system(SystemContentBlock.fromText(systemPrompt))
+                            .messages(Message.builder()
+                                    .role(ConversationRole.USER)
+                                    .content(ContentBlock.fromText(userPrompt))
+                                    .build())
+                            .outputConfig(output -> output.textFormat(format -> format
+                                    .type(OutputFormatType.JSON_SCHEMA)
+                                    .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
+                                            .name("folder_title")
+                                            .description("학습 자료 폴더 제목")
+                                            .schema(FOLDER_TITLE_SCHEMA)))))
+                            .inferenceConfig(config -> config.maxTokens(FOLDER_TITLE_MAX_TOKENS)));
+                } catch (AwsServiceException e) {
+                    log.error("Bedrock 폴더 제목 호출 실패 [{} / HTTP {}]", awsErrorCode(e), e.statusCode(), e);
+                    throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
+                } catch (SdkClientException e) {
+                    log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
+                    throw new BedrockApiException(e);
+                }
+                tagUsage(span, response, titleModelId);
+                return extractFolderTitle(response, span);
+            });
+        } catch (RuntimeException e) {
+            span.recordException(e);
+            span.setStatus(StatusCode.ERROR);
+            span.setAttribute("error.type", e.getClass().getSimpleName());
+            throw e;
+        } finally {
+            span.end();
+        }
+    }
+
+    // 제목 JSON → 문자열. 비어 있으면 그대로 돌려준다 — 폴백(기존 이름 유지)은 호출자 몫.
+    private String extractFolderTitle(ConverseResponse response, Span span) {
+        String json = response.output().message().content().stream()
+                .map(ContentBlock::text)
+                .filter(text -> text != null && !text.isBlank())
+                .findFirst()
+                .orElseThrow(() -> new QuizJsonParseException(response.stopReasonAsString(), null));
+        if (captureContent) {
+            span.setAttribute("gen_ai.completion", json);
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(json, new TypeReference<>() {});
+            Object title = parsed.get("title");
+            return title == null ? "" : title.toString();
+        } catch (Exception e) {
+            log.error("폴더 제목 응답 파싱 실패 [응답 길이: {}]", json.length(), e);
+            throw new QuizJsonParseException(response.stopReasonAsString(), e);
         }
     }
 

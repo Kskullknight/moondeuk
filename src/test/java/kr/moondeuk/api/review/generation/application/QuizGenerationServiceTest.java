@@ -20,6 +20,8 @@ import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
+import kr.moondeuk.api.review.generation.domain.FolderNameOrigin;
+import kr.moondeuk.api.review.generation.domain.FolderNamingPolicy;
 import kr.moondeuk.api.review.generation.domain.GenerationSource;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
@@ -32,6 +34,7 @@ import kr.moondeuk.api.content.domain.ImageType;
 import kr.moondeuk.api.content.domain.NotionImage;
 import kr.moondeuk.api.content.repository.NotionImageRepository;
 import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.FolderTitlePromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmFileTrace;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
@@ -41,6 +44,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import org.slf4j.MDC;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.core.task.SyncTaskExecutor;
 import org.springframework.core.task.TaskExecutor;
@@ -113,18 +117,34 @@ class QuizGenerationServiceTest {
                         List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()))));
     }
 
-    // 기본은 동기 실행기 — 파일 팬아웃이 호출 스레드에서 순차로 돌아 기존 테스트가 실행 순서에 의존하지 않는다
+    // 기본은 동기 실행기 — 파일 팬아웃이 호출 스레드에서 순차로 돌아 기존 테스트가 실행 순서에 의존하지 않는다.
+    // 폴더 제목 생성(DEV-567)도 기본은 비활성 — 제목 흐름은 폴더_제목_자동_생성 테스트만 켠다.
     QuizGenerationService serviceWith(PostHogAnalytics analytics) {
         return serviceWith(new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8), analytics);
     }
 
     QuizGenerationService serviceWith(TaskExecutor executor, BedrockConcurrencyLimiter limiter,
                                       PostHogAnalytics analytics) {
+        return serviceWith(llmClient, executor, limiter, analytics, titleGenerator(llmClient, false));
+    }
+
+    QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter,
+                                      PostHogAnalytics analytics, FolderTitleGenerator titleGenerator) {
         return new QuizGenerationService(
-                jobRepository, folderRepository, contentRepository, notionImageRepository, llmClient,
+                jobRepository, folderRepository, contentRepository, notionImageRepository, client,
                 new ReviewCardService(reviewCardRepository), analytics, mock(GenerationBillingService.class),
                 router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, meterRegistry,
-                mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace);
+                mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace,
+                titleGenerator);
+    }
+
+    FolderTitleGenerator titleGenerator(LlmClient client, boolean enabled) {
+        return new FolderTitleGenerator(client,
+                new FolderTitlePromptProvider(
+                        new ClassPathResource("prompts/folder-title-system.st"),
+                        new ClassPathResource("prompts/folder-title-user.st")),
+                new FolderNamingPolicy(255, "제목 없음"),
+                new BedrockConcurrencyLimiter(8), meterRegistry, enabled, "title-model");
     }
 
     // 운영과 같은 가상 스레드 실행기 — 파일 팬아웃이 실제로 병렬인지 검증할 때만 쓴다
@@ -554,12 +574,8 @@ class QuizGenerationServiceTest {
         }
 
         QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter) {
-            return new QuizGenerationService(
-                    jobRepository, folderRepository, contentRepository, notionImageRepository, client,
-                    new ReviewCardService(reviewCardRepository), new RecordingAnalytics(),
-                    mock(GenerationBillingService.class), router, clusterGenerator, pdfGenerator,
-                    pdfTranscribeGenerator, meterRegistry,
-                    mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace);
+            return QuizGenerationServiceTest.this.serviceWith(client, executor, limiter,
+                    new RecordingAnalytics(), titleGenerator(client, false));
         }
     }
 
@@ -678,12 +694,86 @@ class QuizGenerationServiceTest {
         }
 
         QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter) {
-            return new QuizGenerationService(
-                    jobRepository, folderRepository, contentRepository, notionImageRepository, client,
-                    new ReviewCardService(reviewCardRepository), new RecordingAnalytics(),
-                    mock(GenerationBillingService.class), router, clusterGenerator, pdfGenerator,
-                    pdfTranscribeGenerator, meterRegistry,
-                    mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace);
+            return QuizGenerationServiceTest.this.serviceWith(client, executor, limiter,
+                    new RecordingAnalytics(), titleGenerator(client, false));
+        }
+    }
+
+    @Nested
+    class 폴더_제목_자동_생성 {
+
+        QuizGenerationJob imageJob;
+
+        @BeforeEach
+        void enableTitleGeneration() {
+            generationService = serviceWith(llmClient, new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8),
+                    new RecordingAnalytics(), titleGenerator(llmClient, true));
+            llmClient.commands = List.of(mcq("라운드 로빈이란?", "답"));
+            // AI 제목 적용 대상 — 자동 명명 + 이미지 소스(2026-10-01 이미지 한정 결정).
+            imageJob = jobRepository.save(QuizGenerationJob.start(
+                    "member-1", "09/28 사진 문제집",
+                    List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName())),
+                    GenerationSource.IMAGE));
+        }
+
+        @Test
+        void 자동_명명_이미지_잡은_완료_시_AI_제목으로_폴더를_만들고_잡_폴더명도_갱신한다() {
+            llmClient.folderTitle = "운영체제 스케줄링";
+
+            generationService.generateAsync(imageJob.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(imageJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.getFolderName()).isEqualTo("운영체제 스케줄링");
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getName())
+                    .isEqualTo("운영체제 스케줄링");
+            assertThat(llmClient.lastFolderTitleUserPrompt).contains("라운드 로빈이란?");
+        }
+
+        @Test
+        void 파일_소스는_자동_명명이어도_제목을_생성하지_않는다() {
+            // 이미지 한정(2026-10-01) — 파일·노션 유래 이름(파일명·페이지 제목)은 그대로 둔다. 전 소스 확대는 후속.
+            llmClient.folderTitle = "운영체제 스케줄링";
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.getFolderName()).isEqualTo("공부 노트");
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getName())
+                    .isEqualTo("공부 노트");
+            assertThat(llmClient.lastFolderTitleUserPrompt).isNull();
+        }
+
+        @Test
+        void 사용자가_이름을_지정한_이미지_잡은_제목을_생성하지_않는다() {
+            QuizGenerationJob named = jobRepository.save(QuizGenerationJob.start(
+                    "member-1", "내 폴더",
+                    List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName())),
+                    GenerationSource.IMAGE, FolderNameOrigin.USER));
+            llmClient.folderTitle = "운영체제 스케줄링";
+
+            generationService.generateAsync(named.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(named.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.getFolderName()).isEqualTo("내 폴더");
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getName())
+                    .isEqualTo("내 폴더");
+            assertThat(llmClient.lastFolderTitleUserPrompt).isNull();
+        }
+
+        @Test
+        void 제목_생성이_실패해도_잡은_성공하고_기존_이름을_쓴다() {
+            llmClient.folderTitle = null; // 제목 호출이 예외를 던진다
+
+            generationService.generateAsync(imageJob.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(imageJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.getFolderName()).isEqualTo("09/28 사진 문제집");
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getName())
+                    .isEqualTo("09/28 사진 문제집");
         }
     }
 
@@ -1239,6 +1329,19 @@ class QuizGenerationServiceTest {
         public String transcribeDocument(String modelId, String documentUrl, String systemPrompt,
                                          String userPrompt, int maxOutputTokens) {
             throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
+
+        // DEV-567 — 지정한 제목 반환. null이면 폴더 제목 생성 실패를 시뮬레이션한다.
+        String folderTitle;
+        String lastFolderTitleUserPrompt;
+
+        @Override
+        public String generateFolderTitle(String modelId, String systemPrompt, String userPrompt) {
+            lastFolderTitleUserPrompt = userPrompt;
+            if (folderTitle == null) {
+                throw new RuntimeException("폴더 제목 생성 실패");
+            }
+            return folderTitle;
         }
 
         @Override
