@@ -25,7 +25,7 @@
   let run = null;      // 마지막 실행 결과 (폴링·costs·grades로 갱신)
   let timer = null;    // 폴링 타이머
 
-  const COLORS = { baseline: "var(--p-baseline)", refine: "var(--p-refine)", semantic: "var(--p-semantic)", cluster: "var(--p-cluster)" };
+  const COLORS = { baseline: "var(--p-baseline)", semantic: "var(--p-semantic)", cluster: "var(--p-cluster)" };
   const colorOf = id => COLORS[id] || "var(--p-other)";
   const dot = id => `<span class="dot" style="background:${colorOf(id)}"></span>`;
 
@@ -122,10 +122,6 @@
     baseline: {
       desc: "문서 통째로 1회 생성(프로덕션 v4 + 예산 문항 수 지시). 요약 모델 미사용",
       opts: [] },
-    refine: {
-      desc: "롤링 요약 + α 임계로 순서대로 경계 판정(DEV-415). 요약 모델 사용. 예산은 세그먼트 중요도 비율로 배분",
-      opts: [{ key: "boundaryAlpha", label: "경계 α", type: "number", ph: "0.75", step: "0.05", hint: "sim < α×기준선이면 경계" },
-             { key: "minSegmentChunks", label: "최소 세그먼트 청크", type: "number", ph: "2" }] },
     semantic: {
       desc: "인접 청크 임베딩 거리로 경계 판정(LLM 0회). 요약 모델 사용. 예산은 세그먼트 중요도 비율로 배분",
       opts: [{ key: "targetChars", label: "목표 세그먼트(자)", type: "number", ph: "10000" },
@@ -541,7 +537,7 @@
           `<ol>${(q.choices || []).map(ch => `<li class="${ch === q.answer ? "ans" : ""}">${esc(ch)}</li>`).join("")}</ol></div>`;
       }).join("") + "</details>";
 
-    // 메타 — semantic 거리·refine 경계·cluster k 결정·LLM 호출
+    // 메타 — semantic 거리·cluster k 결정·LLM 호출
     const metaOf = id => {
       const meta = r.pipelines[id].meta || {};
       let html = "";
@@ -551,11 +547,8 @@
         html += `<div class="muted">인접 거리 (1−cos) · median ${num(meta.median)} · MAD ${num(meta.mad)} · target/max/min ${meta.targetChars}/${meta.maxChars}/${meta.minChars}${meta.oversizedSegments && meta.oversizedSegments.length ? " · 과대 세그먼트 " + esc(meta.oversizedSegments.join(",")) : ""}</div>` +
           `<div class="bars">${meta.distances.map((d, i) => `<i class="${cuts.has(i) ? "cut" : ""}" style="height:${(d / max * 100).toFixed(0)}%" title="청크 ${i}|${i + 1}: ${num(d)}"></i>`).join("")}</div>`;
       }
-      if (meta.budget !== undefined && !meta.concepts && !meta.boundaries && !meta.distances) {
+      if (meta.budget !== undefined && !meta.concepts && !meta.distances) {
         html += `<div class="muted">예산 ${esc(meta.budget)}문항 지시 적용</div>`;
-      }
-      if (meta.budgetSource === "request") {
-        html += `<div class="muted">경계 α ${esc(meta.boundaryAlpha)} · 최소 세그먼트 청크 ${esc(meta.minSegmentChunks)}</div>`;
       }
       if (meta.kMethod) {
         html += `<div class="muted">학습 목표 (${meta.learningGoalSource === "summaries" ? "청크 그룹 요약" : "개념 추출"})</div><div>${esc(meta.learningGoal || "")}</div>` +
@@ -566,10 +559,6 @@
             `<div class="bars">${h.map((d, i) => `<i class="${i === cut ? "cut" : ""}" style="height:${(d / max * 100).toFixed(0)}%" title="병합 ${i + 1}: ${num(d)} → 남은 클러스터 ${h.length - i}"></i>`).join("")}</div>`;
         }
         if (meta.concepts) html += `<ol>${meta.concepts.map(x => `<li>${esc(x)}</li>`).join("")}</ol>`;
-      }
-      if (meta.boundaries) {
-        html += `<div class="muted">경계 판정 (sim &lt; α×baseline)${meta.budgetSource ? " · 예산: " + esc(meta.budgetSource) : ""}</div><table><tr><th>청크</th><th>sim</th><th>baseline</th><th>threshold</th><th>경계</th></tr>` +
-          meta.boundaries.map(b => `<tr><td>${b.chunkIndex}</td><td>${num(b.similarity)}</td><td>${b.baselineMean == null ? "–" : num(b.baselineMean)}</td><td>${b.threshold == null ? "–" : num(b.threshold)}</td><td>${b.boundary ? "✂" : ""}</td></tr>`).join("") + "</table>";
       }
       const steps = r.pipelines[id].steps || [];
       if (steps.length) {

@@ -74,12 +74,12 @@
    요청 `transcribeModelId`, 기억 키 `dev.workbench.trModel`). 생략 시 서버의 `PDF_TRANSCRIBE_MODEL_ID`. 실제 쓴 모델은 실행 결과 `transcribeModelId` 에 남는다.
    같은 파일·같은 모델은 S3 텍스트 변환 캐시를 재사용한다. 텍스트 변환 LLM 비용은 LangSmith 에서 슬롯과 별도 키 `transcribe` 로 집계돼 상태 줄에 표시된다.
 2. **파이프라인 팔레트 → 실행 슬롯** — 팔레트 카드의 "슬롯에 추가"로 슬롯(최대 4개)을 만들고 슬롯 카드 안에서 옵션을 바꾼다
-   (refine: 경계 α·최소 세그먼트 청크 / semantic: target·max·min 자 / cluster: 클러스터당 최소 문항 — 목표 min(개념 수, 예산)을 클러스터 분량 비례로 나누고, 배분은 결과 메타 "문항 배분 [..]"에 표시).
+   (semantic: target·max·min 자 / cluster: 클러스터당 최소 문항 — 목표 min(개념 수, 예산)을 클러스터 분량 비례로 나누고, 배분은 결과 메타 "문항 배분 [..]"에 표시).
    같은 파이프라인을 다른 옵션으로 여러 번 넣을 수 있고, 서버가 `id#n` 키를 붙인다. 옵션 정의는 `PIPELINE_SPECS`(설정에만 있고 여기 없는 파이프라인은 옵션 없이 추가 가능).
    실행 → `POST /api/dev/workbench/runs` body `{ fileId, summaryModelId, generationModelId, totalBudget?, split?, slots: [{pipeline, options}] }`.
 3. **진행** — `GET /api/dev/workbench/runs/{runId}` 를 `RUNNING` 동안 2초 간격 폴링. 상태 칩(마우스 올리면 슬롯 옵션 요약) + 슬롯별 소요 시간.
 4. **비교** — 세그먼트 타임라인(cluster 는 청크마다 소속 클러스터 번호), 슬롯별 결과 열: 옵션 전부 한 줄씩(기본값은 "(기본)" 표기) · 지표 표(문항 수·위치 십분위·중복·추정 토큰·지연·그룹 수·LLM 호출·채점) ·
-   문항(출처 청크 배지 + PASS/FAIL 채점 버튼) · 배분 근거 · 메타(semantic 인접 거리 막대·refine 경계 판정 표·cluster k 결정·병합 거리·개념 목록·LLM 호출 표), 원본 JSON 보기/다운로드.
+   문항(출처 청크 배지 + PASS/FAIL 채점 버튼) · 배분 근거 · 메타(semantic 인접 거리 막대·cluster k 결정·병합 거리·개념 목록·LLM 호출 표), 원본 JSON 보기/다운로드.
 5. **채점** — 문항의 PASS/FAIL 토글(같은 버튼 재클릭은 해제) → 400ms 디바운스로 `PUT /api/dev/workbench/runs/{runId}/grades` 저장. FAIL율이 지표 "채점" 행에 반영된다.
 6. **비용** — `POST /api/dev/workbench/runs/{runId}/costs` 로 LangSmith 실사용 토큰·비용·문항당 비용을 지표에 반영(트레이스 지연 시 몇 초 뒤 재시도).
 

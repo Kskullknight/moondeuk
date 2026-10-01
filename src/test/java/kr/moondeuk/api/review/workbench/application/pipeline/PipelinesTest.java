@@ -8,19 +8,13 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import kr.moondeuk.api.review.generation.application.StackedQuizGenerationService;
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
-import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult;
 import org.mockito.ArgumentCaptor;
 import kr.moondeuk.api.support.StackedSummaryPrompts;
-import kr.moondeuk.api.review.generation.application.dto.StackedOverrides;
-import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.BoundaryDecision;
-import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.SegmentPlan;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
-import kr.moondeuk.api.review.workbench.domain.Provenance;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -84,70 +78,6 @@ class PipelinesTest {
             assertThat(result.steps().get(0).modelId()).isEqualTo("gen-model");
             assertThat(result.meta()).containsEntry("budget", 25);
             verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString());
-        }
-    }
-
-    @Nested
-    class Refine {
-
-        @Test
-        void 기존_적층_서비스에_위임하고_세그먼트_생성_수로_출처를_복원한다() {
-            // given — 세그먼트1 [0,2) 2문항, 세그먼트2 [2,3) 1문항
-            StackedQuizGenerationService stacked = mock(StackedQuizGenerationService.class);
-            List<BoundaryDecision> boundaries = List.of(new BoundaryDecision(1, 0.9, null, null, false));
-            when(stacked.generateFromChunks(CHUNKS, "model", null, new StackedOverrides(25, null, null)))
-                    .thenReturn(new StackedGenerationResult(3, 2,
-                    List.of(quiz("q1"), quiz("q2"), quiz("q3")),
-                    List.of(new StackedGenerationResult.SummaryStep(1, 1, "model", 10, 5, 3L, "요약")),
-                    boundaries,
-                    List.of(new SegmentPlan(1, 0, 2, 6, "핵심", 2, 2), new SegmentPlan(2, 2, 3, 3, "보조", 1, 1)),
-                    List.of(new LlmCallRecord("allocate", null, null, 1, 1, 1L))));
-
-            // when
-            PipelineResult result = new RefinePipeline(stacked).run(CHUNKS, CONTEXT);
-
-            // then
-            assertThat(result.quizzes()).extracting(PipelineResult.GeneratedQuiz::provenance)
-                    .containsExactly(new Provenance(0, 2), new Provenance(0, 2), new Provenance(2, 3));
-            assertThat(result.groups()).extracting(PipelineResult.Group::quizCount).containsExactly(2, 1);
-            assertThat(result.groups()).extracting(PipelineResult.Group::weight).containsExactly(6, 3);
-            assertThat(result.steps()).extracting(LlmCallRecord::kind).containsExactly("summary", "allocate");
-            assertThat(result.steps().get(0).modelId()).isEqualTo("model");
-            assertThat(result.meta()).containsEntry("boundaries", boundaries)
-                    .containsEntry("budgetSource", "request")
-                    .containsEntry("boundaryAlpha", "default");
-        }
-
-        @Test
-        void 경계_옵션은_오버라이드로_서비스에_전달된다() {
-            StackedQuizGenerationService stacked = mock(StackedQuizGenerationService.class);
-            PipelineContext ctx = new PipelineContext(CONTEXT.chunkEmbeddings(), "model", null, 10,
-                    Map.of("boundaryAlpha", 0.6, "minSegmentChunks", "3"));
-            when(stacked.generateFromChunks(CHUNKS, "model", null, new StackedOverrides(10, 0.6, 3)))
-                    .thenReturn(new StackedGenerationResult(3, 1, List.of(quiz("q1")), List.of(), List.of(),
-                            List.of(new SegmentPlan(1, 0, 3, 5, "r", 1, 1)), List.of()));
-
-            PipelineResult result = new RefinePipeline(stacked).run(CHUNKS, ctx);
-
-            assertThat(result.quizzes()).hasSize(1);
-            assertThat(result.meta()).containsEntry("boundaryAlpha", 0.6).containsEntry("minSegmentChunks", 3);
-        }
-
-        @Test
-        void 청크가_하나면_통째_생성이라_출처는_전체_범위다() {
-            // given
-            StackedQuizGenerationService stacked = mock(StackedQuizGenerationService.class);
-            List<Chunk> single = List.of(Chunk.of("청크0"));
-            when(stacked.generateFromChunks(single, "model", null, new StackedOverrides(25, null, null)))
-                    .thenReturn(new StackedGenerationResult(1, 1,
-                    List.of(quiz("q1")), List.of(), List.of(), List.of(), List.of()));
-
-            // when
-            PipelineResult result = new RefinePipeline(stacked).run(single, CONTEXT);
-
-            // then
-            assertThat(result.quizzes().get(0).provenance()).isEqualTo(new Provenance(0, 1));
-            assertThat(result.groups()).hasSize(1);
         }
     }
 

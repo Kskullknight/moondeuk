@@ -1,7 +1,6 @@
 package kr.moondeuk.api.review.generation.application;
 
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult;
-import kr.moondeuk.api.review.generation.application.dto.StackedOverrides;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.BoundaryDecision;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.SegmentPlan;
 import kr.moondeuk.api.review.generation.application.dto.StackedGenerationResult.SummaryStep;
@@ -83,32 +82,17 @@ public class StackedQuizGenerationService {
                 summaryModelId);
     }
 
-    // 이미 분할된 청크로 Refine 파이프라인을 돌린다 — 워크벤치(DEV-442)가 분할을 공유해 다른 파이프라인과 비교할 때의 진입점
+    // 이미 분할된 청크로 적층(롤링 요약) 생성을 돌린다 — generate()가 분할 후 진입하는 본체.
+    // 예산·경계 파라미터는 프로퍼티(stacked.*)만 쓰고 생성 모델은 프로덕션 기본 모델로 고정한다.
     public StackedGenerationResult generateFromChunks(List<Chunk> chunks, String summaryModelId) {
-        return generateFromChunks(chunks, summaryModelId, null);
-    }
-
-    // generationModelId가 null이면 프로덕션 기본 모델 — 워크벤치가 생성 모델을 실험 변수로 바꿀 때만 지정
-    public StackedGenerationResult generateFromChunks(List<Chunk> chunks, String summaryModelId,
-                                                      String generationModelId) {
-        return generateFromChunks(chunks, summaryModelId, generationModelId, StackedOverrides.NONE);
-    }
-
-    // overrides: 요청 단위 예산·경계 파라미터(null 필드는 프로퍼티) — 워크벤치가 네 파이프라인의 문항 예산을 통일할 때 쓴다
-    public StackedGenerationResult generateFromChunks(List<Chunk> chunks, String summaryModelId,
-                                                      String generationModelId, StackedOverrides overrides) {
-        StackedOverrides safe = overrides == null ? StackedOverrides.NONE : overrides;
-        int budget = safe.totalBudget() != null ? safe.totalBudget() : totalQuizBudget;
-        double alpha = safe.boundaryAlpha() != null ? safe.boundaryAlpha() : boundaryAlpha;
-        int minChunks = safe.minSegmentChunks() != null ? safe.minSegmentChunks() : minSegmentChunks;
+        int budget = totalQuizBudget;
+        double alpha = boundaryAlpha;
+        int minChunks = minSegmentChunks;
         if (chunks.size() <= 1) {
             // 청크 1개면 요약이 무의미 — v4와 동일하게 원문으로 바로 생성 (설계 문서 §2)
             String text = chunks.isEmpty() ? "" : chunks.get(0).getText();
-            List<QuizCommand> quizzes = generationModelId == null
-                    ? llmClient.generateQuizCommandsFromMarkdown(text)
-                    : llmClient.generateQuizCommandsFromMarkdown(generationModelId, text, null);
-            return new StackedGenerationResult(chunks.size(), chunks.size(), quizzes, List.of(), List.of(), List.of(),
-                    List.of());
+            List<QuizCommand> quizzes = llmClient.generateQuizCommandsFromMarkdown(text);
+            return new StackedGenerationResult(chunks.size(), chunks.size(), quizzes, List.of(), List.of(), List.of());
         }
 
         List<SegmentDraft> drafts = new ArrayList<>();
@@ -168,9 +152,9 @@ public class StackedQuizGenerationService {
         List<SegmentSpec> specs = drafts.stream()
                 .map(draft -> new SegmentSpec(draft.start(), draft.end(), draft.allocationInput()))
                 .toList();
-        SegmentGeneration generation = segmentQuizGenerator.generate(chunks, specs, budget, generationModelId);
+        SegmentGeneration generation = segmentQuizGenerator.generate(chunks, specs, budget);
         return new StackedGenerationResult(chunks.size(), segment, generation.allQuizzes(), steps, boundaries,
-                generation.plans(), generation.calls());
+                generation.plans());
     }
 
     // 세그먼트 초안 — [start, end)는 0-base 청크 범위, allocationInput은 세그먼트 최종 요약

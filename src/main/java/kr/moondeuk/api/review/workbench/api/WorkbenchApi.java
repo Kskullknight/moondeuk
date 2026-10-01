@@ -17,7 +17,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 public interface WorkbenchApi {
 
     @Operation(summary = "워크벤치 실행 시작",
-            description = "마크다운·txt 파일을 1회 분할한 뒤 요청한 파이프라인(v4·structural·refine·semantic 등)을 병렬 실행한다. "
+            description = "마크다운·txt 파일을 1회 분할한 뒤 요청한 파이프라인(baseline·semantic·cluster 등)을 병렬 실행한다. "
                     + "pdf·ppt·pptx는 분할 대신 운영 텍스트 변환(페이지 창 → 텍스트)으로 청크를 만든다 — 텍스트 변환은 실행 시작 후 돌아 "
                     + "그동안 chunkCount가 0이고, 실패하면 실행이 FAILED가 된다. split은 텍스트 변환 청크에 적용되지 않는다. "
                     + "즉시 runId를 반환하고 결과는 조회 API로 폴링한다. 완료 시 서버 파일(app.workbench.output-dir)에도 남는다. "

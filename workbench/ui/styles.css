@@ -3,7 +3,7 @@
   --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e6e8ee; --muted: #8b93a7;
   --accent: #6ea8fe; --ok: #4cd08a; --warn: #f5c451; --bad: #ff6b6b;
   /* 워크벤치 파이프라인 색 (workbench.js colorOf) */
-  --p-baseline: #8b93a7; --p-refine: #ff8fab; --p-semantic: #6ea8fe; --p-cluster: #b48cff; --p-other: #4cd08a;
+  --p-baseline: #8b93a7; --p-semantic: #6ea8fe; --p-cluster: #b48cff; --p-other: #4cd08a;
   /* 하네스 호환 별칭 */
   --err: var(--bad); --wait: var(--warn);
 }

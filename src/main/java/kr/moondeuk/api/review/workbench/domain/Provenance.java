@@ -18,7 +18,7 @@ public record Provenance(int chunkStart, int chunkEnd, List<Integer> chunks) {
         }
     }
 
-    // 연속 구간 출처 — 세그먼트 파이프라인(refine·semantic)
+    // 연속 구간 출처 — 세그먼트 파이프라인(semantic)
     public Provenance(int chunkStart, int chunkEnd) {
         this(chunkStart, chunkEnd, null);
     }
