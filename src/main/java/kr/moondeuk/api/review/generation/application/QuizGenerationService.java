@@ -24,6 +24,7 @@ import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmFileTrace;
 import kr.moondeuk.api.push.application.PushRescheduler;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.extern.slf4j.Slf4j;
@@ -65,6 +66,7 @@ public class QuizGenerationService {
     private final PushRescheduler pushRescheduler;
     private final TaskExecutor executor;
     private final BedrockConcurrencyLimiter limiter;
+    private final LlmFileTrace fileTrace;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
@@ -81,7 +83,8 @@ public class QuizGenerationService {
                                  MeterRegistry meterRegistry,
                                  PushRescheduler pushRescheduler,
                                  @Qualifier("virtualTaskExecutor") TaskExecutor executor,
-                                 BedrockConcurrencyLimiter limiter) {
+                                 BedrockConcurrencyLimiter limiter,
+                                 LlmFileTrace fileTrace) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
         this.contentRepository = contentRepository;
@@ -98,6 +101,7 @@ public class QuizGenerationService {
         this.pushRescheduler = pushRescheduler;
         this.executor = executor;
         this.limiter = limiter;
+        this.fileTrace = fileTrace;
     }
 
     // 잡 실행 동안 MDC에 jobId를 심는다 — 로그의 구조화 필드이자 Sentry 이벤트 태그(SentryMdcContextProcessor)가 된다.
@@ -129,7 +133,7 @@ public class QuizGenerationService {
         // join 은 파일 순서대로 — 어느 파일이 먼저 끝나든 폴더 문항 순서·소스 태깅은 순차 처리와 같다.
         List<CompletableFuture<FileOutcome>> futures = job.getFiles().stream()
                 .map(file -> CompletableFuture
-                        .supplyAsync(() -> processFile(jobId, file), executor)
+                        .supplyAsync(() -> processFile(job, file), executor)
                         .thenApply(outcome -> {
                             applyOutcome(job, outcome);
                             return outcome;
@@ -210,13 +214,21 @@ public class QuizGenerationService {
 
     // 파일 하나를 라우팅해 커맨드를 만든다. 잡 객체는 건드리지 않는다(상태 반영은 applyOutcome).
     // 가상 스레드에서 실행되지만 mdcTaskDecorator 가 제출 시점의 jobId 를 복사해 로그 문맥은 유지된다.
-    private FileOutcome processFile(String jobId, QuizGenerationJob.JobFile file) {
+    // 파일 하나의 LLM 호출(개념 추출·요약·전사·문제 생성)을 Langfuse 트레이스 하나로 묶는다 — 파일별 비용·실패를
+    // 한곳에서 본다(DEV-583). 실패는 아래에서 삼켜 FileOutcome 으로 돌려주므로 트레이스에는 따로 실패 코드를 남긴다.
+    private FileOutcome processFile(QuizGenerationJob job, QuizGenerationJob.JobFile file) {
+        return fileTrace.inFileTrace(job.getId(), job.getMemberId(), file.getFileId(),
+                () -> generateFile(job.getId(), file));
+    }
+
+    private FileOutcome generateFile(String jobId, QuizGenerationJob.JobFile file) {
         try {
             Content content = contentRepository.findById(file.getFileId())
                     .orElseThrow(() -> new ContentNotFoundException(file.getFileId()));
             // 파일 경계가 살아 있는 이 지점에서 커맨드에 출처를 태깅한다(DEV-373) —
             // 커맨드가 폴더 단위로 풀링된 뒤에는 어느 파일에서 왔는지 알 수 없다.
             GenerationRoute route = router.route(content);
+            fileTrace.tagRoute(route.name(), content.getFileType().name());
             log.info("퀴즈 생성 경로 [job={}, file={}, type={}, route={}]", jobId, file.getFileId(),
                     content.getFileType(), route);
             List<QuizCommand> commands = generateByRoute(route, content).stream()
@@ -225,6 +237,7 @@ public class QuizGenerationService {
             return FileOutcome.success(content, commands);
         } catch (Exception e) {
             log.error("파일 퀴즈 생성 실패: job={}, file={}", jobId, file.getFileId(), e);
+            fileTrace.tagFailure(QuizGenerationFailureCode.from(e).name());
             return FileOutcome.failure(file.getFileId(), e);
         }
     }

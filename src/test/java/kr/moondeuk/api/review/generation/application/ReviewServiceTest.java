@@ -449,7 +449,7 @@ class ReviewServiceTest {
         final List<String> firedJobIds = new ArrayList<>();
 
         RecordingGenerationService() {
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         @Override

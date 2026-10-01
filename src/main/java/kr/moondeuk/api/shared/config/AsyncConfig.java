@@ -1,5 +1,7 @@
 package kr.moondeuk.api.shared.config;
 
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
 import org.slf4j.MDC;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
@@ -15,15 +17,18 @@ import java.util.Map;
 @EnableAsync
 public class AsyncConfig {
 
+    // MDC와 함께 OTel 컨텍스트도 넘긴다 — 팬아웃 안의 LLM 스팬이 제출 스레드의 파일 스팬에 자식으로 붙어
+    // Langfuse에서 파일 하나가 트레이스 하나로 묶인다 (DEV-583). OTel 컨텍스트는 Scope 종료로 원래대로 되돌린다.
     @Bean
     public TaskDecorator mdcTaskDecorator() {
         return runnable -> {
             Map<String, String> context = MDC.getCopyOfContextMap();
+            Context otelContext = Context.current();
             return () -> {
                 if (context != null) {
                     MDC.setContextMap(context);
                 }
-                try {
+                try (Scope ignored = otelContext.makeCurrent()) {
                     runnable.run();
                 } finally {
                     MDC.clear();

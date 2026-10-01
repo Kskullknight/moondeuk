@@ -1,6 +1,13 @@
 package kr.moondeuk.api.review.generation.application;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import kr.moondeuk.api.shared.analytics.PostHogProperties;
@@ -26,6 +33,7 @@ import kr.moondeuk.api.content.domain.NotionImage;
 import kr.moondeuk.api.content.repository.NotionImageRepository;
 import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmFileTrace;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage;
 import org.junit.jupiter.api.BeforeEach;
@@ -68,6 +76,9 @@ class QuizGenerationServiceTest {
     SlicedPdfQuizGenerator pdfGenerator;
     PdfTranscribeQuizGenerator pdfTranscribeGenerator;
     SimpleMeterRegistry meterRegistry;
+    InMemorySpanExporter spanExporter;
+    Tracer spanTracer;
+    LlmFileTrace fileTrace;
     QuizGenerationService generationService;
 
     Content content;
@@ -86,6 +97,12 @@ class QuizGenerationServiceTest {
         pdfGenerator = mock(SlicedPdfQuizGenerator.class);
         pdfTranscribeGenerator = mock(PdfTranscribeQuizGenerator.class);
         meterRegistry = new SimpleMeterRegistry();
+        spanExporter = InMemorySpanExporter.create();
+        spanTracer = SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(spanExporter))
+                .build()
+                .get("test");
+        fileTrace = new LlmFileTrace(spanTracer);
         generationService = serviceWith(new RecordingAnalytics());
 
         content = contentRepository.save(Content.create(
@@ -107,7 +124,7 @@ class QuizGenerationServiceTest {
                 jobRepository, folderRepository, contentRepository, notionImageRepository, llmClient,
                 new ReviewCardService(reviewCardRepository), analytics, mock(GenerationBillingService.class),
                 router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, meterRegistry,
-                mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter);
+                mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace);
     }
 
     // 운영과 같은 가상 스레드 실행기 — 파일 팬아웃이 실제로 병렬인지 검증할 때만 쓴다
@@ -542,7 +559,131 @@ class QuizGenerationServiceTest {
                     new ReviewCardService(reviewCardRepository), new RecordingAnalytics(),
                     mock(GenerationBillingService.class), router, clusterGenerator, pdfGenerator,
                     pdfTranscribeGenerator, meterRegistry,
-                    mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter);
+                    mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace);
+        }
+    }
+
+    @Nested
+    class LLM_트레이스 {
+
+        Content fileA;
+        Content fileB;
+        QuizGenerationJob twoFileJob;
+
+        @BeforeEach
+        void twoFiles() {
+            fileA = contentRepository.save(Content.create(
+                    "file-a", "member-1", "A 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/a.md"));
+            fileB = contentRepository.save(Content.create(
+                    "file-b", "member-1", "B 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/b.md"));
+            twoFileJob = jobRepository.save(QuizGenerationJob.start("member-1", "두 파일 폴더", List.of(
+                    new QuizGenerationJob.JobFile(fileA.getId(), fileA.getName()),
+                    new QuizGenerationJob.JobFile(fileB.getId(), fileB.getName()))));
+        }
+
+        // LLM 클라이언트처럼 호출마다 스팬을 하나 연다 — 스팬 이름에 문서 URL을 실어 어느 파일의 호출인지 구분한다
+        LlmClient spanningClient() {
+            return new GatedLlmClient(source -> {
+                spanTracer.spanBuilder("chat " + source.documentUrl()).startSpan().end();
+                return List.of(mcq(source.documentUrl(), "정답"));
+            });
+        }
+
+        List<SpanData> fileSpans() {
+            return spanExporter.getFinishedSpanItems().stream()
+                    .filter(s -> s.getName().equals(LlmFileTrace.SPAN_NAME))
+                    .toList();
+        }
+
+        SpanData fileSpanOf(Content file) {
+            return fileSpans().stream()
+                    .filter(s -> file.getId().equals(attr(s, "langfuse.trace.metadata.file_id")))
+                    .findFirst()
+                    .orElseThrow();
+        }
+
+        SpanData chatSpanOf(Content file) {
+            return spanExporter.getFinishedSpanItems().stream()
+                    .filter(s -> s.getName().equals("chat " + file.getUrl()))
+                    .findFirst()
+                    .orElseThrow();
+        }
+
+        static String attr(SpanData span, String key) {
+            return span.getAttributes().get(AttributeKey.stringKey(key));
+        }
+
+        @Test
+        void 파일마다_LLM_호출이_그_파일의_트레이스_하나로_묶인다() {
+            // given
+            QuizGenerationService service = serviceWith(spanningClient(), virtualThreads(),
+                    new BedrockConcurrencyLimiter(8));
+
+            // when
+            service.generateAsync(twoFileJob.getId());
+
+            // then
+            assertThat(fileSpans()).hasSize(2);
+            for (Content file : List.of(fileA, fileB)) {
+                SpanData fileSpan = fileSpanOf(file);
+                SpanData chat = chatSpanOf(file);
+                assertThat(chat.getTraceId()).isEqualTo(fileSpan.getTraceId());
+                assertThat(chat.getParentSpanId()).isEqualTo(fileSpan.getSpanId());
+            }
+            assertThat(fileSpanOf(fileA).getTraceId()).isNotEqualTo(fileSpanOf(fileB).getTraceId());
+        }
+
+        @Test
+        void 파일_트레이스에_잡은_세션_회원은_사용자_경로는_트레이스_이름으로_남는다() {
+            // given
+            QuizGenerationService service = serviceWith(spanningClient(), new SyncTaskExecutor(),
+                    new BedrockConcurrencyLimiter(8));
+
+            // when
+            service.generateAsync(twoFileJob.getId());
+
+            // then
+            SpanData fileSpan = fileSpanOf(fileA);
+            assertThat(attr(fileSpan, "langfuse.session.id")).isEqualTo(twoFileJob.getId());
+            assertThat(attr(fileSpan, "langfuse.user.id")).isEqualTo("member-1");
+            assertThat(attr(fileSpan, "langfuse.trace.name")).isEqualTo("quiz-generation/WHOLE_FILE");
+            assertThat(attr(fileSpan, "langfuse.trace.metadata.file_type")).isEqualTo("MD");
+        }
+
+        @Test
+        void 실패한_파일의_트레이스는_ERROR와_실패_코드를_남기고_성공한_파일은_남기지_않는다() {
+            // given
+            LlmClient failingB = new GatedLlmClient(source -> {
+                if (source.documentUrl().equals(fileB.getUrl())) {
+                    throw new EmptyQuizSourceException();
+                }
+                return List.of(mcq(source.documentUrl(), "정답"));
+            });
+            QuizGenerationService service = serviceWith(failingB, new SyncTaskExecutor(),
+                    new BedrockConcurrencyLimiter(8));
+
+            // when
+            service.generateAsync(twoFileJob.getId());
+
+            // then
+            SpanData failed = fileSpanOf(fileB);
+            assertThat(failed.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+            assertThat(attr(failed, "langfuse.trace.metadata.failure_code"))
+                    .isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT.name());
+            SpanData succeeded = fileSpanOf(fileA);
+            assertThat(succeeded.getStatus().getStatusCode()).isNotEqualTo(StatusCode.ERROR);
+            assertThat(attr(succeeded, "langfuse.trace.metadata.failure_code")).isNull();
+        }
+
+        QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter) {
+            return new QuizGenerationService(
+                    jobRepository, folderRepository, contentRepository, notionImageRepository, client,
+                    new ReviewCardService(reviewCardRepository), new RecordingAnalytics(),
+                    mock(GenerationBillingService.class), router, clusterGenerator, pdfGenerator,
+                    pdfTranscribeGenerator, meterRegistry,
+                    mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace);
         }
     }
 
