@@ -47,11 +47,7 @@ public class SegmentQuizGenerator {
         this(llmClient, promptProvider, 8);
     }
 
-    public SegmentGeneration generate(List<Chunk> chunks, List<SegmentSpec> segments, int totalBudget) {
-        return generate(chunks, segments, totalBudget, null);
-    }
-
-    // generationModelId가 null이면 프로덕션 기본 모델, 아니면 그 모델로 평가·생성 (워크벤치 실험 변수)
+    // 평가·생성 모델 — 운영(적층 미리보기)은 GenerationModels.generation(), 워크벤치는 슬롯 실험 변수 (DEV-596: null 금지)
     public SegmentGeneration generate(List<Chunk> chunks, List<SegmentSpec> segments, int totalBudget,
                                       String generationModelId) {
         return generate(chunks, segments, totalBudget, generationModelId, generationModelId);
@@ -90,9 +86,8 @@ public class SegmentQuizGenerator {
             String instruction = promptProvider.countInstruction(count) + "\n\n"
                     + promptProvider.generationContext(allocationInputs, s + 1);
             long generateStart = System.nanoTime();
-            List<QuizCommand> generated = generationModelId == null
-                    ? llmClient.generateQuizCommandsFromMarkdown(markdown, instruction)
-                    : llmClient.generateQuizCommandsFromMarkdown(generationModelId, markdown, instruction);
+            List<QuizCommand> generated = llmClient.generateQuizCommandsFromMarkdown(generationModelId, markdown,
+                    instruction);
             long durationMs = elapsedMs(generateStart);
             // 배분 수 계약을 코드가 강제 — 초과분은 절단하되 조용히 넘어가지 않는다
             if (generated.size() > count) {

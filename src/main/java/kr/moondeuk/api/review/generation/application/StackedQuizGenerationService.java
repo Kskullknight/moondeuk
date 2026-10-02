@@ -38,6 +38,7 @@ public class StackedQuizGenerationService {
 
     private final SplitPreviewService splitPreviewService;
     private final LlmClient llmClient;
+    private final GenerationModels models;
     private final EmbeddingClient embeddingClient;
     private final StackedSummaryPromptProvider promptProvider;
     private final SegmentQuizGenerator segmentQuizGenerator;
@@ -52,6 +53,7 @@ public class StackedQuizGenerationService {
                                         EmbeddingClient embeddingClient,
                                         StackedSummaryPromptProvider promptProvider,
                                         SegmentQuizGenerator segmentQuizGenerator,
+                                        GenerationModels models,
                                         @Value("${stacked.max-input-tokens:100000}") int maxInputTokens,
                                         @Value("${stacked.boundary.alpha:0.75}") double boundaryAlpha,
                                         @Value("${stacked.boundary.min-segment-chunks:2}") int minSegmentChunks,
@@ -62,6 +64,7 @@ public class StackedQuizGenerationService {
         this.embeddingClient = embeddingClient;
         this.promptProvider = promptProvider;
         this.segmentQuizGenerator = segmentQuizGenerator;
+        this.models = models;
         this.maxInputTokens = maxInputTokens;
         this.boundaryAlpha = boundaryAlpha;
         this.minSegmentChunks = minSegmentChunks;
@@ -82,7 +85,7 @@ public class StackedQuizGenerationService {
     }
 
     // 이미 분할된 청크로 적층(롤링 요약) 생성을 돌린다 — generate()가 분할 후 진입하는 본체.
-    // 예산·경계 파라미터는 프로퍼티(stacked.*)만 쓰고 생성 모델은 프로덕션 기본 모델로 고정한다.
+    // 예산·경계 파라미터는 프로퍼티(stacked.*)만 쓰고 생성 모델은 운영 생성 모델(GenerationModels)을 쓴다.
     public StackedGenerationResult generateFromChunks(List<Chunk> chunks, String summaryModelId) {
         int budget = totalQuizBudget;
         double alpha = boundaryAlpha;
@@ -90,7 +93,7 @@ public class StackedQuizGenerationService {
         if (chunks.size() <= 1) {
             // 청크 1개면 요약이 무의미 — v4와 동일하게 원문으로 바로 생성 (설계 문서 §2)
             String text = chunks.isEmpty() ? "" : chunks.get(0).getText();
-            List<QuizCommand> quizzes = llmClient.generateQuizCommandsFromMarkdown(text);
+            List<QuizCommand> quizzes = llmClient.generateQuizCommandsFromMarkdown(models.generation(), text, null);
             return new StackedGenerationResult(chunks.size(), chunks.size(), quizzes, List.of(), List.of(), List.of());
         }
 
@@ -151,7 +154,7 @@ public class StackedQuizGenerationService {
         List<SegmentSpec> specs = drafts.stream()
                 .map(draft -> new SegmentSpec(draft.start(), draft.end(), draft.allocationInput()))
                 .toList();
-        SegmentGeneration generation = segmentQuizGenerator.generate(chunks, specs, budget);
+        SegmentGeneration generation = segmentQuizGenerator.generate(chunks, specs, budget, models.generation());
         return new StackedGenerationResult(chunks.size(), segment, generation.allQuizzes(), steps, boundaries,
                 generation.plans());
     }

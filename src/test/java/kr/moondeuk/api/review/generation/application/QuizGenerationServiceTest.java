@@ -135,8 +135,11 @@ class QuizGenerationServiceTest {
                 new ReviewCardService(reviewCardRepository), analytics, mock(GenerationBillingService.class),
                 router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, meterRegistry,
                 mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace,
-                titleGenerator);
+                titleGenerator, MODELS);
     }
+
+    // 운영 역할별 모델 — 통째 생성은 generation, 폴더 제목은 folderTitle 로 호출된다 (DEV-596)
+    static final GenerationModels MODELS = new GenerationModels("gen-model", "title-model");
 
     FolderTitleGenerator titleGenerator(LlmClient client, boolean enabled) {
         return new FolderTitleGenerator(client,
@@ -144,7 +147,7 @@ class QuizGenerationServiceTest {
                         new ClassPathResource("prompts/folder-title-system.st"),
                         new ClassPathResource("prompts/folder-title-user.st")),
                 new FolderNamingPolicy(255, "제목 없음"),
-                new BedrockConcurrencyLimiter(8), meterRegistry, enabled, "title-model");
+                new BedrockConcurrencyLimiter(8), meterRegistry, enabled, MODELS);
     }
 
     // 운영과 같은 가상 스레드 실행기 — 파일 팬아웃이 실제로 병렬인지 검증할 때만 쓴다
@@ -308,6 +311,8 @@ class QuizGenerationServiceTest {
 
             // then
             assertThat(llmClient.lastSource.documentUrl()).isEqualTo(content.getUrl());
+            // 통째 생성도 운영 생성 모델을 넘긴다 — 예전엔 모델 없이 불러 Bedrock 클라이언트 기본 모델로 갔다 (DEV-596)
+            assertThat(llmClient.lastModelId).isEqualTo("gen-model");
             assertThat(llmClient.lastQuery).isEmpty();
         }
 
@@ -728,6 +733,8 @@ class QuizGenerationServiceTest {
             assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getName())
                     .isEqualTo("운영체제 스케줄링");
             assertThat(llmClient.lastFolderTitleUserPrompt).contains("라운드 로빈이란?");
+            // 폴더 제목도 라우터 경유로 폴더 제목 모델을 넘긴다 (DEV-596)
+            assertThat(llmClient.lastFolderTitleModelId).isEqualTo("title-model");
         }
 
         @Test
@@ -1273,7 +1280,7 @@ class QuizGenerationServiceTest {
         }
 
         @Override
-        public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
+        public List<QuizCommand> generateQuizCommands(String modelId, QuizSourceDocument source, String query) {
             try {
                 return call.apply(source);
             } catch (InterruptedException e) {
@@ -1290,20 +1297,12 @@ class QuizGenerationServiceTest {
         RuntimeException error;
         QuizSourceDocument lastSource;
         String lastQuery;
+        String lastModelId;
+        String lastFolderTitleModelId;
         String jobIdSeenInMdc;
 
         @Override
         public String summarize(String modelId, String systemPrompt, String userPrompt, int maxOutputTokens) {
-            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
-        }
-
-        @Override
-        public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown) {
-            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
-        }
-
-        @Override
-        public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown, String keywordInstruction) {
             throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
         }
 
@@ -1337,6 +1336,7 @@ class QuizGenerationServiceTest {
 
         @Override
         public String generateFolderTitle(String modelId, String systemPrompt, String userPrompt) {
+            lastFolderTitleModelId = modelId;
             lastFolderTitleUserPrompt = userPrompt;
             if (folderTitle == null) {
                 throw new RuntimeException("폴더 제목 생성 실패");
@@ -1345,7 +1345,8 @@ class QuizGenerationServiceTest {
         }
 
         @Override
-        public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
+        public List<QuizCommand> generateQuizCommands(String modelId, QuizSourceDocument source, String query) {
+            lastModelId = modelId;
             lastSource = source;
             lastQuery = query;
             jobIdSeenInMdc = MDC.get("jobId");

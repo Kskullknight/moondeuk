@@ -9,6 +9,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
@@ -105,19 +106,11 @@ class ClusterPipelineTest {
     }
 
     @Test
-    void 생성_모델이_없으면_프로덕션_기본_경로를_쓴다() {
-        when(extractor.extract(eq(CHUNKS), any()))
-                .thenReturn(new ConceptExtractor.Extraction("목표", List.of("A: a"), EXTRACT_CALL));
-        when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenReturn(List.of(quiz("q")));
-
-        // when — 개념 1개 → k=1, 클러스터 하나
-        PipelineResult result = pipeline().run(CHUNKS, context(25, null));
-
-        // then
-        verify(llmClient).generateQuizCommandsFromMarkdown(eq("가0\n\n나1\n\n가2\n\n나3"), anyString());
-        verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString(), anyString(), anyString());
-        assertThat(result.quizzes()).hasSize(1);
-        assertThat(result.groups().get(0).chunks()).containsExactly(0, 1, 2, 3);
+    void 생성_모델이_없으면_숨은_기본_모델로_가지_않고_거부한다() {
+        // DEV-596 — 예전엔 null 이면 Bedrock 클라이언트 기본 모델로 조용히 갔다. 워크벤치 실행은 기본 생성 모델로 채워 넘긴다
+        assertThatThrownBy(() -> pipeline().run(CHUNKS, context(25, null)))
+                .isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(llmClient);
     }
 
     @Test

@@ -42,9 +42,7 @@ public class BaselinePipeline implements QuizPipeline {
         long start = System.nanoTime();
         String instruction = promptProvider.countInstruction(context.totalBudget());
         String generationModelId = context.generationModel();
-        List<QuizCommand> quizzes = generationModelId == null
-                ? llmClient.generateQuizCommandsFromMarkdown(markdown, instruction)
-                : llmClient.generateQuizCommandsFromMarkdown(generationModelId, markdown, instruction);
+        List<QuizCommand> quizzes = llmClient.generateQuizCommandsFromMarkdown(generationModelId, markdown, instruction);
         long durationMs = (System.nanoTime() - start) / 1_000_000;
         int outputTokens = quizzes.stream()
                 .mapToInt(q -> TokenEstimator.estimateTokens(q.question() + q.answer() + String.join("", q.choices())))

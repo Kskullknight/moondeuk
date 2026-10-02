@@ -55,6 +55,7 @@ public class QuizGenerationService {
     private final ContentRepository contentRepository;
     private final NotionImageRepository notionImageRepository;
     private final LlmClient llmClient;
+    private final GenerationModels models;
     private final ReviewCardService reviewCardService;
     private final PostHogAnalytics analytics;
     private final GenerationBillingService generationBillingService;
@@ -86,7 +87,8 @@ public class QuizGenerationService {
                                  @Qualifier("virtualTaskExecutor") TaskExecutor executor,
                                  BedrockConcurrencyLimiter limiter,
                                  LlmFileTrace fileTrace,
-                                 FolderTitleGenerator titleGenerator) {
+                                 FolderTitleGenerator titleGenerator,
+                                 GenerationModels models) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
         this.contentRepository = contentRepository;
@@ -105,6 +107,7 @@ public class QuizGenerationService {
         this.limiter = limiter;
         this.fileTrace = fileTrace;
         this.titleGenerator = titleGenerator;
+        this.models = models;
     }
 
     // 잡 실행 동안 MDC에 jobId를 심는다 — 로그의 구조화 필드이자 Sentry 이벤트 태그(SentryMdcContextProcessor)가 된다.
@@ -289,7 +292,7 @@ public class QuizGenerationService {
     // 중첩되어 바깥이 퍼밋을 전부 쥔 채 안쪽을 기다리는 데드락이 난다. WHOLE_FILE 은 리프가 이 호출 자체라 여기서 잡는다.
     private List<QuizCommand> generateByRoute(GenerationRoute route, Content content) {
         return switch (route) {
-            case WHOLE_FILE -> limiter.run(() -> llmClient.generateQuizCommands(quizSource(content), ""));
+            case WHOLE_FILE -> limiter.run(() -> llmClient.generateQuizCommands(models.generation(), quizSource(content), ""));
             case CLUSTER -> {
                 logDroppedNotionImages(content);
                 yield clusterGenerator.generate(content);

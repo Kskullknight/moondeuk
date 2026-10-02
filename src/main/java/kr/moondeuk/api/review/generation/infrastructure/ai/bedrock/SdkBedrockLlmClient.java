@@ -65,7 +65,6 @@ public class SdkBedrockLlmClient implements LlmClient {
     private final LlmSpanMetadata metadata;
     private final LlmResponseParser parser;
     private static final OfficeTextExtractor OFFICE_TEXT = new OfficeTextExtractor();
-    private final String modelId;
     private final int maxTokens;
     private final int summaryMaxTokens;
     private final boolean captureContent;
@@ -77,7 +76,6 @@ public class SdkBedrockLlmClient implements LlmClient {
                                S3ContentReader s3ContentReader,
                                Tracer tracer,
                                LlmSpanMetadata metadata,
-                               @Value("${app.ai.bedrock.sdk.model-id}") String modelId,
                                @Value("${app.ai.bedrock.sdk.max-tokens}") int maxTokens,
                                @Value("${app.ai.bedrock.stacked.summary-max-tokens:8192}") int summaryMaxTokens,
                                @Value("${app.observability.genai.capture-content}") boolean captureContent,
@@ -88,7 +86,6 @@ public class SdkBedrockLlmClient implements LlmClient {
         this.s3ContentReader = s3ContentReader;
         this.tracer = tracer;
         this.metadata = metadata;
-        this.modelId = modelId;
         this.maxTokens = maxTokens;
         this.summaryMaxTokens = summaryMaxTokens;
         this.captureContent = captureContent;
@@ -98,7 +95,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     }
 
     @Override
-    public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
+    public List<QuizCommand> generateQuizCommands(String modelId, QuizSourceDocument source, String query) {
         Span span = tracer.spanBuilder("chat " + modelId).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
@@ -112,7 +109,7 @@ public class SdkBedrockLlmClient implements LlmClient {
             if (appTraceId != null) {
                 metadata.tag(span, "app_trace_id", appTraceId);
             }
-            return doGenerate(source, query, span);
+            return doGenerate(modelId, source, query, span);
         } catch (RuntimeException e) {
             span.recordException(e);
             span.setStatus(StatusCode.ERROR);
@@ -276,20 +273,8 @@ public class SdkBedrockLlmClient implements LlmClient {
         }
     }
 
-    // DEV-415 적층 실험 — 세그먼트 원문(메모리 상 마크다운)에서 v4와 동일 프롬프트·스키마로 생성.
-    // 생성 모델은 기본 프로덕션 modelId — 워크벤치(DEV-442)는 모델 ID를 받는 오버로드로 바꿔 쓴다.
-    @Override
-    public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown) {
-        return generateFromMarkdown(modelId, markdown, promptProvider.userPrompt(""));
-    }
-
-    // 키워드 지시를 v4 사용자 프롬프트 뒤에 덧붙인다 — 문항 수는 키워드 지시가 우선한다고 지시문에 명시.
-    @Override
-    public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown, String keywordInstruction) {
-        return generateQuizCommandsFromMarkdown(modelId, markdown, keywordInstruction);
-    }
-
-    // 워크벤치(DEV-442) — 생성 모델을 실험 변수로. keywordInstruction이 null이면 v4와 동일한 통째 생성 프롬프트
+    // 메모리 상 마크다운에서 v4와 동일 프롬프트·스키마로 생성. keywordInstruction이 null이면 v4와 동일한 통째 생성 프롬프트,
+    // 있으면 v4 사용자 프롬프트 뒤에 덧붙인다 — 문항 수는 키워드 지시가 우선한다고 지시문에 명시.
     @Override
     public List<QuizCommand> generateQuizCommandsFromMarkdown(String generationModelId, String markdown,
                                                               String keywordInstruction) {
@@ -357,11 +342,10 @@ public class SdkBedrockLlmClient implements LlmClient {
         }
     }
 
-    // 세그먼트 중요도 평가 (DEV-442) — 문항 수 배분은 코드가 가중치로 산출한다. 모델 ID가 null이면 프로덕션 기본 모델.
+    // 세그먼트 중요도 평가 (DEV-442) — 문항 수 배분은 코드가 가중치로 산출한다.
     @Override
-    public List<SegmentImportance> rateSegments(String requestedModelId, String systemPrompt, String userPrompt,
+    public List<SegmentImportance> rateSegments(String generationModelId, String systemPrompt, String userPrompt,
                                                 int segmentCount) {
-        String generationModelId = requestedModelId != null ? requestedModelId : modelId;
         Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
@@ -421,10 +405,9 @@ public class SdkBedrockLlmClient implements LlmClient {
         return parser.parseImportance(json, segmentCount, response.stopReasonAsString());
     }
 
-    // 클러스터 실험(DEV-417) — 문서 전문 1회 호출로 학습 목표·개념 목록을 JSON 스키마로 강제 추출. 모델 ID가 null이면 프로덕션 기본 모델.
+    // 클러스터 실험(DEV-417) — 문서 전문 1회 호출로 학습 목표·개념 목록을 JSON 스키마로 강제 추출.
     @Override
-    public ConceptExtraction extractConcepts(String requestedModelId, String systemPrompt, String userPrompt) {
-        String generationModelId = requestedModelId != null ? requestedModelId : modelId;
+    public ConceptExtraction extractConcepts(String generationModelId, String systemPrompt, String userPrompt) {
         Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
@@ -550,7 +533,7 @@ public class SdkBedrockLlmClient implements LlmClient {
         return parser.parseConcepts(json, response.stopReasonAsString());
     }
 
-    private List<QuizCommand> doGenerate(QuizSourceDocument source, String query, Span span) {
+    private List<QuizCommand> doGenerate(String modelId, QuizSourceDocument source, String query, Span span) {
         String documentUrl = source.documentUrl();
         // 프리사인 URL 쿼리스트링에는 서명 자격증명이 있으므로 URL 전체가 아닌 파일 이름만 남긴다.
         metadata.tag(span, "document_name", extractFileName(documentUrl));
@@ -645,7 +628,7 @@ public class SdkBedrockLlmClient implements LlmClient {
             }
 
             metadata.tag(span, "bedrock_ms", elapsedMs(converseStart));
-            tagUsage(span, response);
+            tagUsage(span, response, modelId);
             return extractQuizCommands(response, span);
         });
     }
@@ -657,10 +640,6 @@ public class SdkBedrockLlmClient implements LlmClient {
 
     private static long elapsedMs(long startNanos) {
         return (System.nanoTime() - startNanos) / 1_000_000;
-    }
-
-    private void tagUsage(Span span, ConverseResponse response) {
-        tagUsage(span, response, modelId);
     }
 
     // 적층 실험(DEV-415)은 요약 모델이 호출마다 달라서 실제 사용한 모델을 명시해 남긴다 —

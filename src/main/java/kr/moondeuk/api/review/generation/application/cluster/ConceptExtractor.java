@@ -59,7 +59,7 @@ public class ConceptExtractor {
         return TokenEstimator.estimateTokens(promptProvider.extractUserPrompt(document)) <= maxInputTokens;
     }
 
-    // generationModelId가 null이면 프로덕션 기본 모델(LlmClient가 처리)
+    // generationModelId 는 필수 — 운영은 GenerationModels.generation(), 워크벤치는 슬롯 개념 모델 (DEV-596)
     public Extraction extract(List<Chunk> chunks, String generationModelId) {
         String document = chunks.stream().map(Chunk::getText).collect(Collectors.joining("\n\n"));
         String userPrompt = promptProvider.extractUserPrompt(document);

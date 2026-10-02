@@ -364,9 +364,7 @@ class OpenAiLlmClientTest {
     void 프로덕션_전용_메서드는_지원하지_않는다() {
         OpenAiLlmClient client = client();
 
-        assertThatThrownBy(() -> client.generateQuizCommands(null, "q")).isInstanceOf(UnsupportedOperationException.class);
-        assertThatThrownBy(() -> client.generateQuizCommandsFromMarkdown("md")).isInstanceOf(UnsupportedOperationException.class);
-        assertThatThrownBy(() -> client.generateQuizCommandsFromMarkdown("md", "i")).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> client.generateQuizCommands("openai:gpt-6-luna", null, "q")).isInstanceOf(UnsupportedOperationException.class);
         assertThatThrownBy(() -> client.generateFolderTitle("openai:gpt-6-luna", "s", "u")).isInstanceOf(UnsupportedOperationException.class);
     }
 

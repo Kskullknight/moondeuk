@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.review.generation.application.GenerationModels;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
@@ -43,8 +44,7 @@ public class ClusterFileQuizGenerator {
                                     @Value("${app.review.generation.cluster.total-budget}") int totalBudget,
                                     @Value("${app.review.generation.cluster.split-min-chars}") int splitMinChars,
                                     @Value("${app.review.generation.cluster.min-chunks:3}") int minChunks,
-                                    @Value("${app.review.generation.cluster.generation-model-id}")
-                                    String generationModelId,
+                                    GenerationModels models,
                                     @Value("${app.review.generation.cluster.summary-model-id}") String summaryModelId) {
         if (totalBudget < 1 || splitMinChars < 1 || minChunks < 1) {
             throw new IllegalArgumentException("cluster 설정이 잘못됨: budget=" + totalBudget + ", splitMin=" + splitMinChars
@@ -58,8 +58,7 @@ public class ClusterFileQuizGenerator {
         this.splitMinChars = splitMinChars;
         this.minChunks = minChunks;
         // 운영 생성·개념 추출 모델(DEV-590) — 비우면 null 로 두어 Bedrock 기본 모델(모델 미지정 오버로드)을 쓴다
-        this.generationModelId = generationModelId == null || generationModelId.isBlank() ? null
-                : generationModelId.strip();
+        this.generationModelId = models.generation();
         this.summaryModelId = summaryModelId;
     }
 
@@ -97,10 +96,7 @@ public class ClusterFileQuizGenerator {
     // 통째 생성한다(상한 20은 v4 sanitize 가 지킨다). 예산 절단 없이 그대로 돌려준다 — v4 경로와 같은 결과다.
     private List<QuizCommand> generateWhole(Content content, List<Chunk> chunks) {
         String joined = chunks.stream().map(Chunk::getText).collect(Collectors.joining("\n\n"));
-        // 생성 모델 설정이 있으면 모델 지정 오버로드(키워드 지시 없음)로 — SdkBedrockLlmClient 의 3-인자 오버로드는 null 폴백이 없어 분기한다
-        List<QuizCommand> quizzes = generationModelId == null
-                ? llmClient.generateQuizCommandsFromMarkdown(joined)
-                : llmClient.generateQuizCommandsFromMarkdown(generationModelId, joined, null);
+        List<QuizCommand> quizzes = llmClient.generateQuizCommandsFromMarkdown(generationModelId, joined, null);
         log.info("짧은 문서는 클러스터링 없이 통째 생성 [content={}, chunks={}, minChunks={}, quizzes={}]",
                 content.getId(), chunks.size(), minChunks, quizzes.size());
         return quizzes;

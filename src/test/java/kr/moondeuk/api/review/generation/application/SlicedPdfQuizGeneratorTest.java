@@ -43,7 +43,8 @@ class SlicedPdfQuizGeneratorTest {
 
     private SlicedPdfQuizGenerator generator(int budget) {
         return new SlicedPdfQuizGenerator(slicing, store, llmClient, StackedSummaryPrompts.realProvider(),
-                new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8), budget, 4_718_592L, 100);
+                new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8),
+                new GenerationModels("gen-model", "title-model"), budget, 4_718_592L, 100);
     }
 
     private static PdfSliceArtifact slice(int from, int to, String key) {
@@ -58,7 +59,7 @@ class SlicedPdfQuizGeneratorTest {
     void 슬라이스가_하나면_원본을_통째로_v4_호출한다() {
         when(slicing.slice(eq("m"), eq(PDF), any()))
                 .thenReturn(new PdfSplitPreviewResult("p", List.of(slice(1, 3, "k1"))));
-        when(llmClient.generateQuizCommands(eq(QuizSourceDocument.withoutImages("https://s3/deck.pdf")), eq("")))
+        when(llmClient.generateQuizCommands(eq("gen-model"), eq(QuizSourceDocument.withoutImages("https://s3/deck.pdf")), eq("")))
                 .thenReturn(List.of(quiz("q")));
 
         assertThat(generator(20).generate(PDF)).extracting(QuizCommand::question).containsExactly("q");
@@ -69,9 +70,9 @@ class SlicedPdfQuizGeneratorTest {
         when(slicing.slice(eq("m"), eq(PDF), any())).thenReturn(new PdfSplitPreviewResult("p",
                 List.of(slice(1, 2, "k1"), slice(3, 4, "k2"), slice(5, 5, "k3"))));
         // 예산 5 / 슬라이스 3 → 슬라이스당 2
-        when(llmClient.generateQuizCommands(any(), eq(StackedSummaryPrompts.realProvider().countInstruction(2))))
+        when(llmClient.generateQuizCommands(eq("gen-model"), any(), eq(StackedSummaryPrompts.realProvider().countInstruction(2))))
                 .thenAnswer(inv -> {
-                    String url = ((QuizSourceDocument) inv.getArgument(0)).documentUrl();
+                    String url = ((QuizSourceDocument) inv.getArgument(1)).documentUrl();
                     return List.of(quiz(url + "-1"), quiz(url + "-2"));
                 });
 
@@ -86,7 +87,7 @@ class SlicedPdfQuizGeneratorTest {
     void 페이지_상한과_바이트_예산을_함께_넘긴다() {
         when(slicing.slice(eq("m"), eq(PDF), eq(PdfSliceParams.byteBudget(4_718_592L, 100))))
                 .thenReturn(new PdfSplitPreviewResult("p", List.of(slice(1, 1, "k1"))));
-        when(llmClient.generateQuizCommands(any(), eq(""))).thenReturn(List.of(quiz("q")));
+        when(llmClient.generateQuizCommands(eq("gen-model"), any(), eq(""))).thenReturn(List.of(quiz("q")));
 
         assertThat(generator(20).generate(PDF)).hasSize(1);
     }
@@ -96,11 +97,11 @@ class SlicedPdfQuizGeneratorTest {
         when(slicing.slice(eq("m"), eq(PDF), any())).thenReturn(new PdfSplitPreviewResult("p",
                 List.of(slice(1, 2, "k1"), slice(3, 4, "k2"), slice(5, 5, "k3"))));
         IllegalStateException failure = new IllegalStateException("슬라이스 호출 실패");
-        when(llmClient.generateQuizCommands(eq(QuizSourceDocument.withoutImages(store.urlOf("k1"))), any()))
+        when(llmClient.generateQuizCommands(eq("gen-model"), eq(QuizSourceDocument.withoutImages(store.urlOf("k1"))), any()))
                 .thenReturn(List.of(quiz("q1")));
-        when(llmClient.generateQuizCommands(eq(QuizSourceDocument.withoutImages(store.urlOf("k2"))), any()))
+        when(llmClient.generateQuizCommands(eq("gen-model"), eq(QuizSourceDocument.withoutImages(store.urlOf("k2"))), any()))
                 .thenThrow(failure);
-        when(llmClient.generateQuizCommands(eq(QuizSourceDocument.withoutImages(store.urlOf("k3"))), any()))
+        when(llmClient.generateQuizCommands(eq("gen-model"), eq(QuizSourceDocument.withoutImages(store.urlOf("k3"))), any()))
                 .thenReturn(List.of(quiz("q3")));
 
         assertThatThrownBy(() -> generator(5).generate(PDF)).isSameAs(failure);
@@ -112,11 +113,11 @@ class SlicedPdfQuizGeneratorTest {
         // 그 슬라이스 하나로 파일 전체가 실패하면 안 된다 (DEV-422)
         when(slicing.slice(eq("m"), eq(PDF), any())).thenReturn(new PdfSplitPreviewResult("p",
                 List.of(slice(1, 2, "k1"), slice(3, 4, "k2"), slice(5, 5, "k3"))));
-        when(llmClient.generateQuizCommands(eq(QuizSourceDocument.withoutImages(store.urlOf("k1"))), any()))
+        when(llmClient.generateQuizCommands(eq("gen-model"), eq(QuizSourceDocument.withoutImages(store.urlOf("k1"))), any()))
                 .thenThrow(new NoValidQuizException());
-        when(llmClient.generateQuizCommands(eq(QuizSourceDocument.withoutImages(store.urlOf("k2"))), any()))
+        when(llmClient.generateQuizCommands(eq("gen-model"), eq(QuizSourceDocument.withoutImages(store.urlOf("k2"))), any()))
                 .thenReturn(List.of(quiz("q2")));
-        when(llmClient.generateQuizCommands(eq(QuizSourceDocument.withoutImages(store.urlOf("k3"))), any()))
+        when(llmClient.generateQuizCommands(eq("gen-model"), eq(QuizSourceDocument.withoutImages(store.urlOf("k3"))), any()))
                 .thenReturn(List.of(quiz("q3")));
 
         // when & then
@@ -128,11 +129,11 @@ class SlicedPdfQuizGeneratorTest {
         // given — 예산 6 / 슬라이스 3 → 슬라이스당 2. 슬라이스 1이 5개를 만들어도 2개만 쓴다
         when(slicing.slice(eq("m"), eq(PDF), any())).thenReturn(new PdfSplitPreviewResult("p",
                 List.of(slice(1, 2, "k1"), slice(3, 4, "k2"), slice(5, 5, "k3"))));
-        when(llmClient.generateQuizCommands(eq(QuizSourceDocument.withoutImages(store.urlOf("k1"))), any()))
+        when(llmClient.generateQuizCommands(eq("gen-model"), eq(QuizSourceDocument.withoutImages(store.urlOf("k1"))), any()))
                 .thenReturn(List.of(quiz("a1"), quiz("a2"), quiz("a3"), quiz("a4"), quiz("a5")));
-        when(llmClient.generateQuizCommands(eq(QuizSourceDocument.withoutImages(store.urlOf("k2"))), any()))
+        when(llmClient.generateQuizCommands(eq("gen-model"), eq(QuizSourceDocument.withoutImages(store.urlOf("k2"))), any()))
                 .thenReturn(List.of(quiz("b1"), quiz("b2")));
-        when(llmClient.generateQuizCommands(eq(QuizSourceDocument.withoutImages(store.urlOf("k3"))), any()))
+        when(llmClient.generateQuizCommands(eq("gen-model"), eq(QuizSourceDocument.withoutImages(store.urlOf("k3"))), any()))
                 .thenReturn(List.of(quiz("c1"), quiz("c2")));
 
         // when
@@ -147,7 +148,7 @@ class SlicedPdfQuizGeneratorTest {
     void 모든_슬라이스가_유효_문항_없음이면_유효_문항_없음_예외다() {
         when(slicing.slice(eq("m"), eq(PDF), any())).thenReturn(new PdfSplitPreviewResult("p",
                 List.of(slice(1, 1, "k1"), slice(2, 2, "k2"))));
-        when(llmClient.generateQuizCommands(any(), any())).thenThrow(new NoValidQuizException());
+        when(llmClient.generateQuizCommands(eq("gen-model"), any(), any())).thenThrow(new NoValidQuizException());
 
         assertThatThrownBy(() -> generator(20).generate(PDF)).isInstanceOf(NoValidQuizException.class);
     }

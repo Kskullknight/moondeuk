@@ -150,23 +150,12 @@ public class OpenAiLlmClient implements LlmClient {
     }
 
     @Override
-    public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
+    public List<QuizCommand> generateQuizCommands(String modelId, QuizSourceDocument source, String query) {
         throw new UnsupportedOperationException(UNSUPPORTED);
     }
 
-    // 폴더 제목 생성(DEV-567)은 운영 경로(Bedrock) 전용 — 워크벤치는 이 호출을 쓰지 않는다.
     @Override
     public String generateFolderTitle(String modelId, String systemPrompt, String userPrompt) {
-        throw new UnsupportedOperationException(UNSUPPORTED);
-    }
-
-    @Override
-    public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown) {
-        throw new UnsupportedOperationException(UNSUPPORTED);
-    }
-
-    @Override
-    public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown, String keywordInstruction) {
         throw new UnsupportedOperationException(UNSUPPORTED);
     }
 

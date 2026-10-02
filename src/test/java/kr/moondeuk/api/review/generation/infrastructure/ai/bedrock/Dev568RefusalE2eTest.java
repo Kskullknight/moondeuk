@@ -62,7 +62,7 @@ class Dev568RefusalE2eTest {
         llm = new SdkBedrockLlmClient(bedrock, quizPrompts, url -> readLocal(url),
                 OpenTelemetry.noop().getTracer("dev568-e2e"),
                 new kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata("langsmith.metadata.", Map.of()),
-                GENERATION_MODEL, 8192, 8192, false, new ImageDeliveryLimits(8000, 3_932_160L, 20),
+                8192, 8192, false, new ImageDeliveryLimits(8000, 3_932_160L, 20),
                 // E2E 는 실 Bedrock 을 한 번만 부른다 — 재시도(DEV-576)는 단위 테스트에서 검증
                 new GenerationRetry(0, java.time.Duration.ZERO,
                         new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
@@ -98,7 +98,7 @@ class Dev568RefusalE2eTest {
             }
             boolean realContent = realContentMarkers.stream().anyMatch(transcript::contains);
             try {
-                List<QuizCommand> quizzes = llm.generateQuizCommandsFromMarkdown(transcript);
+                List<QuizCommand> quizzes = llm.generateQuizCommandsFromMarkdown(GENERATION_MODEL, transcript, null);
                 outcomes.add((realContent ? "REAL_QUIZZES:" : "HALLUCINATED_QUIZZES:") + quizzes.size());
                 quizzes.forEach(q -> System.out.println("  " + (realContent ? "-" : "!!") + " " + q.question()));
             } catch (EmptyQuizSourceException e) {
@@ -119,7 +119,7 @@ class Dev568RefusalE2eTest {
         System.out.printf("=== [upright] 전사 %d자: %s%n", transcript.length(), head(transcript, 200));
         assertThat(transcript).isNotBlank();
 
-        List<QuizCommand> quizzes = llm.generateQuizCommandsFromMarkdown(transcript);
+        List<QuizCommand> quizzes = llm.generateQuizCommandsFromMarkdown(GENERATION_MODEL, transcript, null);
         System.out.println("=== upright 문항 " + quizzes.size() + "개");
         quizzes.forEach(q -> System.out.println("  - " + q.question() + " → " + q.answer()));
         // 과잉 거절(정상 자료까지 빈 배열) 검증 — 교재 한 쪽이므로 최소 2문항은 나와야 한다
@@ -133,7 +133,7 @@ class Dev568RefusalE2eTest {
                 Path.of("/Users/nuri/projects/moondeuk/quiz-experiments/dev-417/data/concepts/devops.md"));
         for (Path doc : docs) {
             String markdown = Files.readString(doc);
-            List<QuizCommand> quizzes = llm.generateQuizCommandsFromMarkdown(markdown);
+            List<QuizCommand> quizzes = llm.generateQuizCommandsFromMarkdown(GENERATION_MODEL, markdown, null);
             System.out.printf("=== [normal] %s → 문항 %d개%n", doc.getFileName(), quizzes.size());
             assertThat(quizzes.size()).as(doc.getFileName().toString()).isGreaterThanOrEqualTo(3);
         }
