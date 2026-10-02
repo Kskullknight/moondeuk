@@ -55,6 +55,8 @@ class OpenAiLlmClientTest {
     static final AtomicReference<Integer> status = new AtomicReference<>(200);
     static final AtomicReference<String> responseBody = new AtomicReference<>("{}");
     static final AtomicInteger requests = new AtomicInteger();
+    // 느린 응답 스텁 — 헤더를 먼저 보내고 본문을 늦게 보내거나(slow-body), 헤더 자체를 늦게 보낸다(slow-headers)
+    static final AtomicInteger slowRequests = new AtomicInteger();
     // 요청별 상태 코드 큐 — 비어 있으면 status 를 쓴다. 재시도(첫 요청 429 → 다음 200)를 흉내 낸다
     static final Deque<Integer> statusQueue = new ConcurrentLinkedDeque<>();
     static final GenerationRetry NO_RETRY = new GenerationRetry(0, Duration.ZERO, new SimpleMeterRegistry());
@@ -82,8 +84,40 @@ class OpenAiLlmClientTest {
             respond(exchange, queued != null ? queued : status.get(),
                     responseBody.get().getBytes(StandardCharsets.UTF_8));
         });
+        server.createContext("/slow-body/responses", exchange -> {
+            slowRequests.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, 0);  // chunked — 헤더는 지금, 본문은 나중
+            exchange.getResponseBody().flush();
+            sleepQuietly(1500);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(completed("늦은 본문", 1, 1, 0).getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ignored) {
+                // 클라이언트가 먼저 끊는다
+            }
+            exchange.close();
+        });
+        server.createContext("/slow-headers/responses", exchange -> {
+            slowRequests.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            sleepQuietly(1500);
+            try {
+                respond(exchange, 200, completed("늦은 헤더", 1, 1, 0).getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ignored) {
+                // 클라이언트가 먼저 끊는다
+            }
+        });
         server.start();
         baseUrl = "http://localhost:" + server.getAddress().getPort() + "/v1";
+    }
+
+    static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     static void respond(HttpExchange exchange, int code, byte[] body) throws IOException {
@@ -104,6 +138,7 @@ class OpenAiLlmClientTest {
     void setUp() {
         status.set(200);
         statusQueue.clear();
+        slowRequests.set(0);
         lastBody.set(null);
         lastAuth.set(null);
         when(promptProvider.systemPrompt()).thenReturn("system-prompt");
@@ -461,5 +496,42 @@ class OpenAiLlmClientTest {
         assertThat(requests.get() - before).isEqualTo(1);
         assertThat(registry.counter("quiz.generation.retried", "operation", "extract_concepts", "reason", "json_parse")
                 .count()).isEqualTo(0);
+    }
+
+    // 읽기 타임아웃 0.3초짜리 클라이언트를 느린 스텁 경로(slow-body·slow-headers)에 붙인다 — 운영과 같은 OpenAiConfig(JDK HttpClient)
+    private OpenAiLlmClient slowClient(String path, GenerationRetry retry) {
+        String slowBase = baseUrl.replace("/v1", "/" + path);
+        OpenAiProperties properties = new OpenAiProperties("test-key", slowBase, Duration.ofSeconds(5),
+                Duration.ofMillis(300), 16384, "low");
+        return new OpenAiLlmClient(new OpenAiConfig().openAiRestClient(properties), properties,
+                promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, false, retry);
+    }
+
+    private static String chainOf(Throwable thrown) {
+        StringBuilder chain = new StringBuilder();
+        for (Throwable t = thrown; t != null; t = t.getCause()) {
+            chain.append(" <- ").append(t.getClass().getName()).append(": ").append(t.getMessage());
+        }
+        return chain.toString();
+    }
+
+    @Test
+    void 헤더_대기_중_읽기_타임아웃은_재시도하지_않는다() {
+        Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(() ->
+                slowClient("slow-headers", new GenerationRetry(2, Duration.ZERO, new SimpleMeterRegistry()))
+                        .summarize("openai:gpt-6-luna", "sys", "usr", 100));
+        assertThat(thrown).as(chainOf(thrown)).isInstanceOf(OpenAiApiException.class);
+        assertThat(slowRequests.get()).as(chainOf(thrown)).isEqualTo(1);
+    }
+
+    @Test
+    void 헤더를_받은_뒤_본문_읽기_타임아웃도_재시도하지_않는다() {
+        // 비스트리밍 응답이 헤더만 오고 본문에서 멈추면 Spring 은 본문 스트림을 닫는다 — 그 뒤 읽기 오류도 타임아웃으로 봐야
+        // 3분 읽기 타임아웃을 세 번 기다려 앱 폴링 상한(5분)을 넘기지 않는다 (DEV-590)
+        Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(() ->
+                slowClient("slow-body", new GenerationRetry(2, Duration.ZERO, new SimpleMeterRegistry()))
+                        .summarize("openai:gpt-6-luna", "sys", "usr", 100));
+        assertThat(thrown).as(chainOf(thrown)).isInstanceOf(OpenAiApiException.class);
+        assertThat(slowRequests.get()).as(chainOf(thrown)).isEqualTo(1);
     }
 }
