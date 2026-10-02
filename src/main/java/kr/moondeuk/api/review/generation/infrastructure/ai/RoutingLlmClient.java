@@ -14,7 +14,8 @@ import java.util.List;
  * 모델 ID 로 벤더를 고르는 LlmClient (기본 주입 대상).
  *
  * "openai:" 접두사 모델은 OpenAiLlmClient, 그 외(null 포함)는 Bedrock SDK 클라이언트로 간다.
- * 모델 인자가 없는 메서드(운영 생성 경로·모델 미지정 오버로드)는 항상 Bedrock — "openai:" 모델은 워크벤치·개발자 미리보기 드롭다운에서만 고를 수 있다.
+ * 모델 인자가 없는 메서드(WHOLE_FILE·모델 미지정 오버로드)는 항상 Bedrock. 운영 cluster 경로는 CLUSTER_GENERATION_MODEL_ID·
+ * PDF_TRANSCRIBE_MODEL_ID 로 모델을 넘기므로 "openai:" 값이면 OpenAI 로 간다(DEV-590).
  * PDF 텍스트 변환(transcribeDocument)도 모델 접두사로 분기한다(워크벤치 텍스트 변환 모델 목록에 openai: 모델이 있다).
  * Bedrock 은 빈 이름으로 받는다(통합 테스트가 같은 이름을 FakeLlmClient 로 덮어쓴다). OpenAI 는 구체 타입으로 받아
  * LlmClient 빈이 셋(sdk·springAi·router)이어도 모호하지 않다.

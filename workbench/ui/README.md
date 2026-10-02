@@ -68,10 +68,10 @@
    서버 워크플로우 탭 2~4단계의 축약판이며 이 탭 토큰·`api()` 래퍼(401 자동 로그아웃·약관 재시도)를 쓴다. 다른 탭과 상태 공유 없음.
 1. **공통 조건** — 파일(MD·TXT·PDF·PPT·PPTX 목록을 형식별로 불러 합침, `[형식]` 표기), 총 문항 예산(비우면 운영 생성 예산 `defaultTotalBudget` = `CLUSTER_TOTAL_BUDGET`, 기본 30),
    **모델은 공통 조건이 아니라 슬롯마다 고른다**(아래 2). 드롭다운 후보는 `/api/dev/config` 의 `generationModels`·`summaryModels`·`transcribeModels`, "(기본: …)" 은 서버 기본값
-   (`defaultGenerationModel` = 운영 생성 모델, `defaultSummaryModel` = `app.workbench.default-summary-model`(운영 클러스터 요약 모델 설정), `defaultTranscribeModel` = 서버 `PDF_TRANSCRIBE_MODEL_ID`, 모두 운영 현황과 같다).
+   (`defaultGenerationModel` = 운영 생성 모델(`app.review.generation.cluster.generation-model-id` = `CLUSTER_GENERATION_MODEL_ID`, DEV-590), `defaultSummaryModel` = `app.workbench.default-summary-model`(운영 클러스터 요약 모델 설정), `defaultTranscribeModel` = 서버 `PDF_TRANSCRIBE_MODEL_ID`, 모두 운영 현황과 같다).
    생성·요약 후보에는 **OpenAI 모델**(`openai:gpt-6.1-sol`·`openai:gpt-6-luna`, 접두사 `openai:`)이 섞여 있다 — 서버 `RoutingLlmClient` 가 접두사로 OpenAI Responses API(`app.ai.openai.*`)에 보내고,
    그 외는 Bedrock 이다(`openai.gpt-oss-*` 는 Bedrock 호스팅). 로컬은 `docker/.env` 의 `OPENAI_API_KEY`, dev·prod 는 ECS 시크릿이 키를 주입하며 키가 비면 그 슬롯만 설정 예외로 FAILED 다.
-   OpenAI 호출은 재시도 없이 1회이고, Langfuse 비용은 접두사를 뗀 모델명으로 집계된다. reasoning 강도는 서버 설정 `app.ai.openai.reasoning-effort`(기본 low — 생성 지연 절반)로 정해진다.
+   OpenAI 호출도 Bedrock 과 같은 `GenerationRetry`(스로틀·5xx·연결 오류·JSON 파싱 실패 재시도, 절단·타임아웃 제외)를 타고, Langfuse 비용은 접두사를 뗀 모델명으로 집계된다. reasoning 강도는 서버 설정 `app.ai.openai.reasoning-effort`(기본 low — 생성 지연 절반)로 정해진다.
    청킹 병합 min/max/force(비우면 서버 기본값, 프리셋 버튼 "기본 300/3000/100"·"DEV-417 레시피 500/3000/150").
    **pdf·ppt·pptx 는 분할 대신 운영 페이지 텍스트 변환**(`PdfTranscriptionService`, DEV-422 — 창 크기·겹침·모델은 서버 설정)로 청크를 만든다.
    텍스트 변환은 실행 시작(202) 뒤에 돌아 그동안 `chunkCount` 가 0("텍스트 변환 중…" 표시)이고, 실패하면 실행이 `FAILED` 다. 청킹 병합 값은 적용되지 않아 요청에 싣지 않는다.
