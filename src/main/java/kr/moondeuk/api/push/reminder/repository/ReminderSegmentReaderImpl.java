@@ -6,6 +6,8 @@ import org.springframework.stereotype.Repository;
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 
 @Repository
@@ -74,7 +76,15 @@ public class ReminderSegmentReaderImpl implements ReminderSegmentReader {
                 .map(row -> new LapsedReviewer(
                         (String) row[0],
                         ((Number) row[1]).longValue(),
-                        ((Timestamp) row[2]).toInstant()))
+                        toInstant(row[2])))
                 .toList();
+    }
+
+    /** Hibernate 6 는 MySQL TIMESTAMP 집계를 LocalDateTime 으로 돌려준다(dev 실측 ClassCastException, 2026-10-02). */
+    private static Instant toInstant(Object value) {
+        if (value instanceof Timestamp timestamp) {
+            return timestamp.toInstant();
+        }
+        return ((LocalDateTime) value).atZone(ZoneOffset.UTC).toInstant();
     }
 }
