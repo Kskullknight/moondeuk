@@ -33,7 +33,8 @@ public class DevConfigController {
                                @Value("${app.workbench.google-client-id}") String googleClientId,
                                @Value("${app.workbench.summary-models}") String summaryModels,
                                @Value("${app.workbench.generation-models}") String generationModels,
-                               @Value("${app.ai.bedrock.sdk.model-id}") String defaultGenerationModel,
+                               @Value("${app.review.generation.cluster.generation-model-id}")
+                               String defaultGenerationModel,
                                @Value("${app.workbench.transcribe-models}") String transcribeModels,
                                @Value("${app.review.generation.pdf.transcribe.model-id}")
                                String defaultTranscribeModel,

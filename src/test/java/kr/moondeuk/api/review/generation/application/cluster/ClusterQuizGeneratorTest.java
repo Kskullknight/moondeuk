@@ -56,7 +56,7 @@ class ClusterQuizGeneratorTest {
 
         assertThatThrownBy(() ->
                         generator(100_000).generate(CHUNKS, () -> List.of(X, Y, X, Y),
-                                ClusterOptions.production(20, "concepts", "summary-model")))
+                                ClusterOptions.production(20, "concepts", null, "summary-model")))
                 .isInstanceOf(EmptyQuizSourceException.class);
     }
 
@@ -75,7 +75,7 @@ class ClusterQuizGeneratorTest {
                 });
 
         ClusterGeneration result = generator(100_000).generate(CHUNKS, () -> List.of(X, Y, X, Y),
-                ClusterOptions.production(20, "concepts", "summary-model"));
+                ClusterOptions.production(20, "concepts", null, "summary-model"));
 
         assertThat(result.allQuizzes()).extracting(QuizCommand::question).containsExactly("Q:나1\n\n나3");
         assertThat(result.emptyClusterIndexes()).hasSize(1);
@@ -89,7 +89,7 @@ class ClusterQuizGeneratorTest {
                 .thenAnswer(inv -> List.of(quiz("Q:" + inv.getArgument(0))));
 
         ClusterGeneration result = generator(100_000).generate(CHUNKS, () -> List.of(X, Y, X, Y),
-                ClusterOptions.production(20, "concepts", "summary-model"));
+                ClusterOptions.production(20, "concepts", null, "summary-model"));
 
         assertThat(result.k()).isEqualTo(2);
         assertThat(result.kSource()).isEqualTo("concepts");
@@ -111,7 +111,7 @@ class ClusterQuizGeneratorTest {
                 .thenAnswer(inv -> List.of(quiz("Q")));
 
         ClusterGeneration result = generator(2_000).generate(chunks, () -> List.of(X, Y, X, Y),
-                ClusterOptions.production(20, "concepts", "summary-model"));
+                ClusterOptions.production(20, "concepts", null, "summary-model"));
 
         assertThat(result.k()).isGreaterThan(1);
         assertThat(result.kSource()).isEqualTo("tokens");
@@ -133,7 +133,7 @@ class ClusterQuizGeneratorTest {
 
         // when
         ClusterGeneration result = generator(100_000).generate(CHUNKS, () -> List.of(X, Y, X, Y),
-                ClusterOptions.production(20, "concepts", "summary-model"));
+                ClusterOptions.production(20, "concepts", null, "summary-model"));
 
         // then — 빈 클러스터는 항목으로 남고(관측), 나머지 클러스터 문항은 그대로 나온다
         assertThat(result.emptyClusterIndexes()).containsExactly(1);
@@ -150,7 +150,7 @@ class ClusterQuizGeneratorTest {
 
         // when
         ClusterGeneration result = generator(100_000).generate(CHUNKS, () -> List.of(X, Y, X, Y),
-                ClusterOptions.production(20, "concepts", "summary-model"));
+                ClusterOptions.production(20, "concepts", null, "summary-model"));
 
         // then — 청크 2개짜리 클러스터가 가장 많이 받고, 합은 목표 문항 수(초과 생성은 배분 수로 절단)
         assertThat(result.k()).isEqualTo(3);
@@ -171,7 +171,7 @@ class ClusterQuizGeneratorTest {
 
         // when
         generator(100_000).generate(CHUNKS, () -> List.of(X, Y, X, Y),
-                ClusterOptions.production(20, "concepts", "summary-model"));
+                ClusterOptions.production(20, "concepts", null, "summary-model"));
 
         // then
         assertThat(instructions).anyMatch(text -> text.contains("정확히 4개"));
