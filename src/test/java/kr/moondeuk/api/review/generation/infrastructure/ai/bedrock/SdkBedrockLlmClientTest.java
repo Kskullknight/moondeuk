@@ -91,7 +91,7 @@ class SdkBedrockLlmClientTest {
                 new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA,
-                "test-model-id", 1024, 8192, false, LIMITS,
+                1024, 8192, false, LIMITS,
                 new GenerationRetry(2, java.time.Duration.ZERO, meterRegistry));
 
         @BeforeEach
@@ -121,8 +121,7 @@ class SdkBedrockLlmClientTest {
                             .statusCode(429).message("Too many requests").build())
                     .thenReturn(정상_응답());
 
-            List<QuizCommand> quizzes = llmClient.generateQuizCommands(
-                    QuizSourceDocument.withoutImages("https://bucket/doc.md"), "");
+            List<QuizCommand> quizzes = llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.md"), "");
 
             assertThat(quizzes).hasSize(1);
             verify(bedrockClient, times(2)).converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any());
@@ -137,8 +136,7 @@ class SdkBedrockLlmClientTest {
                     .thenThrow(software.amazon.awssdk.services.bedrockruntime.model.ValidationException.builder()
                             .statusCode(400).message("invalid").build());
 
-            assertThatThrownBy(() -> llmClient.generateQuizCommands(
-                    QuizSourceDocument.withoutImages("https://bucket/doc.md"), ""))
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.md"), ""))
                     .isInstanceOf(kr.moondeuk.api.review.generation.exception.BedrockApiException.class);
             verify(bedrockClient, times(1)).converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any());
         }
@@ -161,6 +159,45 @@ class SdkBedrockLlmClientTest {
             assertThat(meterRegistry.counter("quiz.generation.retried", "operation", "summarize", "reason", "throttle")
                     .count()).isEqualTo(1);
         }
+
+        // DEV-596 — 운영 클러스터 생성이 쓰는 마크다운 생성도 OpenAI 와 같은 규칙으로 재시도한다(예전엔 재시도 없이 파일 실패)
+        @Test
+        void 마크다운_생성도_스로틀이면_재시도한다() {
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenThrow(software.amazon.awssdk.services.bedrockruntime.model.ThrottlingException.builder()
+                            .statusCode(429).message("Too many requests").build())
+                    .thenReturn(정상_응답());
+
+            List<QuizCommand> quizzes = llmClient.generateQuizCommandsFromMarkdown("gen-model", "# 자료", "정확히 1문제");
+
+            assertThat(quizzes).hasSize(1);
+            verify(bedrockClient, times(2)).converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any());
+            assertThat(meterRegistry.counter("quiz.generation.retried", "operation", "generate", "reason", "throttle")
+                    .count()).isEqualTo(1);
+        }
+
+        @Test
+        void 중요도_평가도_5xx_면_재시도한다() {
+            ConverseResponse importance = ConverseResponse.builder()
+                    .output(ConverseOutput.fromMessage(Message.builder()
+                            .role(ConversationRole.ASSISTANT)
+                            .content(ContentBlock.fromText(
+                                    "{\"segments\": [{\"segment\": 1, \"weight\": 5, \"reason\": \"핵심\"}]}"))
+                            .build()))
+                    .stopReason(StopReason.END_TURN)
+                    .usage(TokenUsage.builder().inputTokens(1).outputTokens(1).totalTokens(2).build())
+                    .build();
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenThrow((software.amazon.awssdk.services.bedrockruntime.model.BedrockRuntimeException)
+                            software.amazon.awssdk.services.bedrockruntime.model.BedrockRuntimeException.builder()
+                                    .statusCode(503).message("Service unavailable").build())
+                    .thenReturn(importance);
+
+            assertThat(llmClient.rateSegments("gen-model", "system", "user", 1)).hasSize(1);
+            verify(bedrockClient, times(2)).converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any());
+            assertThat(meterRegistry.counter("quiz.generation.retried", "operation", "rate_segments", "reason",
+                    "server_error").count()).isEqualTo(1);
+        }
     }
 
     @Nested
@@ -176,7 +213,7 @@ class SdkBedrockLlmClientTest {
                 .get("test");
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA,
-                "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
+                1024, 8192, false, LIMITS, NO_RETRY);
 
         @BeforeEach
         void setUp() {
@@ -232,7 +269,7 @@ class SdkBedrockLlmClientTest {
                     .inputTokens(18734).outputTokens(1592).totalTokens(20326).build()));
 
             // when
-            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+            llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
 
             // then
             SpanData span = 유일한_스팬();
@@ -253,7 +290,7 @@ class SdkBedrockLlmClientTest {
             converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
 
             // when
-            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+            llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
 
             // then
             SpanData span = 유일한_스팬();
@@ -271,7 +308,7 @@ class SdkBedrockLlmClientTest {
                             + "?X-Amz-Signature=secret-signature";
 
             // when
-            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages(presignedUrl), "");
+            llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages(presignedUrl), "");
 
             // then
             SpanData span = 유일한_스팬();
@@ -296,7 +333,7 @@ class SdkBedrockLlmClientTest {
             converse가_응답하도록(정상_응답(json, 기본_사용량()));
 
             // when
-            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+            llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
 
             // then
             SpanData span = 유일한_스팬();
@@ -316,7 +353,7 @@ class SdkBedrockLlmClientTest {
                     new QuizSourceImage("https://s3/2.jpg", ImageType.JPEG, 3_145_728L, 2, false)));
 
             // when
-            llmClient.generateQuizCommands(source, "");
+            llmClient.generateQuizCommands("test-model-id", source, "");
 
             // then — 크기(MiB 기준)·축소 여부는 순번 순서대로
             SpanData span = 유일한_스팬();
@@ -336,7 +373,7 @@ class SdkBedrockLlmClientTest {
             converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
 
             // when
-            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+            llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
 
             // then
             SpanData span = 유일한_스팬();
@@ -354,7 +391,7 @@ class SdkBedrockLlmClientTest {
             converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
 
             // when
-            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+            llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
 
             // then
             SpanData span = 유일한_스팬();
@@ -372,7 +409,7 @@ class SdkBedrockLlmClientTest {
             when(s3ContentReader.download(anyString())).thenReturn(new byte[0]);
 
             // when & then
-            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
                     .isInstanceOf(EmptyQuizSourceException.class);
             verifyNoInteractions(bedrockClient);
             SpanData span = 유일한_스팬();
@@ -387,7 +424,7 @@ class SdkBedrockLlmClientTest {
             when(s3ContentReader.download(anyString())).thenReturn("  \n\n  ".getBytes());
 
             // when & then
-            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/note.md"), ""))
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/note.md"), ""))
                     .isInstanceOf(EmptyQuizSourceException.class);
             verifyNoInteractions(bedrockClient);
         }
@@ -399,7 +436,7 @@ class SdkBedrockLlmClientTest {
             converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
 
             // when
-            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/report.docx?X-Amz-Signature=s"), "");
+            llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/report.docx?X-Amz-Signature=s"), "");
 
             // then
             assertThat(유일한_스팬().getAttributes().get(AttributeKey.stringKey("langsmith.metadata.document_format")))
@@ -413,7 +450,7 @@ class SdkBedrockLlmClientTest {
             converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
 
             // when
-            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/legacy.doc"), "");
+            llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/legacy.doc"), "");
 
             // then
             assertThat(유일한_스팬().getAttributes().get(AttributeKey.stringKey("langsmith.metadata.document_format")))
@@ -426,7 +463,7 @@ class SdkBedrockLlmClientTest {
             when(s3ContentReader.download(anyString())).thenReturn(docxWithParagraphs());
 
             // when & then
-            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/report.docx"), ""))
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/report.docx"), ""))
                     .isInstanceOf(EmptyQuizSourceException.class);
             verifyNoInteractions(bedrockClient);
         }
@@ -437,7 +474,7 @@ class SdkBedrockLlmClientTest {
             when(s3ContentReader.download(anyString())).thenReturn(docxWithParagraphs("   ", ""));
 
             // when & then
-            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/report.docx"), ""))
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/report.docx"), ""))
                     .isInstanceOf(EmptyQuizSourceException.class);
             verifyNoInteractions(bedrockClient);
         }
@@ -449,7 +486,7 @@ class SdkBedrockLlmClientTest {
             converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
 
             // when
-            List<QuizCommand> commands = llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/report.docx"), "");
+            List<QuizCommand> commands = llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/report.docx"), "");
 
             // then
             assertThat(commands).hasSize(1);
@@ -461,7 +498,7 @@ class SdkBedrockLlmClientTest {
             when(s3ContentReader.download(anyString())).thenReturn(new byte[]{1, 2, 3});
 
             // when & then
-            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/report.docx"), ""))
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/report.docx"), ""))
                     .isInstanceOf(OfficeDocumentParseException.class);
             verifyNoInteractions(bedrockClient);
         }
@@ -495,7 +532,7 @@ class SdkBedrockLlmClientTest {
             converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
 
             // when
-            List<QuizCommand> commands = llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/note.md"), "");
+            List<QuizCommand> commands = llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/note.md"), "");
 
             // then
             assertThat(commands).hasSize(1);
@@ -516,7 +553,7 @@ class SdkBedrockLlmClientTest {
                     .thenThrow(aws);
 
             // when & then
-            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
                     .isInstanceOf(BedrockApiException.class);
             SpanData span = 유일한_스팬();
             assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
@@ -535,12 +572,12 @@ class SdkBedrockLlmClientTest {
             // given
             SdkBedrockLlmClient capturingClient = new SdkBedrockLlmClient(
                     bedrockClient, promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA,
-                    "test-model-id", 1024, 8192, true, LIMITS, NO_RETRY);
+                    1024, 8192, true, LIMITS, NO_RETRY);
             String json = 퀴즈_JSON(1);
             converse가_응답하도록(정상_응답(json, 기본_사용량()));
 
             // when
-            capturingClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+            capturingClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
 
             // then
             SpanData span = 유일한_스팬();
@@ -556,7 +593,7 @@ class SdkBedrockLlmClientTest {
             converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
 
             // when
-            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+            llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
 
             // then
             SpanData span = 유일한_스팬();
@@ -572,7 +609,7 @@ class SdkBedrockLlmClientTest {
 
             // when
             try {
-                llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+                llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
             } finally {
                 MDC.remove("traceId");
             }
@@ -590,11 +627,11 @@ class SdkBedrockLlmClientTest {
                     new LlmSpanMetadata("langfuse.observation.metadata.", Map.of());
             SdkBedrockLlmClient langfuseClient = new SdkBedrockLlmClient(
                     bedrockClient, promptProvider, s3ContentReader, tracer, langfuseMetadata,
-                    "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
+                    1024, 8192, false, LIMITS, NO_RETRY);
             converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
 
             // when
-            langfuseClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
+            langfuseClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), "");
 
             // then
             SpanData span = 유일한_스팬();
@@ -615,7 +652,7 @@ class SdkBedrockLlmClientTest {
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, mock(QuizPromptProvider.class), mock(S3ContentReader.class),
                 OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
-                "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
+                1024, 8192, false, LIMITS, NO_RETRY);
 
         private static ConverseResponse 텍스트_없는_응답() {
             // 추론 모델이 생각 토큰으로 출력 상한을 전부 소모한 케이스 — 텍스트 블록이 비어 있다
@@ -708,7 +745,7 @@ class SdkBedrockLlmClientTest {
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader,
                 OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
-                "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
+                1024, 8192, false, LIMITS, NO_RETRY);
 
         @BeforeEach
         void setUp() {
@@ -736,7 +773,7 @@ class SdkBedrockLlmClientTest {
             converse가_던지도록(aws);
 
             // when & then
-            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
                     .isInstanceOf(BedrockApiException.class)
                     .hasMessageContaining("ValidationException")
                     .hasMessageContaining("400")
@@ -752,7 +789,7 @@ class SdkBedrockLlmClientTest {
             converse가_던지도록(aws);
 
             // when & then
-            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
                     .isInstanceOf(BedrockApiException.class)
                     .hasMessageContaining("UNKNOWN")
                     .hasMessageContaining("500");
@@ -765,7 +802,7 @@ class SdkBedrockLlmClientTest {
             converse가_던지도록(network);
 
             // when & then
-            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
                     .isInstanceOf(BedrockApiException.class)
                     .hasMessageContaining("Bedrock 연결 오류")
                     .hasCause(network);
@@ -781,7 +818,7 @@ class SdkBedrockLlmClientTest {
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader,
                 OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
-                "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
+                1024, 8192, false, LIMITS, NO_RETRY);
 
         @BeforeEach
         void setUp() {
@@ -808,7 +845,7 @@ class SdkBedrockLlmClientTest {
             converse가_응답하도록(truncated);
 
             // when & then
-            assertThatThrownBy(() -> llmClient.generateQuizCommands(QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages("https://bucket/doc.pdf"), ""))
                     .isInstanceOf(QuizJsonParseException.class)
                     .hasMessageContaining("max_tokens");
         }
@@ -823,7 +860,7 @@ class SdkBedrockLlmClientTest {
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader,
                 OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
-                "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
+                1024, 8192, false, LIMITS, NO_RETRY);
 
         private static final String DOC_URL = "https://bucket/doc.md";
 
@@ -866,7 +903,7 @@ class SdkBedrockLlmClientTest {
             when(s3ContentReader.download(anyString())).thenReturn("# 자료".getBytes());
 
             // when
-            llmClient.generateQuizCommands(QuizSourceDocument.withoutImages(DOC_URL), "");
+            llmClient.generateQuizCommands("test-model-id", QuizSourceDocument.withoutImages(DOC_URL), "");
 
             // then
             List<ContentBlock> blocks = converse가_받은_블록들();
@@ -887,7 +924,7 @@ class SdkBedrockLlmClientTest {
                     image("https://s3/img1", ImageType.WEBP, 1)));
 
             // when
-            llmClient.generateQuizCommands(source, "");
+            llmClient.generateQuizCommands("test-model-id", source, "");
 
             // then — 문서 → 이미지들 → 지시문 순서
             List<ContentBlock> blocks = converse가_받은_블록들();
@@ -909,7 +946,7 @@ class SdkBedrockLlmClientTest {
                     List.of(image("https://s3/img0", ImageType.PNG, 0)));
 
             // when
-            llmClient.generateQuizCommands(source, "");
+            llmClient.generateQuizCommands("test-model-id", source, "");
 
             // then
             List<ContentBlock> blocks = converse가_받은_블록들();
@@ -929,7 +966,7 @@ class SdkBedrockLlmClientTest {
             when(s3ContentReader.download(DOC_URL)).thenReturn(markdown.toString().getBytes());
 
             // when
-            llmClient.generateQuizCommands(new QuizSourceDocument(DOC_URL, images), "");
+            llmClient.generateQuizCommands("test-model-id", new QuizSourceDocument(DOC_URL, images), "");
 
             // then — 문서 1 + 이미지 20 + 지시문 1
             List<ContentBlock> blocks = converse가_받은_블록들();
@@ -950,7 +987,7 @@ class SdkBedrockLlmClientTest {
                     image("https://s3/img1", ImageType.OTHER, 1)));
 
             // when
-            llmClient.generateQuizCommands(source, "");
+            llmClient.generateQuizCommands("test-model-id", source, "");
 
             // then
             List<ContentBlock> blocks = converse가_받은_블록들();
@@ -969,7 +1006,7 @@ class SdkBedrockLlmClientTest {
                     List.of(image("https://s3/img0", ImageType.PNG, 0)));
 
             // when & then
-            assertThatThrownBy(() -> llmClient.generateQuizCommands(source, ""))
+            assertThatThrownBy(() -> llmClient.generateQuizCommands("test-model-id", source, ""))
                     .isInstanceOf(RuntimeException.class)
                     .hasMessageContaining("S3 다운로드 실패");
         }
@@ -986,7 +1023,7 @@ class SdkBedrockLlmClientTest {
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, mock(QuizPromptProvider.class), s3ContentReader,
                 OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
-                "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
+                1024, 8192, false, LIMITS, NO_RETRY);
 
         @BeforeEach
         void setUp() {

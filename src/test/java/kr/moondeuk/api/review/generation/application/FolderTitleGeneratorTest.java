@@ -26,7 +26,8 @@ class FolderTitleGeneratorTest {
                 new ClassPathResource("prompts/folder-title-user.st"));
         FolderNamingPolicy namingPolicy = new FolderNamingPolicy(maxLength, "제목 없음");
         return new FolderTitleGenerator(llmClient, prompts, namingPolicy,
-                new BedrockConcurrencyLimiter(8), meterRegistry, enabled, "title-model");
+                new BedrockConcurrencyLimiter(8), meterRegistry, enabled,
+                new GenerationModels("gen-model", "title-model"));
     }
 
     private static QuizCommand quiz(String question) {

@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.review.generation.application.GenerationModels;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.application.cluster.ClusterGeneration.ClusterQuizzes;
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
@@ -65,7 +66,7 @@ class ClusterFileQuizGeneratorTest {
 
     private ClusterFileQuizGenerator generator(int budget, int minChunks, String generationModelId) {
         return new ClusterFileQuizGenerator(splitterFactory, embeddingClient, llmClient, clusterGenerator,
-                budget, 500, minChunks, generationModelId, "summary-model");
+                budget, 500, minChunks, new GenerationModels(generationModelId, "title-model"), "summary-model");
     }
 
     private static QuizCommand quiz(String q) {
@@ -188,20 +189,6 @@ class ClusterFileQuizGeneratorTest {
     }
 
     @Test
-    void 생성_모델_설정이_비어_있으면_production_옵션은_null로_Bedrock_기본_모델이다() {
-        List<Chunk> chunks = List.of(Chunk.of("a"), Chunk.of("b"));
-        when(splitter.splitFile(MD)).thenReturn(chunks);
-        ArgumentCaptor<ClusterOptions> options = ArgumentCaptor.forClass(ClusterOptions.class);
-        when(clusterGenerator.generate(eq(chunks), any(), options.capture()))
-                .thenReturn(generationOf(List.of(quiz("q1"))));
-
-        generator(20, 2, " ").generate(MD);
-
-        assertThat(options.getValue().generationModelId()).isNull();
-        assertThat(options.getValue().conceptModelId()).isNull();
-    }
-
-    @Test
     void 청크가_부족한_짧은_문서_폴백도_생성_모델_설정을_쓴다() {
         List<Chunk> chunks = List.of(Chunk.of("a"), Chunk.of("b"));
         when(splitter.splitFile(MD)).thenReturn(chunks);
@@ -211,18 +198,5 @@ class ClusterFileQuizGeneratorTest {
         List<QuizCommand> result = generator(20, 3, "openai:gpt-6-luna").generate(MD);
 
         assertThat(result).extracting(QuizCommand::question).containsExactly("w1");
-        verify(llmClient, never()).generateQuizCommandsFromMarkdown(any());
-    }
-
-    @Test
-    void 생성_모델_설정이_없는_짧은_문서_폴백은_모델_미지정_오버로드로_Bedrock_기본_모델이다() {
-        List<Chunk> chunks = List.of(Chunk.of("a"), Chunk.of("b"));
-        when(splitter.splitFile(MD)).thenReturn(chunks);
-        when(llmClient.generateQuizCommandsFromMarkdown("a\n\nb")).thenReturn(List.of(quiz("w1")));
-
-        List<QuizCommand> result = generator(20, 3, null).generate(MD);
-
-        assertThat(result).extracting(QuizCommand::question).containsExactly("w1");
-        verify(llmClient, never()).generateQuizCommandsFromMarkdown(any(), any(), any());
     }
 }

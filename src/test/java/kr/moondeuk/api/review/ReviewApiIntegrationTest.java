@@ -63,6 +63,7 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
                 List.of("도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계")));
         fake.failNext = false;
         fake.error = null;
+        fake.lastWholeFileModelId = null;
     }
 
     @Nested
@@ -104,6 +105,9 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.folderId").isNotEmpty())
                     .andExpect(jsonPath("$.folderName").value("CS 정리"))
                     .andExpect(jsonPath("$.failedFiles.length()").value(0));
+            // env 미설정이면 통째 생성도 지금과 같은 Bedrock 기본 모델(app.ai.bedrock.sdk.model-id)을 명시해 넘긴다 (DEV-596)
+            assertThat(((FakeLlmClient) llmClient).lastWholeFileModelId)
+                    .isEqualTo("us.anthropic.claude-sonnet-4-5-20250929-v1:0");
         }
 
         @Test

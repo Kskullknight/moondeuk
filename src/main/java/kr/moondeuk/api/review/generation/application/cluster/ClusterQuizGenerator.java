@@ -212,9 +212,7 @@ public class ClusterQuizGenerator {
         long start = System.nanoTime();
         List<QuizCommand> quizzes;
         try {
-            quizzes = generationModelId == null
-                    ? llmClient.generateQuizCommandsFromMarkdown(markdown, instruction)
-                    : llmClient.generateQuizCommandsFromMarkdown(generationModelId, markdown, instruction);
+            quizzes = llmClient.generateQuizCommandsFromMarkdown(generationModelId, markdown, instruction);
         } catch (NoValidQuizException | EmptyQuizSourceException e) {
             // 클러스터 하나가 유효 문항 0개(구조 불량·거절 선언 모두)여도 파일 전체를 실패시키지 않는다 — 빈 클러스터로
             // 남겨 상위(emptyClusterIndexes·meta.emptyClusters)가 보고하고, 전부 비었을 때만 파일을 실패시킨다 (DEV-422)

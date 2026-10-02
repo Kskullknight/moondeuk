@@ -25,7 +25,7 @@ class PipelinesTest {
 
     private static final List<Chunk> CHUNKS = List.of(Chunk.of("청크0"), Chunk.of("청크1"), Chunk.of("청크2"));
     private static final PipelineContext CONTEXT = new PipelineContext(
-            () -> List.of(new float[]{1f}, new float[]{1f}, new float[]{1f}), "model", null, 25, Map.of());
+            () -> List.of(new float[]{1f}, new float[]{1f}, new float[]{1f}), "model", "ctx-gen", 25, Map.of());
     private static final PipelineContext WITH_GEN_MODEL = new PipelineContext(
             () -> List.of(new float[]{1f}, new float[]{1f}, new float[]{1f}), "model", "gen-model", 25, Map.of());
 
@@ -44,7 +44,7 @@ class PipelinesTest {
         void 문서를_통째로_한_번에_생성하고_출처는_없다() {
             // given
             LlmClient llmClient = mock(LlmClient.class);
-            when(llmClient.generateQuizCommandsFromMarkdown(eq("청크0\n\n청크1\n\n청크2"), anyString()))
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("ctx-gen"), eq("청크0\n\n청크1\n\n청크2"), anyString()))
                     .thenReturn(List.of(quiz("q1"), quiz("q2")));
 
             // when
@@ -77,7 +77,6 @@ class PipelinesTest {
             assertThat(result.quizzes()).hasSize(1);
             assertThat(result.steps().get(0).modelId()).isEqualTo("gen-model");
             assertThat(result.meta()).containsEntry("budget", 25);
-            verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString());
         }
 
         @Test
@@ -119,7 +118,7 @@ class PipelinesTest {
             assertThat(overridden.importanceModel()).isEqualTo("slot-gen");
             assertThat(overridden.conceptModel()).isEqualTo("slot-concept");
 
-            // 실행 생성 모델 null(프로덕션 기본) + 옵션 없음 → 생성 계열 전부 null
+            // 실행 생성 모델 null + 옵션 없음 → 생성 계열 전부 null (운영 실행은 WorkbenchRunService 가 기본 생성 모델로 채워 넘긴다)
             PipelineContext production = new PipelineContext(() -> List.of(), "sum", null, 1, Map.of());
             assertThat(production.generationModel()).isNull();
             assertThat(production.importanceModel()).isNull();

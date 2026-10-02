@@ -11,19 +11,11 @@ import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
 import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.S3Utilities;
 
 import java.time.Duration;
 
 @Configuration
 public class BedrockConfig {
-
-    @Bean
-    public S3Utilities s3Utilities(@Value("${app.ai.bedrock.aws.region}") String region) {
-        return S3Utilities.builder()
-                .region(Region.of(region))
-                .build();
-    }
 
     @Bean
     public BedrockRuntimeClient bedrockRuntimeClient(

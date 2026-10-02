@@ -59,6 +59,9 @@ class OpenAiLlmClientTest {
     static final AtomicInteger slowRequests = new AtomicInteger();
     // 요청별 상태 코드 큐 — 비어 있으면 status 를 쓴다. 재시도(첫 요청 429 → 다음 200)를 흉내 낸다
     static final Deque<Integer> statusQueue = new ConcurrentLinkedDeque<>();
+    // 노션 이미지 첨부 상한 — 운영 ImageDeliveryConfig 기본과 같은 20장 (Bedrock 과 같은 상한을 공유)
+    static final kr.moondeuk.api.content.domain.ImageDeliveryLimits LIMITS =
+            new kr.moondeuk.api.content.domain.ImageDeliveryLimits(8000, 3_932_160L, 20);
     static final GenerationRetry NO_RETRY = new GenerationRetry(0, Duration.ZERO, new SimpleMeterRegistry());
 
     static final ObjectMapper JSON = new ObjectMapper();
@@ -164,7 +167,7 @@ class OpenAiLlmClientTest {
         OpenAiProperties properties = new OpenAiProperties(apiKey, baseUrl, Duration.ofSeconds(5),
                 Duration.ofSeconds(5), 16384, reasoningEffort);
         return new OpenAiLlmClient(new OpenAiConfig().openAiRestClient(properties), properties,
-                promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, captureContent, retry);
+                promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, captureContent, LIMITS, retry);
     }
 
     private OpenAiLlmClient client() {
@@ -360,14 +363,115 @@ class OpenAiLlmClientTest {
         assertThat(spanExporter.getFinishedSpanItems()).isEmpty();
     }
 
-    @Test
-    void 프로덕션_전용_메서드는_지원하지_않는다() {
-        OpenAiLlmClient client = client();
+    // ── 통째 생성(WHOLE_FILE·PDF 슬라이스)·폴더 제목 — DEV-596 에서 OpenAI 로도 라우팅된다 ──
 
-        assertThatThrownBy(() -> client.generateQuizCommands(null, "q")).isInstanceOf(UnsupportedOperationException.class);
-        assertThatThrownBy(() -> client.generateQuizCommandsFromMarkdown("md")).isInstanceOf(UnsupportedOperationException.class);
-        assertThatThrownBy(() -> client.generateQuizCommandsFromMarkdown("md", "i")).isInstanceOf(UnsupportedOperationException.class);
-        assertThatThrownBy(() -> client.generateFolderTitle("openai:gpt-6-luna", "s", "u")).isInstanceOf(UnsupportedOperationException.class);
+    private JsonNode userContent() throws Exception {
+        return JSON.readTree(lastBody.get()).path("input").get(1).path("content");
+    }
+
+    @Test
+    void 통째_생성은_pdf를_input_file로_첨부하고_지시문을_뒤에_싣는다() throws Exception {
+        when(s3ContentReader.download("https://s3/member/m1/note.pdf")).thenReturn(PDF);
+        responseBody.set(completed(QUIZ_JSON, 10, 5, 0));
+
+        List<QuizCommand> quizzes = client().generateQuizCommands("openai:gpt-6-luna",
+                kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument.withoutImages(
+                        "https://s3/member/m1/note.pdf"), "");
+
+        assertThat(quizzes).hasSize(1);
+        JsonNode body = JSON.readTree(lastBody.get());
+        assertThat(body.path("model").asText()).isEqualTo("gpt-6-luna");
+        assertThat(body.at("/text/format/name").asText()).isEqualTo("quizzes");
+        JsonNode content = userContent();
+        assertThat(content).hasSize(2);
+        assertThat(content.get(0).path("type").asText()).isEqualTo("input_file");
+        assertThat(content.get(0).path("filename").asText()).isEqualTo("note.pdf");
+        assertThat(content.get(0).path("file_data").asText()).startsWith("data:application/pdf;base64,");
+        assertThat(content.get(1).path("type").asText()).isEqualTo("input_text");
+        assertThat(content.get(1).path("text").asText()).isEqualTo("user-prompt");
+    }
+
+    @Test
+    void 통째_생성은_doc을_msword_MIME으로_첨부한다() throws Exception {
+        byte[] doc = getClass().getResourceAsStream("/fixtures/sample.doc").readAllBytes();
+        when(s3ContentReader.download("https://s3/member/m1/legacy.doc")).thenReturn(doc);
+        responseBody.set(completed(QUIZ_JSON, 10, 5, 0));
+
+        client().generateQuizCommands("openai:gpt-6-luna",
+                kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument.withoutImages(
+                        "https://s3/member/m1/legacy.doc"), "");
+
+        assertThat(userContent().get(0).path("file_data").asText()).startsWith("data:application/msword;base64,");
+    }
+
+    @Test
+    void 노션_마크다운은_본문을_텍스트로_싣고_이미지는_input_image로_붙이며_참조를_번호로_바꾼다() throws Exception {
+        String md = "# 노트\n![도표](https://s3/img/a.png)\n본문\n![기타](https://s3/img/b.bin)";
+        when(s3ContentReader.download("https://s3/member/m1/page.md")).thenReturn(md.getBytes(StandardCharsets.UTF_8));
+        when(s3ContentReader.download("https://s3/img/a.png")).thenReturn(new byte[]{1, 2, 3});
+        responseBody.set(completed(QUIZ_JSON, 10, 5, 0));
+        var source = new kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument(
+                "https://s3/member/m1/page.md", List.of(
+                new kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage(
+                        "https://s3/img/a.png", kr.moondeuk.api.content.domain.ImageType.PNG, 3, 0, false),
+                new kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage(
+                        "https://s3/img/b.bin", kr.moondeuk.api.content.domain.ImageType.OTHER, 3, 1, false)));
+
+        client().generateQuizCommands("openai:gpt-6-luna", source, "");
+
+        // 문서 → 이미지 → 지시문 순서(Bedrock 과 같다). 모델은 S3 URL 을 못 열므로 첨부 번호로 치환, OTHER 는 미첨부 표기
+        JsonNode content = userContent();
+        assertThat(content).hasSize(3);
+        assertThat(content.get(0).path("type").asText()).isEqualTo("input_text");
+        assertThat(content.get(0).path("text").asText())
+                .contains("![도표][이미지 1]").contains("![기타][이미지 2 · 미첨부]").doesNotContain("https://s3/img");
+        assertThat(content.get(1).path("type").asText()).isEqualTo("input_image");
+        assertThat(content.get(1).path("image_url").asText()).startsWith("data:image/png;base64,");
+        assertThat(content.get(2).path("text").asText()).isEqualTo("user-prompt");
+    }
+
+    @Test
+    void 빈_문서는_OpenAI를_부르지_않고_EmptyQuizSource로_실패한다() {
+        when(s3ContentReader.download("https://s3/member/m1/blank.md")).thenReturn("  \n ".getBytes(StandardCharsets.UTF_8));
+        int before = requests.get();
+
+        assertThatThrownBy(() -> client().generateQuizCommands("openai:gpt-6-luna",
+                kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument.withoutImages(
+                        "https://s3/member/m1/blank.md"), ""))
+                .isInstanceOf(EmptyQuizSourceException.class);
+        assertThat(requests.get()).isEqualTo(before);
+    }
+
+    @Test
+    void 통째_생성_재시도는_문서를_다시_내려받지_않는다() {
+        when(s3ContentReader.download("https://s3/member/m1/note.pdf")).thenReturn(PDF);
+        statusQueue.add(429);
+        responseBody.set(completed(QUIZ_JSON, 10, 5, 0));
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+
+        List<QuizCommand> quizzes = client(new GenerationRetry(2, Duration.ZERO, registry)).generateQuizCommands(
+                "openai:gpt-6-luna",
+                kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument.withoutImages(
+                        "https://s3/member/m1/note.pdf"), "");
+
+        assertThat(quizzes).hasSize(1);
+        org.mockito.Mockito.verify(s3ContentReader, org.mockito.Mockito.times(1)).download("https://s3/member/m1/note.pdf");
+        assertThat(registry.counter("quiz.generation.retried", "operation", "generate", "reason", "throttle").count())
+                .isEqualTo(1);
+    }
+
+    @Test
+    void 폴더_제목은_구조화_출력으로_받아_제목을_돌려준다() throws Exception {
+        responseBody.set(completed("{\"title\": \"운영체제 스케줄링\"}", 10, 5, 0));
+
+        String title = client().generateFolderTitle("openai:gpt-6-luna", "title-system", "- 질문1");
+
+        assertThat(title).isEqualTo("운영체제 스케줄링");
+        JsonNode body = JSON.readTree(lastBody.get());
+        assertThat(body.path("model").asText()).isEqualTo("gpt-6-luna");
+        assertThat(body.at("/text/format/name").asText()).isEqualTo("folder_title");
+        // reasoning 토큰도 출력 상한에 포함되므로 Bedrock 의 256 보다 넉넉히 준다
+        assertThat(body.path("max_output_tokens").asInt()).isGreaterThanOrEqualTo(1024);
     }
 
     private static final String SLICE_URL = "https://bucket.s3.amazonaws.com/member/m1/slices/doc%20a.pdf?X-Amz-Signature=1";
@@ -504,7 +608,7 @@ class OpenAiLlmClientTest {
         OpenAiProperties properties = new OpenAiProperties("test-key", slowBase, Duration.ofSeconds(5),
                 Duration.ofMillis(300), 16384, "low");
         return new OpenAiLlmClient(new OpenAiConfig().openAiRestClient(properties), properties,
-                promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, false, retry);
+                promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, false, LIMITS, retry);
     }
 
     private static String chainOf(Throwable thrown) {
