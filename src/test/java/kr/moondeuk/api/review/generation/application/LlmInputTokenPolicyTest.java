@@ -93,6 +93,34 @@ class LlmInputTokenPolicyTest {
         }
 
         @Test
+        void 계산_provider의_입력_초과_거절은_거절_응답의_토큰_수로_상한_초과_예외로_바꿔_던진다() {
+            // given — CountTokens 가 "너무 길다"며 거절(DEV-552): 계산조차 안 되는 입력은 모델에도 못 넣는다
+            TokenCountException cause = TokenCountException.inputTooLong(
+                    "문서가 토큰 계산 한도를 초과했습니다.", 2_284_862, new RuntimeException("prompt is too long"));
+            when(previewService.countGenerationInput(content)).thenThrow(cause);
+
+            // when & then
+            assertThatThrownBy(() -> policy.check(content))
+                    .isInstanceOfSatisfying(LlmInputTokenLimitExceededException.class, e -> {
+                        assertThat(e.fileId()).isEqualTo(FILE);
+                        assertThat(e.actualTokens()).isEqualTo(2_284_862);
+                        assertThat(e.limitTokens()).isEqualTo(LIMIT);
+                    });
+        }
+
+        @Test
+        void 입력_초과_거절은_토큰_수가_상한_이하여도_거부한다() {
+            // given — 상한이 모델 한도보다 크게 설정된 경우: 비교 없이 무조건 초과로 본다(CONTEXT.md LlmInputTokenLimit)
+            when(previewService.countGenerationInput(content)).thenThrow(
+                    TokenCountException.inputTooLong("문서가 토큰 계산 한도를 초과했습니다.", LIMIT - 1, null));
+
+            // when & then
+            assertThatThrownBy(() -> policy.check(content))
+                    .isInstanceOfSatisfying(LlmInputTokenLimitExceededException.class,
+                            e -> assertThat(e.actualTokens()).isEqualTo(LIMIT - 1));
+        }
+
+        @Test
         void 미지원_입력_실패는_TokenCountException_그대로_전파한다() {
             // given — 우리 조립이 미지원 블록을 만든 것이라 사용자 파일 문제가 아니다
             when(previewService.countGenerationInput(content)).thenThrow(

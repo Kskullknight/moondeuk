@@ -36,4 +36,7 @@ public interface LlmClient {
     // 텍스트 블록이 없으면 빈 문자열. 출력이 상한에 잘리면 잘린 대로 반환(호출자가 로그로 관측).
     String transcribeDocument(String modelId, String documentUrl, String systemPrompt, String userPrompt,
                               int maxOutputTokens);
+
+    // 폴더 제목 생성(DEV-567) — 퀴즈 질문 목록에서 자료 주제 제목 하나를 구조화 출력으로 받는다.
+    String generateFolderTitle(String modelId, String systemPrompt, String userPrompt);
 }

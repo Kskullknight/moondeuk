@@ -10,6 +10,7 @@ import kr.moondeuk.api.review.generation.api.dto.JobResponse;
 import kr.moondeuk.api.review.generation.api.dto.StartedJobsResponse;
 import kr.moondeuk.api.review.generation.application.ReviewService;
 import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
+import kr.moondeuk.api.review.generation.domain.GenerationSource;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -46,7 +47,8 @@ public class QuizGenerationController {
     public StartedJobsResponse generate(@AuthenticationPrincipal Jwt jwt,
                                         @RequestBody GenerateReviewRequest request) {
         List<FolderPlan> folders = request.folders().stream()
-                .map(f -> new FolderPlan(f.name(), f.fileIds()))
+                .map(f -> new FolderPlan(f.name(), f.fileIds(),
+                        GenerationSource.fromNullable(f.sourceType())))
                 .toList();
         return StartedJobsResponse.from(reviewService.startGeneration(jwt.getSubject(), folders));
     }

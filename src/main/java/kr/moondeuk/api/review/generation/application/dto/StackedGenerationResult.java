@@ -6,15 +6,14 @@ import java.util.List;
 
 // DEV-415 적층 실험 결과 — 비영속, 실험 엔드포인트 응답 전용.
 // quizzes는 세그먼트별 생성 결과의 합집합, boundaries는 경계 판정 전 기록(α 튜닝 실측 근거),
-// segments는 배분 결과(세그먼트별 중요도·배분 수·생성 수) — 배분·생성 대응 관측용. calls는 배분·생성 LLM 호출 기록 (DEV-442).
+// segments는 배분 결과(세그먼트별 중요도·배분 수·생성 수) — 배분·생성 대응 관측용.
 public record StackedGenerationResult(
         int chunkCount,
         int segmentCount,
         List<QuizCommand> quizzes,
         List<SummaryStep> steps,
         List<BoundaryDecision> boundaries,
-        List<SegmentPlan> segments,
-        List<LlmCallRecord> calls
+        List<SegmentPlan> segments
 ) {
 
     // 토큰 수는 휴리스틱 추정치 — 리포트의 비용·지연 분석 재료

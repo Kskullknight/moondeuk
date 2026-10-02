@@ -130,4 +130,19 @@ public class FakeLlmClient implements LlmClient {
         }
         return transcripts.getOrDefault(documentUrl, "변환 텍스트 (" + documentUrl + ")");
     }
+
+    // 폴더 제목 생성(DEV-567) — 지정한 제목을 돌려주고 호출 모델·프롬프트를 기록한다
+    public String folderTitle = "가짜 폴더 제목";
+    public String lastFolderTitleModelId;
+    public String lastFolderTitleUserPrompt;
+
+    @Override
+    public String generateFolderTitle(String modelId, String systemPrompt, String userPrompt) {
+        lastFolderTitleModelId = modelId;
+        lastFolderTitleUserPrompt = userPrompt;
+        if (error != null) {
+            throw error;
+        }
+        return folderTitle;
+    }
 }

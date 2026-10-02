@@ -9,7 +9,9 @@ import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
 import kr.moondeuk.api.review.generation.application.dto.StartedJob;
+import kr.moondeuk.api.review.generation.domain.FolderNameOrigin;
 import kr.moondeuk.api.review.generation.domain.FolderNamingPolicy;
+import kr.moondeuk.api.review.generation.domain.GenerationSource;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
 import kr.moondeuk.api.review.generation.exception.SourceParseException;
@@ -22,6 +24,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,6 +37,9 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class ReviewService {
 
+    // 사진 임시 이름의 날짜는 사용자 체감 기준 — 서버 UTC가 아니라 KST 로 짓는다.
+    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
+
     private final ContentRepository contentRepository;
     private final QuizGenerationJobRepository jobRepository;
     private final QuizGenerationService generationService;
@@ -41,6 +49,7 @@ public class ReviewService {
     private final GenerationRouter router;
     private final PostHogAnalytics analytics;
     private final MeterRegistry meterRegistry;
+    private final Clock clock;
 
     // 이미 업로드된 file(콘텐츠)들로부터 폴더 단위로 퀴즈 생성을 시작한다.
     // 검증은 원자적 — 전 폴더의 전 파일을 먼저 확인하고, 하나라도 실패하면 잡을 전혀 만들지 않는다.
@@ -73,9 +82,9 @@ public class ReviewService {
         // 분할 경로(cluster·PDF 슬라이스)도 문서 전체 토큰 상한을 그대로 적용한다(2026-09-14 결정) — 대용량 문서는 문 앞에서 거부.
         try {
             contents.values().forEach(content -> {
-                // 문서 바이트 상한(4.5MB)은 통째(V4) 경로에만 건다 — 분할 경로 PDF 는 슬라이스가 4.5MB 이하이고,
+                // 문서 바이트 상한(4.5MB)은 통째(WHOLE_FILE) 경로에만 건다 — 분할 경로 PDF 는 슬라이스가 4.5MB 이하이고,
                 // 이미지 위주 대용량 PDF 가 토큰 게이트는 통과할 수 있다(DEV-422).
-                if (router.route(content) == GenerationRoute.V4) {
+                if (router.route(content) == GenerationRoute.WHOLE_FILE) {
                     tokenPolicy.checkDocumentBytes(content);
                 }
                 tokenPolicy.check(content);
@@ -98,7 +107,8 @@ public class ReviewService {
             List<QuizGenerationJob.JobFile> files = folder.fileIds().stream()
                     .map(fileId -> new QuizGenerationJob.JobFile(fileId, contents.get(fileId).getName()))
                     .toList();
-            jobs.add(QuizGenerationJob.start(memberId, resolveName(folder, contents), files));
+            jobs.add(QuizGenerationJob.start(memberId, resolveName(folder, contents), files, folder.source(),
+                    nameOriginOf(folder)));
         }
 
         // 과금은 검증 통과 후·잡 저장 전 — 파일당 1크레딧 선차감(구독 크레딧 먼저). 합계 부족이면 403이고 잡은 없다.
@@ -135,11 +145,21 @@ public class ReviewService {
         return e;
     }
 
-    // name 생략 시: 파일 1개면 콘텐츠명, N개면 "{첫 콘텐츠명} 외 {N-1}개".
-    // 파일 유래 이름만 확장자를 제거하고, 노션 페이지 제목은 그대로 둔다 (DEV-293).
+    // 사용자가 요청에 이름을 넣었으면 USER — 생성 완료 후 AI 제목(DEV-567)으로 덮어쓰지 않는다.
+    private static FolderNameOrigin nameOriginOf(FolderPlan folder) {
+        return folder.name() != null && !folder.name().isBlank()
+                ? FolderNameOrigin.USER : FolderNameOrigin.AUTO;
+    }
+
+    // name 생략 시: 이미지(스캔 PDF)는 사진 임시 이름(KST 날짜), 그 외 파일 1개면 콘텐츠명,
+    // N개면 "{첫 콘텐츠명} 외 {N-1}개". 파일 유래 이름만 확장자를 제거하고, 노션 페이지 제목은 그대로 둔다 (DEV-293).
     private String resolveName(FolderPlan folder, Map<String, Content> contents) {
         if (folder.name() != null && !folder.name().isBlank()) {
             return namingPolicy.fromUserInput(folder.name());
+        }
+        // 이미지 묶음의 파일명은 클라 합성 PDF 이름(images.pdf)이라 무의미하다 — 서버가 짓는다(DEV-567).
+        if (folder.source() == GenerationSource.IMAGE) {
+            return namingPolicy.forImages(LocalDate.ofInstant(clock.instant(), KST));
         }
         Content firstContent = contents.get(folder.fileIds().getFirst());
         String first = firstContent.isFromNotion()

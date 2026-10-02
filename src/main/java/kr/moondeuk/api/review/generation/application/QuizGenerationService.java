@@ -22,11 +22,14 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import io.micrometer.core.instrument.MeterRegistry;
+import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmFileTrace;
 import kr.moondeuk.api.push.application.PushRescheduler;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
@@ -36,6 +39,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import org.slf4j.MDC;
 
 // 파일 여러 개 → 폴더 1개 파이프라인(DEV-248). 파일별로 독립 시도 — 부분 실패 정책.
@@ -60,6 +64,10 @@ public class QuizGenerationService {
     private final PdfTranscribeQuizGenerator pdfTranscribeGenerator;
     private final MeterRegistry meterRegistry;
     private final PushRescheduler pushRescheduler;
+    private final TaskExecutor executor;
+    private final BedrockConcurrencyLimiter limiter;
+    private final LlmFileTrace fileTrace;
+    private final FolderTitleGenerator titleGenerator;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
@@ -74,7 +82,11 @@ public class QuizGenerationService {
                                  SlicedPdfQuizGenerator pdfGenerator,
                                  PdfTranscribeQuizGenerator pdfTranscribeGenerator,
                                  MeterRegistry meterRegistry,
-                                 PushRescheduler pushRescheduler) {
+                                 PushRescheduler pushRescheduler,
+                                 @Qualifier("virtualTaskExecutor") TaskExecutor executor,
+                                 BedrockConcurrencyLimiter limiter,
+                                 LlmFileTrace fileTrace,
+                                 FolderTitleGenerator titleGenerator) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
         this.contentRepository = contentRepository;
@@ -89,6 +101,10 @@ public class QuizGenerationService {
         this.pdfTranscribeGenerator = pdfTranscribeGenerator;
         this.meterRegistry = meterRegistry;
         this.pushRescheduler = pushRescheduler;
+        this.executor = executor;
+        this.limiter = limiter;
+        this.fileTrace = fileTrace;
+        this.titleGenerator = titleGenerator;
     }
 
     // 잡 실행 동안 MDC에 jobId를 심는다 — 로그의 구조화 필드이자 Sentry 이벤트 태그(SentryMdcContextProcessor)가 된다.
@@ -113,34 +129,31 @@ public class QuizGenerationService {
         job.run();
         jobRepository.save(job);
 
-        // 파일별로 독립 시도 — 하나가 실패해도 나머지는 계속 (부분 실패 정책)
+        // 파일별로 독립 시도 — 하나가 실패해도 나머지는 계속 (부분 실패 정책).
+        // 파일들은 가상 스레드로 동시에 처리한다 — 폴더 생성 시간이 파일 시간의 합이 아니라 가장 느린 파일 하나가 된다.
+        // 동시 실행 상한은 따로 두지 않고 LLM 리프 호출의 BedrockConcurrencyLimiter 하나로 묶는다(2026-09-30 결정).
+        // 각 파일 결과는 끝나는 즉시 잡에 반영·저장돼 폴링하는 앱이 progress 를 실시간으로 본다.
+        // join 은 파일 순서대로 — 어느 파일이 먼저 끝나든 폴더 문항 순서·소스 태깅은 순차 처리와 같다.
+        List<CompletableFuture<FileOutcome>> futures = job.getFiles().stream()
+                .map(file -> CompletableFuture
+                        .supplyAsync(() -> processFile(job, file), executor)
+                        .thenApply(outcome -> {
+                            applyOutcome(job, outcome);
+                            return outcome;
+                        }))
+                .toList();
+        List<FileOutcome> outcomes = futures.stream().map(CompletableFuture::join).toList();
+
         boolean anyNotion = false;
         List<QuizCommand> commands = new ArrayList<>();
         Map<String, Content> loadedContents = new HashMap<>();
-        for (QuizGenerationJob.JobFile file : job.getFiles()) {
-            try {
-                Content content = contentRepository.findById(file.getFileId())
-                        .orElseThrow(() -> new ContentNotFoundException(file.getFileId()));
-                if (content.isFromNotion()) {
-                    anyNotion = true;
-                }
-                // 파일 경계가 살아 있는 이 지점에서 커맨드에 출처를 태깅한다(DEV-373) —
-                // 커맨드가 폴더 단위로 풀링된 뒤에는 어느 파일에서 왔는지 알 수 없다.
-                GenerationRoute route = router.route(content);
-                log.info("퀴즈 생성 경로 [job={}, file={}, type={}, route={}]", jobId, file.getFileId(),
-                        content.getFileType(), route);
-                commands.addAll(generateByRoute(route, content).stream()
-                        .map(command -> command.withSource(
-                                content.getId(), content.getName(), sourceTypeOf(content)))
-                        .toList());
-                loadedContents.put(content.getId(), content);
-                job.fileSucceeded(file.getFileId());
-            } catch (Exception e) {
-                log.error("파일 퀴즈 생성 실패: job={}, file={}", jobId, file.getFileId(), e);
-                job.fileFailed(file.getFileId(), QuizGenerationFailureCode.from(e),
-                        e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
+        for (FileOutcome outcome : outcomes) {
+            if (!outcome.succeeded()) {
+                continue;
             }
-            jobRepository.save(job);
+            anyNotion |= outcome.content().isFromNotion();
+            commands.addAll(outcome.commands());
+            loadedContents.put(outcome.content().getId(), outcome.content());
         }
 
         if (!job.hasAnySucceededFile()) {
@@ -159,6 +172,12 @@ public class QuizGenerationService {
                     .map(fileId -> new QuizFolderSource(fileId,
                             sourceTypeOf(loadedContents.get(fileId))))
                     .toList();
+            // 폴더 생성 직전에 AI 제목으로 교체한다(DEV-567) — 폴더는 이 아래에서 처음 생기므로 사용자
+            // rename 과 경합이 없다. 사용자 지정 이름은 건드리지 않고, 제목 생성 실패는 기존 이름 폴백.
+            // 적용 대상은 이미지 소스만(파일명이 무의미한 소스) — shouldAutoTitle 참조.
+            if (job.shouldAutoTitle()) {
+                job.applyGeneratedTitle(titleGenerator.generate(job.getFolderName(), commands));
+            }
             QuizFolder folder = QuizFolder.create(job.getMemberId(), job.getFolderName(),
                     sources, commands).folder();
             folderRepository.save(folder);
@@ -166,8 +185,10 @@ public class QuizGenerationService {
                     folder.getQuizzes().stream().map(Quiz::getId).toList(), Instant.now());
             job.succeed(folder.getId());
             double durationSeconds = (System.nanoTime() - startNanos) / 1_000_000_000.0;
+            // 노션은 서버가 콘텐츠로 판정하므로 우선. 아니면 클라이언트가 선언한 출처(file·image)를 그대로 계측한다(DEV-571).
+            String sourceType = anyNotion ? "notion" : job.getSource().analyticsValue();
             analytics.quizGenerationCompleted(job.getMemberId(), folder.getQuizzes().size(),
-                    durationSeconds, anyNotion ? "notion" : "file");
+                    durationSeconds, sourceType);
             // 새 카드는 즉시 due — 앱이 죽어 있어도 다음 발사 틱에 푸시로 잠금화면을 깨운다 (DEV-528)
             pushRescheduler.scheduleImmediate(job.getMemberId());
         } catch (Exception e) {
@@ -181,6 +202,68 @@ public class QuizGenerationService {
         // 정산 실패가 잡 결과를 깨지 않게 한다.
         generationBillingService.settle(job.getMemberId(), job.getId(), job.getFiles().size(),
                 job.getStatus() == QuizGenerationStatus.SUCCEEDED ? job.succeededFileIds().size() : 0);
+    }
+
+    // 파일 하나의 처리 결과. 실패도 예외가 아니라 값으로 돌려준다 — Future 안에서 예외가 나면 CompletionException 으로
+    // 감싸여 thenApply 콜백(잡 반영)을 건너뛰기 때문에, 부분 실패 정책을 지키려면 여기서 받아 둬야 한다.
+    private record FileOutcome(String fileId, Content content, List<QuizCommand> commands, Exception failure) {
+
+        static FileOutcome success(Content content, List<QuizCommand> commands) {
+            return new FileOutcome(content.getId(), content, commands, null);
+        }
+
+        static FileOutcome failure(String fileId, Exception failure) {
+            return new FileOutcome(fileId, null, List.of(), failure);
+        }
+
+        boolean succeeded() {
+            return failure == null;
+        }
+    }
+
+    // 파일 하나를 라우팅해 커맨드를 만든다. 잡 객체는 건드리지 않는다(상태 반영은 applyOutcome).
+    // 가상 스레드에서 실행되지만 mdcTaskDecorator 가 제출 시점의 jobId 를 복사해 로그 문맥은 유지된다.
+    // 파일 하나의 LLM 호출(개념 추출·요약·전사·문제 생성)을 Langfuse 트레이스 하나로 묶는다 — 파일별 비용·실패를
+    // 한곳에서 본다(DEV-583). 실패는 아래에서 삼켜 FileOutcome 으로 돌려주므로 트레이스에는 따로 실패 코드를 남긴다.
+    private FileOutcome processFile(QuizGenerationJob job, QuizGenerationJob.JobFile file) {
+        return fileTrace.inFileTrace(job.getId(), job.getMemberId(), file.getFileId(),
+                () -> generateFile(job.getId(), file));
+    }
+
+    private FileOutcome generateFile(String jobId, QuizGenerationJob.JobFile file) {
+        try {
+            Content content = contentRepository.findById(file.getFileId())
+                    .orElseThrow(() -> new ContentNotFoundException(file.getFileId()));
+            // 파일 경계가 살아 있는 이 지점에서 커맨드에 출처를 태깅한다(DEV-373) —
+            // 커맨드가 폴더 단위로 풀링된 뒤에는 어느 파일에서 왔는지 알 수 없다.
+            GenerationRoute route = router.route(content);
+            fileTrace.tagRoute(route.name(), content.getFileType().name());
+            log.info("퀴즈 생성 경로 [job={}, file={}, type={}, route={}]", jobId, file.getFileId(),
+                    content.getFileType(), route);
+            List<QuizCommand> commands = generateByRoute(route, content).stream()
+                    .map(command -> command.withSource(content.getId(), content.getName(), sourceTypeOf(content)))
+                    .toList();
+            return FileOutcome.success(content, commands);
+        } catch (Exception e) {
+            log.error("파일 퀴즈 생성 실패: job={}, file={}", jobId, file.getFileId(), e);
+            fileTrace.tagFailure(QuizGenerationFailureCode.from(e).name());
+            return FileOutcome.failure(file.getFileId(), e);
+        }
+    }
+
+    // 파일 결과를 잡에 반영하고 저장한다. 여러 가상 스레드가 같은 잡 객체를 바꾸고 저장하므로 잡 객체로 직렬화한다 —
+    // 저장이 findById 후 갱신이라 락 없이는 늦게 저장한 스레드가 먼저 반영된 파일 결과를 덮어쓴다.
+    private void applyOutcome(QuizGenerationJob job, FileOutcome outcome) {
+        synchronized (job) {
+            if (outcome.succeeded()) {
+                job.fileSucceeded(outcome.fileId());
+            } else {
+                Exception e = outcome.failure();
+                job.fileFailed(outcome.fileId(), QuizGenerationFailureCode.from(e),
+                        e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
+            }
+            jobRepository.save(job);
+        }
     }
 
     // PostHog reason은 잡 failureCode의 소문자 — API 응답과 같은 사실을 같은 값으로 말한다 (DEV-470).
@@ -202,9 +285,11 @@ public class QuizGenerationService {
     }
 
     // 라우터가 정한 경로로 파일 하나의 커맨드를 만든다 — 예외는 파일 실패 정책이 받는다 (DEV-422)
+    // 세마포어는 LLM 리프 호출에서만 잡는다. 파일 처리 전체를 감싸면 안에서 다시 퍼밋을 잡는 CLUSTER·PDF 경로와
+    // 중첩되어 바깥이 퍼밋을 전부 쥔 채 안쪽을 기다리는 데드락이 난다. WHOLE_FILE 은 리프가 이 호출 자체라 여기서 잡는다.
     private List<QuizCommand> generateByRoute(GenerationRoute route, Content content) {
         return switch (route) {
-            case V4 -> llmClient.generateQuizCommands(quizSource(content), "");
+            case WHOLE_FILE -> limiter.run(() -> llmClient.generateQuizCommands(quizSource(content), ""));
             case CLUSTER -> {
                 logDroppedNotionImages(content);
                 yield clusterGenerator.generate(content);

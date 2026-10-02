@@ -1,5 +1,7 @@
 package kr.moondeuk.api.review.generation.repository;
 
+import kr.moondeuk.api.review.generation.domain.FolderNameOrigin;
+import kr.moondeuk.api.review.generation.domain.GenerationSource;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.support.AbstractPersistenceTest;
@@ -24,6 +26,54 @@ class QuizGenerationJobPersistenceTest extends AbstractPersistenceTest {
 
         // then
         assertThat(jobRepository.findById(job.getId())).isPresent();
+    }
+
+    @Test
+    void 이미지_출처를_저장하고_복원한다() {
+        // 기본(미지정)은 FILE, 명시하면 IMAGE 로 왕복된다(DEV-571).
+        QuizGenerationJob fileJob = QuizGenerationJob.start("member-1", "파일 노트",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-1", "파일 노트")));
+        QuizGenerationJob imageJob = QuizGenerationJob.start("member-1", "필기 사진",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-2", "필기 사진")),
+                GenerationSource.IMAGE);
+        jobRepository.save(fileJob);
+        jobRepository.save(imageJob);
+
+        assertThat(jobRepository.findById(fileJob.getId()).orElseThrow().getSource())
+                .isEqualTo(GenerationSource.FILE);
+        assertThat(jobRepository.findById(imageJob.getId()).orElseThrow().getSource())
+                .isEqualTo(GenerationSource.IMAGE);
+    }
+
+    @Test
+    void 이름_출처를_저장하고_복원한다() {
+        // DEV-567 — USER 는 AI 제목으로 덮어쓰지 않는다. 미지정(start 기본)은 AUTO 로 왕복된다.
+        QuizGenerationJob autoNamed = QuizGenerationJob.start("member-1", "1주차",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-1", "1주차")));
+        QuizGenerationJob userNamed = QuizGenerationJob.start("member-1", "내 폴더",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-2", "내 폴더")),
+                GenerationSource.FILE, FolderNameOrigin.USER);
+        jobRepository.save(autoNamed);
+        jobRepository.save(userNamed);
+
+        assertThat(jobRepository.findById(autoNamed.getId()).orElseThrow().isAutoNamed()).isTrue();
+        assertThat(jobRepository.findById(userNamed.getId()).orElseThrow().isAutoNamed()).isFalse();
+    }
+
+    @Test
+    void AI_제목으로_갱신한_폴더명이_저장에_반영된다() {
+        // DEV-567 — 생성 완료 시 잡 폴더명을 AI 제목으로 바꿔 저장한다. 폴링 응답이 이 값을 읽는다.
+        QuizGenerationJob job = QuizGenerationJob.start("member-1", "IMG_1234",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-1", "IMG_1234")));
+        jobRepository.save(job);
+
+        job.run();
+        job.applyGeneratedTitle("운영체제 스케줄링");
+        job.succeed("folder-1");
+        jobRepository.save(job);
+
+        assertThat(jobRepository.findById(job.getId()).orElseThrow().getFolderName())
+                .isEqualTo("운영체제 스케줄링");
     }
 
     @Test

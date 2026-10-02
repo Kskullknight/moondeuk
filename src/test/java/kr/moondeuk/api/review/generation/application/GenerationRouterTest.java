@@ -15,22 +15,22 @@ class GenerationRouterTest {
     }
 
     @Test
-    void v4_모드는_모든_확장자를_V4로_보낸다() {
+    void v4_모드는_모든_확장자를_WHOLE_FILE로_보낸다() {
         GenerationRouter router = new GenerationRouter("v4", true);
         for (FileType type : FileType.values()) {
-            assertThat(router.route(of(type))).isEqualTo(GenerationRoute.V4);
+            assertThat(router.route(of(type))).isEqualTo(GenerationRoute.WHOLE_FILE);
         }
     }
 
     @Test
-    void cluster_모드_텍스트_변환_비활성이면_md_txt는_CLUSTER_pdf_ppt는_PDF_SLICES_doc_docx는_V4다() {
+    void cluster_모드_텍스트_변환_비활성이면_md_txt는_CLUSTER_pdf_ppt는_PDF_SLICES_doc_docx는_WHOLE_FILE이다() {
         GenerationRouter router = new GenerationRouter("cluster", false);
         assertThat(router.route(of(FileType.MD))).isEqualTo(GenerationRoute.CLUSTER);
         assertThat(router.route(of(FileType.TXT))).isEqualTo(GenerationRoute.CLUSTER);
         assertThat(router.route(of(FileType.PDF))).isEqualTo(GenerationRoute.PDF_SLICES);
         assertThat(router.route(of(FileType.PPTX))).isEqualTo(GenerationRoute.PDF_SLICES);
-        assertThat(router.route(of(FileType.DOC))).isEqualTo(GenerationRoute.V4);
-        assertThat(router.route(of(FileType.DOCX))).isEqualTo(GenerationRoute.V4);
+        assertThat(router.route(of(FileType.DOC))).isEqualTo(GenerationRoute.WHOLE_FILE);
+        assertThat(router.route(of(FileType.DOCX))).isEqualTo(GenerationRoute.WHOLE_FILE);
     }
 
     @Test
@@ -40,7 +40,7 @@ class GenerationRouterTest {
         assertThat(router.route(of(FileType.PPT))).isEqualTo(GenerationRoute.PDF_TRANSCRIBE);
         assertThat(router.route(of(FileType.PPTX))).isEqualTo(GenerationRoute.PDF_TRANSCRIBE);
         assertThat(router.route(of(FileType.MD))).isEqualTo(GenerationRoute.CLUSTER);
-        assertThat(router.route(of(FileType.DOCX))).isEqualTo(GenerationRoute.V4);
+        assertThat(router.route(of(FileType.DOCX))).isEqualTo(GenerationRoute.WHOLE_FILE);
     }
 
     @Test

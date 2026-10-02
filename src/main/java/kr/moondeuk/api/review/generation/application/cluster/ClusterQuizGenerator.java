@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
 import kr.moondeuk.api.review.generation.application.cluster.ClusterGeneration.ClusterQuizzes;
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.domain.TokenEstimator;
+import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.domain.cluster.AgglomerativeClusterer;
 import kr.moondeuk.api.review.generation.domain.cluster.ClusterPlan;
 import kr.moondeuk.api.review.generation.domain.cluster.LeidenClusterer;
@@ -71,7 +72,10 @@ public class ClusterQuizGenerator {
         if (kMethod.equals("concepts")) {
             extraction = conceptExtractor.extract(chunks, options.generationModelId());
             if (extraction.concepts().isEmpty()) {
-                throw new IllegalStateException("개념 추출 결과가 비어 있어 클러스터 수를 정할 수 없음");
+                // 판독 불가·무의미 자료 — EMPTY_CONTENT(재시도 무의미)로 분류돼야 하므로 IllegalState(UNKNOWN)가 아니다 (DEV-568)
+                log.warn("개념 추출 결과가 비어 있어 생성 실패 처리 [learningGoal 길이={}]",
+                        extraction.learningGoal() == null ? 0 : extraction.learningGoal().length());
+                throw new EmptyQuizSourceException();
             }
             learningGoal = extraction.learningGoal();
             contextCalls.add(extraction.call());
@@ -211,10 +215,10 @@ public class ClusterQuizGenerator {
             quizzes = generationModelId == null
                     ? llmClient.generateQuizCommandsFromMarkdown(markdown, instruction)
                     : llmClient.generateQuizCommandsFromMarkdown(generationModelId, markdown, instruction);
-        } catch (NoValidQuizException e) {
-            // 클러스터 하나가 유효 문항 0개여도 파일 전체를 실패시키지 않는다 — 빈 클러스터로 남겨
-            // 상위(emptyClusterIndexes·meta.emptyClusters)가 보고하고, 전부 비었을 때만 파일을 실패시킨다 (DEV-422)
-            log.warn("클러스터 유효 문항 없음 [cluster={}]", index);
+        } catch (NoValidQuizException | EmptyQuizSourceException e) {
+            // 클러스터 하나가 유효 문항 0개(구조 불량·거절 선언 모두)여도 파일 전체를 실패시키지 않는다 — 빈 클러스터로
+            // 남겨 상위(emptyClusterIndexes·meta.emptyClusters)가 보고하고, 전부 비었을 때만 파일을 실패시킨다 (DEV-422)
+            log.warn("클러스터 유효 문항 없음 [cluster={}, 사유={}]", index, e.getClass().getSimpleName());
             quizzes = List.of();
         }
         long durationMs = (System.nanoTime() - start) / 1_000_000;

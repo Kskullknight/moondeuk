@@ -1,6 +1,7 @@
 package kr.moondeuk.api.review.generation.application.cluster;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.core.task.SyncTaskExecutor;
 
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
+import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -43,6 +45,40 @@ class ClusterQuizGeneratorTest {
 
     private static QuizCommand quiz(String question) {
         return new QuizCommand(question, "정답", List.of("정답", "오답1", "오답2", "오답3"));
+    }
+
+    @Test
+    void 개념_추출이_비면_EmptyQuizSource예외로_실패한다() {
+        // DEV-568 — 판독 불가 자료는 EMPTY_CONTENT(재시도 무의미)로 분류돼야 한다. IllegalState(UNKNOWN)가 아니라
+        // EmptyQuizSourceException을 던져 파일 실패 정책이 사유 코드를 제대로 매기게 한다.
+        when(extractor.extract(eq(CHUNKS), eq(null)))
+                .thenReturn(new ConceptExtractor.Extraction("핵심 개념이 없습니다", List.of(), EXTRACT_CALL));
+
+        assertThatThrownBy(() ->
+                        generator(100_000).generate(CHUNKS, () -> List.of(X, Y, X, Y),
+                                ClusterOptions.production(20, "concepts", "summary-model")))
+                .isInstanceOf(EmptyQuizSourceException.class);
+    }
+
+    @Test
+    void 한_클러스터의_거절_기인_EmptyQuizSource는_빈_클러스터로_남기고_나머지는_살린다() {
+        // 부분 실패 정책(DEV-422) 유지 — 클러스터 하나가 거절돼도 파일 전체를 실패시키지 않는다.
+        when(extractor.extract(eq(CHUNKS), eq(null)))
+                .thenReturn(new ConceptExtractor.Extraction("학습 목표", List.of("A: a", "B: b"), EXTRACT_CALL));
+        when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString()))
+                .thenAnswer(inv -> {
+                    String markdown = inv.getArgument(0);
+                    if (markdown.startsWith("가")) {
+                        throw new EmptyQuizSourceException();
+                    }
+                    return List.of(quiz("Q:" + markdown));
+                });
+
+        ClusterGeneration result = generator(100_000).generate(CHUNKS, () -> List.of(X, Y, X, Y),
+                ClusterOptions.production(20, "concepts", "summary-model"));
+
+        assertThat(result.allQuizzes()).extracting(QuizCommand::question).containsExactly("Q:나1\n\n나3");
+        assertThat(result.emptyClusterIndexes()).hasSize(1);
     }
 
     @Test

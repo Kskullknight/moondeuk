@@ -4,6 +4,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.text.BreakIterator;
+import java.time.LocalDate;
 import java.util.Locale;
 
 // 퀴즈 폴더 이름 규칙(DEV-293):
@@ -34,6 +35,13 @@ public class FolderNamingPolicy {
 
     public String fromNotionTitle(String title) {
         return normalize(title);
+    }
+
+    // 이미지(스캔 PDF) 묶음의 임시 이름(DEV-567) — "MM/dd 사진 문제집". 클라가 아닌 서버가 짓는다.
+    // 생성 완료 시 AI 제목으로 대체되는 표시용이라 장수는 싣지 않는다(페이지 수 메타가 없고
+    // 요청 경로에서 S3 다운로드로 세는 건 202 응답을 늦춘다).
+    public String forImages(LocalDate date) {
+        return truncate(String.format("%02d/%02d 사진 문제집", date.getMonthValue(), date.getDayOfMonth()));
     }
 
     // 접미사(" 외 N개")는 항상 보존하고, 상한 초과 시 첫 이름 쪽을 줄인다.

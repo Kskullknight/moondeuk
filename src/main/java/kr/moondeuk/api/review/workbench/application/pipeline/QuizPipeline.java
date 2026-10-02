@@ -10,7 +10,7 @@ import java.util.List;
 // 새 파이프라인(예: 클러스터링 DEV-417)은 이 인터페이스를 구현한 @Component만 추가하면 자동 등록된다.
 public interface QuizPipeline {
 
-    // 요청의 pipelines 배열에 쓰이는 식별자 — "v4" | "structural" | "refine" | "semantic" | ...
+    // 요청의 pipelines 배열에 쓰이는 식별자 — "baseline" | "semantic" | "cluster" | ...
     String id();
 
     PipelineResult run(List<Chunk> chunks, PipelineContext context);

@@ -12,6 +12,8 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OrderColumn;
 import jakarta.persistence.Table;
+import kr.moondeuk.api.review.generation.domain.FolderNameOrigin;
+import kr.moondeuk.api.review.generation.domain.GenerationSource;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFileStatus;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
@@ -54,6 +56,16 @@ class QuizGenerationJobJpaEntity {
     @Column(name = "error_message", length = 1024)
     String errorMessage;
 
+    // V11(DEV-571) — 클라이언트가 선언한 업로드 출처(FILE·IMAGE). 이전 잡 행은 null → 도메인이 FILE로 해석.
+    @Enumerated(EnumType.STRING)
+    @Column(name = "source", length = 20)
+    GenerationSource source;
+
+    // V12(DEV-567) — 폴더명 출처(USER·AUTO). 이전 잡 행은 null → 도메인이 USER로 해석(AI 제목으로 덮어쓰지 않음).
+    @Enumerated(EnumType.STRING)
+    @Column(name = "name_origin", length = 20)
+    FolderNameOrigin nameOrigin;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
 
@@ -71,7 +83,8 @@ class QuizGenerationJobJpaEntity {
     QuizGenerationJobJpaEntity(String id, String memberId, String folderName,
                                QuizGenerationStatus status, int progress, String folderId,
                                QuizGenerationFailureCode failureCode, String errorMessage, Instant createdAt,
-                               List<JobFileEmbeddable> files) {
+                               List<JobFileEmbeddable> files, GenerationSource source,
+                               FolderNameOrigin nameOrigin) {
         this.id = id;
         this.memberId = memberId;
         this.folderName = folderName;
@@ -83,6 +96,8 @@ class QuizGenerationJobJpaEntity {
         this.createdAt = createdAt;
         this.updatedAt = createdAt;
         this.files = files != null ? files : new ArrayList<>();
+        this.source = source;
+        this.nameOrigin = nameOrigin;
     }
 
     static QuizGenerationJobJpaEntity from(QuizGenerationJob job) {
@@ -91,7 +106,7 @@ class QuizGenerationJobJpaEntity {
                 .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
         return new QuizGenerationJobJpaEntity(job.getId(), job.getMemberId(), job.getFolderName(),
                 job.getStatus(), job.getProgress(), job.getFolderId(), job.getFailureCode(),
-                job.getErrorMessage(), job.getCreatedAt(), files);
+                job.getErrorMessage(), job.getCreatedAt(), files, job.getSource(), job.getNameOrigin());
     }
 
     QuizGenerationJob toQuizGenerationJob() {
@@ -99,11 +114,13 @@ class QuizGenerationJobJpaEntity {
                 .map(JobFileEmbeddable::toDomain)
                 .toList();
         return QuizGenerationJob.reconstitute(id, memberId, folderName,
-                status, progress, folderId, failureCode, errorMessage, createdAt, domainFiles);
+                status, progress, folderId, failureCode, errorMessage, createdAt, domainFiles, source, nameOrigin);
     }
 
     /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. */
     void updateFrom(QuizGenerationJob job) {
+        // 폴더명은 생성 완료 시 AI 제목으로 갱신될 수 있다(DEV-567).
+        this.folderName = job.getFolderName();
         this.status = job.getStatus();
         this.progress = job.getProgress();
         this.folderId = job.getFolderId();

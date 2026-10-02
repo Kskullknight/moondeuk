@@ -65,13 +65,13 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
     class 실행 {
 
         @Test
-        void 세_파이프라인을_한_문서로_실행하고_같은_형태의_결과와_지표를_돌려준다() throws Exception {
+        void 두_파이프라인을_한_문서로_실행하고_같은_형태의_결과와_지표를_돌려준다() throws Exception {
             // given
             String token = login("sub-workbench-ok");
             String fileId = seedMarkdown(subjectOf(token));
 
             // when
-            String runId = startRun(token, fileId, "[\"baseline\", \"refine\", \"semantic\"]");
+            String runId = startRun(token, fileId, "[\"baseline\", \"semantic\"]");
 
             // then — 모든 파이프라인 성공, baseline은 출처가 없어 십분위 null, 파일도 남는다
             mockMvc.perform(get("/api/dev/workbench/runs/" + runId)
@@ -80,11 +80,9 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.status").value("COMPLETED"))
                     .andExpect(jsonPath("$.chunkCount").value(3))
                     .andExpect(jsonPath("$.pipelines.baseline.status").value("SUCCEEDED"))
-                    .andExpect(jsonPath("$.pipelines.refine.status").value("SUCCEEDED"))
                     .andExpect(jsonPath("$.pipelines.baseline.quizzes[0].choices.length()").value(4))
                     .andExpect(jsonPath("$.pipelines.baseline.quizzes[0].provenance").doesNotExist())
                     .andExpect(jsonPath("$.pipelines.baseline.steps[0].modelId").value("test.generation-model"))
-                    .andExpect(jsonPath("$.pipelines.refine.meta.boundaries.length()").value(2))
                     .andExpect(jsonPath("$.pipelines.semantic.quizzes[0].provenance.chunkStart").value(0))
                     // 페이크 임베딩은 전부 같은 벡터 → 거리 0. 문서(~1.2k자) < target(10k) → 세그먼트 1개
                     .andExpect(jsonPath("$.pipelines.semantic.status").value("SUCCEEDED"))

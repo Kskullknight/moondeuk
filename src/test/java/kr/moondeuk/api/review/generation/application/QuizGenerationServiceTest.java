@@ -1,6 +1,13 @@
 package kr.moondeuk.api.review.generation.application;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import kr.moondeuk.api.shared.analytics.PostHogProperties;
@@ -13,6 +20,9 @@ import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
+import kr.moondeuk.api.review.generation.domain.FolderNameOrigin;
+import kr.moondeuk.api.review.generation.domain.FolderNamingPolicy;
+import kr.moondeuk.api.review.generation.domain.GenerationSource;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
@@ -23,7 +33,10 @@ import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.content.domain.ImageType;
 import kr.moondeuk.api.content.domain.NotionImage;
 import kr.moondeuk.api.content.repository.NotionImageRepository;
+import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.FolderTitlePromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmFileTrace;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,12 +44,21 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import org.slf4j.MDC;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
+import org.springframework.core.task.SyncTaskExecutor;
+import org.springframework.core.task.TaskExecutor;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -58,6 +80,9 @@ class QuizGenerationServiceTest {
     SlicedPdfQuizGenerator pdfGenerator;
     PdfTranscribeQuizGenerator pdfTranscribeGenerator;
     SimpleMeterRegistry meterRegistry;
+    InMemorySpanExporter spanExporter;
+    Tracer spanTracer;
+    LlmFileTrace fileTrace;
     QuizGenerationService generationService;
 
     Content content;
@@ -76,6 +101,12 @@ class QuizGenerationServiceTest {
         pdfGenerator = mock(SlicedPdfQuizGenerator.class);
         pdfTranscribeGenerator = mock(PdfTranscribeQuizGenerator.class);
         meterRegistry = new SimpleMeterRegistry();
+        spanExporter = InMemorySpanExporter.create();
+        spanTracer = SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(spanExporter))
+                .build()
+                .get("test");
+        fileTrace = new LlmFileTrace(spanTracer);
         generationService = serviceWith(new RecordingAnalytics());
 
         content = contentRepository.save(Content.create(
@@ -86,12 +117,41 @@ class QuizGenerationServiceTest {
                         List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()))));
     }
 
+    // 기본은 동기 실행기 — 파일 팬아웃이 호출 스레드에서 순차로 돌아 기존 테스트가 실행 순서에 의존하지 않는다.
+    // 폴더 제목 생성(DEV-567)도 기본은 비활성 — 제목 흐름은 폴더_제목_자동_생성 테스트만 켠다.
     QuizGenerationService serviceWith(PostHogAnalytics analytics) {
+        return serviceWith(new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8), analytics);
+    }
+
+    QuizGenerationService serviceWith(TaskExecutor executor, BedrockConcurrencyLimiter limiter,
+                                      PostHogAnalytics analytics) {
+        return serviceWith(llmClient, executor, limiter, analytics, titleGenerator(llmClient, false));
+    }
+
+    QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter,
+                                      PostHogAnalytics analytics, FolderTitleGenerator titleGenerator) {
         return new QuizGenerationService(
-                jobRepository, folderRepository, contentRepository, notionImageRepository, llmClient,
+                jobRepository, folderRepository, contentRepository, notionImageRepository, client,
                 new ReviewCardService(reviewCardRepository), analytics, mock(GenerationBillingService.class),
                 router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, meterRegistry,
-                mock(kr.moondeuk.api.push.application.PushRescheduler.class));
+                mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace,
+                titleGenerator);
+    }
+
+    FolderTitleGenerator titleGenerator(LlmClient client, boolean enabled) {
+        return new FolderTitleGenerator(client,
+                new FolderTitlePromptProvider(
+                        new ClassPathResource("prompts/folder-title-system.st"),
+                        new ClassPathResource("prompts/folder-title-user.st")),
+                new FolderNamingPolicy(255, "제목 없음"),
+                new BedrockConcurrencyLimiter(8), meterRegistry, enabled, "title-model");
+    }
+
+    // 운영과 같은 가상 스레드 실행기 — 파일 팬아웃이 실제로 병렬인지 검증할 때만 쓴다
+    static TaskExecutor virtualThreads() {
+        SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor("test-vt-");
+        executor.setVirtualThreads(true);
+        return executor;
     }
 
     // 유효한 객관식 퀴즈 커맨드(정답 포함 보기 4개)
@@ -370,6 +430,354 @@ class QuizGenerationServiceTest {
     }
 
     @Nested
+    class 병렬_처리 {
+
+        static final long WAIT_SECONDS = 5;
+
+        Content fileA;
+        Content fileB;
+        QuizGenerationJob twoFileJob;
+
+        @BeforeEach
+        void twoFiles() {
+            fileA = contentRepository.save(Content.create(
+                    "file-a", "member-1", "A 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/a.md"));
+            fileB = contentRepository.save(Content.create(
+                    "file-b", "member-1", "B 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/b.md"));
+            twoFileJob = jobRepository.save(QuizGenerationJob.start("member-1", "두 파일 폴더", List.of(
+                    new QuizGenerationJob.JobFile(fileA.getId(), fileA.getName()),
+                    new QuizGenerationJob.JobFile(fileB.getId(), fileB.getName()))));
+        }
+
+        // 두 호출이 모두 들어올 때까지 각 호출을 잡아 둔다 — 순차 구현이면 첫 호출이 시간 초과로 실패한다
+        @Test
+        void 한_잡의_파일들은_동시에_LLM을_탄다() {
+            CountDownLatch bothEntered = new CountDownLatch(2);
+            LlmClient gate = new GatedLlmClient(source -> {
+                bothEntered.countDown();
+                if (!bothEntered.await(WAIT_SECONDS, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("두 파일이 동시에 LLM 을 타지 않았다");
+                }
+                return List.of(mcq(source.documentUrl(), "정답"));
+            });
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+
+            parallel.generateAsync(twoFileJob.getId());
+
+            assertThat(twoFileJob.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(twoFileJob.failedFileNames()).isEmpty();
+        }
+
+        // B 가 먼저 끝나도 폴더 문항은 파일 순서(A → B)를 유지한다
+        @Test
+        void 뒤_파일이_먼저_끝나도_문항은_파일_순서대로_폴더에_담긴다() {
+            CountDownLatch bDone = new CountDownLatch(1);
+            LlmClient gate = new GatedLlmClient(source -> {
+                if (source.documentUrl().endsWith("/a.md")) {
+                    if (!bDone.await(WAIT_SECONDS, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("B 가 끝나기를 기다리다 시간 초과");
+                    }
+                    return List.of(mcq("A 질문", "A 정답"));
+                }
+                List<QuizCommand> b = List.of(mcq("B 질문", "B 정답"));
+                bDone.countDown();
+                return b;
+            });
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+
+            parallel.generateAsync(twoFileJob.getId());
+
+            QuizFolder folder = folderRepository.findById(twoFileJob.getFolderId()).orElseThrow();
+            assertThat(folder.getQuizzes()).extracting(Quiz::getQuestion, Quiz::getSourceFileId)
+                    .containsExactly(tuple("A 질문", fileA.getId()), tuple("B 질문", fileB.getId()));
+        }
+
+        // A 가 끝나고 B 가 아직 도는 중에 잡을 조회하면 progress 50 이 이미 저장되어 있어야 한다
+        @Test
+        void 먼저_끝난_파일은_나머지가_도는_중에도_잡_progress에_반영된다() throws Exception {
+            CountDownLatch bEntered = new CountDownLatch(1);
+            CountDownLatch releaseB = new CountDownLatch(1);
+            LlmClient gate = new GatedLlmClient(source -> {
+                if (source.documentUrl().endsWith("/b.md")) {
+                    bEntered.countDown();
+                    if (!releaseB.await(WAIT_SECONDS, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("B 해제를 기다리다 시간 초과");
+                    }
+                }
+                return List.of(mcq(source.documentUrl(), "정답"));
+            });
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+
+            Thread jobThread = new Thread(() -> parallel.generateAsync(twoFileJob.getId()));
+            jobThread.start();
+            try {
+                assertThat(bEntered.await(WAIT_SECONDS, TimeUnit.SECONDS)).as("B 가 LLM 에 진입").isTrue();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+                while (jobRepository.findById(twoFileJob.getId()).orElseThrow().getProgress() < 50
+                        && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                }
+                assertThat(jobRepository.findById(twoFileJob.getId()).orElseThrow().getProgress()).isEqualTo(50);
+                assertThat(twoFileJob.getStatus()).isEqualTo(QuizGenerationStatus.RUNNING);
+            } finally {
+                releaseB.countDown();
+                jobThread.join(TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
+            }
+            assertThat(twoFileJob.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(twoFileJob.getProgress()).isEqualTo(100);
+        }
+
+        @Test
+        void 병렬에서도_한_파일_실패는_부분_성공으로_남고_성공_파일만_폴더에_담긴다() {
+            LlmClient gate = new GatedLlmClient(source -> {
+                if (source.documentUrl().endsWith("/a.md")) {
+                    throw new EmptyQuizSourceException();
+                }
+                return List.of(mcq("B 질문", "B 정답"));
+            });
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+
+            parallel.generateAsync(twoFileJob.getId());
+
+            assertThat(twoFileJob.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(twoFileJob.failedFileNames()).containsExactly("A 노트");
+            assertThat(twoFileJob.failedFileDetails()).extracting(QuizGenerationJob.FailedFile::failureCode)
+                    .containsExactly(QuizGenerationFailureCode.EMPTY_CONTENT);
+            QuizFolder folder = folderRepository.findById(twoFileJob.getFolderId()).orElseThrow();
+            assertThat(folder.getSources()).extracting(fileSource -> fileSource.fileId())
+                    .containsExactly(fileB.getId());
+        }
+
+        // 통째(WHOLE_FILE) 호출도 다른 경로처럼 Bedrock 세마포어를 거쳐야 한다 — 퍼밋 1 이면 두 파일이 겹쳐 나가지 못한다
+        @Test
+        void 통째_파일_호출은_Bedrock_동시성_상한을_거친다() {
+            AtomicInteger inFlight = new AtomicInteger();
+            AtomicInteger maxInFlight = new AtomicInteger();
+            LlmClient gate = new GatedLlmClient(source -> {
+                int now = inFlight.incrementAndGet();
+                maxInFlight.accumulateAndGet(now, Math::max);
+                try {
+                    Thread.sleep(100);
+                } finally {
+                    inFlight.decrementAndGet();
+                }
+                return List.of(mcq(source.documentUrl(), "정답"));
+            });
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(1));
+
+            parallel.generateAsync(twoFileJob.getId());
+
+            assertThat(twoFileJob.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(maxInFlight.get()).as("동시에 나간 LLM 호출 수").isEqualTo(1);
+        }
+
+        QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter) {
+            return QuizGenerationServiceTest.this.serviceWith(client, executor, limiter,
+                    new RecordingAnalytics(), titleGenerator(client, false));
+        }
+    }
+
+    @Nested
+    class LLM_트레이스 {
+
+        Content fileA;
+        Content fileB;
+        QuizGenerationJob twoFileJob;
+
+        @BeforeEach
+        void twoFiles() {
+            fileA = contentRepository.save(Content.create(
+                    "file-a", "member-1", "A 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/a.md"));
+            fileB = contentRepository.save(Content.create(
+                    "file-b", "member-1", "B 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/b.md"));
+            twoFileJob = jobRepository.save(QuizGenerationJob.start("member-1", "두 파일 폴더", List.of(
+                    new QuizGenerationJob.JobFile(fileA.getId(), fileA.getName()),
+                    new QuizGenerationJob.JobFile(fileB.getId(), fileB.getName()))));
+        }
+
+        // LLM 클라이언트처럼 호출마다 스팬을 하나 연다 — 스팬 이름에 문서 URL을 실어 어느 파일의 호출인지 구분한다
+        LlmClient spanningClient() {
+            return new GatedLlmClient(source -> {
+                spanTracer.spanBuilder("chat " + source.documentUrl()).startSpan().end();
+                return List.of(mcq(source.documentUrl(), "정답"));
+            });
+        }
+
+        List<SpanData> fileSpans() {
+            return spanExporter.getFinishedSpanItems().stream()
+                    .filter(s -> s.getName().equals(LlmFileTrace.SPAN_NAME))
+                    .toList();
+        }
+
+        SpanData fileSpanOf(Content file) {
+            return fileSpans().stream()
+                    .filter(s -> file.getId().equals(attr(s, "langfuse.trace.metadata.file_id")))
+                    .findFirst()
+                    .orElseThrow();
+        }
+
+        SpanData chatSpanOf(Content file) {
+            return spanExporter.getFinishedSpanItems().stream()
+                    .filter(s -> s.getName().equals("chat " + file.getUrl()))
+                    .findFirst()
+                    .orElseThrow();
+        }
+
+        static String attr(SpanData span, String key) {
+            return span.getAttributes().get(AttributeKey.stringKey(key));
+        }
+
+        @Test
+        void 파일마다_LLM_호출이_그_파일의_트레이스_하나로_묶인다() {
+            // given
+            QuizGenerationService service = serviceWith(spanningClient(), virtualThreads(),
+                    new BedrockConcurrencyLimiter(8));
+
+            // when
+            service.generateAsync(twoFileJob.getId());
+
+            // then
+            assertThat(fileSpans()).hasSize(2);
+            for (Content file : List.of(fileA, fileB)) {
+                SpanData fileSpan = fileSpanOf(file);
+                SpanData chat = chatSpanOf(file);
+                assertThat(chat.getTraceId()).isEqualTo(fileSpan.getTraceId());
+                assertThat(chat.getParentSpanId()).isEqualTo(fileSpan.getSpanId());
+            }
+            assertThat(fileSpanOf(fileA).getTraceId()).isNotEqualTo(fileSpanOf(fileB).getTraceId());
+        }
+
+        @Test
+        void 파일_트레이스에_잡은_세션_회원은_사용자_경로는_트레이스_이름으로_남는다() {
+            // given
+            QuizGenerationService service = serviceWith(spanningClient(), new SyncTaskExecutor(),
+                    new BedrockConcurrencyLimiter(8));
+
+            // when
+            service.generateAsync(twoFileJob.getId());
+
+            // then
+            SpanData fileSpan = fileSpanOf(fileA);
+            assertThat(attr(fileSpan, "langfuse.session.id")).isEqualTo(twoFileJob.getId());
+            assertThat(attr(fileSpan, "langfuse.user.id")).isEqualTo("member-1");
+            assertThat(attr(fileSpan, "langfuse.trace.name")).isEqualTo("quiz-generation/WHOLE_FILE");
+            assertThat(attr(fileSpan, "langfuse.trace.metadata.file_type")).isEqualTo("MD");
+        }
+
+        @Test
+        void 실패한_파일의_트레이스는_ERROR와_실패_코드를_남기고_성공한_파일은_남기지_않는다() {
+            // given
+            LlmClient failingB = new GatedLlmClient(source -> {
+                if (source.documentUrl().equals(fileB.getUrl())) {
+                    throw new EmptyQuizSourceException();
+                }
+                return List.of(mcq(source.documentUrl(), "정답"));
+            });
+            QuizGenerationService service = serviceWith(failingB, new SyncTaskExecutor(),
+                    new BedrockConcurrencyLimiter(8));
+
+            // when
+            service.generateAsync(twoFileJob.getId());
+
+            // then
+            SpanData failed = fileSpanOf(fileB);
+            assertThat(failed.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+            assertThat(attr(failed, "langfuse.trace.metadata.failure_code"))
+                    .isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT.name());
+            SpanData succeeded = fileSpanOf(fileA);
+            assertThat(succeeded.getStatus().getStatusCode()).isNotEqualTo(StatusCode.ERROR);
+            assertThat(attr(succeeded, "langfuse.trace.metadata.failure_code")).isNull();
+        }
+
+        QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter) {
+            return QuizGenerationServiceTest.this.serviceWith(client, executor, limiter,
+                    new RecordingAnalytics(), titleGenerator(client, false));
+        }
+    }
+
+    @Nested
+    class 폴더_제목_자동_생성 {
+
+        QuizGenerationJob imageJob;
+
+        @BeforeEach
+        void enableTitleGeneration() {
+            generationService = serviceWith(llmClient, new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8),
+                    new RecordingAnalytics(), titleGenerator(llmClient, true));
+            llmClient.commands = List.of(mcq("라운드 로빈이란?", "답"));
+            // AI 제목 적용 대상 — 자동 명명 + 이미지 소스(2026-10-01 이미지 한정 결정).
+            imageJob = jobRepository.save(QuizGenerationJob.start(
+                    "member-1", "09/28 사진 문제집",
+                    List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName())),
+                    GenerationSource.IMAGE));
+        }
+
+        @Test
+        void 자동_명명_이미지_잡은_완료_시_AI_제목으로_폴더를_만들고_잡_폴더명도_갱신한다() {
+            llmClient.folderTitle = "운영체제 스케줄링";
+
+            generationService.generateAsync(imageJob.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(imageJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.getFolderName()).isEqualTo("운영체제 스케줄링");
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getName())
+                    .isEqualTo("운영체제 스케줄링");
+            assertThat(llmClient.lastFolderTitleUserPrompt).contains("라운드 로빈이란?");
+        }
+
+        @Test
+        void 파일_소스는_자동_명명이어도_제목을_생성하지_않는다() {
+            // 이미지 한정(2026-10-01) — 파일·노션 유래 이름(파일명·페이지 제목)은 그대로 둔다. 전 소스 확대는 후속.
+            llmClient.folderTitle = "운영체제 스케줄링";
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.getFolderName()).isEqualTo("공부 노트");
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getName())
+                    .isEqualTo("공부 노트");
+            assertThat(llmClient.lastFolderTitleUserPrompt).isNull();
+        }
+
+        @Test
+        void 사용자가_이름을_지정한_이미지_잡은_제목을_생성하지_않는다() {
+            QuizGenerationJob named = jobRepository.save(QuizGenerationJob.start(
+                    "member-1", "내 폴더",
+                    List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName())),
+                    GenerationSource.IMAGE, FolderNameOrigin.USER));
+            llmClient.folderTitle = "운영체제 스케줄링";
+
+            generationService.generateAsync(named.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(named.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.getFolderName()).isEqualTo("내 폴더");
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getName())
+                    .isEqualTo("내 폴더");
+            assertThat(llmClient.lastFolderTitleUserPrompt).isNull();
+        }
+
+        @Test
+        void 제목_생성이_실패해도_잡은_성공하고_기존_이름을_쓴다() {
+            llmClient.folderTitle = null; // 제목 호출이 예외를 던진다
+
+            generationService.generateAsync(imageJob.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(imageJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.getFolderName()).isEqualTo("09/28 사진 문제집");
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getName())
+                    .isEqualTo("09/28 사진 문제집");
+        }
+    }
+
+    @Nested
     class 생성_실패 {
 
         @Test
@@ -547,6 +955,27 @@ class QuizGenerationServiceTest {
         }
 
         @Test
+        void 이미지_출처_잡_성공_시_source_type이_image() {
+            // 촬영·앨범 이미지는 클라에서 스캔 PDF로 올라오므로 서버는 파일과 못 가른다 —
+            // 잡에 실린 클라이언트 선언 출처(IMAGE)로 계측한다(DEV-571).
+            RecordingAnalytics analytics = new RecordingAnalytics();
+            generationService = serviceWith(analytics);
+            content = contentRepository.save(Content.create(
+                    "file-image-evt", "member-1", "필기 사진", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/file/member-1/scan.md"));
+            QuizGenerationJob imageJob = jobRepository.save(
+                    QuizGenerationJob.start("member-1", "필기 사진",
+                            List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName())),
+                            GenerationSource.IMAGE));
+            llmClient.commands = List.of(mcq("광합성이란?", "빛으로 양분 합성"));
+
+            generationService.generateAsync(imageJob.getId());
+
+            assertThat(analytics.events).containsExactly("quiz_generation_completed");
+            assertThat(analytics.lastSourceType).isEqualTo("image");
+        }
+
+        @Test
         void 전_파일_실패_시_reason은_잡_failureCode_소문자다() {
             // given — 파일 1개가 빈 소스로 실패 → 잡 failureCode EMPTY_CONTENT
             RecordingAnalytics analytics = new RecordingAnalytics();
@@ -676,8 +1105,8 @@ class QuizGenerationServiceTest {
 
     static class InMemoryJobRepository implements QuizGenerationJobRepository {
 
-        private final Map<String, QuizGenerationJob> store = new HashMap<>();
-        final List<Integer> progressHistory = new ArrayList<>();
+        private final Map<String, QuizGenerationJob> store = new ConcurrentHashMap<>();
+        final List<Integer> progressHistory = new CopyOnWriteArrayList<>();
 
         @Override
         public QuizGenerationJob save(QuizGenerationJob job) {
@@ -830,6 +1259,30 @@ class QuizGenerationServiceTest {
         }
     }
 
+    // 호출마다 테스트가 준 함수를 실행한다 — 래치로 호출을 잡아 두어 동시성·순서·중간 상태를 관찰한다
+    static class GatedLlmClient extends StubLlmClient {
+
+        interface Call {
+            List<QuizCommand> apply(QuizSourceDocument source) throws InterruptedException;
+        }
+
+        private final Call call;
+
+        GatedLlmClient(Call call) {
+            this.call = call;
+        }
+
+        @Override
+        public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
+            try {
+                return call.apply(source);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("대기 중 인터럽트", e);
+            }
+        }
+    }
+
     static class StubLlmClient implements LlmClient {
 
         List<QuizCommand> commands = List.of();
@@ -876,6 +1329,19 @@ class QuizGenerationServiceTest {
         public String transcribeDocument(String modelId, String documentUrl, String systemPrompt,
                                          String userPrompt, int maxOutputTokens) {
             throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
+
+        // DEV-567 — 지정한 제목 반환. null이면 폴더 제목 생성 실패를 시뮬레이션한다.
+        String folderTitle;
+        String lastFolderTitleUserPrompt;
+
+        @Override
+        public String generateFolderTitle(String modelId, String systemPrompt, String userPrompt) {
+            lastFolderTitleUserPrompt = userPrompt;
+            if (folderTitle == null) {
+                throw new RuntimeException("폴더 제목 생성 실패");
+            }
+            return folderTitle;
         }
 
         @Override

@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
 // 기준값은 설정으로만 주입한다 — 0 이하로 잘못 주입되면 전 생성이 거부되므로 부팅 시점에 실패시킨다.
 // 재는 것은 호출 시점의 S3 객체다. 잡 실행 전 재업로드로 내용이 바뀌는 간극(TOCTOU)은 수용한다 —
 // 재업로드도 같은 업로드 바이트 상한을 통과한 내용이라 폭발적 초과는 불가능하다.
-// 바이트 상한도 같이 본다(DEV-422): 이 정책은 통째(V4) 경로 파일에만 걸리고, 통째 전송은 Bedrock Converse
+// 바이트 상한도 같이 본다(DEV-422): 이 정책은 통째(WHOLE_FILE) 경로 파일에만 걸리고, 통째 전송은 Bedrock Converse
 // 문서당 한도(4.5MB)를 받으므로 토큰과 별개로 문서 바이트도 검사한다. 업로드 한도(30MB)와 독립된 축이다.
 @Component
 public class LlmInputTokenPolicy {
@@ -48,7 +48,7 @@ public class LlmInputTokenPolicy {
         return maxDocumentBytes;
     }
 
-    // 문서 바이트 상한(4.5MB, DEV-422) — 통째(V4) 경로 파일에만 호출된다(호출자: ReviewService).
+    // 문서 바이트 상한(4.5MB, DEV-422) — 통째(WHOLE_FILE) 경로 파일에만 호출된다(호출자: ReviewService).
     // 4.5MB 를 넘는 문서를 CountTokens 에 보내는 낭비·실패를 막기 위해 토큰 계산보다 먼저 본다.
     public void checkDocumentBytes(Content content) {
         if (content.getFileSize() > maxDocumentBytes) {
@@ -58,6 +58,8 @@ public class LlmInputTokenPolicy {
 
     // 상한과 같은 값은 허용 — 초과는 strict >. 소유권 검증은 호출자 책임.
     // 문서 해석 실패(INVALID_MEDIA)만 파일 문제로 바꿔 던진다 — provider 장애·미지원 입력은 우리/외부 문제라 그대로 둔다.
+    // provider 가 "너무 길다"며 계산을 거절(INPUT_TOO_LONG)하면 상한과 비교하지 않고 무조건 상한 초과로 본다 —
+    // 계산조차 거절된 입력은 모델에도 못 넣는다(DEV-552). actual 은 거절 응답의 토큰 수(+이미지 토큰)다.
     // 문서 전체 토큰 상한(DEV-447)은 경로와 무관하게 전 파일에 적용된다(2026-09-14 결정).
     public void check(Content content) {
         TokenCountPreview count;
@@ -66,6 +68,9 @@ public class LlmInputTokenPolicy {
         } catch (TokenCountException e) {
             if (e.failureType() == TokenCountException.FailureType.INVALID_MEDIA) {
                 throw new SourceParseException(content.getId(), content.getName(), e);
+            }
+            if (e.failureType() == TokenCountException.FailureType.INPUT_TOO_LONG) {
+                throw new LlmInputTokenLimitExceededException(content.getId(), e.inputTokens(), maxInputTokens);
             }
             throw e;
         }

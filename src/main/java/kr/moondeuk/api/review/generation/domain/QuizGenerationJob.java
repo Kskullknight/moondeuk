@@ -52,8 +52,23 @@ public class QuizGenerationJob {
     private String errorMessage;
     private Instant createdAt;
     private List<JobFile> files;
+    // 클라이언트가 선언한 업로드 출처(파일 계열). PostHog source_type 계측용(DEV-571) — 노션은 생성 시점에
+    // 콘텐츠로 판정하므로 여기 담기지 않는다(기본 FILE).
+    private GenerationSource source;
+    // 폴더명 출처(DEV-567) — USER 는 AI 제목으로 덮어쓰지 않는다(수동 우선).
+    private FolderNameOrigin nameOrigin;
 
     public static QuizGenerationJob start(String memberId, String folderName, List<JobFile> files) {
+        return start(memberId, folderName, files, GenerationSource.FILE);
+    }
+
+    public static QuizGenerationJob start(String memberId, String folderName, List<JobFile> files,
+                                          GenerationSource source) {
+        return start(memberId, folderName, files, source, FolderNameOrigin.AUTO);
+    }
+
+    public static QuizGenerationJob start(String memberId, String folderName, List<JobFile> files,
+                                          GenerationSource source, FolderNameOrigin nameOrigin) {
         QuizGenerationJob job = new QuizGenerationJob();
         job.id = UUID.randomUUID().toString();
         job.memberId = memberId;
@@ -62,6 +77,8 @@ public class QuizGenerationJob {
         job.status = QuizGenerationStatus.PENDING;
         job.progress = 0;
         job.createdAt = Instant.now();
+        job.source = source != null ? source : GenerationSource.FILE;
+        job.nameOrigin = nameOrigin != null ? nameOrigin : FolderNameOrigin.AUTO;
         return job;
     }
 
@@ -69,13 +86,22 @@ public class QuizGenerationJob {
                                                  QuizGenerationStatus status, int progress, String folderId,
                                                  String errorMessage, Instant createdAt, List<JobFile> files) {
         return reconstitute(id, memberId, folderName, status, progress, folderId, null, errorMessage,
-                createdAt, files);
+                createdAt, files, GenerationSource.FILE);
     }
 
     public static QuizGenerationJob reconstitute(String id, String memberId, String folderName,
                                                  QuizGenerationStatus status, int progress, String folderId,
                                                  QuizGenerationFailureCode failureCode, String errorMessage,
-                                                 Instant createdAt, List<JobFile> files) {
+                                                 Instant createdAt, List<JobFile> files, GenerationSource source) {
+        return reconstitute(id, memberId, folderName, status, progress, folderId, failureCode, errorMessage,
+                createdAt, files, source, null);
+    }
+
+    public static QuizGenerationJob reconstitute(String id, String memberId, String folderName,
+                                                 QuizGenerationStatus status, int progress, String folderId,
+                                                 QuizGenerationFailureCode failureCode, String errorMessage,
+                                                 Instant createdAt, List<JobFile> files, GenerationSource source,
+                                                 FolderNameOrigin nameOrigin) {
         QuizGenerationJob job = new QuizGenerationJob();
         job.id = id;
         job.memberId = memberId;
@@ -87,6 +113,10 @@ public class QuizGenerationJob {
         job.errorMessage = errorMessage;
         job.createdAt = createdAt;
         job.files = files;
+        // V11 이전 잡 행은 source 컬럼이 null — 파일로 간주(계측 값 공백 방지).
+        job.source = source != null ? source : GenerationSource.FILE;
+        // V12 이전 잡 행은 name_origin 컬럼이 null — USER 로 간주해 AI 제목으로 덮어쓰지 않는다(보수적).
+        job.nameOrigin = nameOrigin != null ? nameOrigin : FolderNameOrigin.USER;
         return job;
     }
 
@@ -161,6 +191,22 @@ public class QuizGenerationJob {
                 .map(f -> f.failureCode == null ? QuizGenerationFailureCode.UNKNOWN : f.failureCode)
                 .distinct().toList();
         return distinct.size() == 1 ? distinct.get(0) : QuizGenerationFailureCode.UNKNOWN;
+    }
+
+    // AI 제목(DEV-567)을 폴더명으로 반영할 수 있는 잡 — 사용자가 이름을 지정하지 않은 경우만.
+    public boolean isAutoNamed() {
+        return nameOrigin == FolderNameOrigin.AUTO;
+    }
+
+    // AI 제목 적용 대상(DEV-567) — 자동 명명 + 이미지 소스만. 파일명·노션 제목 유래 이름은 그 자체로
+    // 의미가 있어 일단 보존한다(2026-10-01 이미지 한정 결정, 전 소스 확대는 후속).
+    public boolean shouldAutoTitle() {
+        return isAutoNamed() && source == GenerationSource.IMAGE;
+    }
+
+    // 생성 완료 시 AI 제목으로 폴더명을 갱신한다(DEV-567) — 폴링 중인 클라이언트가 같은 이름을 본다.
+    public void applyGeneratedTitle(String folderName) {
+        this.folderName = folderName;
     }
 
     public void succeed(String folderId) {

@@ -3,8 +3,13 @@ package kr.moondeuk.api.review.generation.infrastructure.ai.token;
 import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.apache.http.conn.ConnectTimeoutException;
+import org.apache.http.conn.ConnectionPoolTimeoutException;
 import org.mockito.ArgumentCaptor;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.core.exception.ApiCallAttemptTimeoutException;
+import software.amazon.awssdk.core.exception.ApiCallTimeoutException;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
 import software.amazon.awssdk.services.bedrockruntime.model.AccessDeniedException;
@@ -19,13 +24,18 @@ import software.amazon.awssdk.services.bedrockruntime.model.DocumentSource;
 import software.amazon.awssdk.services.bedrockruntime.model.ImageBlock;
 import software.amazon.awssdk.services.bedrockruntime.model.ImageFormat;
 import software.amazon.awssdk.services.bedrockruntime.model.ImageSource;
+import software.amazon.awssdk.services.bedrockruntime.model.InternalServerException;
 import software.amazon.awssdk.services.bedrockruntime.model.Message;
 import software.amazon.awssdk.services.bedrockruntime.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.bedrockruntime.model.S3Location;
 import software.amazon.awssdk.services.bedrockruntime.model.SystemContentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ThrottlingException;
 import software.amazon.awssdk.services.bedrockruntime.model.ValidationException;
 
+import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -42,8 +52,12 @@ class BedrockConverseTokenCounterTest {
 
     private static final String MODEL_ID = "us.anthropic.claude-sonnet-4-6";
 
+    private static final int MAX_RETRIES = 2; // 최초 1회 + 재시도 2회 = 총 3회 시도
+
     private final BedrockRuntimeClient bedrockClient = mock(BedrockRuntimeClient.class);
-    private final BedrockConverseTokenCounter counter = new BedrockConverseTokenCounter(bedrockClient);
+    // 테스트에선 대기 0 — backoff 값 자체는 검증 대상이 아니다
+    private final BedrockConverseTokenCounter counter =
+            new BedrockConverseTokenCounter(bedrockClient, MAX_RETRIES, Duration.ZERO);
 
     private static ConverseTokensRequest sampleRequest() {
         return ConverseTokensRequest.builder()
@@ -89,7 +103,7 @@ class BedrockConverseTokenCounterTest {
 
         private Fixture freshCounter() {
             BedrockRuntimeClient client = mock(BedrockRuntimeClient.class);
-            return new Fixture(client, new BedrockConverseTokenCounter(client));
+            return new Fixture(client, new BedrockConverseTokenCounter(client, MAX_RETRIES, Duration.ZERO));
         }
 
         private String sentModelId(Fixture fixture, String modelId) {
@@ -239,8 +253,8 @@ class BedrockConverseTokenCounterTest {
         }
 
         @Test
-        void 네트워크_오류는_provider_실패로_변환하고_재시도하지_않는다() {
-            // given
+        void 네트워크_오류는_재시도를_다_쓴_뒤_provider_실패로_변환한다() {
+            // given - 일시 네트워크 오류는 재시도 대상(DEV-552); 계속 실패하면 마지막 예외를 cause 로 보존한다
             SdkClientException cause = SdkClientException.create("connection reset");
             when(bedrockClient.countTokens(any(CountTokensRequest.class))).thenThrow(cause);
 
@@ -252,7 +266,7 @@ class BedrockConverseTokenCounterTest {
                                 .isEqualTo(TokenCountException.FailureType.PROVIDER_FAILURE);
                         assertThat(e.getCause()).isSameAs(cause);
                     });
-            verify(bedrockClient, times(1)).countTokens(any(CountTokensRequest.class));
+            verify(bedrockClient, times(1 + MAX_RETRIES)).countTokens(any(CountTokensRequest.class));
         }
 
         @Test
@@ -266,6 +280,290 @@ class BedrockConverseTokenCounterTest {
             assertThatExceptionOfType(TokenCountException.class)
                     .isThrownBy(() -> counter.count(MODEL_ID, sampleRequest()))
                     .satisfies(e -> assertThat(e.getMessage()).doesNotContain("abc-123"));
+        }
+    }
+
+    @Nested
+    class 일시_오류_재시도 {
+
+        // Bedrock 일시 5xx 1회가 곧 유저 1명 생성 거절이 되지 않도록 CountTokens 호출만 재시도한다(DEV-552,
+        // prod 2026-09-24 "Try your request again" 500 실측). 공유 클라이언트는 max-attempts=1 이라
+        // (생성 호출의 값비싼 자동 재시도 방지) SDK 가 아니라 카운터가 직접 재시도한다.
+        private CountTokensResponse ok(int tokens) {
+            return CountTokensResponse.builder().inputTokens(tokens).build();
+        }
+
+        private AwsServiceException serverError() {
+            return InternalServerException.builder()
+                    .statusCode(500)
+                    .message("The system encountered an unexpected error during processing. Try your request again.")
+                    .build();
+        }
+
+        private AwsServiceException throttling() {
+            return ThrottlingException.builder().statusCode(429).message("Too many requests").build();
+        }
+
+        private void assertSingleAttempt(Throwable failure) {
+            when(bedrockClient.countTokens(any(CountTokensRequest.class))).thenThrow(failure);
+            assertThatExceptionOfType(TokenCountException.class)
+                    .isThrownBy(() -> counter.count(MODEL_ID, sampleRequest()));
+            verify(bedrockClient, times(1)).countTokens(any(CountTokensRequest.class));
+        }
+
+        @Test
+        void 서버_오류_1회_뒤_성공하면_정상_결과를_돌려준다() {
+            // given
+            when(bedrockClient.countTokens(any(CountTokensRequest.class)))
+                    .thenThrow(serverError())
+                    .thenReturn(ok(42));
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, sampleRequest());
+
+            // then
+            assertThat(result.textTokens()).isEqualTo(42);
+            verify(bedrockClient, times(2)).countTokens(any(CountTokensRequest.class));
+        }
+
+        @Test
+        void 스로틀링_뒤_성공하면_정상_결과를_돌려준다() {
+            // given
+            when(bedrockClient.countTokens(any(CountTokensRequest.class)))
+                    .thenThrow(throttling())
+                    .thenReturn(ok(7));
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, sampleRequest());
+
+            // then
+            assertThat(result.textTokens()).isEqualTo(7);
+            verify(bedrockClient, times(2)).countTokens(any(CountTokensRequest.class));
+        }
+
+        @Test
+        void 네트워크_오류_뒤_성공하면_정상_결과를_돌려준다() {
+            // given
+            when(bedrockClient.countTokens(any(CountTokensRequest.class)))
+                    .thenThrow(SdkClientException.create("connection reset", new IOException("Connection reset")))
+                    .thenReturn(ok(3));
+
+            // when
+            TokenCountResult result = counter.count(MODEL_ID, sampleRequest());
+
+            // then
+            assertThat(result.textTokens()).isEqualTo(3);
+            verify(bedrockClient, times(2)).countTokens(any(CountTokensRequest.class));
+        }
+
+        @Test
+        void 재시도를_다_써도_실패하면_시도_횟수를_담아_provider_실패로_변환한다() {
+            // given
+            AwsServiceException last = serverError();
+            when(bedrockClient.countTokens(any(CountTokensRequest.class)))
+                    .thenThrow(serverError(), serverError(), last);
+
+            // when & then
+            assertThatExceptionOfType(TokenCountException.class)
+                    .isThrownBy(() -> counter.count(MODEL_ID, sampleRequest()))
+                    .satisfies(e -> {
+                        assertThat(e.failureType()).isEqualTo(TokenCountException.FailureType.PROVIDER_FAILURE);
+                        assertThat(e.getMessage()).contains("3회 시도");
+                        assertThat(e.getCause()).isSameAs(last);
+                    });
+            verify(bedrockClient, times(3)).countTokens(any(CountTokensRequest.class));
+        }
+
+        @Test
+        void 검증_오류_400은_재시도하지_않는다() {
+            // when & then - 입력 거부는 결정적 실패라 다시 보내도 같다
+            assertSingleAttempt(ValidationException.builder().statusCode(400).message("invalid input").build());
+        }
+
+        @Test
+        void 권한_오류_403은_재시도하지_않는다() {
+            // when & then
+            assertSingleAttempt(AccessDeniedException.builder().statusCode(403)
+                    .message("not authorized to perform bedrock:CountTokens").build());
+        }
+
+        @Test
+        void 모델_미존재_404는_재시도하지_않는다() {
+            // when & then
+            assertSingleAttempt(ResourceNotFoundException.builder().statusCode(404).message("model not found").build());
+        }
+
+        @Test
+        void API_호출_타임아웃은_재시도하지_않는다() {
+            // when & then - 3분 타임아웃을 세 번 반복하면 HTTP 스레드를 9분 점유한다
+            assertSingleAttempt(ApiCallTimeoutException.create(180_000));
+        }
+
+        @Test
+        void API_시도_타임아웃은_재시도하지_않는다() {
+            // when & then
+            assertSingleAttempt(ApiCallAttemptTimeoutException.create(180_000));
+        }
+
+        @Test
+        void 소켓_read_타임아웃이_원인이면_재시도하지_않는다() {
+            // when & then - 응답 바이트가 3분간 없던 경우: 같은 입력이면 같은 결과일 가능성이 크다
+            assertSingleAttempt(SdkClientException.create("Read timed out", new SocketTimeoutException("Read timed out")));
+        }
+
+        @Test
+        void 연결_타임아웃이_원인이면_재시도하지_않는다() {
+            // when & then
+            assertSingleAttempt(SdkClientException.create("Connect timed out",
+                    new ConnectTimeoutException("Connect to bedrock-runtime timed out")));
+        }
+
+        @Test
+        void 커넥션_풀_대기_타임아웃이_원인이면_재시도하지_않는다() {
+            // when & then - 풀이 찬 상태(생성 호출이 연결을 점유)는 200ms 뒤에도 그대로라 2분을 또 기다리게 된다
+            assertSingleAttempt(SdkClientException.create("Timeout waiting for connection from pool",
+                    new ConnectionPoolTimeoutException("Timeout waiting for connection from pool")));
+        }
+
+        @Test
+        void 원인이_타임아웃이_아닌_클라이언트_오류는_재시도한다() {
+            // given
+            when(bedrockClient.countTokens(any(CountTokensRequest.class)))
+                    .thenThrow(SdkClientException.create("Unable to execute HTTP request",
+                            new IOException("Connection reset by peer")))
+                    .thenReturn(ok(1));
+
+            // when
+            counter.count(MODEL_ID, sampleRequest());
+
+            // then
+            verify(bedrockClient, times(2)).countTokens(any(CountTokensRequest.class));
+        }
+
+        @Test
+        void 재시도_횟수가_0이면_한_번만_호출한다() {
+            // given
+            BedrockRuntimeClient client = mock(BedrockRuntimeClient.class);
+            BedrockConverseTokenCounter noRetry = new BedrockConverseTokenCounter(client, 0, Duration.ZERO);
+            when(client.countTokens(any(CountTokensRequest.class))).thenThrow(serverError());
+
+            // when & then
+            assertThatExceptionOfType(TokenCountException.class)
+                    .isThrownBy(() -> noRetry.count(MODEL_ID, sampleRequest()))
+                    .satisfies(e -> assertThat(e.getMessage()).contains("1회 시도"));
+            verify(client, times(1)).countTokens(any(CountTokensRequest.class));
+        }
+    }
+
+    @Nested
+    class 입력_초과_판정 {
+
+        // CountTokens 는 모델 컨텍스트 한도를 넘는 입력을 400 ValidationException 으로 거절한다
+        // (prod 2026-09-26·28 실측: "prompt is too long: 2284862 tokens > 1000000 maximum"). 계산조차 거절된
+        // 입력은 모델에도 못 넣으므로 미지원 입력이 아니라 상한 초과(INPUT_TOO_LONG)로 구분한다(DEV-552).
+        private static final String TOO_LONG = "prompt is too long: 2284862 tokens > 1000000 maximum";
+
+        private ValidationException tooLong(String message) {
+            return (ValidationException) ValidationException.builder().message(message).build();
+        }
+
+        @Test
+        void 너무_길다는_거절은_INPUT_TOO_LONG과_거절_응답의_토큰_수로_변환한다() {
+            // given
+            ValidationException cause = tooLong(TOO_LONG);
+            when(bedrockClient.countTokens(any(CountTokensRequest.class))).thenThrow(cause);
+
+            // when & then
+            assertThatExceptionOfType(TokenCountException.class)
+                    .isThrownBy(() -> counter.count(MODEL_ID, sampleRequest()))
+                    .satisfies(e -> {
+                        assertThat(e.failureType()).isEqualTo(TokenCountException.FailureType.INPUT_TOO_LONG);
+                        assertThat(e.inputTokens()).isEqualTo(2_284_862);
+                        assertThat(e.getCause()).isSameAs(cause);
+                    });
+        }
+
+        @Test
+        void 서비스_상태코드_요청ID가_붙은_실제_메시지_형태도_인식한다() {
+            // given - SDK 예외 메시지는 원문 뒤에 서비스·상태 코드·요청 ID 를 덧붙인다
+            when(bedrockClient.countTokens(any(CountTokensRequest.class))).thenThrow(tooLong(TOO_LONG
+                    + " (Service: BedrockRuntime, Status Code: 400, Request ID: e3d52c48-8c45-4c4a-8049-06f8e33e66a0)"));
+
+            // when & then
+            assertThatExceptionOfType(TokenCountException.class)
+                    .isThrownBy(() -> counter.count(MODEL_ID, sampleRequest()))
+                    .satisfies(e -> {
+                        assertThat(e.failureType()).isEqualTo(TokenCountException.FailureType.INPUT_TOO_LONG);
+                        assertThat(e.inputTokens()).isEqualTo(2_284_862);
+                    });
+        }
+
+        @Test
+        void PDF가_있으면_거절_응답의_토큰_수에_페이지_이미지_토큰을_합산한다() {
+            // given - 정상 경로의 totalTokens(텍스트+이미지)와 같은 뜻이 되도록 로컬 이미지 추정치를 더한다(1쪽 = 1568)
+            when(bedrockClient.countTokens(any(CountTokensRequest.class))).thenThrow(tooLong(TOO_LONG));
+            ConverseTokensRequest request = ConverseTokensRequest.builder()
+                    .messages(Message.builder()
+                            .role(ConversationRole.USER)
+                            .content(ContentBlock.fromDocument(DocumentBlock.builder()
+                                    .format(DocumentFormat.PDF)
+                                    .name("lecture")
+                                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(
+                                            TokenCountFixtures.pdfWithPages("page"))))
+                                    .build()))
+                            .build())
+                    .build();
+
+            // when & then
+            assertThatExceptionOfType(TokenCountException.class)
+                    .isThrownBy(() -> counter.count(MODEL_ID, request))
+                    .satisfies(e -> assertThat(e.inputTokens()).isEqualTo(2_284_862 + 1568));
+        }
+
+        @Test
+        void 합산_토큰_수가_int_범위를_넘으면_미지원_입력으로_거부한다() {
+            // given - 거절 응답의 토큰 수 자체가 int 상한이면 이미지 토큰을 더한 값을 담을 수 없다
+            when(bedrockClient.countTokens(any(CountTokensRequest.class))).thenThrow(tooLong(
+                    "prompt is too long: " + Integer.MAX_VALUE + " tokens > 1000000 maximum"));
+            ConverseTokensRequest request = ConverseTokensRequest.builder()
+                    .messages(Message.builder()
+                            .role(ConversationRole.USER)
+                            .content(ContentBlock.fromDocument(DocumentBlock.builder()
+                                    .format(DocumentFormat.PDF)
+                                    .name("lecture")
+                                    .source(DocumentSource.fromBytes(SdkBytes.fromByteArray(
+                                            TokenCountFixtures.pdfWithPages("page"))))
+                                    .build()))
+                            .build())
+                    .build();
+
+            // when & then
+            assertThatExceptionOfType(TokenCountException.class)
+                    .isThrownBy(() -> counter.count(MODEL_ID, request))
+                    .satisfies(e -> assertThat(e.failureType())
+                            .isEqualTo(TokenCountException.FailureType.UNSUPPORTED_MODEL_OR_INPUT));
+        }
+
+        @Test
+        void 사용자_노출_메시지에_AWS_원문을_담지_않는다() {
+            // given
+            when(bedrockClient.countTokens(any(CountTokensRequest.class))).thenThrow(tooLong(TOO_LONG));
+
+            // when & then
+            assertThatExceptionOfType(TokenCountException.class)
+                    .isThrownBy(() -> counter.count(MODEL_ID, sampleRequest()))
+                    .satisfies(e -> assertThat(e.getMessage()).doesNotContain("prompt is too long"));
+        }
+
+        @Test
+        void 너무_길다는_거절은_재시도하지_않는다() {
+            // given - 같은 입력을 다시 보내도 결과가 같은 결정적 실패
+            when(bedrockClient.countTokens(any(CountTokensRequest.class))).thenThrow(tooLong(TOO_LONG));
+
+            // when & then
+            assertThatExceptionOfType(TokenCountException.class)
+                    .isThrownBy(() -> counter.count(MODEL_ID, sampleRequest()));
+            verify(bedrockClient, times(1)).countTokens(any(CountTokensRequest.class));
         }
     }
 

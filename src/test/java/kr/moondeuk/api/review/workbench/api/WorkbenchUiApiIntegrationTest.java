@@ -10,7 +10,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.UUID;
 
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -34,7 +36,8 @@ class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
             mockMvc.perform(get("/api/dev/config"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.googleClientId").value("test-workbench-client-id.apps.googleusercontent.com"))
-                    .andExpect(jsonPath("$.pipelines", hasItems("baseline", "cluster", "refine", "semantic")))
+                    .andExpect(jsonPath("$.pipelines", hasItems("baseline", "cluster", "semantic")))
+                    .andExpect(jsonPath("$.pipelines", not(hasItem("refine"))))
                     .andExpect(jsonPath("$.summaryModels", hasItems("test.summary-model", "other.summary-model")))
                     .andExpect(jsonPath("$.generationModels", hasItems("test.generation-model")))
                     .andExpect(jsonPath("$.defaultGenerationModel").value("us.anthropic.claude-sonnet-4-5-20250929-v1:0"))

@@ -53,11 +53,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SdkBedrockLlmClientTest {
+
+    // 기존 테스트는 재시도 없이 단일 호출 전제 — 재시도 동작은 생성_호출_재시도 에서만 검증한다 (DEV-576)
+    private static final BedrockGenerationRetry NO_RETRY =
+            new BedrockGenerationRetry(0, java.time.Duration.ZERO, new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
 
     static final ImageDeliveryLimits LIMITS = new ImageDeliveryLimits(8000, 3_932_160L, 20);
 
@@ -132,6 +137,123 @@ class SdkBedrockLlmClientTest {
                 .isInstanceOf(NoValidQuizException.class);
     }
 
+    // DEV-568 — 모델이 "학습할 내용 없음"을 선언하는 채널: 빈 배열. EMPTY_CONTENT(재시도 무의미)로 분류돼야 하므로
+    // 구조 불량(NoValidQuiz·재시도 가능)과 다른 예외를 던진다.
+    @Test
+    void sanitize_모델이_빈_배열을_반환하면_EmptyQuizSource예외를_던진다() {
+        assertThatThrownBy(() -> SdkBedrockLlmClient.sanitize(List.of()))
+                .isInstanceOf(EmptyQuizSourceException.class);
+    }
+
+    @Test
+    void sanitize_거절_안내_문항만_있으면_EmptyQuizSource예외를_던진다() {
+        // 관측 사례(DEV-568) — 거절 안내가 유효한 4지선다 구조로 나와 구조 검증을 통과했다.
+        QuizCommand refusal = quiz(
+                "학습 자료에서 추출할 수 있는 핵심 개념이 없어 문제를 만들 수 없습니다. 유효한 자료를 제공해 주세요.",
+                "유효한 자료 없음",
+                List.of("방향 오류", "정상 스캔 필요", "유효한 자료 없음", "텍스트 인식 불가"));
+
+        assertThatThrownBy(() -> SdkBedrockLlmClient.sanitize(List.of(refusal)))
+                .isInstanceOf(EmptyQuizSourceException.class);
+    }
+
+    @Test
+    void sanitize_거절_안내_문항은_드롭하고_정상_문항만_남긴다() {
+        QuizCommand refusal = quiz(
+                "자료가 부족해 문제를 생성할 수 없습니다.",
+                "유효한 자료 없음",
+                List.of("유효한 자료 없음", "A", "B", "C"));
+        QuizCommand valid = validQuiz(1);
+
+        List<QuizCommand> result = SdkBedrockLlmClient.sanitize(List.of(refusal, valid));
+
+        assertThat(result).containsExactly(valid);
+    }
+
+    // 생성 호출 재시도(DEV-576) — 일시 오류면 converse 만 다시 부르고, 준비 단계(S3 다운로드)는 반복하지 않는다
+    @Nested
+    class 생성_호출_재시도 {
+
+        private final BedrockRuntimeClient bedrockClient = mock(BedrockRuntimeClient.class);
+        private final QuizPromptProvider promptProvider = mock(QuizPromptProvider.class);
+        private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
+        private final Tracer tracer = SdkTracerProvider.builder().build().get("test");
+        private final io.micrometer.core.instrument.simple.SimpleMeterRegistry meterRegistry =
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
+                bedrockClient, promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA,
+                "test-model-id", 1024, 8192, false, LIMITS,
+                new BedrockGenerationRetry(2, java.time.Duration.ZERO, meterRegistry));
+
+        @BeforeEach
+        void setUp() {
+            when(s3ContentReader.download(anyString())).thenReturn("학습 자료".getBytes());
+            when(promptProvider.systemPrompt()).thenReturn("system");
+            when(promptProvider.userPrompt(anyString())).thenReturn("user");
+        }
+
+        private ConverseResponse 정상_응답() {
+            return ConverseResponse.builder()
+                    .output(ConverseOutput.fromMessage(Message.builder()
+                            .role(ConversationRole.ASSISTANT)
+                            .content(ContentBlock.fromText(
+                                    "{\"quizzes\": [{\"question\": \"q\", \"answer\": \"a\","
+                                            + " \"choices\": [\"a\", \"b\", \"c\", \"d\"]}]}"))
+                            .build()))
+                    .stopReason(StopReason.END_TURN)
+                    .usage(TokenUsage.builder().inputTokens(1).outputTokens(1).totalTokens(2).build())
+                    .build();
+        }
+
+        @Test
+        void 스로틀_한_번_뒤_성공하면_결과를_돌려주고_문서_다운로드는_반복하지_않는다() {
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenThrow(software.amazon.awssdk.services.bedrockruntime.model.ThrottlingException.builder()
+                            .statusCode(429).message("Too many requests").build())
+                    .thenReturn(정상_응답());
+
+            List<QuizCommand> quizzes = llmClient.generateQuizCommands(
+                    QuizSourceDocument.withoutImages("https://bucket/doc.md"), "");
+
+            assertThat(quizzes).hasSize(1);
+            verify(bedrockClient, times(2)).converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any());
+            verify(s3ContentReader, times(1)).download(anyString());
+            assertThat(meterRegistry.counter("quiz.generation.retried", "operation", "generate", "reason", "throttle")
+                    .count()).isEqualTo(1);
+        }
+
+        @Test
+        void 입력_거부_400_은_한_번만_부르고_BedrockApiException_으로_실패한다() {
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenThrow(software.amazon.awssdk.services.bedrockruntime.model.ValidationException.builder()
+                            .statusCode(400).message("invalid").build());
+
+            assertThatThrownBy(() -> llmClient.generateQuizCommands(
+                    QuizSourceDocument.withoutImages("https://bucket/doc.md"), ""))
+                    .isInstanceOf(kr.moondeuk.api.review.generation.exception.BedrockApiException.class);
+            verify(bedrockClient, times(1)).converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any());
+        }
+
+        @Test
+        void 요약_호출도_스로틀이면_재시도한다() {
+            ConverseResponse summary = ConverseResponse.builder()
+                    .output(ConverseOutput.fromMessage(Message.builder()
+                            .role(ConversationRole.ASSISTANT).content(ContentBlock.fromText("요약")).build()))
+                    .stopReason(StopReason.END_TURN)
+                    .usage(TokenUsage.builder().inputTokens(1).outputTokens(1).totalTokens(2).build())
+                    .build();
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenThrow(software.amazon.awssdk.services.bedrockruntime.model.ThrottlingException.builder()
+                            .statusCode(429).message("Too many requests").build())
+                    .thenReturn(summary);
+
+            assertThat(llmClient.summarize("model", "system", "user", 100)).isEqualTo("요약");
+            verify(bedrockClient, times(2)).converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any());
+            assertThat(meterRegistry.counter("quiz.generation.retried", "operation", "summarize", "reason", "throttle")
+                    .count()).isEqualTo(1);
+        }
+    }
+
     @Nested
     class LLM_호출_스팬_계측 {
 
@@ -145,7 +267,7 @@ class SdkBedrockLlmClientTest {
                 .get("test");
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA,
-                "test-model-id", 1024, 8192, false, LIMITS);
+                "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
 
         @BeforeEach
         void setUp() {
@@ -504,7 +626,7 @@ class SdkBedrockLlmClientTest {
             // given
             SdkBedrockLlmClient capturingClient = new SdkBedrockLlmClient(
                     bedrockClient, promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA,
-                    "test-model-id", 1024, 8192, true, LIMITS);
+                    "test-model-id", 1024, 8192, true, LIMITS, NO_RETRY);
             String json = 퀴즈_JSON(1);
             converse가_응답하도록(정상_응답(json, 기본_사용량()));
 
@@ -559,7 +681,7 @@ class SdkBedrockLlmClientTest {
                     new LlmSpanMetadata("langfuse.observation.metadata.", Map.of());
             SdkBedrockLlmClient langfuseClient = new SdkBedrockLlmClient(
                     bedrockClient, promptProvider, s3ContentReader, tracer, langfuseMetadata,
-                    "test-model-id", 1024, 8192, false, LIMITS);
+                    "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
             converse가_응답하도록(정상_응답(퀴즈_JSON(1), 기본_사용량()));
 
             // when
@@ -584,7 +706,7 @@ class SdkBedrockLlmClientTest {
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, mock(QuizPromptProvider.class), mock(S3ContentReader.class),
                 OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
-                "test-model-id", 1024, 8192, false, LIMITS);
+                "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
 
         private static ConverseResponse 텍스트_없는_응답() {
             // 추론 모델이 생각 토큰으로 출력 상한을 전부 소모한 케이스 — 텍스트 블록이 비어 있다
@@ -677,7 +799,7 @@ class SdkBedrockLlmClientTest {
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader,
                 OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
-                "test-model-id", 1024, 8192, false, LIMITS);
+                "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
 
         @BeforeEach
         void setUp() {
@@ -750,7 +872,7 @@ class SdkBedrockLlmClientTest {
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader,
                 OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
-                "test-model-id", 1024, 8192, false, LIMITS);
+                "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
 
         @BeforeEach
         void setUp() {
@@ -792,7 +914,7 @@ class SdkBedrockLlmClientTest {
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader,
                 OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
-                "test-model-id", 1024, 8192, false, LIMITS);
+                "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
 
         private static final String DOC_URL = "https://bucket/doc.md";
 
@@ -955,7 +1077,7 @@ class SdkBedrockLlmClientTest {
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, mock(QuizPromptProvider.class), s3ContentReader,
                 OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
-                "test-model-id", 1024, 8192, false, LIMITS);
+                "test-model-id", 1024, 8192, false, LIMITS, NO_RETRY);
 
         @BeforeEach
         void setUp() {
