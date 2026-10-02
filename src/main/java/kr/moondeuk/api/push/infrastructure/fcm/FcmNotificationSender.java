@@ -11,9 +11,11 @@ import java.net.http.HttpResponse;
 import java.util.Map;
 
 /**
- * FCM 알림 배너 발송 (DEV-592, 리마인더) — 데이터 메시지({@link FcmDataSender})와 달리
- * notification 블록을 실어 시스템이 배너를 띄운다. data.type 은 클라 딥링크 라우팅용,
- * channel_id "reminder" 는 AOS 가 만드는 리마인더 채널(DEV-594)과 맞춘다.
+ * FCM 리마인더 발송 (DEV-592) — data-only 고우선순위 메시지로 title/body/type 을 싣고
+ * **클라가 직접 배너를 그린다**(DEV-594). notification 블록을 쓰지 않는 이유: 시스템 자동
+ * 알림은 앱 프로세스가 살아 있을 때 탭 인텐트의 extras 를 액티비티에 전달하지 않아
+ * 딥링크가 유실된다(2026-10-02 실기기 실측 — "task brought to front"). 클라가
+ * 명시적 PendingIntent 로 알림을 만들면 콜드·워밍 모두 전달이 보장된다.
  */
 @Slf4j
 @Component
@@ -40,11 +42,11 @@ public class FcmNotificationSender implements ReminderSender {
         try {
             HttpResponse<String> response = client.post(Map.of("message", Map.of(
                     "token", token.token(),
-                    "notification", Map.of("title", message.title(), "body", message.body()),
-                    "android", Map.of(
-                            "priority", "HIGH",
-                            "notification", Map.of("channel_id", "reminder")),
-                    "data", Map.of("type", message.deeplinkType())
+                    "android", Map.of("priority", "HIGH"),
+                    "data", Map.of(
+                            "type", message.deeplinkType(),
+                            "title", message.title(),
+                            "body", message.body())
             )));
             if (response.statusCode() == 200) {
                 return true;
