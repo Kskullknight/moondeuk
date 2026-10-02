@@ -440,4 +440,26 @@ class OpenAiLlmClientTest {
         assertThat(registry.counter("quiz.generation.retried", "operation", "generate", "reason", "json_parse").count())
                 .isEqualTo(0);
     }
+
+    @Test
+    void 출력_상한을_reasoning_으로_다_써서_텍스트가_없는_개념_추출은_재시도하지_않는다() {
+        // reasoning 이 max_output_tokens 를 다 쓰면 message 항목 없이 incomplete 가 온다 — 다시 불러도 같은 자리에서 잘리므로
+        // 문서 전체 입력(최대 200k)을 재과금하지 않도록 중단 사유를 예외에 실어 GenerationRetry 의 절단 판정에 걸리게 한다
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        responseBody.set("""
+                {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+                 "output": [{"type": "reasoning", "id": "rs_1", "summary": []}],
+                 "usage": {"input_tokens": 5, "output_tokens": 16384, "total_tokens": 16389,
+                           "output_tokens_details": {"reasoning_tokens": 16384}}}
+                """);
+        int before = requests.get();
+
+        assertThatThrownBy(() -> client(new GenerationRetry(2, Duration.ZERO, registry))
+                .extractConcepts("openai:gpt-6-luna", "sys", "usr"))
+                .isInstanceOf(QuizJsonParseException.class)
+                .hasMessageContaining("max_output_tokens");
+        assertThat(requests.get() - before).isEqualTo(1);
+        assertThat(registry.counter("quiz.generation.retried", "operation", "extract_concepts", "reason", "json_parse")
+                .count()).isEqualTo(0);
+    }
 }

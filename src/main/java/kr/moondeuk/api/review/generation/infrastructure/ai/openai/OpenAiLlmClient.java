@@ -39,7 +39,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 /**
  * OpenAI Responses API 로 요약·생성·중요도·개념 추출·PDF 텍스트 변환을 수행하는 LlmClient.
@@ -101,7 +101,7 @@ public class OpenAiLlmClient implements LlmClient {
     @Override
     public String summarize(String modelId, String systemPrompt, String userPrompt, int maxOutputTokens) {
         return call("summarize", modelId, systemPrompt, userPrompt, null, maxOutputTokens, null, null,
-                () -> new OpenAiApiException("EMPTY_SUMMARY", 200, null),
+                reason -> new OpenAiApiException("EMPTY_SUMMARY", 200, null),
                 (text, finishReason, span) -> {
                     // 상한에 잘린 요약은 마지막 완결 줄까지만 남긴다 — 문장 중간에 끊긴 꼬리가 임베딩·배분에 들어가지 않도록 (Bedrock 과 동일)
                     if ("max_output_tokens".equals(finishReason)) {
@@ -124,7 +124,7 @@ public class OpenAiLlmClient implements LlmClient {
         String userPrompt = markdown + "\n\n" + promptProvider.userPrompt("")
                 + (keywordInstruction != null ? "\n\n" + keywordInstruction : "");
         return call("generate", generationModelId, promptProvider.systemPrompt(), userPrompt, null,
-                properties.maxOutputTokens(), "quizzes", LlmSchemas.QUIZZES_SCHEMA, NoValidQuizException::new,
+                properties.maxOutputTokens(), "quizzes", LlmSchemas.QUIZZES_SCHEMA, reason -> new NoValidQuizException(),
                 (text, finishReason, span) -> {
                     LlmResponseParser.ParsedQuizzes parsed = parser.parseQuizzes(text, finishReason);
                     metadata.tag(span, "quiz_count", parsed.quizzes().size());
@@ -138,14 +138,14 @@ public class OpenAiLlmClient implements LlmClient {
     public List<SegmentImportance> rateSegments(String generationModelId, String systemPrompt, String userPrompt,
                                                 int segmentCount) {
         return call("rate_segments", generationModelId, systemPrompt, userPrompt, null, properties.maxOutputTokens(),
-                "importance", LlmSchemas.IMPORTANCE_SCHEMA, () -> new QuizJsonParseException("no_text", null),
+                "importance", LlmSchemas.IMPORTANCE_SCHEMA, reason -> new QuizJsonParseException(reason, null),
                 (text, finishReason, span) -> parser.parseImportance(text, segmentCount, finishReason));
     }
 
     @Override
     public ConceptExtraction extractConcepts(String generationModelId, String systemPrompt, String userPrompt) {
         return call("extract_concepts", generationModelId, systemPrompt, userPrompt, null, properties.maxOutputTokens(),
-                "concepts", LlmSchemas.CONCEPT_SCHEMA, () -> new QuizJsonParseException("no_text", null),
+                "concepts", LlmSchemas.CONCEPT_SCHEMA, reason -> new QuizJsonParseException(reason, null),
                 (text, finishReason, span) -> parser.parseConcepts(text, finishReason));
     }
 
@@ -205,10 +205,12 @@ public class OpenAiLlmClient implements LlmClient {
     }
 
     // Responses API 호출 — schemaName 이 null 이면 평문, 아니면 strict json_schema. attachment(input_file 등)가 있으면
-    // user 메시지 content 가 [attachment, input_text] 배열이 된다. 텍스트가 없으면 onNoText 예외(스팬 ERROR), onNoText 가 null 이면 빈 문자열.
+    // user 메시지 content 가 [attachment, input_text] 배열이 된다. 텍스트가 없으면 onNoText(종료 사유) 예외(스팬 ERROR), onNoText 가 null 이면 빈 문자열.
+    // 종료 사유를 예외에 싣는 이유: reasoning 이 출력 상한을 다 써 message 없이 끝난 응답(max_output_tokens)은 GenerationRetry 가 절단으로 보고
+    // 재시도하지 않아야 한다 — Bedrock 이 stopReason 을 싣는 것과 같다(DEV-590).
     // operation 은 재시도 계측(quiz.generation.retried{operation}) 이름 — Bedrock 과 같은 값(summarize·generate·extract_concepts·transcribe)을 쓴다.
     private <T> T call(String operation, String modelId, String systemPrompt, String userPrompt, JsonNode attachment,
-                       int maxOutputTokens, String schemaName, String schema, Supplier<RuntimeException> onNoText,
+                       int maxOutputTokens, String schemaName, String schema, Function<String, RuntimeException> onNoText,
                        CompletionHandler<T> handler) {
         if (!properties.isConfigured()) {
             throw new IllegalStateException(
@@ -243,7 +245,7 @@ public class OpenAiLlmClient implements LlmClient {
     }
 
     // 한 번의 호출 + 파싱 — GenerationRetry 가 이 단위를 다시 부른다. 스팬은 바깥에서 열려 있어 재시도가 같은 스팬에 남는다
-    private <T> T once(Span span, String model, String body, Supplier<RuntimeException> onNoText,
+    private <T> T once(Span span, String model, String body, Function<String, RuntimeException> onNoText,
                        CompletionHandler<T> handler) {
         long start = System.nanoTime();
         JsonNode response = post(body);
@@ -254,7 +256,7 @@ public class OpenAiLlmClient implements LlmClient {
         if (text == null) {
             if (onNoText != null) {
                 log.error("OpenAI 응답에 텍스트가 없습니다 [model={}, 종료 사유: {}]", model, finishReason);
-                throw onNoText.get();
+                throw onNoText.apply(finishReason);
             }
             log.warn("OpenAI 응답에 텍스트가 없어 빈 문자열로 처리 [model={}, 종료 사유: {}]", model, finishReason);
             text = "";
