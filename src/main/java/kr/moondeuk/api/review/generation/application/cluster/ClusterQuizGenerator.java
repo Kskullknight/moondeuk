@@ -49,7 +49,7 @@ public class ClusterQuizGenerator {
     private final BedrockConcurrencyLimiter limiter;
     private final int maxInputTokens;
 
-    public ClusterQuizGenerator(@Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+    public ClusterQuizGenerator(LlmClient llmClient,
                                 ConceptExtractor conceptExtractor,
                                 ClusterPromptProvider promptProvider,
                                 @Qualifier("virtualTaskExecutor") TaskExecutor executor,
@@ -70,7 +70,7 @@ public class ClusterQuizGenerator {
         List<LlmCallRecord> contextCalls = new ArrayList<>();
         String learningGoal;
         if (kMethod.equals("concepts")) {
-            extraction = conceptExtractor.extract(chunks, options.generationModelId());
+            extraction = conceptExtractor.extract(chunks, options.conceptModelId());
             if (extraction.concepts().isEmpty()) {
                 // 판독 불가·무의미 자료 — EMPTY_CONTENT(재시도 무의미)로 분류돼야 하므로 IllegalState(UNKNOWN)가 아니다 (DEV-568)
                 log.warn("개념 추출 결과가 비어 있어 생성 실패 처리 [learningGoal 길이={}]",

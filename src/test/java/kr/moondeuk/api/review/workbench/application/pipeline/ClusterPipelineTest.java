@@ -254,4 +254,23 @@ class ClusterPipelineTest {
         // 동률은 concepts > budget > chunks 순으로 출처를 밝힌다
         assertThat(ClusterQuizGenerator.chooseK(5, 5, 6)).isEqualTo(new ClusterQuizGenerator.KChoice(5, "concepts"));
     }
+
+    @Test
+    void 슬롯_옵션의_개념_모델은_개념_추출에만_쓰이고_생성은_생성_모델이다() {
+        // given
+        when(extractor.extract(eq(CHUNKS), eq("concept-model")))
+                .thenReturn(new ConceptExtractor.Extraction("학습 목표 요약", List.of("A: a", "B: b"), EXTRACT_CALL));
+        when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), anyString()))
+                .thenAnswer(inv -> List.of(quiz("Q:" + inv.getArgument(1))));
+
+        // when
+        PipelineResult result = pipeline().run(CHUNKS, context(25, "gen-model",
+                Map.of("conceptModelId", "concept-model")));
+
+        // then
+        assertThat(result.quizzes()).hasSize(2);
+        verify(extractor).extract(eq(CHUNKS), eq("concept-model"));
+        verify(extractor, never()).extract(eq(CHUNKS), eq("gen-model"));
+        verify(llmClient, times(2)).generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), anyString());
+    }
 }

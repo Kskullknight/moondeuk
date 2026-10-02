@@ -1,7 +1,5 @@
 package kr.moondeuk.api.review.generation.infrastructure.ai.bedrock;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
@@ -17,10 +15,10 @@ import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
-import kr.moondeuk.api.review.generation.domain.McqPremisePolicy;
-import kr.moondeuk.api.review.generation.domain.RefusalQuizPolicy;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmResponseParser;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
@@ -52,107 +50,19 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 @Slf4j
 @Component("sdkBedrockLlmClient")
 public class SdkBedrockLlmClient implements LlmClient {
 
-    // Bedrock 네이티브 구조화 출력(constrained decoding)용 스키마. Claude 4.5 계열 이상에서만 지원된다.
-    // s3Location 문서 참조는 Nova 전용이라 문서는 S3에서 바이트로 내려받아 첨부한다.
-    // minItems/maxItems 등 배열 제약 키워드는 Bedrock 구조화 출력이 400으로 거부한다 —
-    // 개수 제약은 프롬프트(정확히 4개·최대 30문제) + sanitize 후처리로 강제한다.
-    static final String QUIZZES_SCHEMA = """
-            {
-              "type": "object",
-              "properties": {
-                "quizzes": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "question": {"type": "string", "description": "보기 없이 단답형으로 답할 수 있는 질문. '다음 중', '옳은 것은', '고르시오' 같은 보기 의존형·전제형 표현 금지"},
-                      "answer": {"type": "string", "description": "정답. choices 중 정확히 하나와 완전히 동일한 문자열"},
-                      "choices": {
-                        "type": "array",
-                        "description": "객관식 보기 정확히 4개. 정확히 하나가 answer 와 동일해야 하며 나머지 3개는 서로 겹치지 않는 오답",
-                        "items": {"type": "string"}
-                      }
-                    },
-                    "required": ["question", "answer", "choices"],
-                    "additionalProperties": false
-                  }
-                }
-              },
-              "required": ["quizzes"],
-              "additionalProperties": false
-            }
-            """;
-
-    // 폴더 제목 생성(DEV-567) — 제목 하나 응답 스키마. 길이 제약은 프롬프트 + FolderNamingPolicy 절단으로 강제한다.
-    static final String FOLDER_TITLE_SCHEMA = """
-            {
-              "type": "object",
-              "properties": {
-                "title": {"type": "string", "description": "자료 주제를 요약한 간결한 명사구 제목 (15자 내외, 최대 30자)"}
-              },
-              "required": ["title"],
-              "additionalProperties": false
-            }
-            """;
-
-    // 제목은 짧다 — 공용 상한(maxTokens)을 쓰지 않고 작게 잡아 모델 폭주를 차단한다.
+    // 제목(DEV-567)은 짧다 — 공용 상한(maxTokens)을 쓰지 않고 작게 잡아 모델 폭주를 차단한다.
     static final int FOLDER_TITLE_MAX_TOKENS = 256;
-
-    // 클러스터 실험(DEV-417) — 학습 목표·핵심 개념 목록 추출 응답 스키마
-    static final String CONCEPT_SCHEMA = """
-            {
-              "type": "object",
-              "properties": {
-                "learningGoal": {"type": "string", "description": "학습 목표·핵심 주제 요약 (500자 이내)"},
-                "concepts": {
-                  "type": "array",
-                  "items": {"type": "string", "description": "핵심 개념 하나 — '개념명: 한 줄 정의'"}
-                }
-              },
-              "required": ["learningGoal", "concepts"],
-              "additionalProperties": false
-            }
-            """;
-
-    // DEV-415 적층 실험 — 세그먼트별 출제 키워드 배분 응답 스키마 (segment는 1부터 시작하는 번호)
-    static final String IMPORTANCE_SCHEMA = """
-            {
-              "type": "object",
-              "properties": {
-                "segments": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "segment": {"type": "integer", "description": "1부터 시작하는 세그먼트 번호"},
-                      "weight": {"type": "integer", "description": "출제 중요도 0~10 (0이면 출제 안 함)"},
-                      "reason": {"type": "string", "description": "판단 근거 한 줄"}
-                    },
-                    "required": ["segment", "weight", "reason"],
-                    "additionalProperties": false
-                  }
-                }
-              },
-              "required": ["segments"],
-              "additionalProperties": false
-            }
-            """;
-
-    private static final int MAX_QUIZ_COUNT = 30;
-    private static final int CHOICE_COUNT = 4;
-
     private final BedrockRuntimeClient bedrockClient;
     private final QuizPromptProvider promptProvider;
     private final S3ContentReader s3ContentReader;
     private final Tracer tracer;
     private final LlmSpanMetadata metadata;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final LlmResponseParser parser;
     private static final OfficeTextExtractor OFFICE_TEXT = new OfficeTextExtractor();
     private final String modelId;
     private final int maxTokens;
@@ -181,6 +91,7 @@ public class SdkBedrockLlmClient implements LlmClient {
         this.maxTokens = maxTokens;
         this.summaryMaxTokens = summaryMaxTokens;
         this.captureContent = captureContent;
+        this.parser = new LlmResponseParser(captureContent);
         this.imageDeliveryLimits = imageDeliveryLimits;
         this.retry = retry;
     }
@@ -188,7 +99,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     @Override
     public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
         Span span = tracer.spanBuilder("chat " + modelId).startSpan();
-        tagWorkbench(span);
+        metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             metadata.tagDefaults(span);
@@ -242,7 +153,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     private String trySummarize(String summaryModelId, String systemPrompt, String userPrompt,
                                 int effectiveMaxTokens) {
         Span span = tracer.spanBuilder("chat " + summaryModelId).startSpan();
-        tagWorkbench(span);
+        metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             metadata.tagDefaults(span);
@@ -304,7 +215,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     public String transcribeDocument(String transcribeModelId, String documentUrl, String systemPrompt,
                                      String userPrompt, int maxOutputTokens) {
         Span span = tracer.spanBuilder("chat " + transcribeModelId).startSpan();
-        tagWorkbench(span);
+        metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             metadata.tagDefaults(span);
@@ -390,7 +301,7 @@ public class SdkBedrockLlmClient implements LlmClient {
 
     private List<QuizCommand> generateFromMarkdown(String generationModelId, String markdown, String userPromptText) {
         Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
-        tagWorkbench(span);
+        metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             metadata.tagDefaults(span);
@@ -420,7 +331,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                 .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
                                         .name("quizzes")
                                         .description("생성된 퀴즈 목록")
-                                        .schema(QUIZZES_SCHEMA)))))
+                                        .schema(LlmSchemas.QUIZZES_SCHEMA)))))
                         .inferenceConfig(config -> config.maxTokens(maxTokens)));
             } catch (AwsServiceException e) {
                 String errorCode = awsErrorCode(e);
@@ -451,7 +362,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                                 int segmentCount) {
         String generationModelId = requestedModelId != null ? requestedModelId : modelId;
         Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
-        tagWorkbench(span);
+        metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             metadata.tagDefaults(span);
@@ -475,7 +386,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                 .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
                                         .name("importance")
                                         .description("세그먼트별 출제 중요도")
-                                        .schema(IMPORTANCE_SCHEMA)))))
+                                        .schema(LlmSchemas.IMPORTANCE_SCHEMA)))))
                         .inferenceConfig(config -> config.maxTokens(maxTokens)));
             } catch (AwsServiceException e) {
                 log.error("Bedrock 중요도 평가 호출 실패 [{} / HTTP {}]", awsErrorCode(e), e.statusCode(), e);
@@ -506,27 +417,7 @@ public class SdkBedrockLlmClient implements LlmClient {
         if (captureContent) {
             span.setAttribute("gen_ai.completion", json);
         }
-        List<SegmentImportance> result = new ArrayList<>();
-        for (int i = 0; i < segmentCount; i++) {
-            result.add(new SegmentImportance(i + 1, 0, ""));
-        }
-        try {
-            Map<String, Object> parsed = objectMapper.readValue(json, new TypeReference<>() {});
-            List<Map<String, Object>> segments = objectMapper.convertValue(
-                    parsed.get("segments"), new TypeReference<>() {});
-            for (Map<String, Object> entry : segments) {
-                int index = ((Number) entry.get("segment")).intValue() - 1;
-                if (index >= 0 && index < segmentCount) {
-                    Object reason = entry.get("reason");
-                    result.set(index, new SegmentImportance(index + 1, ((Number) entry.get("weight")).intValue(),
-                            reason == null ? "" : reason.toString()));
-                }
-            }
-        } catch (Exception e) {
-            log.error("중요도 응답 파싱 실패 [응답 길이: {}]", json.length(), e);
-            throw new QuizJsonParseException(response.stopReasonAsString(), e);
-        }
-        return result;
+        return parser.parseImportance(json, segmentCount, response.stopReasonAsString());
     }
 
     // 클러스터 실험(DEV-417) — 문서 전문 1회 호출로 학습 목표·개념 목록을 JSON 스키마로 강제 추출. 모델 ID가 null이면 프로덕션 기본 모델.
@@ -534,7 +425,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     public ConceptExtraction extractConcepts(String requestedModelId, String systemPrompt, String userPrompt) {
         String generationModelId = requestedModelId != null ? requestedModelId : modelId;
         Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
-        tagWorkbench(span);
+        metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             metadata.tagDefaults(span);
@@ -559,7 +450,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                     .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
                                             .name("concepts")
                                             .description("학습 목표와 핵심 개념 목록")
-                                            .schema(CONCEPT_SCHEMA)))))
+                                            .schema(LlmSchemas.CONCEPT_SCHEMA)))))
                             .inferenceConfig(config -> config.maxTokens(maxTokens)));
                 } catch (AwsServiceException e) {
                     log.error("Bedrock 개념 추출 호출 실패 [{} / HTTP {}]", awsErrorCode(e), e.statusCode(), e);
@@ -585,7 +476,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     @Override
     public String generateFolderTitle(String titleModelId, String systemPrompt, String userPrompt) {
         Span span = tracer.spanBuilder("chat " + titleModelId).startSpan();
-        tagWorkbench(span);
+        metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
             metadata.tagDefaults(span);
@@ -610,7 +501,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                     .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
                                             .name("folder_title")
                                             .description("학습 자료 폴더 제목")
-                                            .schema(FOLDER_TITLE_SCHEMA)))))
+                                            .schema(LlmSchemas.FOLDER_TITLE_SCHEMA)))))
                             .inferenceConfig(config -> config.maxTokens(FOLDER_TITLE_MAX_TOKENS)));
                 } catch (AwsServiceException e) {
                     log.error("Bedrock 폴더 제목 호출 실패 [{} / HTTP {}]", awsErrorCode(e), e.statusCode(), e);
@@ -642,14 +533,7 @@ public class SdkBedrockLlmClient implements LlmClient {
         if (captureContent) {
             span.setAttribute("gen_ai.completion", json);
         }
-        try {
-            Map<String, Object> parsed = objectMapper.readValue(json, new TypeReference<>() {});
-            Object title = parsed.get("title");
-            return title == null ? "" : title.toString();
-        } catch (Exception e) {
-            log.error("폴더 제목 응답 파싱 실패 [응답 길이: {}]", json.length(), e);
-            throw new QuizJsonParseException(response.stopReasonAsString(), e);
-        }
+        return parser.parseFolderTitle(json, response.stopReasonAsString());
     }
 
     // 개념 JSON → DTO. 빈 문자열 개념은 버린다
@@ -662,20 +546,7 @@ public class SdkBedrockLlmClient implements LlmClient {
         if (captureContent) {
             span.setAttribute("gen_ai.completion", json);
         }
-        try {
-            Map<String, Object> parsed = objectMapper.readValue(json, new TypeReference<>() {});
-            List<String> concepts = objectMapper.convertValue(parsed.get("concepts"),
-                    new TypeReference<List<String>>() {});
-            Object goal = parsed.get("learningGoal");
-            return new ConceptExtraction(goal == null ? "" : goal.toString(),
-                    concepts == null ? List.of() : concepts.stream()
-                            .filter(concept -> concept != null && !concept.isBlank())
-                            .map(String::strip)
-                            .toList());
-        } catch (Exception e) {
-            log.error("개념 추출 응답 파싱 실패 [응답 길이: {}]", json.length(), e);
-            throw new QuizJsonParseException(response.stopReasonAsString(), e);
-        }
+        return parser.parseConcepts(json, response.stopReasonAsString());
     }
 
     private List<QuizCommand> doGenerate(QuizSourceDocument source, String query, Span span) {
@@ -758,7 +629,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                 .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
                                         .name("quizzes")
                                         .description("생성된 퀴즈 목록")
-                                        .schema(QUIZZES_SCHEMA)))))
+                                        .schema(LlmSchemas.QUIZZES_SCHEMA)))))
                         .inferenceConfig(config -> config.maxTokens(maxTokens)));
             } catch (AwsServiceException e) {
                 // 에러코드는 도메인 예외 메시지에 담아 잡 상태 API까지 전달하고, AWS 상세 메시지는 로그로만 남긴다.
@@ -776,19 +647,6 @@ public class SdkBedrockLlmClient implements LlmClient {
             tagUsage(span, response);
             return extractQuizCommands(response, span);
         });
-    }
-
-    // 워크벤치 실행 중이면 스팬에 run·파이프라인을 남긴다 — 관측 플랫폼에서 실행별 비용을 골라내는 키 (DEV-442)
-    private void tagWorkbench(Span span) {
-        String runId = kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.runId();
-        if (runId != null) {
-            metadata.tag(span, kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.RUN_ID, runId);
-            String pipeline = kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.pipeline();
-            if (pipeline != null) {
-                metadata.tag(span, kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext.PIPELINE,
-                        pipeline);
-            }
-        }
     }
 
     // MiB 환산(3.75MB 상한 표기와 동일 기준), 소수 3자리 반올림 — LangSmith 표시용
@@ -903,71 +761,10 @@ public class SdkBedrockLlmClient implements LlmClient {
             span.setAttribute("gen_ai.completion", json);
         }
 
-        List<QuizCommand> quizzes;
-        try {
-            Map<String, Object> parsed = objectMapper.readValue(json, new TypeReference<>() {});
-            quizzes = objectMapper.convertValue(
-                    parsed.get("quizzes"), new TypeReference<List<QuizCommand>>() {});
-        } catch (Exception e) {
-            // raw 응답은 로그에 남기지 않는다 — 길이만 기록 (NFR-06)
-            log.error("LLM 응답 파싱 실패 [중단 사유: {}, 응답 길이: {}]", stopReason, json.length(), e);
-            throw new QuizJsonParseException(stopReason, e);
-        }
-        List<QuizCommand> valid = sanitize(quizzes);
-        metadata.tag(span, "quiz_count", valid.size());
-        metadata.tag(span, "quiz_dropped_count", quizzes.size() - valid.size());
-        metadata.tag(span, "quiz_premise_flagged_count", logPremisePhrasing(valid));
-        return valid;
-    }
-
-    // 객관식 전제 표현("다음 중 옳은 것은?" 류) 문항을 감지해 로그로만 남긴다 (DEV-268).
-    // 계측 단계이므로 드롭하지 않는다 — 프롬프트가 1차 차단하고, 여기서 누수율을 관측한다.
-    // 질문 원문은 LLM 생성 콘텐츠라 capture-content 활성 시에만 남긴다 (NFR-06). 표현 자체는 일반 어구라 항상 남긴다.
-    private int logPremisePhrasing(List<QuizCommand> quizzes) {
-        int flagged = 0;
-        for (QuizCommand quiz : quizzes) {
-            List<String> phrases = McqPremisePolicy.findPremisePhrases(quiz.question());
-            if (phrases.isEmpty()) {
-                continue;
-            }
-            flagged++;
-            if (captureContent) {
-                log.warn("객관식 전제 표현 문항 감지 (드롭 안 함) [표현={}, 질문={}]", phrases, quiz.question());
-            } else {
-                log.warn("객관식 전제 표현 문항 감지 (드롭 안 함) [표현={}]", phrases);
-            }
-        }
-        return flagged;
-    }
-
-    // 스키마가 개수를 강제하지 못하므로 여기서 정제한다 — 불량 문항은 드롭, 상한 초과는 절단.
-    // 정제 후 남은 문항은 서비스단 requireValidChoices 불변식(전 문항 유효)을 통과한다.
-    // 빈 배열·거절 안내 문항은 "학습할 내용 없음" 선언으로 보고 EmptyQuizSourceException(EMPTY_CONTENT·재시도 무의미),
-    // 구조 불량으로 전부 드롭되면 NoValidQuizException(AI_ERROR·재시도 가능) — 두 실패의 사유 코드가 다르다 (DEV-568).
-    static List<QuizCommand> sanitize(List<QuizCommand> quizzes) {
-        if (quizzes == null) {
-            throw new NoValidQuizException();
-        }
-        if (quizzes.isEmpty()) {
-            throw new EmptyQuizSourceException();
-        }
-        List<QuizCommand> content = quizzes.stream()
-                .filter(quiz -> !RefusalQuizPolicy.isRefusal(quiz))
-                .toList();
-        if (content.size() < quizzes.size()) {
-            log.warn("생성 거절 안내 문항 드롭 [dropped={}, remaining={}]", quizzes.size() - content.size(), content.size());
-        }
-        if (content.isEmpty()) {
-            throw new EmptyQuizSourceException();
-        }
-        List<QuizCommand> valid = content.stream()
-                .filter(QuizCommand::isValid)
-                .filter(quiz -> quiz.choices().size() == CHOICE_COUNT && quiz.hasValidChoices())
-                .limit(MAX_QUIZ_COUNT)
-                .toList();
-        if (valid.isEmpty()) {
-            throw new NoValidQuizException();
-        }
-        return valid;
+        LlmResponseParser.ParsedQuizzes parsed = parser.parseQuizzes(json, stopReason);
+        metadata.tag(span, "quiz_count", parsed.quizzes().size());
+        metadata.tag(span, "quiz_dropped_count", parsed.droppedCount());
+        metadata.tag(span, "quiz_premise_flagged_count", parsed.premiseFlaggedCount());
+        return parsed.quizzes();
     }
 }

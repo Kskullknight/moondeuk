@@ -50,7 +50,7 @@ public class PdfTranscriptionService {
     public PdfTranscriptionService(PdfSlicingService slicingService,
                                    PdfSliceStore sliceStore,
                                    PdfTranscriptStore transcriptStore,
-                                   @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+                                   LlmClient llmClient,
                                    PdfTranscribePromptProvider promptProvider,
                                    @Qualifier("virtualTaskExecutor") TaskExecutor executor,
                                    BedrockConcurrencyLimiter limiter,

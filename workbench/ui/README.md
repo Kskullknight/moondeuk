@@ -66,24 +66,32 @@
    또는 노션 페이지 → 콘텐츠(`GET /api/connections`·`/notion/authorize-url`(새 탭 인가 후 3초 간격 연결 개수 감지)·`POST /api/connections/{id}/sync`·
    `GET /api/content/sources/notion/items`(전 페이지 수집, 제목 로컬 필터)·`POST /api/content/notion`). 성공하면 파일 목록을 다시 읽어 새 fileId 를 자동 선택한다.
    서버 워크플로우 탭 2~4단계의 축약판이며 이 탭 토큰·`api()` 래퍼(401 자동 로그아웃·약관 재시도)를 쓴다. 다른 탭과 상태 공유 없음.
-1. **공통 조건** — 파일(MD·TXT·PDF·PPT·PPTX 목록을 형식별로 불러 합침, `[형식]` 표기), 생성 모델·요약 모델(`/api/dev/config` 의 `generationModels`·`defaultGenerationModel`·`summaryModels`), 총 문항 예산,
+1. **공통 조건** — 파일(MD·TXT·PDF·PPT·PPTX 목록을 형식별로 불러 합침, `[형식]` 표기), 총 문항 예산(비우면 운영 생성 예산 `defaultTotalBudget` = `CLUSTER_TOTAL_BUDGET`, 기본 30),
+   **모델은 공통 조건이 아니라 슬롯마다 고른다**(아래 2). 드롭다운 후보는 `/api/dev/config` 의 `generationModels`·`summaryModels`·`transcribeModels`, "(기본: …)" 은 서버 기본값
+   (`defaultGenerationModel` = 운영 생성 모델, `defaultSummaryModel` = `app.workbench.default-summary-model`(운영 클러스터 요약 모델 설정), `defaultTranscribeModel` = 서버 `PDF_TRANSCRIBE_MODEL_ID`, 모두 운영 현황과 같다).
+   생성·요약 후보에는 **OpenAI 모델**(`openai:gpt-6.1-sol`·`openai:gpt-6-luna`, 접두사 `openai:`)이 섞여 있다 — 서버 `RoutingLlmClient` 가 접두사로 OpenAI Responses API(`app.ai.openai.*`)에 보내고,
+   그 외는 Bedrock 이다(`openai.gpt-oss-*` 는 Bedrock 호스팅). 로컬은 `docker/.env` 의 `OPENAI_API_KEY`, dev·prod 는 ECS 시크릿이 키를 주입하며 키가 비면 그 슬롯만 설정 예외로 FAILED 다.
+   OpenAI 호출은 재시도 없이 1회이고, Langfuse 비용은 접두사를 뗀 모델명으로 집계된다. reasoning 강도는 서버 설정 `app.ai.openai.reasoning-effort`(기본 low — 생성 지연 절반)로 정해진다.
    청킹 병합 min/max/force(비우면 서버 기본값, 프리셋 버튼 "기본 300/3000/100"·"DEV-417 레시피 500/3000/150").
    **pdf·ppt·pptx 는 분할 대신 운영 페이지 텍스트 변환**(`PdfTranscriptionService`, DEV-422 — 창 크기·겹침·모델은 서버 설정)로 청크를 만든다.
    텍스트 변환은 실행 시작(202) 뒤에 돌아 그동안 `chunkCount` 가 0("텍스트 변환 중…" 표시)이고, 실패하면 실행이 `FAILED` 다. 청킹 병합 값은 적용되지 않아 요청에 싣지 않는다.
-   **텍스트 변환 모델**은 pdf·ppt·pptx 를 고르면 나타나는 드롭다운에서 실행 단위로 고른다(`/api/dev/config` 의 `transcribeModels`·`defaultTranscribeModel`,
+   **텍스트 변환 모델**은 pdf·ppt·pptx 를 고르면 슬롯 카드에 나타나는 드롭다운에서 **슬롯마다** 고른다 — 같은 모델을 고른 슬롯끼리 변환 1회·청크 공유, 모델이 다르면 슬롯별 청크 세트가 달라
+   응답 `slotChunkCounts`(슬롯 키 → 청크 수)와 타임라인 트랙이 슬롯별 청크 수를 쓴다(`chunkCount` 는 최대값). (`/api/dev/config` 의 `transcribeModels`·`defaultTranscribeModel`, `openai:` 모델은 PDF 를 `input_file` 로 첨부해 OpenAI Responses API 로 변환,
    요청 `transcribeModelId`, 기억 키 `dev.workbench.trModel`). 생략 시 서버의 `PDF_TRANSCRIBE_MODEL_ID`. 실제 쓴 모델은 실행 결과 `transcribeModelId` 에 남는다.
    같은 파일·같은 모델은 S3 텍스트 변환 캐시를 재사용한다. 텍스트 변환 LLM 비용은 LangSmith 에서 슬롯과 별도 키 `transcribe` 로 집계돼 상태 줄에 표시된다.
 2. **파이프라인 팔레트 → 실행 슬롯** — 팔레트 카드의 "슬롯에 추가"로 슬롯(최대 4개)을 만들고 슬롯 카드 안에서 옵션을 바꾼다
    (semantic: target·max·min 자 / cluster: 클러스터당 최소 문항 — 목표 min(개념 수, 예산)을 클러스터 분량 비례로 나누고, 배분은 결과 메타 "문항 배분 [..]"에 표시).
+   **호출 역할별 모델** — 슬롯 옵션 `summaryModelId`·`generationModelId`·`importanceModelId`(세그먼트 중요도 평가)·`conceptModelId`(개념 추출)로
+   파이프라인 안의 LLM 호출마다 모델을 따로 고른다(드롭다운 "(기본)" = 공통 조건의 실행 기본 모델, importance·concept 미지정은 생성 모델을 따르며 후보는 생성+요약 목록 합집합). 요약 모델은 semantic 에서만 쓰인다(cluster 는 UI 에서 k 방식이 concepts 고정).
    같은 파이프라인을 다른 옵션으로 여러 번 넣을 수 있고, 서버가 `id#n` 키를 붙인다. 옵션 정의는 `PIPELINE_SPECS`(설정에만 있고 여기 없는 파이프라인은 옵션 없이 추가 가능).
-   실행 → `POST /api/dev/workbench/runs` body `{ fileId, summaryModelId, generationModelId, totalBudget?, split?, slots: [{pipeline, options}] }`.
+   실행 → `POST /api/dev/workbench/runs` body `{ fileId, totalBudget?, split?, slots: [{pipeline, options}] }` (`summaryModelId`·`generationModelId`·`transcribeModelId` 는 실행 기본값으로 선택 — UI 는 보내지 않고 슬롯 옵션으로만 지정).
 3. **진행** — `GET /api/dev/workbench/runs/{runId}` 를 `RUNNING` 동안 2초 간격 폴링. 상태 칩(마우스 올리면 슬롯 옵션 요약) + 슬롯별 소요 시간.
 4. **비교** — 세그먼트 타임라인(cluster 는 청크마다 소속 클러스터 번호), 슬롯별 결과 열: 옵션 전부 한 줄씩(기본값은 "(기본)" 표기) · 지표 표(문항 수·위치 십분위·중복·추정 토큰·지연·그룹 수·LLM 호출·채점) ·
    문항(출처 청크 배지 + PASS/FAIL 채점 버튼) · 배분 근거 · 메타(semantic 인접 거리 막대·cluster k 결정·병합 거리·개념 목록·LLM 호출 표), 원본 JSON 보기/다운로드.
 5. **채점** — 문항의 PASS/FAIL 토글(같은 버튼 재클릭은 해제) → 400ms 디바운스로 `PUT /api/dev/workbench/runs/{runId}/grades` 저장. FAIL율이 지표 "채점" 행에 반영된다.
 6. **비용** — `POST /api/dev/workbench/runs/{runId}/costs` 로 LangSmith 실사용 토큰·비용·문항당 비용을 지표에 반영(트레이스 지연 시 몇 초 뒤 재시도).
 
-마지막에 고른 모델·예산·청킹 값·슬롯 구성은 `dev.workbench.model`·`genModel`·`budget`·`split`·`slots` 에 기억된다.
+마지막에 고른 예산·청킹 값·슬롯 구성(모델 포함)은 `dev.workbench.budget`·`split`·`slots` 에 기억된다.
 
 ## 구조
 

@@ -11,7 +11,6 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.StackedSummaryPromptP
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -35,7 +34,7 @@ public class SegmentQuizGenerator {
     private final int maxPerSegment;
 
     @org.springframework.beans.factory.annotation.Autowired
-    public SegmentQuizGenerator(@Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+    public SegmentQuizGenerator(LlmClient llmClient,
                                 StackedSummaryPromptProvider promptProvider,
                                 @Value("${stacked.quiz.max-per-segment:8}") int maxPerSegment) {
         this.llmClient = llmClient;
@@ -55,14 +54,20 @@ public class SegmentQuizGenerator {
     // generationModelId가 null이면 프로덕션 기본 모델, 아니면 그 모델로 평가·생성 (워크벤치 실험 변수)
     public SegmentGeneration generate(List<Chunk> chunks, List<SegmentSpec> segments, int totalBudget,
                                       String generationModelId) {
+        return generate(chunks, segments, totalBudget, generationModelId, generationModelId);
+    }
+
+    // importanceModelId: 세그먼트 중요도 평가(rateSegments) 전용 모델 — 워크벤치가 호출 역할별로 모델을 달리 고를 때 쓴다 (null = 프로덕션 기본)
+    public SegmentGeneration generate(List<Chunk> chunks, List<SegmentSpec> segments, int totalBudget,
+                                      String generationModelId, String importanceModelId) {
         List<LlmCallRecord> calls = new ArrayList<>();
         List<String> allocationInputs = segments.stream().map(SegmentSpec::allocationInput).toList();
 
         String rateUserPrompt = promptProvider.allocateUserPrompt(allocationInputs, totalBudget);
         long rateStart = System.nanoTime();
-        List<SegmentImportance> importance = llmClient.rateSegments(generationModelId,
+        List<SegmentImportance> importance = llmClient.rateSegments(importanceModelId,
                 promptProvider.allocateSystemPrompt(), rateUserPrompt, segments.size());
-        calls.add(new LlmCallRecord("allocate", null, generationModelId, TokenEstimator.estimateTokens(rateUserPrompt),
+        calls.add(new LlmCallRecord("allocate", null, importanceModelId, TokenEstimator.estimateTokens(rateUserPrompt),
                 TokenEstimator.estimateTokens(importance.stream().map(SegmentImportance::reason)
                         .collect(Collectors.joining())), elapsedMs(rateStart)));
 

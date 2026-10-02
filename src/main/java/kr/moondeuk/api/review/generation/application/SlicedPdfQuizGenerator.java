@@ -42,7 +42,7 @@ public class SlicedPdfQuizGenerator {
 
     public SlicedPdfQuizGenerator(PdfSlicingService slicingService,
                                   PdfSliceStore sliceStore,
-                                  @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+                                  LlmClient llmClient,
                                   StackedSummaryPromptProvider promptProvider,
                                   @Qualifier("virtualTaskExecutor") TaskExecutor executor,
                                   BedrockConcurrencyLimiter limiter,

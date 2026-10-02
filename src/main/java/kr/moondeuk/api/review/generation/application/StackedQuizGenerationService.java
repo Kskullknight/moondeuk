@@ -14,7 +14,6 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.StackedSummaryPromptP
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -49,7 +48,7 @@ public class StackedQuizGenerationService {
     private final double summaryTargetRatio;
 
     public StackedQuizGenerationService(SplitPreviewService splitPreviewService,
-                                        @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+                                        LlmClient llmClient,
                                         EmbeddingClient embeddingClient,
                                         StackedSummaryPromptProvider promptProvider,
                                         SegmentQuizGenerator segmentQuizGenerator,

@@ -40,7 +40,7 @@ public class ConceptExtractor {
     private final BedrockConcurrencyLimiter limiter;
     private final int maxInputTokens;
 
-    public ConceptExtractor(@Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+    public ConceptExtractor(LlmClient llmClient,
                             ClusterPromptProvider promptProvider,
                             @Qualifier("virtualTaskExecutor") TaskExecutor executor,
                             BedrockConcurrencyLimiter limiter,

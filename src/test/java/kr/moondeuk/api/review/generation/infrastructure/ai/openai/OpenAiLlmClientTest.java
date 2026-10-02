@@ -1,0 +1,390 @@
+package kr.moondeuk.api.review.generation.infrastructure.ai.openai;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import kr.moondeuk.api.review.generation.application.dto.ConceptExtraction;
+import kr.moondeuk.api.review.generation.application.dto.SegmentImportance;
+import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.OpenAiApiException;
+import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
+import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
+import kr.moondeuk.api.review.quiz.domain.QuizCommand;
+import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.web.client.RestClient;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+// OpenAI Responses API 호출 — 요청 모양·응답 파싱·오류 매핑·스팬 계측을 로컬 HttpServer 스텁으로 검증한다
+class OpenAiLlmClientTest {
+
+    static HttpServer server;
+    static String baseUrl;
+    static final AtomicReference<String> lastBody = new AtomicReference<>();
+    static final AtomicReference<String> lastAuth = new AtomicReference<>();
+    static final AtomicReference<Integer> status = new AtomicReference<>(200);
+    static final AtomicReference<String> responseBody = new AtomicReference<>("{}");
+    static final AtomicInteger requests = new AtomicInteger();
+
+    static final ObjectMapper JSON = new ObjectMapper();
+    static final LlmSpanMetadata LANGSMITH_METADATA =
+            new LlmSpanMetadata("langsmith.metadata.", Map.of("ls_provider", "amazon_bedrock"));
+
+    private final InMemorySpanExporter spanExporter = InMemorySpanExporter.create();
+    private final Tracer tracer = SdkTracerProvider.builder()
+            .addSpanProcessor(SimpleSpanProcessor.create(spanExporter))
+            .build()
+            .get("test");
+    private final QuizPromptProvider promptProvider = mock(QuizPromptProvider.class);
+    private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
+
+    @BeforeAll
+    static void startServer() throws Exception {
+        server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/v1/responses", exchange -> {
+            requests.incrementAndGet();
+            lastBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            lastAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            respond(exchange, status.get(), responseBody.get().getBytes(StandardCharsets.UTF_8));
+        });
+        server.start();
+        baseUrl = "http://localhost:" + server.getAddress().getPort() + "/v1";
+    }
+
+    static void respond(HttpExchange exchange, int code, byte[] body) throws IOException {
+        exchange.getResponseHeaders().add("Content-Type", "application/json");
+        exchange.sendResponseHeaders(code, body.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(body);
+        }
+        exchange.close();
+    }
+
+    @AfterAll
+    static void stopServer() {
+        server.stop(0);
+    }
+
+    @BeforeEach
+    void setUp() {
+        status.set(200);
+        lastBody.set(null);
+        lastAuth.set(null);
+        when(promptProvider.systemPrompt()).thenReturn("system-prompt");
+        when(promptProvider.userPrompt("")).thenReturn("user-prompt");
+    }
+
+    private OpenAiLlmClient client(String apiKey, boolean captureContent) {
+        return client(apiKey, captureContent, "low");
+    }
+
+    private OpenAiLlmClient client(String apiKey, boolean captureContent, String reasoningEffort) {
+        return new OpenAiLlmClient(RestClient.builder().baseUrl(baseUrl).build(),
+                new OpenAiProperties(apiKey, baseUrl, Duration.ofSeconds(5), 16384, reasoningEffort),
+                promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, captureContent);
+    }
+
+    private OpenAiLlmClient client() {
+        return client("test-key", false);
+    }
+
+    // Responses API 응답 — reasoning 항목이 먼저 오고 message 가 뒤따른다(실측 모양)
+    private static String completed(String text, int in, int out, int reasoning) {
+        return """
+                {"id": "resp_1", "status": "completed", "model": "gpt-x", "error": null, "incomplete_details": null,
+                 "output": [{"type": "reasoning", "id": "rs_1", "summary": []},
+                            {"type": "message", "id": "msg_1", "role": "assistant",
+                             "content": [{"type": "output_text", "text": %s, "annotations": []}]}],
+                 "usage": {"input_tokens": %d, "output_tokens": %d, "total_tokens": %d,
+                           "output_tokens_details": {"reasoning_tokens": %d}}}
+                """.formatted(quote(text), in, out, in + out, reasoning);
+    }
+
+    private static String incomplete(String text, String reason) {
+        return """
+                {"status": "incomplete", "incomplete_details": {"reason": "%s"},
+                 "output": [{"type": "message", "content": [{"type": "output_text", "text": %s}]}],
+                 "usage": {"input_tokens": 5, "output_tokens": 7, "total_tokens": 12}}
+                """.formatted(reason, quote(text));
+    }
+
+    private static String quote(String text) {
+        try {
+            return JSON.writeValueAsString(text);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static final String QUIZ_JSON =
+            "{\"quizzes\":[{\"question\":\"3+4는?\",\"answer\":\"7\",\"choices\":[\"5\",\"6\",\"7\",\"8\"]}]}";
+
+    private JsonNode body() throws Exception {
+        return JSON.readTree(lastBody.get());
+    }
+
+    private SpanData span() {
+        List<SpanData> spans = spanExporter.getFinishedSpanItems();
+        assertThat(spans).hasSize(1);
+        return spans.get(0);
+    }
+
+    @Test
+    void 생성_요청은_접두사를_벗긴_모델과_strict_json_schema를_보낸다() throws Exception {
+        responseBody.set(completed(QUIZ_JSON, 85, 263, 170));
+
+        List<QuizCommand> quizzes = client().generateQuizCommandsFromMarkdown("openai:gpt-6.1-sol", "# 자료\n본문", "정확히 1문제");
+
+        assertThat(quizzes).hasSize(1);
+        assertThat(quizzes.get(0).answer()).isEqualTo("7");
+        assertThat(lastAuth.get()).isEqualTo("Bearer test-key");
+        JsonNode body = body();
+        assertThat(body.get("model").asText()).isEqualTo("gpt-6.1-sol");
+        assertThat(body.get("max_output_tokens").asInt()).isEqualTo(16384);
+        // 학습 자료가 OpenAI 쪽에 보관되지 않도록 — Responses API 기본값(store=true, 30일 보관)을 끈다
+        assertThat(body.get("store").asBoolean(true)).isFalse();
+        // reasoning 토큰이 출력의 40% 를 차지해 지연을 2배로 만든다 — 기본 low (실측: sol 생성 10.6s → 5.9s)
+        assertThat(body.get("reasoning").get("effort").asText()).isEqualTo("low");
+        assertThat(body.get("input").get(0).get("role").asText()).isEqualTo("system");
+        assertThat(body.get("input").get(0).get("content").asText()).isEqualTo("system-prompt");
+        assertThat(body.get("input").get(1).get("role").asText()).isEqualTo("user");
+        assertThat(body.get("input").get(1).get("content").asText())
+                .startsWith("# 자료\n본문").contains("user-prompt").endsWith("정확히 1문제");
+        JsonNode format = body.get("text").get("format");
+        assertThat(format.get("type").asText()).isEqualTo("json_schema");
+        assertThat(format.get("name").asText()).isEqualTo("quizzes");
+        assertThat(format.get("strict").asBoolean()).isTrue();
+        assertThat(format.get("schema").get("required").get(0).asText()).isEqualTo("quizzes");
+        assertThat(format.get("schema").get("additionalProperties").asBoolean()).isFalse();
+    }
+
+    @Test
+    void reasoning_항목을_건너뛰고_message의_output_text를_파싱하며_스팬에_사용량을_남긴다() {
+        responseBody.set(completed(QUIZ_JSON, 85, 263, 170));
+
+        client().generateQuizCommandsFromMarkdown("openai:gpt-6.1-sol", "본문", null);
+
+        SpanData span = span();
+        assertThat(span.getName()).isEqualTo("chat gpt-6.1-sol");
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.system"))).isEqualTo("openai");
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.operation.name"))).isEqualTo("chat");
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.request.model"))).isEqualTo("gpt-6.1-sol");
+        assertThat(span.getAttributes().get(AttributeKey.longKey("gen_ai.request.max_tokens"))).isEqualTo(16384L);
+        assertThat(span.getAttributes().get(AttributeKey.longKey("gen_ai.usage.input_tokens"))).isEqualTo(85L);
+        assertThat(span.getAttributes().get(AttributeKey.longKey("gen_ai.usage.output_tokens"))).isEqualTo(263L);
+        assertThat(span.getAttributes().get(AttributeKey.longKey("gen_ai.usage.total_tokens"))).isEqualTo(348L);
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.response.finish_reasons"))).isEqualTo("completed");
+        assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.reasoning_tokens"))).isEqualTo(170L);
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.ls_provider"))).isEqualTo("openai");
+        assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.quiz_count"))).isEqualTo(1L);
+        assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.quiz_dropped_count"))).isEqualTo(0L);
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.prompt"))).isNull();
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.completion"))).isNull();
+    }
+
+    @Test
+    void 요약은_평문으로_요청하고_호출자_상한을_쓰며_상한에_잘리면_마지막_줄까지만_남긴다() throws Exception {
+        responseBody.set(incomplete("- 줄1\n- 줄2\n- 잘린 꼬", "max_output_tokens"));
+
+        String summary = client().summarize("openai:gpt-6-luna", "sys", "usr", 500);
+
+        assertThat(summary).isEqualTo("- 줄1\n- 줄2");
+        JsonNode body = body();
+        assertThat(body.get("model").asText()).isEqualTo("gpt-6-luna");
+        assertThat(body.get("max_output_tokens").asInt()).isEqualTo(500);
+        assertThat(body.has("text")).isFalse();
+        assertThat(body.get("input").get(0).get("content").asText()).isEqualTo("sys");
+        assertThat(body.get("input").get(1).get("content").asText()).isEqualTo("usr");
+        assertThat(span().getAttributes().get(AttributeKey.stringKey("gen_ai.response.finish_reasons")))
+                .isEqualTo("max_output_tokens");
+    }
+
+    @Test
+    void 요약_텍스트가_없으면_EMPTY_SUMMARY_예외다() {
+        responseBody.set("""
+                {"status": "completed", "output": [{"type": "reasoning", "summary": []}],
+                 "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}
+                """);
+
+        assertThatThrownBy(() -> client().summarize("openai:gpt-6-luna", "sys", "usr", 100))
+                .isInstanceOf(OpenAiApiException.class)
+                .hasMessageContaining("EMPTY_SUMMARY");
+        assertThat(span().getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+    }
+
+    @Test
+    void 구조화_응답에_텍스트가_없으면_NoValidQuiz_예외고_잘린_JSON은_파싱_예외다() {
+        responseBody.set("""
+                {"status": "completed", "output": [], "usage": {"input_tokens": 1, "output_tokens": 0, "total_tokens": 1}}
+                """);
+        assertThatThrownBy(() -> client().generateQuizCommandsFromMarkdown("openai:gpt-6.1-sol", "본문", null))
+                .isInstanceOf(NoValidQuizException.class);
+
+        responseBody.set(incomplete("{\"quizzes\": [{\"question\": \"q", "max_output_tokens"));
+        assertThatThrownBy(() -> client().generateQuizCommandsFromMarkdown("openai:gpt-6.1-sol", "본문", null))
+                .isInstanceOf(QuizJsonParseException.class)
+                .hasMessageContaining("max_output_tokens");
+    }
+
+    @Test
+    void reasoning_effort를_비우면_요청에_싣지_않고_값이_있으면_모든_호출에_싣는다() throws Exception {
+        responseBody.set(completed("요약", 3, 4, 0));
+
+        client("test-key", false, "").summarize("openai:gpt-6-luna", "sys", "usr", 100);
+        assertThat(body().has("reasoning")).isFalse();
+
+        client("test-key", false, " medium ").summarize("openai:gpt-6-luna", "sys", "usr", 100);
+        assertThat(body().get("reasoning").get("effort").asText()).isEqualTo("medium");
+    }
+
+    @Test
+    void 빈_마크다운은_호출_없이_EmptyQuizSource_예외다() {
+        int before = requests.get();
+
+        assertThatThrownBy(() -> client().generateQuizCommandsFromMarkdown("openai:gpt-6.1-sol", "  \n", null))
+                .isInstanceOf(EmptyQuizSourceException.class);
+        assertThat(requests.get()).isEqualTo(before);
+    }
+
+    @Test
+    void HTTP_오류는_OpenAiApiException으로_감싸고_스팬을_오류로_남긴다() {
+        status.set(429);
+        responseBody.set("""
+                {"error": {"message": "Rate limit reached", "type": "rate_limit_error", "code": "rate_limit_exceeded"}}
+                """);
+
+        assertThatThrownBy(() -> client().summarize("openai:gpt-6-luna", "sys", "usr", 100))
+                .isInstanceOf(OpenAiApiException.class)
+                .hasMessageContaining("rate_limit_exceeded")
+                .hasMessageContaining("HTTP 429")
+                .hasMessageNotContaining("Rate limit reached");
+        SpanData span = span();
+        assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("error.type"))).isEqualTo("OpenAiApiException");
+        assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.http_status"))).isEqualTo(429L);
+    }
+
+    @Test
+    void API_키가_비어_있으면_호출_전에_설정_예외다() {
+        int before = requests.get();
+
+        assertThatThrownBy(() -> client("", false).summarize("openai:gpt-6-luna", "sys", "usr", 100))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("OPENAI_API_KEY");
+        assertThatThrownBy(() -> client("${OPENAI_API_KEY}", false).summarize("openai:gpt-6-luna", "sys", "usr", 100))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(requests.get()).isEqualTo(before);
+        assertThat(spanExporter.getFinishedSpanItems()).isEmpty();
+    }
+
+    @Test
+    void 프로덕션_전용_메서드는_지원하지_않는다() {
+        OpenAiLlmClient client = client();
+
+        assertThatThrownBy(() -> client.generateQuizCommands(null, "q")).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> client.generateQuizCommandsFromMarkdown("md")).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> client.generateQuizCommandsFromMarkdown("md", "i")).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> client.generateFolderTitle("openai:gpt-6-luna", "s", "u")).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    private static final String SLICE_URL = "https://bucket.s3.amazonaws.com/member/m1/slices/doc%20a.pdf?X-Amz-Signature=1";
+    private static final byte[] PDF = "%PDF-1.4 tiny".getBytes(StandardCharsets.UTF_8);
+
+    @Test
+    void 텍스트_변환은_S3_PDF를_input_file로_첨부하고_호출자_상한으로_평문_요청한다() throws Exception {
+        when(s3ContentReader.download(SLICE_URL)).thenReturn(PDF);
+        responseBody.set(completed("변환된 텍스트", 55, 16, 0));
+
+        String text = client().transcribeDocument("openai:gpt-6-luna", SLICE_URL, "sys", "usr", 4096);
+
+        assertThat(text).isEqualTo("변환된 텍스트");
+        JsonNode body = body();
+        assertThat(body.get("model").asText()).isEqualTo("gpt-6-luna");
+        assertThat(body.get("max_output_tokens").asInt()).isEqualTo(4096);
+        assertThat(body.has("text")).isFalse();
+        JsonNode content = body.get("input").get(1).get("content");
+        assertThat(content.isArray()).isTrue();
+        assertThat(content.get(0).get("type").asText()).isEqualTo("input_file");
+        assertThat(content.get(0).get("filename").asText()).isEqualTo("doc a.pdf");
+        String fileData = content.get(0).get("file_data").asText();
+        assertThat(fileData).startsWith("data:application/pdf;base64,");
+        assertThat(java.util.Base64.getDecoder().decode(fileData.substring("data:application/pdf;base64,".length()))).isEqualTo(PDF);
+        assertThat(content.get(1).get("type").asText()).isEqualTo("input_text");
+        assertThat(content.get(1).get("text").asText()).isEqualTo("usr");
+        SpanData span = span();
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.document_name"))).isEqualTo("doc a.pdf");
+        assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.document_size_bytes"))).isEqualTo((long) PDF.length);
+    }
+
+    @Test
+    void 변환_텍스트가_없으면_예외_없이_빈_문자열이다() {
+        when(s3ContentReader.download(SLICE_URL)).thenReturn(PDF);
+        responseBody.set("""
+                {"status": "completed", "output": [], "usage": {"input_tokens": 1, "output_tokens": 0, "total_tokens": 1}}
+                """);
+
+        assertThat(client().transcribeDocument("openai:gpt-6-luna", SLICE_URL, "sys", "usr", 100)).isEmpty();
+        assertThat(span().getStatus().getStatusCode()).isNotEqualTo(StatusCode.ERROR);
+    }
+
+    @Test
+    void 변환이_상한에_잘려도_받은_텍스트를_자르지_않고_돌려준다() {
+        when(s3ContentReader.download(SLICE_URL)).thenReturn(PDF);
+        responseBody.set(incomplete("1쪽\n2쪽 중간에서 잘", "max_output_tokens"));
+
+        assertThat(client().transcribeDocument("openai:gpt-6-luna", SLICE_URL, "sys", "usr", 100)).isEqualTo("1쪽\n2쪽 중간에서 잘");
+        assertThat(span().getAttributes().get(AttributeKey.stringKey("gen_ai.response.finish_reasons"))).isEqualTo("max_output_tokens");
+    }
+
+    @Test
+    void 중요도_평가와_개념_추출은_각_스키마_이름으로_요청하고_파싱한다() throws Exception {
+        responseBody.set(completed("{\"segments\":[{\"segment\":2,\"weight\":9,\"reason\":\"핵심\"}]}", 10, 20, 0));
+        List<SegmentImportance> importance = client().rateSegments("openai:gpt-6.1-sol", "sys", "usr", 2);
+        assertThat(importance).extracting(SegmentImportance::weight).containsExactly(0, 9);
+        assertThat(body().get("text").get("format").get("name").asText()).isEqualTo("importance");
+
+        responseBody.set(completed("{\"learningGoal\":\"목표\",\"concepts\":[\"A: a\",\"\"]}", 10, 20, 0));
+        ConceptExtraction concepts = client().extractConcepts("openai:gpt-6.1-sol", "sys", "usr");
+        assertThat(concepts.learningGoal()).isEqualTo("목표");
+        assertThat(concepts.concepts()).containsExactly("A: a");
+        assertThat(body().get("text").get("format").get("name").asText()).isEqualTo("concepts");
+    }
+
+    @Test
+    void capture_content가_켜지면_prompt와_completion을_스팬에_남긴다() {
+        responseBody.set(completed("요약문", 3, 4, 0));
+
+        client("test-key", true).summarize("openai:gpt-6-luna", "sys", "usr", 100);
+
+        SpanData span = span();
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.prompt"))).isEqualTo("sys\n\nusr");
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.completion"))).isEqualTo("요약문");
+    }
+}

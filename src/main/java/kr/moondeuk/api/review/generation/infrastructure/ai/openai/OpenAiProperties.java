@@ -1,0 +1,31 @@
+package kr.moondeuk.api.review.generation.infrastructure.ai.openai;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+import java.time.Duration;
+
+// OpenAI Responses API 설정 — 워크벤치 전용 벤더(모델 ID 접두사 openai:). 키가 비어 있어도 기동은 되고 호출 시점에 거부한다.
+@ConfigurationProperties(prefix = "app.ai.openai")
+public record OpenAiProperties(
+        String apiKey,
+        String baseUrl,
+        Duration readTimeout,
+        Integer maxOutputTokens,
+        String reasoningEffort
+) {
+
+    public OpenAiProperties {
+        baseUrl = baseUrl != null ? baseUrl : "https://api.openai.com/v1";
+        readTimeout = readTimeout != null ? readTimeout : Duration.ofMinutes(3);
+        // 구조화 생성 상한 — OpenAI 는 reasoning 토큰도 출력 상한에 포함되므로 Bedrock(8192)의 두 배
+        maxOutputTokens = maxOutputTokens != null ? maxOutputTokens : 16384;
+        // reasoning 모델의 추론 토큰 양 — 생성·요약 출력의 ~40% 가 reasoning 이라 지연이 2배였다. low 면 sol 생성 지연 절반(실측), 품질 차이는 워크벤치에서 비교.
+        // 빈 값이면 요청에 싣지 않는다(모델 기본). 모델이 지원하는 값은 low·medium·high·xhigh·max (minimal 은 sol 미지원).
+        reasoningEffort = reasoningEffort != null && !reasoningEffort.isBlank() ? reasoningEffort.strip() : null;
+    }
+
+    // 스프링은 못 찾은 플레이스홀더를 리터럴로 바인딩하므로 "${" 포함도 미설정으로 본다
+    public boolean isConfigured() {
+        return apiKey != null && !apiKey.isBlank() && !apiKey.contains("${");
+    }
+}

@@ -24,6 +24,7 @@ public record WorkbenchRunResponse(
         List<String> pipelineIds,
         List<RunSlot> slots,
         int chunkCount,
+        Map<String, Integer> slotChunkCounts,
         SplitOptions split,
         String label,
         String transcribeModelId,
@@ -42,7 +43,7 @@ public record WorkbenchRunResponse(
         Map<String, PipelineItem> pipelines = new LinkedHashMap<>();
         run.outcomes().forEach((id, outcome) -> pipelines.put(id, PipelineItem.from(outcome)));
         return new WorkbenchRunResponse(run.runId(), run.fileId(), run.summaryModelId(), run.pipelineIds(),
-                run.slots(), run.chunkCount(), run.split(), run.label(), run.transcribeModelId(), run.status().name(), pipelines, run.metrics(), run.costs(), run.grades(),
+                run.slots(), run.chunkCount(), run.slotChunkCounts(), run.split(), run.label(), run.transcribeModelId(), run.status().name(), pipelines, run.metrics(), run.costs(), run.grades(),
                 iso(run.createdAt()), iso(run.finishedAt()), run.error(), run.persistError());
     }
 

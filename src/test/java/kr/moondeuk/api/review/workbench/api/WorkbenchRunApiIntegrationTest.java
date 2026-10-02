@@ -80,6 +80,8 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.status").value("COMPLETED"))
                     .andExpect(jsonPath("$.chunkCount").value(3))
                     .andExpect(jsonPath("$.pipelines.baseline.status").value("SUCCEEDED"))
+                    // 예산을 안 주면 운영 기본 예산(테스트 설정 20)을 쓴다
+                    .andExpect(jsonPath("$.pipelines.baseline.meta.budget").value(20))
                     .andExpect(jsonPath("$.pipelines.baseline.quizzes[0].choices.length()").value(4))
                     .andExpect(jsonPath("$.pipelines.baseline.quizzes[0].provenance").doesNotExist())
                     .andExpect(jsonPath("$.pipelines.baseline.steps[0].modelId").value("test.generation-model"))
@@ -182,6 +184,58 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.pipelines['cluster#2'].meta.kMethod").value("dendrogram"))
                     .andExpect(jsonPath("$.pipelines.baseline.status").value("SUCCEEDED"))
                     .andExpect(jsonPath("$.metrics['cluster#2'].quizCount").isNumber());
+        }
+
+        @Test
+        void 슬롯_옵션의_모델이_실행_기본_모델을_호출별로_덮어쓴다() throws Exception {
+            String token = login("sub-workbench-slot-models");
+            String fileId = seedMarkdown(subjectOf(token));
+
+            MvcResult started = mockMvc.perform(post("/api/dev/workbench/runs")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fileId": "%s", "summaryModelId": "m", "generationModelId": "test.generation-model",
+                                     "slots": [{"pipeline": "baseline", "options": {"generationModelId": "slot.gen"}},
+                                               {"pipeline": "semantic", "options": {"importanceModelId": "slot.imp"}}]}
+                                    """.formatted(fileId)))
+                    .andExpect(status().isAccepted())
+                    .andReturn();
+            String runId = com.jayway.jsonpath.JsonPath.read(started.getResponse().getContentAsString(), "$.runId");
+
+            mockMvc.perform(get("/api/dev/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("COMPLETED"))
+                    .andExpect(jsonPath("$.pipelines.baseline.steps[0].modelId").value("slot.gen"))
+                    .andExpect(jsonPath("$.pipelines.semantic.steps[?(@.kind=='summary')].modelId").value("m"))
+                    .andExpect(jsonPath("$.pipelines.semantic.steps[?(@.kind=='allocate')].modelId").value("slot.imp"))
+                    .andExpect(jsonPath("$.pipelines.semantic.steps[?(@.kind=='generate')].modelId")
+                            .value("test.generation-model"));
+        }
+
+        @Test
+        void 실행_단위_모델을_모두_생략하면_서버_기본_모델로_돈다() throws Exception {
+            String token = login("sub-workbench-default-models");
+            String fileId = seedMarkdown(subjectOf(token));
+
+            MvcResult started = mockMvc.perform(post("/api/dev/workbench/runs")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fileId": "%s", "slots": [{"pipeline": "semantic"}]}
+                                    """.formatted(fileId)))
+                    .andExpect(status().isAccepted())
+                    .andReturn();
+            String runId = com.jayway.jsonpath.JsonPath.read(started.getResponse().getContentAsString(), "$.runId");
+
+            mockMvc.perform(get("/api/dev/workbench/runs/" + runId).header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("COMPLETED"))
+                    .andExpect(jsonPath("$.summaryModelId").value("test.summary-model"))
+                    .andExpect(jsonPath("$.pipelines.semantic.steps[?(@.kind=='summary')].modelId").value("test.summary-model"))
+                    // 생성 모델은 null = 운영 기본 모델(응답에 모델명 없음)
+                    .andExpect(jsonPath("$.pipelines.semantic.steps[?(@.kind=='generate')].modelId",
+                            org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.nullValue())));
         }
 
         @Test

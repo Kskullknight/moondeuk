@@ -28,6 +28,8 @@ import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -60,6 +62,7 @@ public class WorkbenchRunService {
     private final TaskExecutor executor;
     private final Clock clock;
     private final int defaultBudget;
+    private final String defaultSummaryModel;
     // 한 실행의 슬롯 상한 — UI 슬롯 4개와 맞춘다
     static final int MAX_SLOTS = 4;
 
@@ -74,7 +77,10 @@ public class WorkbenchRunService {
                                WorkbenchCostSource costSource,
                                @Qualifier("virtualTaskExecutor") TaskExecutor executor,
                                Clock clock,
-                               @Value("${stacked.quiz.total-budget:30}") int defaultBudget) {
+                               // 예산 미지정 시 운영 생성과 같은 문서당 목표 문항 수(CLUSTER_TOTAL_BUDGET)를 쓴다 — 비교 실험의 기준선이 운영과 같도록
+                               @Value("${app.review.generation.cluster.total-budget:30}") int defaultBudget,
+                               // 요약 모델 미지정 시 기본 — 운영 클러스터 요약 모델 설정과 같다(슬롯 옵션 summaryModelId 가 덮어쓴다)
+                               @Value("${app.workbench.default-summary-model}") String defaultSummaryModel) {
         this.splitPreviewService = splitPreviewService;
         this.contentRepository = contentRepository;
         this.transcriptionService = transcriptionService;
@@ -87,6 +93,7 @@ public class WorkbenchRunService {
         this.executor = executor;
         this.clock = clock;
         this.defaultBudget = defaultBudget;
+        this.defaultSummaryModel = defaultSummaryModel.trim();
     }
 
     public WorkbenchRun start(String memberId, String fileId, List<String> pipelineIds, String summaryModelId,
@@ -126,13 +133,12 @@ public class WorkbenchRunService {
                 null);
     }
 
-    // transcribeModelId: pdf·ppt·pptx 의 텍스트 변환 모델 오버라이드 — null·공백이면 서버 설정 모델. md·txt 실행에서는 무시한다
+    // summaryModelId·generationModelId·transcribeModelId 는 실행 기본값(null·공백이면 서버 기본) — 슬롯 옵션의 같은 키가 호출별로 덮어쓴다.
+    // transcribeModelId 는 pdf·ppt·pptx 에서만 의미가 있고 md·txt 실행에서는 무시한다
     public WorkbenchRun startSlots(String memberId, String fileId, String summaryModelId, String generationModelId,
                                    Integer totalBudget, SplitOptions split, String label, List<RunSlot> requested,
                                    String transcribeModelId) {
-        if (summaryModelId == null || summaryModelId.isBlank()) {
-            throw new IllegalArgumentException("summaryModelId는 필수입니다");
-        }
+        String summaryModel = summaryModelId == null || summaryModelId.isBlank() ? defaultSummaryModel : summaryModelId.strip();
         if (requested == null || requested.isEmpty()) {
             throw new IllegalArgumentException("슬롯은 하나 이상이어야 합니다");
         }
@@ -153,19 +159,28 @@ public class WorkbenchRunService {
                 : splitPreviewService.preview(memberId, fileId, split.minChars(), split.maxChars(),
                         split.forceMergeChars());
 
-        WorkbenchRun run = WorkbenchRun.startSlots(UUID.randomUUID().toString(), memberId, fileId, summaryModelId,
+        String runTranscribeModel = transcribed == null ? null : transcribeModel(transcribeModelId);
+        WorkbenchRun run = WorkbenchRun.startSlots(UUID.randomUUID().toString(), memberId, fileId, summaryModel,
                 slots, splitChunks == null ? 0 : splitChunks.size(), clock.instant())
                 .withSplit(transcribed != null ? null : split)
-                .withTranscribeModelId(transcribed == null ? null : transcribeModel(transcribeModelId))
+                .withTranscribeModelId(runTranscribeModel)
                 .withLabel(label == null || label.isBlank() ? null : label.strip());
         registry.put(run);
         int budget = totalBudget != null ? totalBudget : defaultBudget;
         String generationModel = generationModelId == null || generationModelId.isBlank() ? null : generationModelId.trim();
-        Supplier<List<Chunk>> chunkSource = transcribed != null
-                ? () -> transcribe(run.runId(), transcribed, run.transcribeModelId())
-                : () -> splitChunks;
-        executor.execute(() -> orchestrate(run.runId(), chunkSource, slots, summaryModelId, generationModel, budget));
+        // 청크 그룹 — md·txt 는 분할 청크 하나를 모두 공유, 텍스트 변환은 슬롯 옵션 transcribeModelId(없으면 실행 기본)별로 묶어 모델당 1회만 변환
+        Map<String, List<RunSlot>> groups = new LinkedHashMap<>();
+        for (RunSlot slot : slots) {
+            String model = transcribed == null ? "" : slotTranscribeModel(slot, runTranscribeModel);
+            groups.computeIfAbsent(model, key -> new ArrayList<>()).add(slot);
+        }
+        executor.execute(() -> orchestrate(run.runId(), transcribed, splitChunks, groups, summaryModel, generationModel, budget));
         return run;
+    }
+
+    private static String slotTranscribeModel(RunSlot slot, String runDefault) {
+        Object value = slot.options().get("transcribeModelId");
+        return value instanceof String text && !text.isBlank() ? text.strip() : runDefault;
     }
 
     // 운영 GenerationRouter의 텍스트 변환 대상(pdf·ppt·pptx — ppt 계열 Content는 업로드 때 렌더링된 PDF를 가리킨다)이면 소유권 확인 후 돌려준다.
@@ -192,11 +207,12 @@ public class WorkbenchRunService {
         return requested == null || requested.isBlank() ? transcriptionService.defaultModelId() : requested.strip();
     }
 
-    private List<Chunk> transcribe(String runId, Content content, String modelId) {
+    // 변환 모델 그룹 하나의 청크 — 끝나면 그 그룹 슬롯들의 청크 수를 기록한다
+    private List<Chunk> transcribe(String runId, Content content, String modelId, List<String> slotKeys) {
         WorkbenchTraceContext.enter(runId, TRANSCRIBE_TRACE_KEY);
         try {
             List<Chunk> chunks = transcriptionService.transcribe(content, modelId);
-            registry.update(runId, run -> run.withChunkCount(chunks.size()));
+            registry.update(runId, run -> run.withSlotChunkCounts(slotKeys, chunks.size()));
             return chunks;
         } finally {
             WorkbenchTraceContext.exit();
@@ -216,25 +232,36 @@ public class WorkbenchRunService {
         return run;
     }
 
-    private void orchestrate(String runId, Supplier<List<Chunk>> chunkSource, List<RunSlot> slots,
-                             String summaryModelId, String generationModelId, int budget) {
+    // groups: 청크 그룹(변환 모델 → 슬롯들). 변환 그룹은 병렬로 변환하고, 같은 그룹의 슬롯은 청크·임베딩을 공유한다.
+    // 변환 실패는 그 그룹 슬롯의 파이프라인을 못 돌리므로 실행 자체를 FAILED 로 만든다(기존 동작).
+    private void orchestrate(String runId, Content transcribed, List<Chunk> splitChunks,
+                             Map<String, List<RunSlot>> groups, String summaryModelId, String generationModelId,
+                             int budget) {
         try {
-            List<Chunk> chunks = chunkSource.get();
-            Supplier<List<float[]>> sharedEmbeddings = memoize(
-                    () -> embeddingClient.embedAll(chunks.stream().map(Chunk::getText).toList()));
-            List<CompletableFuture<Void>> futures = slots.stream()
-                    .map(slot -> CompletableFuture.runAsync(() -> runPipeline(runId, slot, chunks,
+            List<CompletableFuture<Void>> futures = new ArrayList<>();
+            groups.forEach((model, groupSlots) -> {
+                List<String> keys = groupSlots.stream().map(RunSlot::key).toList();
+                CompletableFuture<List<Chunk>> chunksFuture = transcribed == null
+                        ? CompletableFuture.completedFuture(splitChunks)
+                        : CompletableFuture.supplyAsync(() -> transcribe(runId, transcribed, model, keys), executor);
+                Supplier<List<float[]>> sharedEmbeddings = memoize(() -> embeddingClient.embedAll(
+                        chunksFuture.join().stream().map(Chunk::getText).toList()));
+                for (RunSlot slot : groupSlots) {
+                    futures.add(chunksFuture.thenAcceptAsync(chunks -> runPipeline(runId, slot, chunks,
                             new PipelineContext(sharedEmbeddings, summaryModelId, generationModelId, budget,
-                                    slot.options())), executor))
-                    .toList();
+                                    slot.options())), executor));
+                }
+            });
             CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
 
             Map<String, PipelineMetrics> metrics = metricsService.compute(registry.find(runId).orElseThrow());
             WorkbenchRun completed = registry.update(runId, run -> run.completed(metrics, clock.instant()));
             persist(completed);
         } catch (Exception e) {
-            log.error("워크벤치 실행 실패 [runId={}]", runId, e);
-            registry.update(runId, run -> run.failed(e.getClass().getSimpleName() + ": " + e.getMessage(),
+            // 변환 그룹 future 의 예외는 CompletionException 으로 감싸여 온다 — 원인 예외를 기록한다
+            Throwable cause = e instanceof java.util.concurrent.CompletionException && e.getCause() != null ? e.getCause() : e;
+            log.error("워크벤치 실행 실패 [runId={}]", runId, cause);
+            registry.update(runId, run -> run.failed(cause.getClass().getSimpleName() + ": " + cause.getMessage(),
                     clock.instant()));
         }
     }

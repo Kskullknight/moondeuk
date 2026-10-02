@@ -73,7 +73,7 @@ public class QuizGenerationService {
                                  QuizFolderRepository folderRepository,
                                  ContentRepository contentRepository,
                                  NotionImageRepository notionImageRepository,
-                                 @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+                                 LlmClient llmClient,
                                  ReviewCardService reviewCardService,
                                  PostHogAnalytics analytics,
                                  GenerationBillingService generationBillingService,

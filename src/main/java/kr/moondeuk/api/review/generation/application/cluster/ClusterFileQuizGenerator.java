@@ -5,7 +5,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -38,7 +37,7 @@ public class ClusterFileQuizGenerator {
 
     public ClusterFileQuizGenerator(FileSplitterFactory splitterFactory,
                                     EmbeddingClient embeddingClient,
-                                    @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+                                    LlmClient llmClient,
                                     ClusterQuizGenerator clusterGenerator,
                                     @Value("${app.review.generation.cluster.total-budget}") int totalBudget,
                                     @Value("${app.review.generation.cluster.split-min-chars}") int splitMinChars,

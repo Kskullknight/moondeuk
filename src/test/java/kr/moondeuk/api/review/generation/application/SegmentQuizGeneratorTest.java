@@ -195,5 +195,22 @@ class SegmentQuizGeneratorTest {
             assertThat(result.calls()).extracting(LlmCallRecord::modelId).containsExactly("gen-model", "gen-model");
             verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString(), anyString());
         }
+
+        @Test
+        void 중요도_모델을_따로_지정하면_평가만_그_모델로_호출하고_생성은_생성_모델이다() {
+            // given
+            when(llmClient.rateSegments(eq("imp-model"), anyString(), anyString(), eq(1))).thenReturn(ratings(5));
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), anyString()))
+                    .thenReturn(List.of(quiz("q")));
+
+            // when
+            SegmentGeneration result = generator.generate(CHUNKS, List.of(new SegmentSpec(0, 3, "A")), 3,
+                    "gen-model", "imp-model");
+
+            // then
+            assertThat(result.allQuizzes()).hasSize(1);
+            assertThat(result.calls()).extracting(LlmCallRecord::modelId).containsExactly("imp-model", "gen-model");
+            verify(llmClient, never()).rateSegments(eq("gen-model"), anyString(), anyString(), anyInt());
+        }
     }
 }

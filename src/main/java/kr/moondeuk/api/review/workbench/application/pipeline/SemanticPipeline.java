@@ -58,13 +58,13 @@ public class SemanticPipeline implements QuizPipeline {
         BoundaryPlan plan = new SegmentBoundaryDetector(targetChars, maxChars, minChars)
                 .detect(chunkChars, context.chunkEmbeddings().get());
 
-        SummaryBatch summaries = summarizer.summarizeAll(chunks, plan.segments(), context.summaryModelId());
+        SummaryBatch summaries = summarizer.summarizeAll(chunks, plan.segments(), context.summaryModel());
         List<SegmentSpec> specs = IntStream.range(0, plan.segments().size())
                 .mapToObj(i -> new SegmentSpec(plan.segments().get(i)[0], plan.segments().get(i)[1],
                         summaries.summaries().get(i)))
                 .toList();
         SegmentGeneration generation = generator.generate(chunks, specs, context.totalBudget(),
-                context.generationModelId());
+                context.generationModel(), context.importanceModel());
 
         List<LlmCallRecord> steps = new ArrayList<>(summaries.calls());
         steps.addAll(generation.calls());

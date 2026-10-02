@@ -55,6 +55,24 @@ class WorkbenchMetricsServiceTest {
     }
 
     @Test
+    void 위치_십분위는_슬롯별_청크_수를_기준으로_계산한다() {
+        // given — 실행 청크 4, ok 슬롯만 8청크(텍스트 변환 모델이 달라 청크가 더 잘게 나뉜 경우)
+        EmbeddingClient embeddingClient = mock(EmbeddingClient.class);
+        PipelineResult result = new PipelineResult(
+                List.of(quiz("q", new Provenance(3, 4))), List.of(), List.of(), Map.of());
+        WorkbenchRun run = WorkbenchRun.start("r", "m", "f", "model", List.of("ok"), 4, Instant.EPOCH)
+                .withSlotChunkCounts(List.of("ok"), 8)
+                .withOutcome("ok", PipelineOutcome.succeeded(result, 1L));
+
+        // when
+        Map<String, PipelineMetrics> metrics = new WorkbenchMetricsService(embeddingClient, 0.9).compute(run);
+
+        // then — 3/8 → 4번째 십분위, 3/4 였다면 8번째
+        assertThat(metrics.get("ok").positionDeciles()[3]).isEqualTo(1);
+        assertThat(metrics.get("ok").positionDeciles()[7]).isZero();
+    }
+
+    @Test
     void 문항이_없으면_임베딩을_호출하지_않는다() {
         // given
         EmbeddingClient embeddingClient = mock(EmbeddingClient.class);
