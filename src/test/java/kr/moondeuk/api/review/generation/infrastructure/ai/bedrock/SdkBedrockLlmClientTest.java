@@ -159,6 +159,45 @@ class SdkBedrockLlmClientTest {
             assertThat(meterRegistry.counter("quiz.generation.retried", "operation", "summarize", "reason", "throttle")
                     .count()).isEqualTo(1);
         }
+
+        // DEV-596 — 운영 클러스터 생성이 쓰는 마크다운 생성도 OpenAI 와 같은 규칙으로 재시도한다(예전엔 재시도 없이 파일 실패)
+        @Test
+        void 마크다운_생성도_스로틀이면_재시도한다() {
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenThrow(software.amazon.awssdk.services.bedrockruntime.model.ThrottlingException.builder()
+                            .statusCode(429).message("Too many requests").build())
+                    .thenReturn(정상_응답());
+
+            List<QuizCommand> quizzes = llmClient.generateQuizCommandsFromMarkdown("gen-model", "# 자료", "정확히 1문제");
+
+            assertThat(quizzes).hasSize(1);
+            verify(bedrockClient, times(2)).converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any());
+            assertThat(meterRegistry.counter("quiz.generation.retried", "operation", "generate", "reason", "throttle")
+                    .count()).isEqualTo(1);
+        }
+
+        @Test
+        void 중요도_평가도_5xx_면_재시도한다() {
+            ConverseResponse importance = ConverseResponse.builder()
+                    .output(ConverseOutput.fromMessage(Message.builder()
+                            .role(ConversationRole.ASSISTANT)
+                            .content(ContentBlock.fromText(
+                                    "{\"segments\": [{\"segment\": 1, \"weight\": 5, \"reason\": \"핵심\"}]}"))
+                            .build()))
+                    .stopReason(StopReason.END_TURN)
+                    .usage(TokenUsage.builder().inputTokens(1).outputTokens(1).totalTokens(2).build())
+                    .build();
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenThrow((software.amazon.awssdk.services.bedrockruntime.model.BedrockRuntimeException)
+                            software.amazon.awssdk.services.bedrockruntime.model.BedrockRuntimeException.builder()
+                                    .statusCode(503).message("Service unavailable").build())
+                    .thenReturn(importance);
+
+            assertThat(llmClient.rateSegments("gen-model", "system", "user", 1)).hasSize(1);
+            verify(bedrockClient, times(2)).converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any());
+            assertThat(meterRegistry.counter("quiz.generation.retried", "operation", "rate_segments", "reason",
+                    "server_error").count()).isEqualTo(1);
+        }
     }
 
     @Nested
