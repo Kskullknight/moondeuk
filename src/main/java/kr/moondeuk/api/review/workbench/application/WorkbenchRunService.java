@@ -63,6 +63,7 @@ public class WorkbenchRunService {
     private final Clock clock;
     private final int defaultBudget;
     private final String defaultSummaryModel;
+    private final String defaultGenerationModel;
     // 한 실행의 슬롯 상한 — UI 슬롯 4개와 맞춘다
     static final int MAX_SLOTS = 4;
 
@@ -80,7 +81,10 @@ public class WorkbenchRunService {
                                // 예산 미지정 시 운영 생성과 같은 문서당 목표 문항 수(CLUSTER_TOTAL_BUDGET)를 쓴다 — 비교 실험의 기준선이 운영과 같도록
                                @Value("${app.review.generation.cluster.total-budget:30}") int defaultBudget,
                                // 요약 모델 미지정 시 기본 — 운영 클러스터 요약 모델 설정과 같다(슬롯 옵션 summaryModelId 가 덮어쓴다)
-                               @Value("${app.workbench.default-summary-model}") String defaultSummaryModel) {
+                               @Value("${app.workbench.default-summary-model}") String defaultSummaryModel,
+                               // 생성 모델 미지정 시 기본 — 운영 생성 모델 설정(CLUSTER_GENERATION_MODEL_ID)과 같다. /api/dev/config 의
+                               // defaultGenerationModel("(기본)" 표시)과 같은 값이라 표시와 실행이 어긋나지 않는다 (DEV-590)
+                               @Value("${app.review.generation.cluster.generation-model-id}") String defaultGenerationModel) {
         this.splitPreviewService = splitPreviewService;
         this.contentRepository = contentRepository;
         this.transcriptionService = transcriptionService;
@@ -94,6 +98,8 @@ public class WorkbenchRunService {
         this.clock = clock;
         this.defaultBudget = defaultBudget;
         this.defaultSummaryModel = defaultSummaryModel.trim();
+        this.defaultGenerationModel = defaultGenerationModel == null || defaultGenerationModel.isBlank() ? null
+                : defaultGenerationModel.strip();
     }
 
     public WorkbenchRun start(String memberId, String fileId, List<String> pipelineIds, String summaryModelId,
@@ -106,7 +112,7 @@ public class WorkbenchRunService {
         return start(memberId, fileId, pipelineIds, summaryModelId, generationModelId, totalBudget, options, null);
     }
 
-    // generationModelId: null이면 프로덕션 기본 생성 모델. options: 파이프라인 id → 그 파이프라인 몫의 오버라이드(모르는 id는 무시).
+    // generationModelId: null·공백이면 운영 생성 모델 설정(app.review.generation.cluster.generation-model-id). options: 파이프라인 id → 그 파이프라인 몫의 오버라이드(모르는 id는 무시).
     // split: 실행 단위 청킹 오버라이드 — 분할은 1회라 모든 파이프라인에 같이 적용된다 (null이면 기본값).
     public WorkbenchRun start(String memberId, String fileId, List<String> pipelineIds, String summaryModelId,
                               String generationModelId, Integer totalBudget, Map<String, Map<String, Object>> options,
@@ -167,7 +173,8 @@ public class WorkbenchRunService {
                 .withLabel(label == null || label.isBlank() ? null : label.strip());
         registry.put(run);
         int budget = totalBudget != null ? totalBudget : defaultBudget;
-        String generationModel = generationModelId == null || generationModelId.isBlank() ? null : generationModelId.trim();
+        String generationModel = generationModelId == null || generationModelId.isBlank() ? defaultGenerationModel
+                : generationModelId.trim();
         // 청크 그룹 — md·txt 는 분할 청크 하나를 모두 공유, 텍스트 변환은 슬롯 옵션 transcribeModelId(없으면 실행 기본)별로 묶어 모델당 1회만 변환
         Map<String, List<RunSlot>> groups = new LinkedHashMap<>();
         for (RunSlot slot : slots) {

@@ -10,6 +10,7 @@ import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.data.SpanData;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import kr.moondeuk.api.review.generation.application.dto.ConceptExtraction;
 import kr.moondeuk.api.review.generation.application.dto.SegmentImportance;
@@ -17,6 +18,7 @@ import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.exception.OpenAiApiException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
+import kr.moondeuk.api.review.generation.infrastructure.ai.GenerationRetry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
@@ -25,15 +27,16 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.web.client.RestClient;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -52,6 +55,11 @@ class OpenAiLlmClientTest {
     static final AtomicReference<Integer> status = new AtomicReference<>(200);
     static final AtomicReference<String> responseBody = new AtomicReference<>("{}");
     static final AtomicInteger requests = new AtomicInteger();
+    // 느린 응답 스텁 — 헤더를 먼저 보내고 본문을 늦게 보내거나(slow-body), 헤더 자체를 늦게 보낸다(slow-headers)
+    static final AtomicInteger slowRequests = new AtomicInteger();
+    // 요청별 상태 코드 큐 — 비어 있으면 status 를 쓴다. 재시도(첫 요청 429 → 다음 200)를 흉내 낸다
+    static final Deque<Integer> statusQueue = new ConcurrentLinkedDeque<>();
+    static final GenerationRetry NO_RETRY = new GenerationRetry(0, Duration.ZERO, new SimpleMeterRegistry());
 
     static final ObjectMapper JSON = new ObjectMapper();
     static final LlmSpanMetadata LANGSMITH_METADATA =
@@ -72,10 +80,44 @@ class OpenAiLlmClientTest {
             requests.incrementAndGet();
             lastBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             lastAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
-            respond(exchange, status.get(), responseBody.get().getBytes(StandardCharsets.UTF_8));
+            Integer queued = statusQueue.pollFirst();
+            respond(exchange, queued != null ? queued : status.get(),
+                    responseBody.get().getBytes(StandardCharsets.UTF_8));
+        });
+        server.createContext("/slow-body/responses", exchange -> {
+            slowRequests.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, 0);  // chunked — 헤더는 지금, 본문은 나중
+            exchange.getResponseBody().flush();
+            sleepQuietly(1500);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(completed("늦은 본문", 1, 1, 0).getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ignored) {
+                // 클라이언트가 먼저 끊는다
+            }
+            exchange.close();
+        });
+        server.createContext("/slow-headers/responses", exchange -> {
+            slowRequests.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            sleepQuietly(1500);
+            try {
+                respond(exchange, 200, completed("늦은 헤더", 1, 1, 0).getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ignored) {
+                // 클라이언트가 먼저 끊는다
+            }
         });
         server.start();
         baseUrl = "http://localhost:" + server.getAddress().getPort() + "/v1";
+    }
+
+    static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     static void respond(HttpExchange exchange, int code, byte[] body) throws IOException {
@@ -95,6 +137,8 @@ class OpenAiLlmClientTest {
     @BeforeEach
     void setUp() {
         status.set(200);
+        statusQueue.clear();
+        slowRequests.set(0);
         lastBody.set(null);
         lastAuth.set(null);
         when(promptProvider.systemPrompt()).thenReturn("system-prompt");
@@ -106,9 +150,21 @@ class OpenAiLlmClientTest {
     }
 
     private OpenAiLlmClient client(String apiKey, boolean captureContent, String reasoningEffort) {
-        return new OpenAiLlmClient(RestClient.builder().baseUrl(baseUrl).build(),
-                new OpenAiProperties(apiKey, baseUrl, Duration.ofSeconds(5), 16384, reasoningEffort),
-                promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, captureContent);
+        return client(apiKey, captureContent, reasoningEffort, NO_RETRY);
+    }
+
+    private OpenAiLlmClient client(GenerationRetry retry) {
+        return client("test-key", false, "low", retry);
+    }
+
+    // RestClient 는 운영과 같은 OpenAiConfig(JDK HttpClient)로 만든다 — 기본 빌더는 클래스패스의 Apache HttpClient 5 를 골라
+    // 429 를 스스로 1초 뒤 재요청하므로(HttpRequestRetryExec) GenerationRetry 검증이 가려진다
+    private OpenAiLlmClient client(String apiKey, boolean captureContent, String reasoningEffort,
+                                   GenerationRetry retry) {
+        OpenAiProperties properties = new OpenAiProperties(apiKey, baseUrl, Duration.ofSeconds(5),
+                Duration.ofSeconds(5), 16384, reasoningEffort);
+        return new OpenAiLlmClient(new OpenAiConfig().openAiRestClient(properties), properties,
+                promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, captureContent, retry);
     }
 
     private OpenAiLlmClient client() {
@@ -386,5 +442,96 @@ class OpenAiLlmClientTest {
         SpanData span = span();
         assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.prompt"))).isEqualTo("sys\n\nusr");
         assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.completion"))).isEqualTo("요약문");
+    }
+
+    @Test
+    void 스로틀_429_후_성공하면_재시도_1회로_결과를_돌려주고_계측된다() {
+        // 운영 경로(DEV-590) — Bedrock 과 같은 GenerationRetry 규칙. 재시도는 같은 스팬 안에서 일어난다
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        statusQueue.add(429);
+        responseBody.set(completed("요약 본문", 10, 5, 0));
+        int before = requests.get();
+
+        String result = client(new GenerationRetry(2, Duration.ZERO, registry))
+                .summarize("openai:gpt-6-luna", "sys", "usr", 100);
+
+        assertThat(result).isEqualTo("요약 본문");
+        assertThat(requests.get() - before).isEqualTo(2);
+        assertThat(registry.counter("quiz.generation.retried", "operation", "summarize", "reason", "throttle").count())
+                .isEqualTo(1);
+        assertThat(span().getStatus().getStatusCode()).isNotEqualTo(StatusCode.ERROR);
+    }
+
+    @Test
+    void 절단된_생성_응답은_재시도_없이_파싱_실패로_끝난다() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        responseBody.set(incomplete("{\"quizzes\":[{\"question\":\"q", "max_output_tokens"));
+        int before = requests.get();
+
+        assertThatThrownBy(() -> client(new GenerationRetry(2, Duration.ZERO, registry))
+                .generateQuizCommandsFromMarkdown("openai:gpt-6-luna", "# md", null))
+                .isInstanceOf(QuizJsonParseException.class);
+        assertThat(requests.get() - before).isEqualTo(1);
+        assertThat(registry.counter("quiz.generation.retried", "operation", "generate", "reason", "json_parse").count())
+                .isEqualTo(0);
+    }
+
+    @Test
+    void 출력_상한을_reasoning_으로_다_써서_텍스트가_없는_개념_추출은_재시도하지_않는다() {
+        // reasoning 이 max_output_tokens 를 다 쓰면 message 항목 없이 incomplete 가 온다 — 다시 불러도 같은 자리에서 잘리므로
+        // 문서 전체 입력(최대 200k)을 재과금하지 않도록 중단 사유를 예외에 실어 GenerationRetry 의 절단 판정에 걸리게 한다
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        responseBody.set("""
+                {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+                 "output": [{"type": "reasoning", "id": "rs_1", "summary": []}],
+                 "usage": {"input_tokens": 5, "output_tokens": 16384, "total_tokens": 16389,
+                           "output_tokens_details": {"reasoning_tokens": 16384}}}
+                """);
+        int before = requests.get();
+
+        assertThatThrownBy(() -> client(new GenerationRetry(2, Duration.ZERO, registry))
+                .extractConcepts("openai:gpt-6-luna", "sys", "usr"))
+                .isInstanceOf(QuizJsonParseException.class)
+                .hasMessageContaining("max_output_tokens");
+        assertThat(requests.get() - before).isEqualTo(1);
+        assertThat(registry.counter("quiz.generation.retried", "operation", "extract_concepts", "reason", "json_parse")
+                .count()).isEqualTo(0);
+    }
+
+    // 읽기 타임아웃 0.3초짜리 클라이언트를 느린 스텁 경로(slow-body·slow-headers)에 붙인다 — 운영과 같은 OpenAiConfig(JDK HttpClient)
+    private OpenAiLlmClient slowClient(String path, GenerationRetry retry) {
+        String slowBase = baseUrl.replace("/v1", "/" + path);
+        OpenAiProperties properties = new OpenAiProperties("test-key", slowBase, Duration.ofSeconds(5),
+                Duration.ofMillis(300), 16384, "low");
+        return new OpenAiLlmClient(new OpenAiConfig().openAiRestClient(properties), properties,
+                promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, false, retry);
+    }
+
+    private static String chainOf(Throwable thrown) {
+        StringBuilder chain = new StringBuilder();
+        for (Throwable t = thrown; t != null; t = t.getCause()) {
+            chain.append(" <- ").append(t.getClass().getName()).append(": ").append(t.getMessage());
+        }
+        return chain.toString();
+    }
+
+    @Test
+    void 헤더_대기_중_읽기_타임아웃은_재시도하지_않는다() {
+        Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(() ->
+                slowClient("slow-headers", new GenerationRetry(2, Duration.ZERO, new SimpleMeterRegistry()))
+                        .summarize("openai:gpt-6-luna", "sys", "usr", 100));
+        assertThat(thrown).as(chainOf(thrown)).isInstanceOf(OpenAiApiException.class);
+        assertThat(slowRequests.get()).as(chainOf(thrown)).isEqualTo(1);
+    }
+
+    @Test
+    void 헤더를_받은_뒤_본문_읽기_타임아웃도_재시도하지_않는다() {
+        // 비스트리밍 응답이 헤더만 오고 본문에서 멈추면 Spring 은 본문 스트림을 닫는다 — 그 뒤 읽기 오류도 타임아웃으로 봐야
+        // 3분 읽기 타임아웃을 세 번 기다려 앱 폴링 상한(5분)을 넘기지 않는다 (DEV-590)
+        Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(() ->
+                slowClient("slow-body", new GenerationRetry(2, Duration.ZERO, new SimpleMeterRegistry()))
+                        .summarize("openai:gpt-6-luna", "sys", "usr", 100));
+        assertThat(thrown).as(chainOf(thrown)).isInstanceOf(OpenAiApiException.class);
+        assertThat(slowRequests.get()).as(chainOf(thrown)).isEqualTo(1);
     }
 }

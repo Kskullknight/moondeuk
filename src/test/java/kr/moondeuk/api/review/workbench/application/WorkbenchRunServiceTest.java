@@ -104,7 +104,8 @@ class WorkbenchRunServiceTest {
         return new WorkbenchRunService(splitPreviewService, contentRepository, transcriptionService,
                 List.of(pipelines), embeddingClient, registry,
                 metricsService, fileStore, costSource, new SyncTaskExecutor(),
-                Clock.fixed(Instant.parse("2026-08-25T00:00:00Z"), ZoneOffset.UTC), 25, "default-summary");
+                Clock.fixed(Instant.parse("2026-08-25T00:00:00Z"), ZoneOffset.UTC), 25, "default-summary",
+                "default-generation");
     }
 
     @Test
@@ -335,7 +336,8 @@ class WorkbenchRunServiceTest {
     }
 
     @Test
-    void 생성_모델은_컨텍스트로_전달되고_공백이면_null이다() {
+    void 생성_모델은_컨텍스트로_전달되고_공백이면_서버_기본_생성_모델이다() {
+        // "(기본)" 표시(/api/dev/config defaultGenerationModel = 운영 생성 모델 설정)와 실제 실행이 같아야 한다 (DEV-590)
         // given
         java.util.List<String> seen = new java.util.ArrayList<>();
         QuizPipeline probe = pipeline("probe", ctx -> {
@@ -349,7 +351,7 @@ class WorkbenchRunServiceTest {
         service.start(MEMBER, FILE, List.of("probe"), "model", " ", null, Map.of());
 
         // then
-        assertThat(seen).containsExactly("gen-model", null);
+        assertThat(seen).containsExactly("gen-model", "default-generation");
     }
 
     @Test

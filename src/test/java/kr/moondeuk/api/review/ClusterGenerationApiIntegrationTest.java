@@ -41,7 +41,9 @@ import kr.moondeuk.api.support.FakeS3ContentReader;
         "app.review.generation.pipeline=cluster",
         "app.review.generation.pdf.max-pages-per-slice=1",
         "app.review.generation.pdf.transcribe.pages-per-chunk=2",
-        "app.review.generation.pdf.transcribe.overlap-pages=1"
+        "app.review.generation.pdf.transcribe.overlap-pages=1",
+        // 운영 생성 모델 설정(DEV-590)이 생성·개념 추출 호출까지 전달되는지 확인 — openai: 접두사는 쓰지 않는다(FakeLlmClient 유지)
+        "app.review.generation.cluster.generation-model-id=test.generation-model"
 })
 class ClusterGenerationApiIntegrationTest extends AbstractApiIntegrationTest {
 
@@ -82,6 +84,8 @@ class ClusterGenerationApiIntegrationTest extends AbstractApiIntegrationTest {
         fake.lastGeneratedMarkdown = null;
         fake.lastKeywordInstruction = null;
         fake.lastSource = null;
+        fake.lastGenerationModelId = null;
+        fake.lastExtractModelId = null;
         fake.transcribedUrls.clear();
         fake.transcribeUserPrompts.clear();
         fake.transcripts.clear();
@@ -125,6 +129,9 @@ class ClusterGenerationApiIntegrationTest extends AbstractApiIntegrationTest {
         assertThat(fake.lastSource).isNull();
         assertThat(fake.lastGeneratedMarkdown).isNotNull();
         assertThat(fake.lastKeywordInstruction).contains("가짜 학습 목표");
+        // 설정 모델이 개념 추출·클러스터 생성 양쪽에 전달된다 (DEV-590)
+        assertThat(fake.lastExtractModelId).isEqualTo("test.generation-model");
+        assertThat(fake.lastGenerationModelId).isEqualTo("test.generation-model");
     }
 
     @Test

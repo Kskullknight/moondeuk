@@ -6,6 +6,7 @@ import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.exception.InvalidQuizChoicesException;
+import kr.moondeuk.api.review.generation.exception.OpenAiApiException;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
@@ -31,7 +32,7 @@ public enum QuizGenerationFailureCode {
     PDF_PROCESSING_FAILED,
     /** 원본 콘텐츠를 찾을 수 없거나 접근 불가(삭제·권한). */
     SOURCE_UNAVAILABLE,
-    /** AI 호출·응답 파싱 실패 — 재시도 가능. */
+    /** AI 호출(Bedrock·OpenAI)·응답 파싱 실패 — 재시도 가능. */
     AI_ERROR,
     /** 생성 결과의 객관식 보기가 정책에 맞지 않음(폴더 단계) — 재시도 가능. */
     INVALID_CHOICES,
@@ -45,7 +46,7 @@ public enum QuizGenerationFailureCode {
         if (e instanceof PdfProcessingException) return PDF_PROCESSING_FAILED;
         if (e instanceof ContentNotFoundException || e instanceof ContentAccessDeniedException
                 || e instanceof S3DownloadException) return SOURCE_UNAVAILABLE;
-        if (e instanceof BedrockApiException || e instanceof AiResponseException
+        if (e instanceof BedrockApiException || e instanceof OpenAiApiException || e instanceof AiResponseException
                 || e instanceof QuizJsonParseException || e instanceof TokenCountException
                 || e instanceof NoValidQuizException) return AI_ERROR;
         if (e instanceof InvalidQuizChoicesException) return INVALID_CHOICES;

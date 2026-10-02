@@ -16,6 +16,7 @@ import kr.moondeuk.api.review.generation.exception.BedrockApiException;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
+import kr.moondeuk.api.review.generation.infrastructure.ai.GenerationRetry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmResponseParser;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
@@ -69,7 +70,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     private final int summaryMaxTokens;
     private final boolean captureContent;
     private final ImageDeliveryLimits imageDeliveryLimits;
-    private final BedrockGenerationRetry retry;
+    private final GenerationRetry retry;
 
     public SdkBedrockLlmClient(BedrockRuntimeClient bedrockClient,
                                QuizPromptProvider promptProvider,
@@ -81,7 +82,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                @Value("${app.ai.bedrock.stacked.summary-max-tokens:8192}") int summaryMaxTokens,
                                @Value("${app.observability.genai.capture-content}") boolean captureContent,
                                ImageDeliveryLimits imageDeliveryLimits,
-                               BedrockGenerationRetry retry) {
+                               GenerationRetry retry) {
         this.bedrockClient = bedrockClient;
         this.promptProvider = promptProvider;
         this.s3ContentReader = s3ContentReader;

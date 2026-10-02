@@ -1,16 +1,20 @@
-package kr.moondeuk.api.review.generation.infrastructure.ai.bedrock;
+package kr.moondeuk.api.review.generation.infrastructure.ai;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
+import kr.moondeuk.api.review.generation.exception.OpenAiApiException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import org.junit.jupiter.api.Test;
+import org.springframework.web.client.ResourceAccessException;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.services.bedrockruntime.model.BedrockRuntimeException;
 import software.amazon.awssdk.services.bedrockruntime.model.ThrottlingException;
 import software.amazon.awssdk.services.bedrockruntime.model.ValidationException;
 
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.http.HttpTimeoutException;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -21,13 +25,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-// 생성 호출 재시도(DEV-576) — 일시 오류만, 리프 호출 단위로, 상한 안에서 다시 부른다.
-class BedrockGenerationRetryTest {
+// 생성 호출 재시도(DEV-576 Bedrock, DEV-590 OpenAI 공통) — 일시 오류만, 리프 호출 단위로, 상한 안에서 다시 부른다.
+class GenerationRetryTest {
 
     private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
 
-    private BedrockGenerationRetry retry(int maxRetries) {
-        return new BedrockGenerationRetry(maxRetries, Duration.ZERO, meterRegistry);
+    private GenerationRetry retry(int maxRetries) {
+        return new GenerationRetry(maxRetries, Duration.ZERO, meterRegistry);
     }
 
     // 예외 목록을 순서대로 던지고 그 뒤에는 값을 돌려주는 호출 — 시도 횟수를 센다
@@ -72,6 +76,29 @@ class BedrockGenerationRetryTest {
     private static BedrockApiException badRequest() {
         ValidationException aws = ValidationException.builder().statusCode(400).message("invalid input").build();
         return new BedrockApiException("ValidationException", 400, aws);
+    }
+
+    private static OpenAiApiException openAiThrottled() {
+        return new OpenAiApiException("rate_limit_exceeded", 429, null);
+    }
+
+    private static OpenAiApiException openAiServerError() {
+        return new OpenAiApiException("server_error", 503, null);
+    }
+
+    // RestClient 가 연결 실패를 ResourceAccessException(원인 ConnectException)으로 감싸고, 클라이언트가 (Throwable) 생성자로 받는다
+    private static OpenAiApiException openAiConnectionRefused() {
+        return new OpenAiApiException(new ResourceAccessException("I/O error", new ConnectException("refused")));
+    }
+
+    // JDK HttpClient 읽기 타임아웃 — HttpTimeoutException 이 원인 체인에 들어온다
+    private static OpenAiApiException openAiReadTimeout() {
+        return new OpenAiApiException(new ResourceAccessException("I/O error",
+                new HttpTimeoutException("request timed out")));
+    }
+
+    private static OpenAiApiException openAiBadRequest() {
+        return new OpenAiApiException("invalid_request_error", 400, null);
     }
 
     private double retried(String reason) {
@@ -184,7 +211,62 @@ class BedrockGenerationRetryTest {
 
     @Test
     void 음수_재시도_횟수는_기동을_거부한다() {
-        assertThatThrownBy(() -> new BedrockGenerationRetry(-1, Duration.ZERO, meterRegistry))
+        assertThatThrownBy(() -> new GenerationRetry(-1, Duration.ZERO, meterRegistry))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void OpenAI_429_는_재시도_후_성공하고_throttle_사유로_계측된다() {
+        Flaky flaky = new Flaky(openAiThrottled());
+
+        assertThat(retry(2).run("generate", flaky::call)).isEqualTo("ok");
+        assertThat(flaky.calls.get()).isEqualTo(2);
+        assertThat(retried("throttle")).isEqualTo(1);
+    }
+
+    @Test
+    void OpenAI_5xx_는_server_error_사유로_재시도한다() {
+        Flaky flaky = new Flaky(openAiServerError());
+
+        assertThat(retry(2).run("generate", flaky::call)).isEqualTo("ok");
+        assertThat(flaky.calls.get()).isEqualTo(2);
+        assertThat(retried("server_error")).isEqualTo(1);
+    }
+
+    @Test
+    void OpenAI_연결_거부는_client_error_사유로_재시도한다() {
+        Flaky flaky = new Flaky(openAiConnectionRefused());
+
+        assertThat(retry(2).run("generate", flaky::call)).isEqualTo("ok");
+        assertThat(flaky.calls.get()).isEqualTo(2);
+        assertThat(retried("client_error")).isEqualTo(1);
+    }
+
+    @Test
+    void OpenAI_타임아웃은_재시도하지_않는다() {
+        OpenAiApiException failure = openAiReadTimeout();
+        Flaky flaky = new Flaky(failure);
+
+        assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(failure);
+        assertThat(flaky.calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void OpenAI_400_은_즉시_실패한다() {
+        OpenAiApiException failure = openAiBadRequest();
+        Flaky flaky = new Flaky(failure);
+
+        assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(failure);
+        assertThat(flaky.calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void OpenAI_절단_파싱_실패는_재시도하지_않는다() {
+        // OpenAI 의 절단 사유는 "max_output_tokens" — Bedrock 의 "max_tokens" 부분 문자열 판정만으로는 걸러지지 않았다
+        QuizJsonParseException failure = new QuizJsonParseException("max_output_tokens", new IOException("truncated"));
+        Flaky flaky = new Flaky(failure);
+
+        assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(failure);
+        assertThat(flaky.calls.get()).isEqualTo(1);
     }
 }

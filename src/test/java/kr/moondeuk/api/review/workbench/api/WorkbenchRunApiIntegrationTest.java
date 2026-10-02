@@ -233,9 +233,11 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.status").value("COMPLETED"))
                     .andExpect(jsonPath("$.summaryModelId").value("test.summary-model"))
                     .andExpect(jsonPath("$.pipelines.semantic.steps[?(@.kind=='summary')].modelId").value("test.summary-model"))
-                    // 생성 모델은 null = 운영 기본 모델(응답에 모델명 없음)
+                    // 생성 모델은 운영 생성 모델 설정(app.review.generation.cluster.generation-model-id) — "(기본)" 표시와 같은 값이
+                    // 실제 호출·기록에 쓰인다 (DEV-590). 테스트 설정은 app.ai.bedrock.sdk.model-id 와 같다
                     .andExpect(jsonPath("$.pipelines.semantic.steps[?(@.kind=='generate')].modelId",
-                            org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.nullValue())));
+                            org.hamcrest.Matchers.everyItem(
+                                    org.hamcrest.Matchers.equalTo("us.anthropic.claude-sonnet-4-5-20250929-v1:0"))));
         }
 
         @Test
