@@ -4,9 +4,7 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Scope;
-import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
-import kr.moondeuk.api.content.infrastructure.office.OfficeTextExtractor;
 import kr.moondeuk.api.content.domain.ImageType;
 import kr.moondeuk.api.review.generation.application.dto.ConceptExtraction;
 import kr.moondeuk.api.review.generation.application.dto.SegmentImportance;
@@ -24,6 +22,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceSupport;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
@@ -64,7 +63,6 @@ public class SdkBedrockLlmClient implements LlmClient {
     private final Tracer tracer;
     private final LlmSpanMetadata metadata;
     private final LlmResponseParser parser;
-    private static final OfficeTextExtractor OFFICE_TEXT = new OfficeTextExtractor();
     private final int maxTokens;
     private final int summaryMaxTokens;
     private final boolean captureContent;
@@ -555,9 +553,7 @@ public class SdkBedrockLlmClient implements LlmClient {
 
         // 첨부 가능한 것(OTHER 제외) 중 앞에서부터 상한(요청당 20장)까지만 첨부한다.
         // 21장짜리 문서로 퀴즈를 못 만드는 건 과하다 — 초과분은 절단하되 조용히 넘어가지 않는다.
-        List<QuizSourceImage> attachable = source.images().stream()
-                .filter(image -> image.type().isAttachable())
-                .toList();
+        List<QuizSourceImage> attachable = QuizSourceSupport.attachable(source);
         List<QuizSourceImage> attached = attachable.stream()
                 .limit(imageDeliveryLimits.maxCount())
                 .toList();
@@ -668,39 +664,13 @@ public class SdkBedrockLlmClient implements LlmClient {
         return URLDecoder.decode(lastSegment, StandardCharsets.UTF_8);
     }
 
-    // 텍스트 포맷(MD·TXT)은 공백뿐인 내용도 빈 문서로 취급하고, 오피스 문서(DOC·DOCX)는 XML 골격 때문에 길이가
-    // 항상 있으므로 추출 텍스트로 판정하며, 바이너리(PDF)는 길이만 검사한다.
-    // 오피스 문서를 열지 못하면(손상) OfficeDocumentParseException을 그대로 올린다 — 토큰 검사가 먼저 거르는 경로라
-    // 여기까지 오는 일은 드물고, 그래도 Bedrock에 보내지는 않는다.
     private static void requireNonEmptyDocument(byte[] documentBytes, DocumentFormat format) {
-        boolean empty = switch (format) {
-            case MD, TXT -> new String(documentBytes, StandardCharsets.UTF_8).isBlank();
-            case DOCX -> OFFICE_TEXT.extract(FileType.DOCX, documentBytes).isBlank();
-            case DOC -> OFFICE_TEXT.extract(FileType.DOC, documentBytes).isBlank();
-            default -> documentBytes.length == 0;
-        };
-        if (empty) {
-            throw new EmptyQuizSourceException();
-        }
+        QuizSourceSupport.requireNonEmpty(documentBytes, QuizSourceSupport.SourceFormat.valueOf(format.name()));
     }
 
-    // 모델은 문서 안의 S3 URL을 열어볼 수 없다 — 대응관계를 주지 않으면 도표가 여럿인 노트에서 실제로 틀린다.
-    // 전달 시점에만 ![캡션](S3 URL) → ![캡션][이미지 N]으로 치환한다(N = order+1, 첨부 순서와 동일).
-    // 미첨부분(OTHER·상한 절단)은 [이미지 N · 미첨부]로 표시한다 — 없는 첨부를 참조해 환각하지 않도록.
-    // S3에 저장된 원본 마크다운은 URL 그대로다(앱 렌더링 계약 불변).
     private static byte[] markImageReferences(byte[] documentBytes, List<QuizSourceImage> images,
                                               List<QuizSourceImage> attached) {
-        if (images.isEmpty()) {
-            return documentBytes;
-        }
-        String document = new String(documentBytes, StandardCharsets.UTF_8);
-        for (QuizSourceImage image : images) {
-            String marker = attached.contains(image)
-                    ? "[이미지 %d]".formatted(image.order() + 1)
-                    : "[이미지 %d · 미첨부]".formatted(image.order() + 1);
-            document = document.replace("(" + image.url() + ")", marker);
-        }
-        return document.getBytes(StandardCharsets.UTF_8);
+        return QuizSourceSupport.markImageReferences(documentBytes, images, attached);
     }
 
     private static ImageFormat toImageFormat(ImageType type) {
@@ -713,23 +683,9 @@ public class SdkBedrockLlmClient implements LlmClient {
         };
     }
 
-    // 확장자로 문서 포맷을 추론한다 (쿼리스트링 무시). 모르면 기존 동작대로 PDF.
-    // doc·docx는 Bedrock이 서버에서 텍스트로 변환해 모델에 넘긴다(DEV-475). ppt 계열은 업로드 시 PDF로 저장되므로 여기 오지 않는다.
+    // 문서 형식 판정은 벤더 공통(QuizSourceSupport) — doc·docx는 Bedrock이 서버에서 텍스트로 변환해 모델에 넘긴다(DEV-475).
     private static DocumentFormat inferFormat(String documentUrl) {
-        String path = documentUrl.split("[?#]")[0].toLowerCase();
-        if (path.endsWith(".md")) {
-            return DocumentFormat.MD;
-        }
-        if (path.endsWith(".txt")) {
-            return DocumentFormat.TXT;
-        }
-        if (path.endsWith(".docx")) {
-            return DocumentFormat.DOCX;
-        }
-        if (path.endsWith(".doc")) {
-            return DocumentFormat.DOC;
-        }
-        return DocumentFormat.PDF;
+        return DocumentFormat.valueOf(QuizSourceSupport.formatOf(documentUrl).name());
     }
 
     private List<QuizCommand> extractQuizCommands(ConverseResponse response, Span span) {

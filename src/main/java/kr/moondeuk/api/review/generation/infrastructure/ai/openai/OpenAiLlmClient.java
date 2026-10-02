@@ -21,6 +21,9 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceSupport;
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage;
+import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import lombok.extern.slf4j.Slf4j;
@@ -38,6 +41,7 @@ import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 
@@ -60,8 +64,8 @@ public class OpenAiLlmClient implements LlmClient {
 
     public static final String MODEL_PREFIX = "openai:";
 
-    private static final String UNSUPPORTED =
-            "OpenAI 클라이언트는 모델 지정 호출(summarize·generateQuizCommandsFromMarkdown(모델 지정)·rateSegments·extractConcepts·transcribeDocument)만 지원한다";
+    // 폴더 제목 출력 상한 — reasoning 토큰이 상한에 포함되므로 Bedrock(256)보다 넉넉히 (DEV-596)
+    static final int FOLDER_TITLE_MAX_OUTPUT_TOKENS = 2048;
 
     private final RestClient restClient;
     private final OpenAiProperties properties;
@@ -72,6 +76,7 @@ public class OpenAiLlmClient implements LlmClient {
     private final boolean captureContent;
     private final LlmResponseParser parser;
     private final GenerationRetry retry;
+    private final ImageDeliveryLimits imageDeliveryLimits;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public OpenAiLlmClient(@Qualifier("openAiRestClient") RestClient restClient,
@@ -81,6 +86,7 @@ public class OpenAiLlmClient implements LlmClient {
                            Tracer tracer,
                            LlmSpanMetadata metadata,
                            @Value("${app.observability.genai.capture-content}") boolean captureContent,
+                           ImageDeliveryLimits imageDeliveryLimits,
                            GenerationRetry retry) {
         this.restClient = restClient;
         this.properties = properties;
@@ -91,6 +97,7 @@ public class OpenAiLlmClient implements LlmClient {
         this.captureContent = captureContent;
         this.parser = new LlmResponseParser(captureContent);
         this.retry = retry;
+        this.imageDeliveryLimits = imageDeliveryLimits;
     }
 
     // "openai:gpt-6.1-sol" → "gpt-6.1-sol". 와이어·스팬 모델명(Langfuse 가격 매칭)에 쓴다
@@ -100,7 +107,7 @@ public class OpenAiLlmClient implements LlmClient {
 
     @Override
     public String summarize(String modelId, String systemPrompt, String userPrompt, int maxOutputTokens) {
-        return call("summarize", modelId, systemPrompt, userPrompt, null, maxOutputTokens, null, null,
+        return call("summarize", modelId, systemPrompt, userPrompt, List.of(), maxOutputTokens, null, null,
                 reason -> new OpenAiApiException("EMPTY_SUMMARY", 200, null),
                 (text, finishReason, span) -> {
                     // 상한에 잘린 요약은 마지막 완결 줄까지만 남긴다 — 문장 중간에 끊긴 꼬리가 임베딩·배분에 들어가지 않도록 (Bedrock 과 동일)
@@ -123,40 +130,93 @@ public class OpenAiLlmClient implements LlmClient {
         // Bedrock 의 문서-먼저 블록 순서와 같게: 자료 → 생성 지시 → (있으면) 문항 수·키워드 지시
         String userPrompt = markdown + "\n\n" + promptProvider.userPrompt("")
                 + (keywordInstruction != null ? "\n\n" + keywordInstruction : "");
-        return call("generate", generationModelId, promptProvider.systemPrompt(), userPrompt, null,
+        return call("generate", generationModelId, promptProvider.systemPrompt(), userPrompt, List.of(),
                 properties.maxOutputTokens(), "quizzes", LlmSchemas.QUIZZES_SCHEMA, reason -> new NoValidQuizException(),
-                (text, finishReason, span) -> {
-                    LlmResponseParser.ParsedQuizzes parsed = parser.parseQuizzes(text, finishReason);
-                    metadata.tag(span, "quiz_count", parsed.quizzes().size());
-                    metadata.tag(span, "quiz_dropped_count", parsed.droppedCount());
-                    metadata.tag(span, "quiz_premise_flagged_count", parsed.premiseFlaggedCount());
-                    return parsed.quizzes();
-                });
+                this::parseQuizzes);
+    }
+
+    private List<QuizCommand> parseQuizzes(String text, String finishReason, Span span) {
+        LlmResponseParser.ParsedQuizzes parsed = parser.parseQuizzes(text, finishReason);
+        metadata.tag(span, "quiz_count", parsed.quizzes().size());
+        metadata.tag(span, "quiz_dropped_count", parsed.droppedCount());
+        metadata.tag(span, "quiz_premise_flagged_count", parsed.premiseFlaggedCount());
+        return parsed.quizzes();
     }
 
     @Override
     public List<SegmentImportance> rateSegments(String generationModelId, String systemPrompt, String userPrompt,
                                                 int segmentCount) {
-        return call("rate_segments", generationModelId, systemPrompt, userPrompt, null, properties.maxOutputTokens(),
+        return call("rate_segments", generationModelId, systemPrompt, userPrompt, List.of(), properties.maxOutputTokens(),
                 "importance", LlmSchemas.IMPORTANCE_SCHEMA, reason -> new QuizJsonParseException(reason, null),
                 (text, finishReason, span) -> parser.parseImportance(text, segmentCount, finishReason));
     }
 
     @Override
     public ConceptExtraction extractConcepts(String generationModelId, String systemPrompt, String userPrompt) {
-        return call("extract_concepts", generationModelId, systemPrompt, userPrompt, null, properties.maxOutputTokens(),
+        return call("extract_concepts", generationModelId, systemPrompt, userPrompt, List.of(), properties.maxOutputTokens(),
                 "concepts", LlmSchemas.CONCEPT_SCHEMA, reason -> new QuizJsonParseException(reason, null),
                 (text, finishReason, span) -> parser.parseConcepts(text, finishReason));
     }
 
+    // 통째 생성(WHOLE_FILE·PDF 슬라이스, DEV-596) — Bedrock 과 같은 준비 규칙(QuizSourceSupport)·문서→이미지→지시문 순서.
+    // md·txt 는 본문을 텍스트로, pdf·doc·docx 는 input_file 로 첨부한다(doc·docx 는 gpt-6-luna 실호출로 읽힘 확인, 2026-10-02).
+    // 노션 이미지는 앞에서부터 상한(ImageDeliveryLimits.maxCount)까지 input_image 로 붙이고 본문의 S3 URL 은 첨부 번호로 바꾼다.
+    // 문서·이미지 다운로드는 재시도 밖에서 한 번만 한다.
     @Override
     public List<QuizCommand> generateQuizCommands(String modelId, QuizSourceDocument source, String query) {
-        throw new UnsupportedOperationException(UNSUPPORTED);
+        String documentUrl = source.documentUrl();
+        QuizSourceSupport.SourceFormat format = QuizSourceSupport.formatOf(documentUrl);
+        byte[] documentBytes = s3ContentReader.download(documentUrl);
+        QuizSourceSupport.requireNonEmpty(documentBytes, format);
+        List<QuizSourceImage> attachable = QuizSourceSupport.attachable(source);
+        List<QuizSourceImage> attached = attachable.stream().limit(imageDeliveryLimits.maxCount()).toList();
+        if (attachable.size() > attached.size()) {
+            log.warn("이미지 개수 상한 절단: 첨부 가능 {}장 중 앞 {}장만 첨부 [document={}]",
+                    attachable.size(), attached.size(), extractFileName(documentUrl));
+        }
+        List<JsonNode> parts = new ArrayList<>();
+        if (format.isText()) {
+            byte[] marked = QuizSourceSupport.markImageReferences(documentBytes, source.images(), attached);
+            parts.add(objectMapper.createObjectNode().put("type", "input_text")
+                    .put("text", new String(marked, StandardCharsets.UTF_8)));
+        } else {
+            parts.add(inputFile(extractFileName(documentUrl), format.mimeType(), documentBytes));
+        }
+        for (QuizSourceImage image : attached) {
+            // 우리 S3 에서의 다운로드 실패는 인프라 결함 — 건너뛰지 않고 예외로 올린다(Bedrock 과 같다)
+            parts.add(objectMapper.createObjectNode().put("type", "input_image")
+                    .put("image_url", "data:" + QuizSourceSupport.imageMimeType(image.type()) + ";base64,"
+                            + Base64.getEncoder().encodeToString(s3ContentReader.download(image.url()))));
+        }
+        String fileName = extractFileName(documentUrl);
+        int imageTruncated = attachable.size() - attached.size();
+        return call("generate", modelId, promptProvider.systemPrompt(), promptProvider.userPrompt(query), parts,
+                properties.maxOutputTokens(), "quizzes", LlmSchemas.QUIZZES_SCHEMA, reason -> new NoValidQuizException(),
+                (text, finishReason, span) -> {
+                    metadata.tag(span, "document_name", fileName);
+                    metadata.tag(span, "document_format", format.name());
+                    metadata.tag(span, "document_size_bytes", documentBytes.length);
+                    metadata.tag(span, "image_count", source.images().size());
+                    metadata.tag(span, "image_attached_count", attached.size());
+                    metadata.tag(span, "image_truncated_count", imageTruncated);
+                    return parseQuizzes(text, finishReason, span);
+                });
     }
 
+    // 폴더 제목(DEV-567, DEV-596) — Bedrock 과 같은 스키마·파서. 출력 상한은 reasoning 토큰이 포함되므로 Bedrock(256)보다 넉넉히
     @Override
     public String generateFolderTitle(String modelId, String systemPrompt, String userPrompt) {
-        throw new UnsupportedOperationException(UNSUPPORTED);
+        return call("folder_title", modelId, systemPrompt, userPrompt, List.of(), FOLDER_TITLE_MAX_OUTPUT_TOKENS,
+                "folder_title", LlmSchemas.FOLDER_TITLE_SCHEMA, reason -> new QuizJsonParseException(reason, null),
+                (text, finishReason, span) -> parser.parseFolderTitle(text, finishReason));
+    }
+
+    private ObjectNode inputFile(String fileName, String mimeType, byte[] bytes) {
+        ObjectNode file = objectMapper.createObjectNode();
+        file.put("type", "input_file");
+        file.put("filename", fileName);
+        file.put("file_data", "data:" + mimeType + ";base64," + Base64.getEncoder().encodeToString(bytes));
+        return file;
     }
 
     // PDF 텍스트 변환(DEV-422) — S3 슬라이스 PDF 를 input_file(base64 data URL)로 첨부한다. 텍스트가 없으면 빈 문자열,
@@ -166,11 +226,8 @@ public class OpenAiLlmClient implements LlmClient {
                                      int maxOutputTokens) {
         String fileName = extractFileName(documentUrl);
         byte[] documentBytes = s3ContentReader.download(documentUrl);
-        ObjectNode attachment = objectMapper.createObjectNode();
-        attachment.put("type", "input_file");
-        attachment.put("filename", fileName);
-        attachment.put("file_data", "data:application/pdf;base64," + Base64.getEncoder().encodeToString(documentBytes));
-        return call("transcribe", modelId, systemPrompt, userPrompt, attachment, maxOutputTokens, null, null, null,
+        ObjectNode attachment = inputFile(fileName, QuizSourceSupport.SourceFormat.PDF.mimeType(), documentBytes);
+        return call("transcribe", modelId, systemPrompt, userPrompt, List.of(attachment), maxOutputTokens, null, null, null,
                 (text, finishReason, span) -> {
                     metadata.tag(span, "document_name", fileName);
                     metadata.tag(span, "document_size_bytes", documentBytes.length);
@@ -193,12 +250,12 @@ public class OpenAiLlmClient implements LlmClient {
         T handle(String text, String finishReason, Span span);
     }
 
-    // Responses API 호출 — schemaName 이 null 이면 평문, 아니면 strict json_schema. attachment(input_file 등)가 있으면
-    // user 메시지 content 가 [attachment, input_text] 배열이 된다. 텍스트가 없으면 onNoText(종료 사유) 예외(스팬 ERROR), onNoText 가 null 이면 빈 문자열.
+    // Responses API 호출 — schemaName 이 null 이면 평문, 아니면 strict json_schema. parts(input_file·input_image·자료 input_text)가
+    // 있으면 user 메시지 content 가 [parts..., input_text(지시문)] 배열이 된다. 텍스트가 없으면 onNoText(종료 사유) 예외(스팬 ERROR), onNoText 가 null 이면 빈 문자열.
     // 종료 사유를 예외에 싣는 이유: reasoning 이 출력 상한을 다 써 message 없이 끝난 응답(max_output_tokens)은 GenerationRetry 가 절단으로 보고
     // 재시도하지 않아야 한다 — Bedrock 이 stopReason 을 싣는 것과 같다(DEV-590).
     // operation 은 재시도 계측(quiz.generation.retried{operation}) 이름 — Bedrock 과 같은 값(summarize·generate·extract_concepts·transcribe)을 쓴다.
-    private <T> T call(String operation, String modelId, String systemPrompt, String userPrompt, JsonNode attachment,
+    private <T> T call(String operation, String modelId, String systemPrompt, String userPrompt, List<JsonNode> parts,
                        int maxOutputTokens, String schemaName, String schema, Function<String, RuntimeException> onNoText,
                        CompletionHandler<T> handler) {
         if (!properties.isConfigured()) {
@@ -218,7 +275,7 @@ public class OpenAiLlmClient implements LlmClient {
             if (captureContent) {
                 span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
             }
-            String body = requestBody(model, systemPrompt, userPrompt, attachment, maxOutputTokens, schemaName, schema);
+            String body = requestBody(model, systemPrompt, userPrompt, parts, maxOutputTokens, schemaName, schema);
             return retry.run(operation, () -> once(span, model, body, onNoText, handler));
         } catch (RuntimeException e) {
             span.recordException(e);
@@ -256,7 +313,7 @@ public class OpenAiLlmClient implements LlmClient {
         return handler.handle(text, finishReason, span);
     }
 
-    private String requestBody(String model, String systemPrompt, String userPrompt, JsonNode attachment,
+    private String requestBody(String model, String systemPrompt, String userPrompt, List<JsonNode> parts,
                                int maxOutputTokens, String schemaName, String schema) {
         try {
             ObjectNode root = objectMapper.createObjectNode();
@@ -264,12 +321,12 @@ public class OpenAiLlmClient implements LlmClient {
             ArrayNode input = root.putArray("input");
             input.addObject().put("role", "system").put("content", systemPrompt);
             ObjectNode user = input.addObject().put("role", "user");
-            if (attachment == null) {
+            if (parts.isEmpty()) {
                 user.put("content", userPrompt);
             } else {
-                // 첨부-먼저 순서 — Bedrock 의 문서 블록 → 텍스트 순서와 같다
+                // 자료-먼저 순서(문서 → 이미지 → 지시문) — Bedrock 의 문서 블록 → 이미지 → 텍스트 순서와 같다
                 ArrayNode content = user.putArray("content");
-                content.add(attachment);
+                parts.forEach(content::add);
                 content.addObject().put("type", "input_text").put("text", userPrompt);
             }
             root.put("max_output_tokens", maxOutputTokens);
