@@ -4,7 +4,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
 
-// OpenAI Responses API 설정 — 워크벤치·운영 생성 경로(DEV-590) 공용 벤더(모델 ID 접두사 openai:). 키가 비어 있어도 기동은 되고 호출 시점에 거부한다.
+// OpenAI Responses API 설정 — 워크벤치·운영 생성 경로(DEV-590) 공용 벤더(모델 ID 접두사 openai:). 키가 비어 있어도 기동은 되고 호출 시점에 거부한다(운영 생성 모델이 openai: 면 OpenAiModelKeyCheck 가 기동을 거부).
 @ConfigurationProperties(prefix = "app.ai.openai")
 public record OpenAiProperties(
         String apiKey,
