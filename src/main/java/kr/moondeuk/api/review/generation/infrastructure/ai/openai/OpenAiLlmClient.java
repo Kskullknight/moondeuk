@@ -46,14 +46,13 @@ import java.util.List;
 import java.util.function.Function;
 
 /**
- * OpenAI Responses API 로 요약·생성·중요도·개념 추출·PDF 텍스트 변환을 수행하는 LlmClient.
- * 워크벤치와 운영 cluster 경로(생성·개념 추출·PDF 변환, DEV-590)가 같이 쓴다 — 운영은 CLUSTER_GENERATION_MODEL_ID·
- * PDF_TRANSCRIBE_MODEL_ID 가 "openai:" 면 RoutingLlmClient 가 여기로 보낸다.
+ * OpenAI Responses API 로 LlmClient 의 모든 호출(통째 생성·요약·마크다운 생성·중요도·개념 추출·PDF 텍스트 변환·폴더 제목)을 수행한다.
+ * 워크벤치와 운영 경로가 같이 쓴다 — 운영은 CLUSTER_GENERATION_MODEL_ID·PDF_TRANSCRIBE_MODEL_ID·FOLDER_TITLE_MODEL_ID 가
+ * "openai:" 면 RoutingLlmClient 가 여기로 보낸다(DEV-590·DEV-596).
  *
  * 모델 ID 는 RoutingLlmClient 가 접두사 "openai:" 로 분기한 뒤 그대로 넘기며, 여기서 접두사를 떼고 보낸다.
  * 구조화 출력은 strict json_schema 로 Bedrock 과 같은 스키마(LlmSchemas)를 쓰고 파싱은 공용 LlmResponseParser 가 한다.
- * PDF 텍스트 변환은 S3 슬라이스를 받아 input_file(base64)로 첨부한다. 운영 WHOLE_FILE(generateQuizCommands)·폴더 제목·
- * 모델 미지정 오버로드는 지원하지 않는다 — Bedrock 전용.
+ * 문서는 input_file(base64), 노션 이미지는 input_image 로 첨부한다. 형식 판정·빈 문서·이미지 참조 규칙은 Bedrock 과 공유(QuizSourceSupport).
  * 재시도는 GenerationRetry(스로틀·5xx·연결 오류·JSON 파싱 실패, 절단·타임아웃 제외)가 한 번의 호출+파싱 단위로 한다 — Bedrock 과 같은 규칙.
  * 동시성은 호출측 BedrockConcurrencyLimiter 게이트를 그대로 공유한다.
  * Jackson 2 로 요청을 직렬화하고 응답을 String 으로 받아 직접 파싱한다 — RestClient 컨버터(Jackson 3)와 분리(LangfuseCostSource 와 동일).

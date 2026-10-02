@@ -57,7 +57,7 @@ public class ClusterFileQuizGenerator {
         this.totalBudget = totalBudget;
         this.splitMinChars = splitMinChars;
         this.minChunks = minChunks;
-        // 운영 생성·개념 추출 모델(DEV-590) — 비우면 null 로 두어 Bedrock 기본 모델(모델 미지정 오버로드)을 쓴다
+        // 운영 생성·개념 추출 모델(DEV-590) — GenerationModels 가 비어 있으면 기동을 거부하므로 null 이 아니다(DEV-596)
         this.generationModelId = models.generation();
         this.summaryModelId = summaryModelId;
     }
