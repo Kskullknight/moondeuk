@@ -4,11 +4,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
 
-// OpenAI Responses API 설정 — 워크벤치 전용 벤더(모델 ID 접두사 openai:). 키가 비어 있어도 기동은 되고 호출 시점에 거부한다.
+// OpenAI Responses API 설정 — 워크벤치·운영 생성 경로(DEV-590) 공용 벤더(모델 ID 접두사 openai:). 키가 비어 있어도 기동은 되고 호출 시점에 거부한다.
 @ConfigurationProperties(prefix = "app.ai.openai")
 public record OpenAiProperties(
         String apiKey,
         String baseUrl,
+        Duration connectTimeout,
         Duration readTimeout,
         Integer maxOutputTokens,
         String reasoningEffort
@@ -16,6 +17,8 @@ public record OpenAiProperties(
 
     public OpenAiProperties {
         baseUrl = baseUrl != null ? baseUrl : "https://api.openai.com/v1";
+        // 연결 타임아웃 — 없으면 JDK HttpClient 가 무한 대기해 BedrockConcurrencyLimiter 퍼밋을 쥔 채 멈춘다
+        connectTimeout = connectTimeout != null ? connectTimeout : Duration.ofSeconds(10);
         readTimeout = readTimeout != null ? readTimeout : Duration.ofMinutes(3);
         // 구조화 생성 상한 — OpenAI 는 reasoning 토큰도 출력 상한에 포함되므로 Bedrock(8192)의 두 배
         maxOutputTokens = maxOutputTokens != null ? maxOutputTokens : 16384;
