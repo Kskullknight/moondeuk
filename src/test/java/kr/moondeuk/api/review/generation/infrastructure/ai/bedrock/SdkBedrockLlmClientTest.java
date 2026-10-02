@@ -16,6 +16,7 @@ import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
 import kr.moondeuk.api.content.domain.ImageType;
+import kr.moondeuk.api.review.generation.infrastructure.ai.GenerationRetry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
@@ -60,8 +61,8 @@ import static org.mockito.Mockito.when;
 class SdkBedrockLlmClientTest {
 
     // 기존 테스트는 재시도 없이 단일 호출 전제 — 재시도 동작은 생성_호출_재시도 에서만 검증한다 (DEV-576)
-    private static final BedrockGenerationRetry NO_RETRY =
-            new BedrockGenerationRetry(0, java.time.Duration.ZERO, new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+    private static final GenerationRetry NO_RETRY =
+            new GenerationRetry(0, java.time.Duration.ZERO, new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
 
     static final ImageDeliveryLimits LIMITS = new ImageDeliveryLimits(8000, 3_932_160L, 20);
 
@@ -91,7 +92,7 @@ class SdkBedrockLlmClientTest {
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA,
                 "test-model-id", 1024, 8192, false, LIMITS,
-                new BedrockGenerationRetry(2, java.time.Duration.ZERO, meterRegistry));
+                new GenerationRetry(2, java.time.Duration.ZERO, meterRegistry));
 
         @BeforeEach
         void setUp() {
