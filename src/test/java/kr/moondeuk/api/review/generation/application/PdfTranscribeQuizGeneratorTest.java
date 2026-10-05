@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.application.cluster.ClusterFileQuizGenerator;
-import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.TranscriptionEmptyException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 
@@ -39,10 +39,10 @@ class PdfTranscribeQuizGeneratorTest {
     void 텍스트_변환_예외는_그대로_전파된다() {
         PdfTranscriptionService transcriptionService = mock(PdfTranscriptionService.class);
         ClusterFileQuizGenerator clusterGenerator = mock(ClusterFileQuizGenerator.class);
-        when(transcriptionService.transcribe(PDF)).thenThrow(new EmptyQuizSourceException());
+        when(transcriptionService.transcribe(PDF)).thenThrow(new TranscriptionEmptyException());
 
         PdfTranscribeQuizGenerator generator = new PdfTranscribeQuizGenerator(transcriptionService, clusterGenerator);
 
-        assertThatThrownBy(() -> generator.generate(PDF)).isInstanceOf(EmptyQuizSourceException.class);
+        assertThatThrownBy(() -> generator.generate(PDF)).isInstanceOf(TranscriptionEmptyException.class);
     }
 }

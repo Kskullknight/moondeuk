@@ -2,7 +2,7 @@ package kr.moondeuk.api.review.generation.infrastructure.ai;
 
 import kr.moondeuk.api.review.generation.application.dto.ConceptExtraction;
 import kr.moondeuk.api.review.generation.application.dto.SegmentImportance;
-import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.NotQuizzableSourceException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
@@ -115,16 +115,16 @@ class LlmResponseParserTest {
                     .isInstanceOf(NoValidQuizException.class);
         }
 
-        // DEV-568 — 모델이 "학습할 내용 없음"을 선언하는 채널: 빈 배열. EMPTY_CONTENT(재시도 무의미)로 분류돼야 하므로
-        // 구조 불량(NoValidQuiz·재시도 가능)과 다른 예외를 던진다.
+        // DEV-568 — 모델이 "학습할 내용 없음"을 선언하는 채널: 빈 배열. NOT_QUIZZABLE_SOURCE(재시도 무의미)로 분류돼야 하므로
+        // 구조 불량(NoValidQuiz·재시도 가능)과도, 입력이 빈 경우(EMPTY_CONTENT)와도 다른 예외를 던진다 (DEV-598).
         @Test
-        void 모델이_빈_배열을_반환하면_EmptyQuizSource예외를_던진다() {
+        void 모델이_빈_배열을_반환하면_NotQuizzableSource예외를_던진다() {
             assertThatThrownBy(() -> LlmResponseParser.sanitize(List.of()))
-                    .isInstanceOf(EmptyQuizSourceException.class);
+                    .isInstanceOf(NotQuizzableSourceException.class);
         }
 
         @Test
-        void 거절_안내_문항만_있으면_EmptyQuizSource예외를_던진다() {
+        void 거절_안내_문항만_있으면_NotQuizzableSource예외를_던진다() {
             // 관측 사례(DEV-568) — 거절 안내가 유효한 4지선다 구조로 나와 구조 검증을 통과했다.
             QuizCommand refusal = quiz(
                     "학습 자료에서 추출할 수 있는 핵심 개념이 없어 문제를 만들 수 없습니다. 유효한 자료를 제공해 주세요.",
@@ -132,7 +132,7 @@ class LlmResponseParserTest {
                     List.of("방향 오류", "정상 스캔 필요", "유효한 자료 없음", "텍스트 인식 불가"));
 
             assertThatThrownBy(() -> LlmResponseParser.sanitize(List.of(refusal)))
-                    .isInstanceOf(EmptyQuizSourceException.class);
+                    .isInstanceOf(NotQuizzableSourceException.class);
         }
 
         @Test

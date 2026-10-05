@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -23,8 +24,10 @@ import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.application.GenerationModels;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.application.cluster.ClusterGeneration.ClusterQuizzes;
+import kr.moondeuk.api.review.generation.application.cluster.ClusterGeneration.ClusterQuizzes.EmptyReason;
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.NotQuizzableSourceException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.FileSplitter;
@@ -73,12 +76,28 @@ class ClusterFileQuizGeneratorTest {
         return new QuizCommand(q, "정답", List.of("정답", "오답1", "오답2", "오답3"));
     }
 
+    // 빈 클러스터는 구조 불량(INVALID)으로 둔다 — 거절(REFUSED)은 generationOfReasons 로 명시한다
     @SafeVarargs
     private static ClusterGeneration generationOf(List<QuizCommand>... perCluster) {
         List<ClusterQuizzes> clusters = new java.util.ArrayList<>();
         for (int i = 0; i < perCluster.length; i++) {
-            clusters.add(new ClusterQuizzes(i + 1, List.of(i), perCluster[i], CALL, perCluster[i].size()));
+            EmptyReason reason = perCluster[i].isEmpty() ? EmptyReason.INVALID : EmptyReason.NONE;
+            clusters.add(new ClusterQuizzes(i + 1, List.of(i), perCluster[i], CALL, perCluster[i].size(), reason));
         }
+        return generationOfClusters(clusters);
+    }
+
+    // 빈 클러스터만 이유별로 만든다 — NONE 이면 문항 1개짜리 클러스터
+    private static ClusterGeneration generationOfReasons(EmptyReason... reasons) {
+        List<ClusterQuizzes> clusters = new java.util.ArrayList<>();
+        for (int i = 0; i < reasons.length; i++) {
+            List<QuizCommand> quizzes = reasons[i] == EmptyReason.NONE ? List.of(quiz("q" + (i + 1))) : List.of();
+            clusters.add(new ClusterQuizzes(i + 1, List.of(i), quizzes, CALL, 1, reasons[i]));
+        }
+        return generationOfClusters(clusters);
+    }
+
+    private static ClusterGeneration generationOfClusters(List<ClusterQuizzes> clusters) {
         return new ClusterGeneration(clusters, "목표", "extract", List.of("A"), "concepts", clusters.size(), "concepts",
                 2, new double[0], Map.of(), List.of(), 1, true);
     }
@@ -118,6 +137,50 @@ class ClusterFileQuizGeneratorTest {
         when(splitter.splitFile(MD)).thenReturn(chunks);
         when(clusterGenerator.generate(eq(chunks), any(), any())).thenReturn(generationOf(List.of(), List.of()));
         assertThatThrownBy(() -> generator(20).generate(MD)).isInstanceOf(NoValidQuizException.class);
+    }
+
+    @Nested
+    class 전부_빈_클러스터의_실패_분류 {
+
+        private final List<Chunk> chunks = List.of(Chunk.of("a"), Chunk.of("b"));
+
+        @BeforeEach
+        void setUp() {
+            when(splitter.splitFile(MD)).thenReturn(chunks);
+        }
+
+        @Test
+        void 모든_클러스터가_출제_거절이면_NotQuizzableSource예외다() {
+            // given — 통째 생성 경로(sanitize)와 같은 NOT_QUIZZABLE_SOURCE 여야 길이에 따라 코드가 달라지지 않는다 (DEV-598)
+            when(clusterGenerator.generate(eq(chunks), any(), any()))
+                    .thenReturn(generationOfReasons(EmptyReason.REFUSED, EmptyReason.REFUSED));
+
+            // when & then
+            assertThatThrownBy(() -> generator(20).generate(MD)).isInstanceOf(NotQuizzableSourceException.class);
+        }
+
+        @Test
+        void 거절과_구조_불량이_섞여_전부_비면_NoValidQuiz예외다() {
+            // given — 구조 불량이 섞이면 재시도 여지가 있으므로 AI_ERROR 로 둔다
+            when(clusterGenerator.generate(eq(chunks), any(), any()))
+                    .thenReturn(generationOfReasons(EmptyReason.REFUSED, EmptyReason.INVALID));
+
+            // when & then
+            assertThatThrownBy(() -> generator(20).generate(MD)).isInstanceOf(NoValidQuizException.class);
+        }
+
+        @Test
+        void 일부_클러스터만_거절이면_남은_문항으로_성공한다() {
+            // given
+            when(clusterGenerator.generate(eq(chunks), any(), any()))
+                    .thenReturn(generationOfReasons(EmptyReason.REFUSED, EmptyReason.NONE));
+
+            // when
+            List<QuizCommand> result = generator(20).generate(MD);
+
+            // then
+            assertThat(result).extracting(QuizCommand::question).containsExactly("q2");
+        }
     }
 
     @Test

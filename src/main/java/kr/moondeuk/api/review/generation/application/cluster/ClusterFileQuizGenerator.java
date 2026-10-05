@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.application.GenerationModels;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.NotQuizzableSourceException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.FileSplitterFactory;
@@ -87,6 +88,10 @@ public class ClusterFileQuizGenerator {
                 content.getId(), chunks.size(), kMethod, generation.k(), all.size(),
                 generation.emptyClusterIndexes().size());
         if (all.isEmpty()) {
+            // 전부 거절이면 길이와 무관하게 통째 생성 경로와 같은 NOT_QUIZZABLE_SOURCE — 구조 불량이 섞이면 AI_ERROR (DEV-598)
+            if (generation.allRefused()) {
+                throw new NotQuizzableSourceException();
+            }
             throw new NoValidQuizException();
         }
         return all.size() > totalBudget ? List.copyOf(all.subList(0, totalBudget)) : all;

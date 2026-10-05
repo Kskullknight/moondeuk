@@ -13,8 +13,8 @@ import org.springframework.stereotype.Component;
 
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.application.dto.PdfSplitPreviewResult;
-import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
+import kr.moondeuk.api.review.generation.exception.TranscriptionEmptyException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.PdfTranscribePromptProvider;
@@ -114,7 +114,8 @@ public class PdfTranscriptionService {
 
         List<Chunk> chunks = pages.stream().map(page -> Chunk.of(page.text())).toList();
         if (chunks.isEmpty()) {
-            throw new EmptyQuizSourceException();
+            // 빈 창은 generatePages 가 걸러내므로 모든 창의 전사가 빈 경우다 — 원본이 빈 경우(EMPTY_CONTENT)와 구분 (DEV-598)
+            throw new TranscriptionEmptyException();
         }
         long chars = pages.stream().mapToLong(page -> page.text().length()).sum();
         logCompletion(content, cached, pages.size(), chunks.size(), chars);

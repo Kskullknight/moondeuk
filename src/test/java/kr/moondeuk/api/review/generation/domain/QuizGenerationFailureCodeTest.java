@@ -4,7 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
 
+import kr.moondeuk.api.review.generation.exception.ConceptExtractionEmptyException;
+import kr.moondeuk.api.review.generation.exception.NotQuizzableSourceException;
 import kr.moondeuk.api.review.generation.exception.OpenAiApiException;
+import kr.moondeuk.api.review.generation.exception.TranscriptionEmptyException;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 
 class QuizGenerationFailureCodeTest {
@@ -23,5 +26,42 @@ class QuizGenerationFailureCodeTest {
                 .isEqualTo(QuizGenerationFailureCode.AI_ERROR);
         assertThat(QuizGenerationFailureCode.from(new OpenAiApiException(new RuntimeException("refused"))))
                 .isEqualTo(QuizGenerationFailureCode.AI_ERROR);
+    }
+
+    // DEV-598 — 원인이 다른 "빈 결과"를 EMPTY_CONTENT 하나로 묶지 않고 나눠 클라이언트가 분기하게 한다.
+    @Test
+    void 출제_거절_예외는_NOT_QUIZZABLE_SOURCE로_축약한다() {
+        // given
+        NotQuizzableSourceException e = new NotQuizzableSourceException();
+
+        // when
+        QuizGenerationFailureCode code = QuizGenerationFailureCode.from(e);
+
+        // then
+        assertThat(code).isEqualTo(QuizGenerationFailureCode.NOT_QUIZZABLE_SOURCE);
+    }
+
+    @Test
+    void 개념_추출_결과_없음_예외는_CONCEPT_EXTRACTION_EMPTY로_축약한다() {
+        // given
+        ConceptExtractionEmptyException e = new ConceptExtractionEmptyException();
+
+        // when
+        QuizGenerationFailureCode code = QuizGenerationFailureCode.from(e);
+
+        // then
+        assertThat(code).isEqualTo(QuizGenerationFailureCode.CONCEPT_EXTRACTION_EMPTY);
+    }
+
+    @Test
+    void 전사_결과_없음_예외는_TRANSCRIPTION_EMPTY로_축약한다() {
+        // given
+        TranscriptionEmptyException e = new TranscriptionEmptyException();
+
+        // when
+        QuizGenerationFailureCode code = QuizGenerationFailureCode.from(e);
+
+        // then
+        assertThat(code).isEqualTo(QuizGenerationFailureCode.TRANSCRIPTION_EMPTY);
     }
 }

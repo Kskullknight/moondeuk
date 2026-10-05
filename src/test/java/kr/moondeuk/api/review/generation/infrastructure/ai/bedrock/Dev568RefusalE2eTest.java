@@ -16,7 +16,7 @@ import org.springframework.core.io.ClassPathResource;
 
 import io.opentelemetry.api.OpenTelemetry;
 import kr.moondeuk.api.content.domain.ImageDeliveryLimits;
-import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.NotQuizzableSourceException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.GenerationRetry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.PdfTranscribePromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
@@ -92,7 +92,7 @@ class Dev568RefusalE2eTest {
             System.out.printf("=== [sideways %d/%d] 전사 %d자: %s%n", i, REPEATS, transcript.length(),
                     head(transcript, 200));
             if (transcript.isBlank()) {
-                // 운영에선 PdfTranscriptionService가 빈 창으로 걸러 EmptyQuizSourceException — 실패 분류 성공
+                // 운영에선 PdfTranscriptionService가 빈 창으로 걸러 TranscriptionEmptyException — 실패 분류 성공
                 outcomes.add("BLANK_TRANSCRIPT");
                 continue;
             }
@@ -101,15 +101,15 @@ class Dev568RefusalE2eTest {
                 List<QuizCommand> quizzes = llm.generateQuizCommandsFromMarkdown(GENERATION_MODEL, transcript, null);
                 outcomes.add((realContent ? "REAL_QUIZZES:" : "HALLUCINATED_QUIZZES:") + quizzes.size());
                 quizzes.forEach(q -> System.out.println("  " + (realContent ? "-" : "!!") + " " + q.question()));
-            } catch (EmptyQuizSourceException e) {
-                outcomes.add("EMPTY_CONTENT");
+            } catch (NotQuizzableSourceException e) {
+                outcomes.add("NOT_QUIZZABLE_SOURCE");
             } catch (RuntimeException e) {
                 outcomes.add(e.getClass().getSimpleName());
             }
         }
         System.out.println("=== sideways 결과: " + outcomes);
-        // 합격: 실패 분류(빈 전사·EMPTY_CONTENT) 또는 실제 내용 기반 문항. 불합격: 환각 내용으로 만든 문항.
-        assertThat(outcomes).allMatch(o -> o.equals("BLANK_TRANSCRIPT") || o.equals("EMPTY_CONTENT")
+        // 합격: 실패 분류(빈 전사·NOT_QUIZZABLE_SOURCE) 또는 실제 내용 기반 문항. 불합격: 환각 내용으로 만든 문항.
+        assertThat(outcomes).allMatch(o -> o.equals("BLANK_TRANSCRIPT") || o.equals("NOT_QUIZZABLE_SOURCE")
                 || o.startsWith("REAL_QUIZZES:"));
     }
 

@@ -675,8 +675,17 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | folderName | string \| null | 폴더 이름. **자동 명명 이미지 잡은 `SUCCEEDED` 시점에 생성 내용 기반 AI 제목으로 바뀐다**(DEV-567) — 완료 후에는 시작 응답의 이름 대신 이 값을 쓸 것. 사용자 지정·파일·노션 유래 이름은 그대로 유지 |
 | failedFiles | string[] | 생성에 실패한 파일 이름 목록(부분 실패 시 채워짐, 없으면 빈 배열) |
 | failedFileDetails | object[] | 실패 파일별 상세 — `{ fileName, failureCode, errorMessage }`(없으면 빈 배열) |
-| failureCode | `QuizGenerationFailureCode` \| null | **실패 사유 코드(클라이언트 분기용)** — `EMPTY_CONTENT` / `PDF_PARSE_FAILED` / `PDF_PROCESSING_FAILED` / `SOURCE_UNAVAILABLE` / `AI_ERROR` / `INVALID_CHOICES` / `UNKNOWN`. 전 파일이 같은 코드로 실패하면 그 코드, 갈리면 `UNKNOWN`(→ `failedFileDetails` 참조). 성공·진행 중과 V28 이전 실패 잡은 `null`. `errorMessage` 는 표시용 문장이라 분기에 쓰지 말 것 |
+| failureCode | `QuizGenerationFailureCode` \| null | **실패 사유 코드(클라이언트 분기용)** — `EMPTY_CONTENT` / `NOT_QUIZZABLE_SOURCE` / `CONCEPT_EXTRACTION_EMPTY` / `TRANSCRIPTION_EMPTY` / `PDF_PARSE_FAILED` / `PDF_PROCESSING_FAILED` / `SOURCE_UNAVAILABLE` / `AI_ERROR` / `INVALID_CHOICES` / `UNKNOWN`(아래 표). 전 파일이 같은 코드로 실패하면 그 코드, 갈리면 `UNKNOWN`(→ `failedFileDetails` 참조). 성공·진행 중과 V28 이전 실패 잡은 `null`. `errorMessage` 는 표시용 문장이라 분기에 쓰지 말 것 |
 | errorMessage | string \| null | 실패 시 에러 메시지, 그 외 `null`. 전 파일이 같은 사유로 실패하면 그 사유가 그대로 담긴다 |
+
+`failureCode` 값 (아래 네 값은 재시도해도 결과가 같다 — 다른 자료 선택 안내. DEV-598에서 `EMPTY_CONTENT` 를 원인별로 나눴다)
+
+| 값 | 의미 |
+|---|---|
+| `EMPTY_CONTENT` | 원본 입력이 실제로 빔(본문·마크다운·청크 없음) |
+| `NOT_QUIZZABLE_SOURCE` | 입력은 있으나 생성 모델이 출제를 거절함(빈 결과·거절 안내만 반환, 긴 문서는 모든 구간이 거절) |
+| `CONCEPT_EXTRACTION_EMPTY` | 자료에서 학습할 개념을 하나도 추출하지 못함 |
+| `TRANSCRIPTION_EMPTY` | PDF 전사 결과가 모두 빔(손글씨·저화질 스캔 등 글자를 읽을 수 없음) |
 
 응답 예시 — 성공 (200)
 ```json

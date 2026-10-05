@@ -6,7 +6,7 @@ import kr.moondeuk.api.review.generation.application.dto.ConceptExtraction;
 import kr.moondeuk.api.review.generation.application.dto.SegmentImportance;
 import kr.moondeuk.api.review.generation.domain.McqPremisePolicy;
 import kr.moondeuk.api.review.generation.domain.RefusalQuizPolicy;
-import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.NotQuizzableSourceException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
@@ -128,14 +128,15 @@ public class LlmResponseParser {
 
     // 스키마가 개수를 강제하지 못하므로 여기서 정제한다 — 불량 문항은 드롭, 상한 초과는 절단.
     // 정제 후 남은 문항은 서비스단 requireValidChoices 불변식(전 문항 유효)을 통과한다.
-    // 빈 배열·거절 안내 문항은 "학습할 내용 없음" 선언으로 보고 EmptyQuizSourceException(EMPTY_CONTENT·재시도 무의미),
+    // 빈 배열·거절 안내 문항은 "출제 불가" 선언으로 보고 NotQuizzableSourceException(NOT_QUIZZABLE_SOURCE·재시도 무의미),
     // 구조 불량으로 전부 드롭되면 NoValidQuizException(AI_ERROR·재시도 가능) — 두 실패의 사유 코드가 다르다 (DEV-568).
+    // 입력이 빈 경우(EMPTY_CONTENT)와는 구분한다 — 입력은 있었으나 모델이 출제를 거절한 것이다 (DEV-598).
     public static List<QuizCommand> sanitize(List<QuizCommand> quizzes) {
         if (quizzes == null) {
             throw new NoValidQuizException();
         }
         if (quizzes.isEmpty()) {
-            throw new EmptyQuizSourceException();
+            throw new NotQuizzableSourceException();
         }
         List<QuizCommand> content = quizzes.stream()
                 .filter(quiz -> !RefusalQuizPolicy.isRefusal(quiz))
@@ -144,7 +145,7 @@ public class LlmResponseParser {
             log.warn("생성 거절 안내 문항 드롭 [dropped={}, remaining={}]", quizzes.size() - content.size(), content.size());
         }
         if (content.isEmpty()) {
-            throw new EmptyQuizSourceException();
+            throw new NotQuizzableSourceException();
         }
         List<QuizCommand> valid = content.stream()
                 .filter(QuizCommand::isValid)
