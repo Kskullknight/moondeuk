@@ -44,6 +44,11 @@ public class PostHogAnalytics {
         capture(inviteeMemberId, "invite_redeemed", Map.of("inviter_member_id", inviterMemberId));
     }
 
+    /** 리마인더 발송 (DEV-602) — CTR·발송 후 복귀율·대조군 분석의 분모. */
+    public void reminderSent(String memberId, String deeplinkType, String kind) {
+        capture(memberId, "reminder_sent", Map.of("type", deeplinkType, "kind", kind));
+    }
+
     private void capture(String memberId, String event, Map<String, Object> properties) {
         if (postHog == null) {
             return;

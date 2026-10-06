@@ -7,6 +7,8 @@ import kr.moondeuk.api.push.reminder.domain.ReminderMessage;
 import kr.moondeuk.api.push.reminder.repository.ReminderSegmentReader;
 import kr.moondeuk.api.push.reminder.repository.ReminderStore;
 import kr.moondeuk.api.push.repository.PushTokenStore;
+import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
+import kr.moondeuk.api.shared.analytics.PostHogProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -45,8 +47,10 @@ class ReminderSchedulerTest {
     }
 
     ReminderScheduler scheduler(int signupAfterDays, List<Integer> lapsedDays) {
+        PostHogAnalytics noopAnalytics = new PostHogAnalytics(
+                Optional.empty(), new PostHogProperties(null, null, "test"));
         return new ReminderScheduler(segmentReader, reminderStore, tokenStore, List.of(sender),
-                signupAfterDays, lapsedDays, Clock.fixed(NOW, KST));
+                noopAnalytics, signupAfterDays, lapsedDays, Clock.fixed(NOW, KST));
     }
 
     @Test

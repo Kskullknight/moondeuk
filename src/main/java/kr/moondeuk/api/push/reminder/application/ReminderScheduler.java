@@ -7,6 +7,7 @@ import kr.moondeuk.api.push.reminder.repository.ReminderSegmentReader;
 import kr.moondeuk.api.push.reminder.repository.ReminderSegmentReader.LapsedReviewer;
 import kr.moondeuk.api.push.reminder.repository.ReminderStore;
 import kr.moondeuk.api.push.repository.PushTokenStore;
+import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -38,6 +39,7 @@ public class ReminderScheduler {
     private final ReminderStore reminderStore;
     private final PushTokenStore tokenStore;
     private final List<ReminderSender> senders;
+    private final PostHogAnalytics analytics;
     private final int signupAfterDays;
     private final List<Integer> lapsedDays;
     private final Clock clock;
@@ -47,15 +49,17 @@ public class ReminderScheduler {
                              ReminderStore reminderStore,
                              PushTokenStore tokenStore,
                              List<ReminderSender> senders,
+                             PostHogAnalytics analytics,
                              @Value("${app.push.reminder.signup-after-days:1}") int signupAfterDays,
                              @Value("${app.push.reminder.lapsed-days:3,7}") List<Integer> lapsedDays) {
-        this(segmentReader, reminderStore, tokenStore, senders, signupAfterDays, lapsedDays, Clock.systemUTC());
+        this(segmentReader, reminderStore, tokenStore, senders, analytics, signupAfterDays, lapsedDays, Clock.systemUTC());
     }
 
     ReminderScheduler(ReminderSegmentReader segmentReader,
                       ReminderStore reminderStore,
                       PushTokenStore tokenStore,
                       List<ReminderSender> senders,
+                      PostHogAnalytics analytics,
                       int signupAfterDays,
                       List<Integer> lapsedDays,
                       Clock clock) {
@@ -63,6 +67,7 @@ public class ReminderScheduler {
         this.reminderStore = reminderStore;
         this.tokenStore = tokenStore;
         this.senders = senders;
+        this.analytics = analytics;
         this.signupAfterDays = signupAfterDays;
         this.lapsedDays = lapsedDays;
         this.clock = clock;
@@ -111,6 +116,7 @@ public class ReminderScheduler {
     private void dispatchTo(String memberId, ReminderType type, ReminderMessage message, Instant now) {
         try {
             reminderStore.markSent(memberId, type.kind(), now);
+            analytics.reminderSent(memberId, type.deeplinkType(), type.kind());
             for (PushToken token : tokenStore.findAllByMemberId(memberId)) {
                 senders.stream()
                         .filter(s -> s.supports(token.kind()) && s.ready())
