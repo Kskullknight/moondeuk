@@ -267,6 +267,48 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
+        void 생성을_시작하면_파일에_LLM_입력_토큰_수가_기록된다() throws Exception {
+            // given
+            String accessToken = login("sub-review-token-record");
+            String memberId = subjectOf(accessToken);
+            String file = seedFile(memberId, "토큰 노트");
+
+            // when
+            mockMvc.perform(post("/api/reviews")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"folders": [{"fileIds": ["%s"]}]}
+                                    """.formatted(file)))
+                    .andExpect(status().isAccepted());
+
+            // then
+            assertThat(contentRepository.findById(file).orElseThrow().getLlmInputTokens()).isPositive();
+        }
+
+        @Test
+        void 입력_토큰_상한을_넘어_거부돼도_LLM_입력_토큰_수는_커밋된다() throws Exception {
+            // given — 요청 경로에 트랜잭션이 없어도 기록이 거부 예외와 함께 롤백되지 않는지 본다
+            String accessToken = login("sub-review-token-record-reject");
+            String memberId = subjectOf(accessToken);
+            String huge = seedFile(memberId, "거대 노트",
+                    "가나다라마바사 ".repeat(40_000).getBytes(StandardCharsets.UTF_8));
+
+            // when
+            mockMvc.perform(post("/api/reviews")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"folders": [{"fileIds": ["%s"]}]}
+                                    """.formatted(huge)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("LLM_INPUT_TOKEN_EXCEEDED"));
+
+            // then
+            assertThat(contentRepository.findById(huge).orElseThrow().getLlmInputTokens()).isGreaterThan(100_000);
+        }
+
+        @Test
         void 읽을_수_없는_파일이_있으면_400과_SOURCE_PARSE_FAILED_파일_정보를_반환한다() throws Exception {
             // given — 토큰 계산기(local)가 strict UTF-8로 해석하는 텍스트 문서에 잘못된 바이트를 심는다
             String accessToken = login("sub-review-parse");

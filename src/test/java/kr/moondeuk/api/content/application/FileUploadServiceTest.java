@@ -441,6 +441,15 @@ class FileUploadServiceTest {
 
         private final Map<String, Content> store = new HashMap<>();
 
+        // 컬럼 하나만 바꾸는 UPDATE 를 흉내 낸다 — 다른 필드는 그대로 둔다
+        public void updateLlmInputTokens(String fileId, int llmInputTokens) {
+            Content c = store.get(fileId);
+            if (c != null) {
+                store.put(fileId, Content.reconstitute(c.getId(), c.getMemberId(), c.getName(), c.getFileType(),
+                        c.getFileSize(), c.getUrl(), c.getCreatedAt(), c.getNotionPageId(), llmInputTokens));
+            }
+        }
+
         @Override
         public Content save(Content content) {
             store.put(content.getId(), content);

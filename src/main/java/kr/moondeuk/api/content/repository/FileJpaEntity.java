@@ -43,11 +43,15 @@ public class FileJpaEntity {
     @Column(name = "notion_page_id")
     String notionPageId;
 
+    // 퀴즈 생성 요청 때 잰 LLM 입력 토큰 수 — 측정 전·내용 갱신 후 NULL
+    @Column(name = "llm_input_tokens")
+    Integer llmInputTokens;
+
     protected FileJpaEntity() {
     }
 
     FileJpaEntity(String id, String memberId, String name, FileType fileType,
-                  long fileSize, String url, Instant createdAt, String notionPageId) {
+                  long fileSize, String url, Instant createdAt, String notionPageId, Integer llmInputTokens) {
         this.id = id;
         this.memberId = memberId;
         this.name = name;
@@ -56,6 +60,7 @@ public class FileJpaEntity {
         this.url = url;
         this.createdAt = createdAt;
         this.notionPageId = notionPageId;
+        this.llmInputTokens = llmInputTokens;
     }
 
     public String getUrl() {

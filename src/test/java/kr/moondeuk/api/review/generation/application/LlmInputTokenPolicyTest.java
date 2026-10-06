@@ -1,6 +1,7 @@
 package kr.moondeuk.api.review.generation.application;
 
 import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.dto.TokenCountPreview;
 import kr.moondeuk.api.review.generation.exception.LlmDocumentSizeLimitExceededException;
 import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
@@ -9,11 +10,15 @@ import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessResourceFailureException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class LlmInputTokenPolicyTest {
@@ -24,16 +29,18 @@ class LlmInputTokenPolicyTest {
     private static final long DOC_LIMIT = 4_718_592L;
 
     private TokenCountPreviewService previewService;
+    private ContentRepository contentRepository;
     private Content content;
     private LlmInputTokenPolicy policy;
 
     @BeforeEach
     void setUp() {
         previewService = mock(TokenCountPreviewService.class);
+        contentRepository = mock(ContentRepository.class);
         content = mock(Content.class);
         when(content.getId()).thenReturn(FILE);
         when(content.getName()).thenReturn("report.docx");
-        policy = new LlmInputTokenPolicy(previewService, LIMIT, DOC_LIMIT);
+        policy = new LlmInputTokenPolicy(previewService, contentRepository, LIMIT, DOC_LIMIT);
     }
 
     @Nested
@@ -161,28 +168,101 @@ class LlmInputTokenPolicyTest {
     }
 
     @Nested
+    class 측정값_기록 {
+
+        @Test
+        void 총_토큰이_상한과_같아_통과하면_측정값을_기록한다() {
+            // given
+            when(previewService.countGenerationInput(content))
+                    .thenReturn(new TokenCountPreview(MODEL, LIMIT - 10, 10));
+
+            // when
+            policy.check(content);
+
+            // then
+            verify(contentRepository).updateLlmInputTokens(FILE, LIMIT);
+        }
+
+        @Test
+        void 상한_초과로_거부해도_측정값을_기록한다() {
+            // given — 거부된 문서의 크기가 상한 조정 근거로 가장 중요하다
+            when(previewService.countGenerationInput(content))
+                    .thenReturn(new TokenCountPreview(MODEL, LIMIT - 9, 10));
+
+            // when & then
+            assertThatThrownBy(() -> policy.check(content)).isInstanceOf(LlmInputTokenLimitExceededException.class);
+            verify(contentRepository).updateLlmInputTokens(FILE, LIMIT + 1);
+        }
+
+        @Test
+        void 입력_초과_거절이면_거절_응답의_토큰_수를_기록한다() {
+            // given
+            when(previewService.countGenerationInput(content)).thenThrow(
+                    TokenCountException.inputTooLong("문서가 토큰 계산 한도를 초과했습니다.", 2_284_862, null));
+
+            // when & then
+            assertThatThrownBy(() -> policy.check(content)).isInstanceOf(LlmInputTokenLimitExceededException.class);
+            verify(contentRepository).updateLlmInputTokens(FILE, 2_284_862);
+        }
+
+        @Test
+        void 문서_해석_실패면_기록하지_않는다() {
+            // given — 숫자가 없으면 기존 값을 건드리지 않는다
+            when(previewService.countGenerationInput(content)).thenThrow(
+                    new TokenCountException(TokenCountException.FailureType.INVALID_MEDIA, "미디어를 해석하지 못했습니다."));
+
+            // when & then
+            assertThatThrownBy(() -> policy.check(content)).isInstanceOf(SourceParseException.class);
+            verifyNoInteractions(contentRepository);
+        }
+
+        @Test
+        void provider_장애면_기록하지_않는다() {
+            // given
+            when(previewService.countGenerationInput(content)).thenThrow(
+                    new TokenCountException(TokenCountException.FailureType.PROVIDER_FAILURE, "provider 장애"));
+
+            // when & then
+            assertThatThrownBy(() -> policy.check(content)).isInstanceOf(TokenCountException.class);
+            verifyNoInteractions(contentRepository);
+        }
+
+        @Test
+        void 기록에_실패하면_예외를_그대로_전파한다() {
+            // given — 중요 데이터라 기록 없이 생성하지 않는다(과금·잡 생성 전에 요청 실패)
+            when(previewService.countGenerationInput(content))
+                    .thenReturn(new TokenCountPreview(MODEL, 1_000, 0));
+            DataAccessResourceFailureException failure = new DataAccessResourceFailureException("DB 장애");
+            doThrow(failure).when(contentRepository).updateLlmInputTokens(FILE, 1_000);
+
+            // when & then
+            assertThatThrownBy(() -> policy.check(content)).isSameAs(failure);
+        }
+    }
+
+    @Nested
     class 설정값_검증 {
 
         @Test
         void 상한이_0이면_생성_시_예외를_던진다() {
             // when & then
-            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, 0, DOC_LIMIT))
+            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, contentRepository, 0, DOC_LIMIT))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
         @Test
         void 상한이_음수면_생성_시_예외를_던진다() {
             // when & then
-            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, -1, DOC_LIMIT))
+            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, contentRepository, -1, DOC_LIMIT))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
         @Test
         void 문서_바이트_상한이_0_이하면_생성_시_예외를_던진다() {
             // when & then
-            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, LIMIT, 0))
+            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, contentRepository, LIMIT, 0))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, LIMIT, -1))
+            assertThatThrownBy(() -> new LlmInputTokenPolicy(previewService, contentRepository, LIMIT, -1))
                     .isInstanceOf(IllegalArgumentException.class);
         }
     }

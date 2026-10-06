@@ -3,6 +3,8 @@ package kr.moondeuk.api.content.domain;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ContentTest {
@@ -88,6 +90,42 @@ class ContentTest {
             assertThat(content.getName()).isEqualTo("페이지");
             assertThat(content.getNotionPageId()).isEqualTo("notion-page-1");
             assertThat(content.getCreatedAt()).isEqualTo(createdAt);
+        }
+    }
+
+    @Nested
+    class LLM_입력_토큰_수 {
+
+        @Test
+        void 새로_만든_콘텐츠는_LLM_입력_토큰_수가_없다() {
+            // when
+            Content content = Content.create("content-1", "member-1", "note.pdf", FileType.PDF, 1L, "https://s3/note.pdf");
+
+            // then
+            assertThat(content.getLlmInputTokens()).isNull();
+        }
+
+        @Test
+        void reconstitute하면_LLM_입력_토큰_수가_보존된다() {
+            // when
+            Content content = Content.reconstitute("content-1", "member-1", "note.pdf", FileType.PDF, 1L,
+                    "https://s3/note.pdf", Instant.now(), null, 13_000);
+
+            // then
+            assertThat(content.getLlmInputTokens()).isEqualTo(13_000);
+        }
+
+        @Test
+        void refreshContent하면_LLM_입력_토큰_수가_비워진다() {
+            // given
+            Content content = Content.reconstitute("content-1", "member-1", "페이지", FileType.MD, 42L,
+                    "https://s3/page.md", Instant.now(), "notion-page-1", 13_000);
+
+            // when
+            content.refreshContent(99L, "https://s3/page.md");
+
+            // then
+            assertThat(content.getLlmInputTokens()).isNull();
         }
     }
 

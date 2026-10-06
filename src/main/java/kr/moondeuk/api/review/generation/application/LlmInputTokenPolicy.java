@@ -1,6 +1,7 @@
 package kr.moondeuk.api.review.generation.application;
 
 import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.dto.TokenCountPreview;
 import kr.moondeuk.api.review.generation.exception.LlmDocumentSizeLimitExceededException;
 import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
@@ -18,14 +19,19 @@ import org.springframework.stereotype.Component;
 // 재업로드도 같은 업로드 바이트 상한을 통과한 내용이라 폭발적 초과는 불가능하다.
 // 바이트 상한도 같이 본다(DEV-422): 이 정책은 통째(WHOLE_FILE) 경로 파일에만 걸리고, 통째 전송은 Bedrock Converse
 // 문서당 한도(4.5MB)를 받으므로 토큰과 별개로 문서 바이트도 검사한다. 업로드 한도(30MB)와 독립된 축이다.
+// 잰 토큰 수는 판정 전에 파일에 기록한다(DEV-606) — 통과·거부 모두, 숫자가 없는 계산 실패만 빼고. 기록 실패는 삼키지 않는다.
+// 측정(수 초) 중 같은 노션 페이지를 다시 가져오면 이전 내용의 값이 새 내용 행에 남을 수 있다 — 재가져오기는 S3 키를
+// 그대로 두고 객체만 덮어써 URL·크기로는 구분할 수 없다. 드물고 다음 생성 요청 때 고쳐지므로 위 TOCTOU 와 같이 수용한다.
 @Component
 public class LlmInputTokenPolicy {
 
     private final TokenCountPreviewService tokenCountPreviewService;
+    private final ContentRepository contentRepository;
     private final int maxInputTokens;
     private final long maxDocumentBytes;
 
     public LlmInputTokenPolicy(TokenCountPreviewService tokenCountPreviewService,
+                               ContentRepository contentRepository,
                                @Value("${app.ai.llm.max-input-tokens}") int maxInputTokens,
                                @Value("${app.ai.llm.max-document-bytes}") long maxDocumentBytes) {
         if (maxInputTokens <= 0) {
@@ -36,6 +42,7 @@ public class LlmInputTokenPolicy {
                     "app.ai.llm.max-document-bytes는 1 이상이어야 합니다: " + maxDocumentBytes);
         }
         this.tokenCountPreviewService = tokenCountPreviewService;
+        this.contentRepository = contentRepository;
         this.maxInputTokens = maxInputTokens;
         this.maxDocumentBytes = maxDocumentBytes;
     }
@@ -70,10 +77,12 @@ public class LlmInputTokenPolicy {
                 throw new SourceParseException(content.getId(), content.getName(), e);
             }
             if (e.failureType() == TokenCountException.FailureType.INPUT_TOO_LONG) {
+                contentRepository.updateLlmInputTokens(content.getId(), e.inputTokens());
                 throw new LlmInputTokenLimitExceededException(content.getId(), e.inputTokens(), maxInputTokens);
             }
             throw e;
         }
+        contentRepository.updateLlmInputTokens(content.getId(), count.totalTokens());
         if (count.totalTokens() > maxInputTokens) {
             throw new LlmInputTokenLimitExceededException(content.getId(), count.totalTokens(), maxInputTokens);
         }

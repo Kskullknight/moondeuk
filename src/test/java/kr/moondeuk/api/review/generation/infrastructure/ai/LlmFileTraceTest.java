@@ -123,6 +123,34 @@ class LlmFileTraceTest {
         }
 
         @Test
+        void LLM_입력_토큰_수를_트레이스_메타데이터로_남긴다() {
+            // when
+            fileTrace.inFileTrace("job-1", "member-1", "file-1", () -> {
+                fileTrace.tagLlmInputTokens(13_000);
+                return null;
+            });
+
+            // then
+            SpanData file = span(LlmFileTrace.SPAN_NAME);
+            assertThat(file.getAttributes().get(AttributeKey.longKey("langfuse.trace.metadata.llm_input_tokens")))
+                    .isEqualTo(13_000L);
+        }
+
+        @Test
+        void LLM_입력_토큰_수가_없으면_태그를_남기지_않는다() {
+            // when
+            fileTrace.inFileTrace("job-1", "member-1", "file-1", () -> {
+                fileTrace.tagLlmInputTokens(null);
+                return null;
+            });
+
+            // then
+            SpanData file = span(LlmFileTrace.SPAN_NAME);
+            assertThat(file.getAttributes().get(AttributeKey.longKey("langfuse.trace.metadata.llm_input_tokens")))
+                    .isNull();
+        }
+
+        @Test
         void 실패를_기록하면_파일_스팬이_ERROR가_되고_실패_코드를_남긴다() {
             // when
             fileTrace.inFileTrace("job-1", "member-1", "file-1", () -> {
