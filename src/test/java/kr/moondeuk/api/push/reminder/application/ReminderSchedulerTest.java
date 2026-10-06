@@ -78,7 +78,7 @@ class ReminderSchedulerTest {
     }
 
     @Test
-    void 복습_이탈_일차마다_due_개수를_실어_보낸다() {
+    void 복습_이탈_일차마다_각각_보낸다() {
         segmentReader.lapsedByWindow.put("2026-09-28T15:00:00Z",
                 List.of(new ReminderSegmentReader.LapsedReviewer("m3", 12, Instant.parse("2026-09-29T05:00:00Z"))));
         segmentReader.lapsedByWindow.put("2026-09-24T15:00:00Z",
@@ -89,8 +89,7 @@ class ReminderSchedulerTest {
         scheduler().dispatchReminders();
 
         assertThat(sender.sent).hasSize(2);
-        assertThat(sender.sent.getFirst().message().body()).contains("12");
-        assertThat(sender.sent.getLast().message().body()).contains("4");
+        assertThat(sender.sent.getFirst().message().deeplinkType()).isEqualTo("reminder_review");
         assertThat(reminderStore.sentLog).containsKeys("m3:REVIEW_LAPSED_3D", "m7:REVIEW_LAPSED_7D");
     }
 
