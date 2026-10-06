@@ -7,7 +7,6 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.FolderTitlePromptProv
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -31,20 +30,21 @@ public class FolderTitleGenerator {
     private final boolean enabled;
     private final String modelId;
 
-    public FolderTitleGenerator(@Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+    // 라우터(@Primary)를 받는다 — 폴더 제목 모델도 접두사로 벤더가 정해진다(DEV-596)
+    public FolderTitleGenerator(LlmClient llmClient,
                                 FolderTitlePromptProvider prompts,
                                 FolderNamingPolicy namingPolicy,
                                 BedrockConcurrencyLimiter limiter,
                                 MeterRegistry meterRegistry,
                                 @Value("${app.review.generation.folder-title.enabled}") boolean enabled,
-                                @Value("${app.review.generation.folder-title.model-id}") String modelId) {
+                                GenerationModels models) {
         this.llmClient = llmClient;
         this.prompts = prompts;
         this.namingPolicy = namingPolicy;
         this.limiter = limiter;
         this.meterRegistry = meterRegistry;
         this.enabled = enabled;
-        this.modelId = modelId;
+        this.modelId = models.folderTitle();
     }
 
     public String generate(String fallbackName, List<QuizCommand> commands) {

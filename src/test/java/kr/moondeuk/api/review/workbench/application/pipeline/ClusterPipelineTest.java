@@ -9,6 +9,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
@@ -20,7 +21,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.core.task.SyncTaskExecutor;
 
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
-import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.ConceptExtractionEmptyException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -105,19 +106,11 @@ class ClusterPipelineTest {
     }
 
     @Test
-    void 생성_모델이_없으면_프로덕션_기본_경로를_쓴다() {
-        when(extractor.extract(eq(CHUNKS), any()))
-                .thenReturn(new ConceptExtractor.Extraction("목표", List.of("A: a"), EXTRACT_CALL));
-        when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenReturn(List.of(quiz("q")));
-
-        // when — 개념 1개 → k=1, 클러스터 하나
-        PipelineResult result = pipeline().run(CHUNKS, context(25, null));
-
-        // then
-        verify(llmClient).generateQuizCommandsFromMarkdown(eq("가0\n\n나1\n\n가2\n\n나3"), anyString());
-        verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString(), anyString(), anyString());
-        assertThat(result.quizzes()).hasSize(1);
-        assertThat(result.groups().get(0).chunks()).containsExactly(0, 1, 2, 3);
+    void 생성_모델이_없으면_숨은_기본_모델로_가지_않고_거부한다() {
+        // DEV-596 — 예전엔 null 이면 Bedrock 클라이언트 기본 모델로 조용히 갔다. 워크벤치 실행은 기본 생성 모델로 채워 넘긴다
+        assertThatThrownBy(() -> pipeline().run(CHUNKS, context(25, null)))
+                .isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(llmClient);
     }
 
     @Test
@@ -143,9 +136,9 @@ class ClusterPipelineTest {
         when(extractor.extract(eq(CHUNKS), any()))
                 .thenReturn(new ConceptExtractor.Extraction("", List.of(), EXTRACT_CALL));
 
-        // DEV-568 — 판독 불가 자료는 EMPTY_CONTENT로 분류돼야 하므로 EmptyQuizSourceException을 던진다
+        // DEV-568·DEV-598 — 판독 불가 자료는 CONCEPT_EXTRACTION_EMPTY로 분류돼야 하므로 ConceptExtractionEmptyException을 던진다
         assertThatThrownBy(() -> pipeline().run(CHUNKS, context(25, "gen-model")))
-                .isInstanceOf(EmptyQuizSourceException.class);
+                .isInstanceOf(ConceptExtractionEmptyException.class);
         verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString(), anyString(), anyString());
     }
 
@@ -253,5 +246,24 @@ class ClusterPipelineTest {
         assertThat(ClusterQuizGenerator.chooseK(10, 25, 1)).isEqualTo(new ClusterQuizGenerator.KChoice(1, "chunks"));
         // 동률은 concepts > budget > chunks 순으로 출처를 밝힌다
         assertThat(ClusterQuizGenerator.chooseK(5, 5, 6)).isEqualTo(new ClusterQuizGenerator.KChoice(5, "concepts"));
+    }
+
+    @Test
+    void 슬롯_옵션의_개념_모델은_개념_추출에만_쓰이고_생성은_생성_모델이다() {
+        // given
+        when(extractor.extract(eq(CHUNKS), eq("concept-model")))
+                .thenReturn(new ConceptExtractor.Extraction("학습 목표 요약", List.of("A: a", "B: b"), EXTRACT_CALL));
+        when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), anyString()))
+                .thenAnswer(inv -> List.of(quiz("Q:" + inv.getArgument(1))));
+
+        // when
+        PipelineResult result = pipeline().run(CHUNKS, context(25, "gen-model",
+                Map.of("conceptModelId", "concept-model")));
+
+        // then
+        assertThat(result.quizzes()).hasSize(2);
+        verify(extractor).extract(eq(CHUNKS), eq("concept-model"));
+        verify(extractor, never()).extract(eq(CHUNKS), eq("gen-model"));
+        verify(llmClient, times(2)).generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), anyString());
     }
 }

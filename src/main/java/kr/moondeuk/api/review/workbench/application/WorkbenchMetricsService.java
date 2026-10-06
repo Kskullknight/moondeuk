@@ -32,7 +32,7 @@ public class WorkbenchMetricsService {
         Map<String, PipelineMetrics> metrics = new LinkedHashMap<>();
         run.outcomes().forEach((pipelineId, outcome) -> {
             if (outcome.isSucceeded()) {
-                metrics.put(pipelineId, compute(outcome, run.chunkCount()));
+                metrics.put(pipelineId, compute(outcome, run.chunkCountOf(pipelineId)));
             }
         });
         return metrics;

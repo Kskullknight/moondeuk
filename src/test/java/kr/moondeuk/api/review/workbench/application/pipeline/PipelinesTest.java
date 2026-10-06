@@ -25,7 +25,7 @@ class PipelinesTest {
 
     private static final List<Chunk> CHUNKS = List.of(Chunk.of("청크0"), Chunk.of("청크1"), Chunk.of("청크2"));
     private static final PipelineContext CONTEXT = new PipelineContext(
-            () -> List.of(new float[]{1f}, new float[]{1f}, new float[]{1f}), "model", null, 25, Map.of());
+            () -> List.of(new float[]{1f}, new float[]{1f}, new float[]{1f}), "model", "ctx-gen", 25, Map.of());
     private static final PipelineContext WITH_GEN_MODEL = new PipelineContext(
             () -> List.of(new float[]{1f}, new float[]{1f}, new float[]{1f}), "model", "gen-model", 25, Map.of());
 
@@ -44,7 +44,7 @@ class PipelinesTest {
         void 문서를_통째로_한_번에_생성하고_출처는_없다() {
             // given
             LlmClient llmClient = mock(LlmClient.class);
-            when(llmClient.generateQuizCommandsFromMarkdown(eq("청크0\n\n청크1\n\n청크2"), anyString()))
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("ctx-gen"), eq("청크0\n\n청크1\n\n청크2"), anyString()))
                     .thenReturn(List.of(quiz("q1"), quiz("q2")));
 
             // when
@@ -77,12 +77,53 @@ class PipelinesTest {
             assertThat(result.quizzes()).hasSize(1);
             assertThat(result.steps().get(0).modelId()).isEqualTo("gen-model");
             assertThat(result.meta()).containsEntry("budget", 25);
-            verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString());
+        }
+
+        @Test
+        void 슬롯_옵션의_생성_모델이_실행_기본_모델을_덮어쓴다() {
+            // given — 실행 모델 gen-model, 슬롯 옵션 slot-model
+            LlmClient llmClient = mock(LlmClient.class);
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("slot-model"), anyString(), anyString()))
+                    .thenReturn(List.of(quiz("q1")));
+            PipelineContext ctx = new PipelineContext(() -> List.of(), "model", "gen-model", 25,
+                    Map.of("generationModelId", "slot-model"));
+
+            // when
+            PipelineResult result = baseline(llmClient).run(CHUNKS, ctx);
+
+            // then
+            assertThat(result.steps().get(0).modelId()).isEqualTo("slot-model");
+            verify(llmClient, never()).generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), anyString());
         }
     }
 
     @Nested
     class 컨텍스트 {
+
+        @Test
+        void 역할별_모델은_슬롯_옵션_실행_기본_생성_모델_순으로_후퇴한다() {
+            // 옵션 없음 → 실행 단위 값, importance·concept 은 생성 모델
+            PipelineContext plain = new PipelineContext(() -> List.of(), "sum", "gen", 1, Map.of());
+            assertThat(plain.summaryModel()).isEqualTo("sum");
+            assertThat(plain.generationModel()).isEqualTo("gen");
+            assertThat(plain.importanceModel()).isEqualTo("gen");
+            assertThat(plain.conceptModel()).isEqualTo("gen");
+
+            // 옵션 지정 → 옵션. 빈 문자열은 미지정. importance 미지정이면 슬롯이 덮어쓴 생성 모델을 따른다
+            PipelineContext overridden = new PipelineContext(() -> List.of(), "sum", "gen", 1, Map.of(
+                    "summaryModelId", " slot-sum ", "generationModelId", "slot-gen", "conceptModelId", "slot-concept",
+                    "importanceModelId", ""));
+            assertThat(overridden.summaryModel()).isEqualTo("slot-sum");
+            assertThat(overridden.generationModel()).isEqualTo("slot-gen");
+            assertThat(overridden.importanceModel()).isEqualTo("slot-gen");
+            assertThat(overridden.conceptModel()).isEqualTo("slot-concept");
+
+            // 실행 생성 모델 null + 옵션 없음 → 생성 계열 전부 null (운영 실행은 WorkbenchRunService 가 기본 생성 모델로 채워 넘긴다)
+            PipelineContext production = new PipelineContext(() -> List.of(), "sum", null, 1, Map.of());
+            assertThat(production.generationModel()).isNull();
+            assertThat(production.importanceModel()).isNull();
+            assertThat(production.conceptModel()).isNull();
+        }
 
         @Test
         void 정수_옵션은_없으면_기본값이고_숫자면_변환한다() {

@@ -20,6 +20,7 @@ import kr.moondeuk.api.member.domain.repository.AppleCredentialRepository;
 import kr.moondeuk.api.member.domain.repository.RefreshTokenRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.MemberJpaRepository;
 import kr.moondeuk.api.push.repository.PushScheduleStore;
+import kr.moondeuk.api.push.reminder.repository.ReminderStore;
 import kr.moondeuk.api.push.repository.PushTokenStore;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobJpaRepository;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderJpaEntity;
@@ -64,6 +65,7 @@ public class MemberPurgeService {
     private final RevenueCatCustomerDeleter revenueCatCustomerDeleter;
     private final PushTokenStore pushTokenStore;
     private final PushScheduleStore pushScheduleStore;
+    private final ReminderStore reminderStore;
 
     @Transactional(readOnly = true)
     public List<Member> findExpired(Instant threshold) {
@@ -148,6 +150,7 @@ public class MemberPurgeService {
         // 5.8. 푸시 토큰·발사 예약 (DEV-528)
         pushTokenStore.deleteAllByMemberId(memberId);
         pushScheduleStore.delete(memberId);
+        reminderStore.deleteAllByMemberId(memberId);
 
         // 6. 토큰·회원 본체
         refreshTokenRepository.deleteAllByMemberId(memberId);

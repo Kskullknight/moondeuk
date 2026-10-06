@@ -9,7 +9,6 @@ import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult.GeneratedQuiz;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult.Group;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -26,7 +25,7 @@ public class BaselinePipeline implements QuizPipeline {
     private final LlmClient llmClient;
     private final StackedSummaryPromptProvider promptProvider;
 
-    public BaselinePipeline(@Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+    public BaselinePipeline(LlmClient llmClient,
                             StackedSummaryPromptProvider promptProvider) {
         this.llmClient = llmClient;
         this.promptProvider = promptProvider;
@@ -42,9 +41,8 @@ public class BaselinePipeline implements QuizPipeline {
         String markdown = chunks.stream().map(Chunk::getText).collect(Collectors.joining("\n\n"));
         long start = System.nanoTime();
         String instruction = promptProvider.countInstruction(context.totalBudget());
-        List<QuizCommand> quizzes = context.generationModelId() == null
-                ? llmClient.generateQuizCommandsFromMarkdown(markdown, instruction)
-                : llmClient.generateQuizCommandsFromMarkdown(context.generationModelId(), markdown, instruction);
+        String generationModelId = context.generationModel();
+        List<QuizCommand> quizzes = llmClient.generateQuizCommandsFromMarkdown(generationModelId, markdown, instruction);
         long durationMs = (System.nanoTime() - start) / 1_000_000;
         int outputTokens = quizzes.stream()
                 .mapToInt(q -> TokenEstimator.estimateTokens(q.question() + q.answer() + String.join("", q.choices())))
@@ -52,7 +50,7 @@ public class BaselinePipeline implements QuizPipeline {
         return new PipelineResult(
                 quizzes.stream().map(q -> new GeneratedQuiz(q.question(), q.answer(), q.choices(), null)).toList(),
                 List.of(new Group(1, 0, chunks.size(), 0, null, quizzes.size(), quizzes.size())),
-                List.of(new LlmCallRecord("generate", null, context.generationModelId(), TokenEstimator.estimateTokens(markdown) + TokenEstimator.estimateTokens(instruction),
+                List.of(new LlmCallRecord("generate", null, generationModelId, TokenEstimator.estimateTokens(markdown) + TokenEstimator.estimateTokens(instruction),
                         outputTokens, durationMs)),
                 Map.of("budget", context.totalBudget()));
     }

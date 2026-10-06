@@ -491,7 +491,7 @@ class ReviewServiceTest {
 
         RecordingGenerationService() {
             super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                    null);
+                    null, null);
         }
 
         @Override

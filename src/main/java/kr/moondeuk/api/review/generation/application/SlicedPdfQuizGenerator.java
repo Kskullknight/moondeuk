@@ -33,6 +33,7 @@ public class SlicedPdfQuizGenerator {
     private final PdfSlicingService slicingService;
     private final PdfSliceStore sliceStore;
     private final LlmClient llmClient;
+    private final GenerationModels models;
     private final StackedSummaryPromptProvider promptProvider;
     private final TaskExecutor executor;
     private final BedrockConcurrencyLimiter limiter;
@@ -42,10 +43,11 @@ public class SlicedPdfQuizGenerator {
 
     public SlicedPdfQuizGenerator(PdfSlicingService slicingService,
                                   PdfSliceStore sliceStore,
-                                  @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+                                  LlmClient llmClient,
                                   StackedSummaryPromptProvider promptProvider,
                                   @Qualifier("virtualTaskExecutor") TaskExecutor executor,
                                   BedrockConcurrencyLimiter limiter,
+                                  GenerationModels models,
                                   @Value("${app.review.generation.cluster.total-budget}") int totalBudget,
                                   @Value("${app.review.split.pdf-max-slice-bytes}") long maxSliceBytes,
                                   @Value("${app.review.generation.pdf.max-pages-per-slice}") int maxPagesPerSlice) {
@@ -58,6 +60,7 @@ public class SlicedPdfQuizGenerator {
         this.slicingService = slicingService;
         this.sliceStore = sliceStore;
         this.llmClient = llmClient;
+        this.models = models;
         this.promptProvider = promptProvider;
         this.executor = executor;
         this.limiter = limiter;
@@ -72,7 +75,7 @@ public class SlicedPdfQuizGenerator {
         List<PdfSliceArtifact> slices = sliced.slices();
         if (slices.size() <= 1) {
             // 분할이 무의미하면 WHOLE_FILE 과 같은 통째 호출 — 슬라이스 파생물은 TTL 로 정리된다
-            return llmClient.generateQuizCommands(QuizSourceDocument.withoutImages(content.getUrl()), "");
+            return llmClient.generateQuizCommands(models.generation(), QuizSourceDocument.withoutImages(content.getUrl()), "");
         }
         int perSlice = (int) Math.ceil(totalBudget / (double) slices.size());
         String instruction = promptProvider.countInstruction(perSlice);
@@ -107,7 +110,7 @@ public class SlicedPdfQuizGenerator {
     private List<QuizCommand> generateSlice(int index, String url, String instruction, int perSlice) {
         List<QuizCommand> quizzes;
         try {
-            quizzes = llmClient.generateQuizCommands(QuizSourceDocument.withoutImages(url), instruction);
+            quizzes = llmClient.generateQuizCommands(models.generation(), QuizSourceDocument.withoutImages(url), instruction);
         } catch (NoValidQuizException e) {
             log.warn("슬라이스 유효 문항 없음 [slice={}]", index);
             return List.of();

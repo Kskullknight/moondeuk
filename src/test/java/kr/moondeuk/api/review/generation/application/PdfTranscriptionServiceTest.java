@@ -19,7 +19,7 @@ import org.springframework.core.task.SyncTaskExecutor;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.application.dto.PdfSplitPreviewResult;
-import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.TranscriptionEmptyException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -94,7 +94,7 @@ class PdfTranscriptionServiceTest {
     }
 
     @Test
-    void 빈_텍스트_변환은_건너뛰고_전부_비면_빈_소스_예외다() {
+    void 빈_텍스트_변환은_건너뛰고_전부_비면_전사_결과_없음_예외다() {
         // given — 표지처럼 텍스트가 없는 슬라이스는 건너뛰고, 나머지가 살아있으면 그 청크만 남는다
         stubSlices(slice(1, 2, "k1"), slice(2, 3, "k2"));
         llmClient.transcripts.put(sliceStore.urlOf("k1"), "   ");
@@ -102,12 +102,12 @@ class PdfTranscriptionServiceTest {
 
         assertThat(service(true).transcribe(PDF)).extracting(Chunk::getText).containsExactly("본문 있음");
 
-        // given — 전부 비면 빈 소스 예외
+        // given — 전부 비면 전사 결과 없음 예외(TRANSCRIPTION_EMPTY, DEV-598)
         transcriptStore = new FakePdfTranscriptStore();
         llmClient.transcripts.put(sliceStore.urlOf("k1"), "");
         llmClient.transcripts.put(sliceStore.urlOf("k2"), "   ");
 
-        assertThatThrownBy(() -> service(true).transcribe(PDF)).isInstanceOf(EmptyQuizSourceException.class);
+        assertThatThrownBy(() -> service(true).transcribe(PDF)).isInstanceOf(TranscriptionEmptyException.class);
     }
 
     @Test

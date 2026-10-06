@@ -43,7 +43,7 @@ public class ClusterPipeline implements QuizPipeline {
                 context.boolOption("injectLearningGoal", true),
                 Math.max(1, context.intOption("leidenNeighbors", 10)),
                 resolution == null ? 1.0 : resolution,
-                context.totalBudget(), context.generationModelId(), context.summaryModelId());
+                context.totalBudget(), context.generationModel(), context.conceptModel(), context.summaryModel());
         ClusterGeneration generation = generator.generate(chunks, context.chunkEmbeddings(), options);
 
         List<GeneratedQuiz> quizzes = new ArrayList<>();

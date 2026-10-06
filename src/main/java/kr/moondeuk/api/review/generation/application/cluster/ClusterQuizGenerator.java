@@ -15,9 +15,12 @@ import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Component;
 
 import kr.moondeuk.api.review.generation.application.cluster.ClusterGeneration.ClusterQuizzes;
+import kr.moondeuk.api.review.generation.application.cluster.ClusterGeneration.ClusterQuizzes.EmptyReason;
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.domain.TokenEstimator;
+import kr.moondeuk.api.review.generation.exception.ConceptExtractionEmptyException;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.NotQuizzableSourceException;
 import kr.moondeuk.api.review.generation.domain.cluster.AgglomerativeClusterer;
 import kr.moondeuk.api.review.generation.domain.cluster.ClusterPlan;
 import kr.moondeuk.api.review.generation.domain.cluster.LeidenClusterer;
@@ -49,7 +52,7 @@ public class ClusterQuizGenerator {
     private final BedrockConcurrencyLimiter limiter;
     private final int maxInputTokens;
 
-    public ClusterQuizGenerator(@Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+    public ClusterQuizGenerator(LlmClient llmClient,
                                 ConceptExtractor conceptExtractor,
                                 ClusterPromptProvider promptProvider,
                                 @Qualifier("virtualTaskExecutor") TaskExecutor executor,
@@ -70,12 +73,13 @@ public class ClusterQuizGenerator {
         List<LlmCallRecord> contextCalls = new ArrayList<>();
         String learningGoal;
         if (kMethod.equals("concepts")) {
-            extraction = conceptExtractor.extract(chunks, options.generationModelId());
+            extraction = conceptExtractor.extract(chunks, options.conceptModelId());
             if (extraction.concepts().isEmpty()) {
-                // 판독 불가·무의미 자료 — EMPTY_CONTENT(재시도 무의미)로 분류돼야 하므로 IllegalState(UNKNOWN)가 아니다 (DEV-568)
+                // 판독 불가·무의미 자료 — CONCEPT_EXTRACTION_EMPTY(재시도 무의미)로 분류돼야 하므로 IllegalState(UNKNOWN)가 아니다
+                // (DEV-568, DEV-598)
                 log.warn("개념 추출 결과가 비어 있어 생성 실패 처리 [learningGoal 길이={}]",
                         extraction.learningGoal() == null ? 0 : extraction.learningGoal().length());
-                throw new EmptyQuizSourceException();
+                throw new ConceptExtractionEmptyException();
             }
             learningGoal = extraction.learningGoal();
             contextCalls.add(extraction.call());
@@ -211,15 +215,16 @@ public class ClusterQuizGenerator {
         String markdown = members.stream().map(i -> chunks.get(i).getText()).collect(Collectors.joining("\n\n"));
         long start = System.nanoTime();
         List<QuizCommand> quizzes;
+        EmptyReason emptyReason = EmptyReason.NONE;
         try {
-            quizzes = generationModelId == null
-                    ? llmClient.generateQuizCommandsFromMarkdown(markdown, instruction)
-                    : llmClient.generateQuizCommandsFromMarkdown(generationModelId, markdown, instruction);
-        } catch (NoValidQuizException | EmptyQuizSourceException e) {
+            quizzes = llmClient.generateQuizCommandsFromMarkdown(generationModelId, markdown, instruction);
+        } catch (NotQuizzableSourceException | NoValidQuizException | EmptyQuizSourceException e) {
             // 클러스터 하나가 유효 문항 0개(구조 불량·거절 선언 모두)여도 파일 전체를 실패시키지 않는다 — 빈 클러스터로
             // 남겨 상위(emptyClusterIndexes·meta.emptyClusters)가 보고하고, 전부 비었을 때만 파일을 실패시킨다 (DEV-422)
+            // 빈 이유를 남겨 전부 거절이면 상위가 NOT_QUIZZABLE_SOURCE 로 분류한다 — 빈 마크다운은 구조 불량과 같이 본다 (DEV-598)
             log.warn("클러스터 유효 문항 없음 [cluster={}, 사유={}]", index, e.getClass().getSimpleName());
             quizzes = List.of();
+            emptyReason = e instanceof NotQuizzableSourceException ? EmptyReason.REFUSED : EmptyReason.INVALID;
         }
         long durationMs = (System.nanoTime() - start) / 1_000_000;
         if (quizzes.size() > count) {
@@ -232,7 +237,7 @@ public class ClusterQuizGenerator {
         return new ClusterQuizzes(index, members, List.copyOf(quizzes),
                 new LlmCallRecord("generate", index, generationModelId,
                         TokenEstimator.estimateTokens(markdown) + TokenEstimator.estimateTokens(instruction),
-                        outputTokens, durationMs), count);
+                        outputTokens, durationMs), count, emptyReason);
     }
 
     public record KChoice(int value, String source) {

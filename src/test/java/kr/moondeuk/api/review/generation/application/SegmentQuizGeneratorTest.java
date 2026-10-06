@@ -97,15 +97,15 @@ class SegmentQuizGeneratorTest {
         @Test
         void 중요도를_평가한_뒤_배분_수만큼_세그먼트_원문으로_생성한다() {
             // given — 세그먼트 [0,2) 가중치 6, [2,3) 가중치 3, 예산 3 → 2 / 1
-            when(llmClient.rateSegments(isNull(), anyString(), anyString(), eq(2))).thenReturn(ratings(6, 3));
-            when(llmClient.generateQuizCommandsFromMarkdown(eq("청크0\n\n청크1"), anyString()))
+            when(llmClient.rateSegments(eq("gen-model"), anyString(), anyString(), eq(2))).thenReturn(ratings(6, 3));
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), eq("청크0\n\n청크1"), anyString()))
                     .thenReturn(List.of(quiz("q1"), quiz("q2")));
-            when(llmClient.generateQuizCommandsFromMarkdown(eq("청크2"), anyString()))
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), eq("청크2"), anyString()))
                     .thenReturn(List.of(quiz("q3")));
 
             // when
             SegmentGeneration result = generator.generate(CHUNKS,
-                    List.of(new SegmentSpec(0, 2, "요약A"), new SegmentSpec(2, 3, "요약B")), 3);
+                    List.of(new SegmentSpec(0, 2, "요약A"), new SegmentSpec(2, 3, "요약B")), 3, "gen-model");
 
             // then
             assertThat(result.segments()).extracting(s -> s.allocated()).containsExactly(2, 1);
@@ -118,33 +118,33 @@ class SegmentQuizGeneratorTest {
         @Test
         void 평가_입력은_세그먼트_요약이고_지시문에는_배분_수가_담긴다() {
             // given
-            when(llmClient.rateSegments(isNull(), anyString(), anyString(), anyInt())).thenReturn(ratings(5));
-            when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenReturn(List.of(quiz("q")));
+            when(llmClient.rateSegments(eq("gen-model"), anyString(), anyString(), anyInt())).thenReturn(ratings(5));
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), anyString())).thenReturn(List.of(quiz("q")));
 
             // when
-            generator.generate(CHUNKS, List.of(new SegmentSpec(0, 3, "요약A")), 2);
+            generator.generate(CHUNKS, List.of(new SegmentSpec(0, 3, "요약A")), 2, "gen-model");
 
             // then
             ArgumentCaptor<String> ratePrompt = ArgumentCaptor.forClass(String.class);
-            verify(llmClient).rateSegments(isNull(), anyString(), ratePrompt.capture(), eq(1));
+            verify(llmClient).rateSegments(eq("gen-model"), anyString(), ratePrompt.capture(), eq(1));
             assertThat(ratePrompt.getValue()).contains("요약A").contains("2");
             ArgumentCaptor<String> instruction = ArgumentCaptor.forClass(String.class);
-            verify(llmClient).generateQuizCommandsFromMarkdown(anyString(), instruction.capture());
+            verify(llmClient).generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), instruction.capture());
             assertThat(instruction.getValue()).contains("2문제");
         }
 
         @Test
         void 가중치_0_세그먼트는_생성을_건너뛴다() {
             // given
-            when(llmClient.rateSegments(isNull(), anyString(), anyString(), eq(2))).thenReturn(ratings(0, 5));
-            when(llmClient.generateQuizCommandsFromMarkdown(eq("청크2"), anyString())).thenReturn(List.of(quiz("q")));
+            when(llmClient.rateSegments(eq("gen-model"), anyString(), anyString(), eq(2))).thenReturn(ratings(0, 5));
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), eq("청크2"), anyString())).thenReturn(List.of(quiz("q")));
 
             // when
             SegmentGeneration result = generator.generate(CHUNKS,
-                    List.of(new SegmentSpec(0, 2, "A"), new SegmentSpec(2, 3, "B")), 5);
+                    List.of(new SegmentSpec(0, 2, "A"), new SegmentSpec(2, 3, "B")), 5, "gen-model");
 
             // then
-            verify(llmClient, never()).generateQuizCommandsFromMarkdown(eq("청크0\n\n청크1"), anyString());
+            verify(llmClient, never()).generateQuizCommandsFromMarkdown(eq("gen-model"), eq("청크0\n\n청크1"), anyString());
             assertThat(result.segments().get(0).allocated()).isZero();
             assertThat(result.segments().get(0).quizCount()).isZero();
             assertThat(result.allQuizzes()).hasSize(1);
@@ -153,12 +153,12 @@ class SegmentQuizGeneratorTest {
         @Test
         void 생성이_배분_수보다_많으면_잘라낸다() {
             // given
-            when(llmClient.rateSegments(isNull(), anyString(), anyString(), anyInt())).thenReturn(ratings(5));
-            when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString()))
+            when(llmClient.rateSegments(eq("gen-model"), anyString(), anyString(), anyInt())).thenReturn(ratings(5));
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), anyString()))
                     .thenReturn(List.of(quiz("q1"), quiz("q2")));
 
             // when
-            SegmentGeneration result = generator.generate(CHUNKS, List.of(new SegmentSpec(0, 3, "A")), 1);
+            SegmentGeneration result = generator.generate(CHUNKS, List.of(new SegmentSpec(0, 3, "A")), 1, "gen-model");
 
             // then
             assertThat(result.segments().get(0).quizzes()).hasSize(1);
@@ -168,12 +168,12 @@ class SegmentQuizGeneratorTest {
         @Test
         void 호출_기록에_평가_1회와_세그먼트별_생성이_남는다() {
             // given
-            when(llmClient.rateSegments(isNull(), anyString(), anyString(), eq(2))).thenReturn(ratings(5, 0));
-            when(llmClient.generateQuizCommandsFromMarkdown(anyString(), anyString())).thenReturn(List.of(quiz("q")));
+            when(llmClient.rateSegments(eq("gen-model"), anyString(), anyString(), eq(2))).thenReturn(ratings(5, 0));
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), anyString())).thenReturn(List.of(quiz("q")));
 
             // when
             SegmentGeneration result = generator.generate(CHUNKS,
-                    List.of(new SegmentSpec(0, 2, "A"), new SegmentSpec(2, 3, "B")), 3);
+                    List.of(new SegmentSpec(0, 2, "A"), new SegmentSpec(2, 3, "B")), 3, "gen-model");
 
             // then
             assertThat(result.calls()).extracting(LlmCallRecord::kind).containsExactly("allocate", "generate");
@@ -193,7 +193,23 @@ class SegmentQuizGeneratorTest {
             // then
             assertThat(result.allQuizzes()).hasSize(1);
             assertThat(result.calls()).extracting(LlmCallRecord::modelId).containsExactly("gen-model", "gen-model");
-            verify(llmClient, never()).generateQuizCommandsFromMarkdown(anyString(), anyString());
+        }
+
+        @Test
+        void 중요도_모델을_따로_지정하면_평가만_그_모델로_호출하고_생성은_생성_모델이다() {
+            // given
+            when(llmClient.rateSegments(eq("imp-model"), anyString(), anyString(), eq(1))).thenReturn(ratings(5));
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), anyString()))
+                    .thenReturn(List.of(quiz("q")));
+
+            // when
+            SegmentGeneration result = generator.generate(CHUNKS, List.of(new SegmentSpec(0, 3, "A")), 3,
+                    "gen-model", "imp-model");
+
+            // then
+            assertThat(result.allQuizzes()).hasSize(1);
+            assertThat(result.calls()).extracting(LlmCallRecord::modelId).containsExactly("imp-model", "gen-model");
+            verify(llmClient, never()).rateSegments(eq("gen-model"), anyString(), anyString(), anyInt());
         }
     }
 }

@@ -104,7 +104,67 @@ class WorkbenchRunServiceTest {
         return new WorkbenchRunService(splitPreviewService, contentRepository, transcriptionService,
                 List.of(pipelines), embeddingClient, registry,
                 metricsService, fileStore, costSource, new SyncTaskExecutor(),
-                Clock.fixed(Instant.parse("2026-08-25T00:00:00Z"), ZoneOffset.UTC), 25);
+                Clock.fixed(Instant.parse("2026-08-25T00:00:00Z"), ZoneOffset.UTC), 25, "default-summary",
+                "default-generation");
+    }
+
+    @Test
+    void 요약_모델을_생략하거나_비우면_서버_기본_요약_모델을_쓴다() {
+        // given
+        java.util.List<String> seen = new java.util.ArrayList<>();
+        QuizPipeline probe = pipeline("probe", ctx -> {
+            seen.add(ctx.summaryModelId());
+            return EMPTY;
+        });
+        WorkbenchRunService service = service(probe);
+
+        // when
+        service.start(MEMBER, FILE, List.of("probe"), null, Map.of());
+        service.start(MEMBER, FILE, List.of("probe"), " ", Map.of());
+        WorkbenchRun chosen = service.start(MEMBER, FILE, List.of("probe"), " my-model ", Map.of());
+
+        // then
+        assertThat(seen).containsExactly("default-summary", "default-summary", "my-model");
+        assertThat(chosen.summaryModelId()).isEqualTo("my-model");
+    }
+
+    @Test
+    void 슬롯별_텍스트_변환_모델로_모델당_한_번만_변환하고_슬롯마다_자기_청크를_쓴다() {
+        // given — a·c 는 haiku(3청크), b 는 기본 모델(2청크)
+        when(transcriptionService.defaultModelId()).thenReturn("default-model");
+        when(transcriptionService.transcribe(PDF, "haiku"))
+                .thenReturn(List.of(Chunk.of("1"), Chunk.of("2"), Chunk.of("3")));
+        when(transcriptionService.transcribe(PDF, "default-model")).thenReturn(List.of(Chunk.of("1"), Chunk.of("2")));
+        Map<String, Integer> seen = new java.util.concurrent.ConcurrentHashMap<>();
+        QuizPipeline probe = new QuizPipeline() {
+            @Override
+            public String id() {
+                return "probe";
+            }
+
+            @Override
+            public PipelineResult run(List<Chunk> chunks, PipelineContext context) {
+                seen.put(WorkbenchTraceContext.pipeline(), chunks.size());
+                return EMPTY;
+            }
+        };
+        List<RunSlot> slots = List.of(
+                new RunSlot(null, "probe", Map.of("transcribeModelId", "haiku")),
+                new RunSlot(null, "probe", Map.of()),
+                new RunSlot(null, "probe", Map.of("transcribeModelId", " haiku ")));
+
+        // when
+        WorkbenchRun started = service(probe).startSlots(MEMBER, PDF_FILE, null, null, null, null, null, slots, null);
+        WorkbenchRun run = registry.find(started.runId()).orElseThrow();
+
+        // then — 변환은 모델마다 1회, 슬롯별 청크 수가 기록되고 실행 청크 수는 최대값
+        verify(transcriptionService, times(1)).transcribe(PDF, "haiku");
+        verify(transcriptionService, times(1)).transcribe(PDF, "default-model");
+        assertThat(seen).containsEntry("probe#1", 3).containsEntry("probe#2", 2).containsEntry("probe#3", 3);
+        assertThat(run.slotChunkCounts()).containsEntry("probe#1", 3).containsEntry("probe#2", 2).containsEntry("probe#3", 3);
+        assertThat(run.chunkCount()).isEqualTo(3);
+        assertThat(run.transcribeModelId()).isEqualTo("default-model");
+        assertThat(run.status()).isEqualTo(RunStatus.COMPLETED);
     }
 
     @Test
@@ -205,8 +265,6 @@ class WorkbenchRunServiceTest {
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("ghost");
         assertThatThrownBy(() -> service(okPipeline).start(MEMBER, FILE, List.of(), "model", Map.of()))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> service(okPipeline).start(MEMBER, FILE, List.of("ok"), " ", Map.of()))
-                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -278,7 +336,8 @@ class WorkbenchRunServiceTest {
     }
 
     @Test
-    void 생성_모델은_컨텍스트로_전달되고_공백이면_null이다() {
+    void 생성_모델은_컨텍스트로_전달되고_공백이면_서버_기본_생성_모델이다() {
+        // "(기본)" 표시(/api/dev/config defaultGenerationModel = 운영 생성 모델 설정)와 실제 실행이 같아야 한다 (DEV-590)
         // given
         java.util.List<String> seen = new java.util.ArrayList<>();
         QuizPipeline probe = pipeline("probe", ctx -> {
@@ -292,7 +351,7 @@ class WorkbenchRunServiceTest {
         service.start(MEMBER, FILE, List.of("probe"), "model", " ", null, Map.of());
 
         // then
-        assertThat(seen).containsExactly("gen-model", null);
+        assertThat(seen).containsExactly("gen-model", "default-generation");
     }
 
     @Test

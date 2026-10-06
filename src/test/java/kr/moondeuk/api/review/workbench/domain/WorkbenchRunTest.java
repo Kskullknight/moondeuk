@@ -30,6 +30,21 @@ class WorkbenchRunTest {
     }
 
     @Test
+    void 슬롯별_청크_수를_기록하면_실행_청크_수는_최대값이_되고_기록_없는_슬롯은_그_값으로_후퇴한다() {
+        // when — 텍스트 변환 실행은 시작 시 0 이고 그룹이 끝날 때마다 채워진다
+        WorkbenchRun after = run().withSlotChunkCounts(List.of("v4"), 5);
+
+        // then
+        assertThat(after.chunkCountOf("v4")).isEqualTo(5);
+        assertThat(after.chunkCountOf("refine")).isEqualTo(5);
+        assertThat(after.chunkCount()).isEqualTo(5);
+        assertThat(after.withSlotChunkCounts(List.of("refine"), 2).chunkCountOf("refine")).isEqualTo(2);
+        assertThat(after.withSlotChunkCounts(List.of("refine"), 2).chunkCount()).isEqualTo(5);
+        assertThat(after.slotChunkCounts()).containsExactly(Map.entry("v4", 5));
+        assertThat(run().slotChunkCounts()).isEmpty();
+    }
+
+    @Test
     void 결과_반영은_새_인스턴스를_돌려주고_원본은_바뀌지_않는다() {
         // given
         WorkbenchRun before = run();

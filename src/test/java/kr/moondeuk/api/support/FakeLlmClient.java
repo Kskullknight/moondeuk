@@ -16,8 +16,12 @@ public class FakeLlmClient implements LlmClient {
     public RuntimeException error;
     public QuizSourceDocument lastSource;
 
+    // 통째 생성(WHOLE_FILE·PDF 슬라이스) — 어떤 생성 모델로 호출됐는지 기록 (DEV-596)
+    public String lastWholeFileModelId;
+
     @Override
-    public List<QuizCommand> generateQuizCommands(QuizSourceDocument source, String query) {
+    public List<QuizCommand> generateQuizCommands(String modelId, QuizSourceDocument source, String query) {
+        lastWholeFileModelId = modelId;
         lastSource = source;
         if (error != null) {
             throw error;
@@ -42,37 +46,21 @@ public class FakeLlmClient implements LlmClient {
         return "가짜 요약 (" + modelId + ")";
     }
 
-    @Override
-    public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown) {
-        lastGeneratedMarkdown = markdown;
-        if (error != null) {
-            throw error;
-        }
-        return commands;
-    }
-
     public String lastKeywordInstruction;
     public String lastAllocateUserPrompt;
-
-    @Override
-    public List<QuizCommand> generateQuizCommandsFromMarkdown(String markdown, String keywordInstruction) {
-        lastGeneratedMarkdown = markdown;
-        lastKeywordInstruction = keywordInstruction;
-        if (error != null) {
-            throw error;
-        }
-        return commands;
-    }
-
-    // 워크벤치(DEV-442) — 어떤 생성 모델로 호출됐는지 기록
+    // 어떤 생성 모델로 호출됐는지 기록 — 운영 경로도 이제 모델을 넘긴다 (DEV-596)
     public String lastGenerationModelId;
 
     @Override
     public List<QuizCommand> generateQuizCommandsFromMarkdown(String generationModelId, String markdown,
                                                               String keywordInstruction) {
         lastGenerationModelId = generationModelId;
-        return keywordInstruction == null ? generateQuizCommandsFromMarkdown(markdown)
-                : generateQuizCommandsFromMarkdown(markdown, keywordInstruction);
+        lastGeneratedMarkdown = markdown;
+        lastKeywordInstruction = keywordInstruction;
+        if (error != null) {
+            throw error;
+        }
+        return commands;
     }
 
     // 모든 세그먼트 중요도 5 — 코드가 예산을 균등 배분하게 된다

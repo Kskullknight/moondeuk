@@ -29,7 +29,7 @@ public class PushTokenController {
 
     @Operation(summary = "푸시 토큰 등록",
             description = "기기 푸시 토큰을 등록한다(같은 토큰 재등록 = 갱신, 계정 전환 시 소유자 교체). "
-                    + "iOS는 kind=LA_START(push-to-start Live Activity), AOS는 kind=FCM.")
+                    + "iOS는 kind=LA_START(push-to-start Live Activity)·APNS_ALERT(리마인더 배너), AOS는 kind=FCM.")
     @ApiResponses({
             @ApiResponse(responseCode = "204", description = "등록 완료"),
             @ApiResponse(responseCode = "400", description = "필드 누락·잘못된 platform/kind")

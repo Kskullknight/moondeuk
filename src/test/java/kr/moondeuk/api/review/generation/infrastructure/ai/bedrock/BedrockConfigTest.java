@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
 
+import java.net.URI;
 import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -20,7 +21,7 @@ class BedrockConfigTest {
 
             // when
             BedrockRuntimeClient client =
-                    config.bedrockRuntimeClient("us-east-1", Duration.ofMinutes(10), 1, 64, Duration.ofMinutes(2));
+                    config.bedrockRuntimeClient("us-east-1", "", Duration.ofMinutes(10), 1, 64, Duration.ofMinutes(2));
 
             // then
             assertThat(client.serviceClientConfiguration().overrideConfiguration().retryStrategy())
@@ -34,11 +35,38 @@ class BedrockConfigTest {
 
             // when
             BedrockRuntimeClient client =
-                    config.bedrockRuntimeClient("us-east-1", Duration.ofMinutes(7), 1, 64, Duration.ofMinutes(2));
+                    config.bedrockRuntimeClient("us-east-1", "", Duration.ofMinutes(7), 1, 64, Duration.ofMinutes(2));
 
             // then
             assertThat(client.serviceClientConfiguration().overrideConfiguration().apiCallTimeout())
                     .hasValue(Duration.ofMinutes(7));
+        }
+
+        @Test
+        void 접속_주소를_설정하면_그_주소로_요청한다() {
+            // given
+            BedrockConfig config = new BedrockConfig();
+
+            // when
+            BedrockRuntimeClient client = config.bedrockRuntimeClient("us-east-1", "http://10.0.0.5:8080",
+                    Duration.ofMinutes(3), 1, 64, Duration.ofMinutes(2));
+
+            // then
+            assertThat(client.serviceClientConfiguration().endpointOverride())
+                    .hasValue(URI.create("http://10.0.0.5:8080"));
+        }
+
+        @Test
+        void 접속_주소가_비어_있으면_SDK_기본_주소를_쓴다() {
+            // given
+            BedrockConfig config = new BedrockConfig();
+
+            // when
+            BedrockRuntimeClient client = config.bedrockRuntimeClient("us-east-1", " ",
+                    Duration.ofMinutes(3), 1, 64, Duration.ofMinutes(2));
+
+            // then
+            assertThat(client.serviceClientConfiguration().endpointOverride()).isEmpty();
         }
     }
 }

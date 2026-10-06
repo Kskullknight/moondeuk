@@ -2,6 +2,7 @@ package kr.moondeuk.api.review.generation.infrastructure.ai;
 
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
+import kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext;
 
 import java.util.List;
 import java.util.Map;
@@ -44,5 +45,17 @@ public class LlmSpanMetadata {
     // 스팬 시작 시 한 번 호출 — provider 전용 고정 태그 일괄 기록
     public void tagDefaults(Span span) {
         defaultTags.forEach((key, value) -> span.setAttribute(prefix + key, value));
+    }
+
+    // 워크벤치 실행 중이면 스팬에 run·파이프라인을 남긴다 — 관측 플랫폼에서 실행별 비용을 골라내는 키 (DEV-442). 벤더 공용.
+    public void tagWorkbench(Span span) {
+        String runId = WorkbenchTraceContext.runId();
+        if (runId != null) {
+            tag(span, WorkbenchTraceContext.RUN_ID, runId);
+            String pipeline = WorkbenchTraceContext.pipeline();
+            if (pipeline != null) {
+                tag(span, WorkbenchTraceContext.PIPELINE, pipeline);
+            }
+        }
     }
 }

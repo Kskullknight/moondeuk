@@ -16,14 +16,18 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.review.generation.application.GenerationModels;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.application.cluster.ClusterGeneration.ClusterQuizzes;
+import kr.moondeuk.api.review.generation.application.cluster.ClusterGeneration.ClusterQuizzes.EmptyReason;
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.NotQuizzableSourceException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.FileSplitter;
@@ -60,20 +64,40 @@ class ClusterFileQuizGeneratorTest {
     }
 
     private ClusterFileQuizGenerator generator(int budget, int minChunks) {
+        return generator(budget, minChunks, "gen-model");
+    }
+
+    private ClusterFileQuizGenerator generator(int budget, int minChunks, String generationModelId) {
         return new ClusterFileQuizGenerator(splitterFactory, embeddingClient, llmClient, clusterGenerator,
-                budget, 500, minChunks, "summary-model");
+                budget, 500, minChunks, new GenerationModels(generationModelId, "title-model"), "summary-model");
     }
 
     private static QuizCommand quiz(String q) {
         return new QuizCommand(q, "정답", List.of("정답", "오답1", "오답2", "오답3"));
     }
 
+    // 빈 클러스터는 구조 불량(INVALID)으로 둔다 — 거절(REFUSED)은 generationOfReasons 로 명시한다
     @SafeVarargs
     private static ClusterGeneration generationOf(List<QuizCommand>... perCluster) {
         List<ClusterQuizzes> clusters = new java.util.ArrayList<>();
         for (int i = 0; i < perCluster.length; i++) {
-            clusters.add(new ClusterQuizzes(i + 1, List.of(i), perCluster[i], CALL, perCluster[i].size()));
+            EmptyReason reason = perCluster[i].isEmpty() ? EmptyReason.INVALID : EmptyReason.NONE;
+            clusters.add(new ClusterQuizzes(i + 1, List.of(i), perCluster[i], CALL, perCluster[i].size(), reason));
         }
+        return generationOfClusters(clusters);
+    }
+
+    // 빈 클러스터만 이유별로 만든다 — NONE 이면 문항 1개짜리 클러스터
+    private static ClusterGeneration generationOfReasons(EmptyReason... reasons) {
+        List<ClusterQuizzes> clusters = new java.util.ArrayList<>();
+        for (int i = 0; i < reasons.length; i++) {
+            List<QuizCommand> quizzes = reasons[i] == EmptyReason.NONE ? List.of(quiz("q" + (i + 1))) : List.of();
+            clusters.add(new ClusterQuizzes(i + 1, List.of(i), quizzes, CALL, 1, reasons[i]));
+        }
+        return generationOfClusters(clusters);
+    }
+
+    private static ClusterGeneration generationOfClusters(List<ClusterQuizzes> clusters) {
         return new ClusterGeneration(clusters, "목표", "extract", List.of("A"), "concepts", clusters.size(), "concepts",
                 2, new double[0], Map.of(), List.of(), 1, true);
     }
@@ -113,6 +137,50 @@ class ClusterFileQuizGeneratorTest {
         when(splitter.splitFile(MD)).thenReturn(chunks);
         when(clusterGenerator.generate(eq(chunks), any(), any())).thenReturn(generationOf(List.of(), List.of()));
         assertThatThrownBy(() -> generator(20).generate(MD)).isInstanceOf(NoValidQuizException.class);
+    }
+
+    @Nested
+    class 전부_빈_클러스터의_실패_분류 {
+
+        private final List<Chunk> chunks = List.of(Chunk.of("a"), Chunk.of("b"));
+
+        @BeforeEach
+        void setUp() {
+            when(splitter.splitFile(MD)).thenReturn(chunks);
+        }
+
+        @Test
+        void 모든_클러스터가_출제_거절이면_NotQuizzableSource예외다() {
+            // given — 통째 생성 경로(sanitize)와 같은 NOT_QUIZZABLE_SOURCE 여야 길이에 따라 코드가 달라지지 않는다 (DEV-598)
+            when(clusterGenerator.generate(eq(chunks), any(), any()))
+                    .thenReturn(generationOfReasons(EmptyReason.REFUSED, EmptyReason.REFUSED));
+
+            // when & then
+            assertThatThrownBy(() -> generator(20).generate(MD)).isInstanceOf(NotQuizzableSourceException.class);
+        }
+
+        @Test
+        void 거절과_구조_불량이_섞여_전부_비면_NoValidQuiz예외다() {
+            // given — 구조 불량이 섞이면 재시도 여지가 있으므로 AI_ERROR 로 둔다
+            when(clusterGenerator.generate(eq(chunks), any(), any()))
+                    .thenReturn(generationOfReasons(EmptyReason.REFUSED, EmptyReason.INVALID));
+
+            // when & then
+            assertThatThrownBy(() -> generator(20).generate(MD)).isInstanceOf(NoValidQuizException.class);
+        }
+
+        @Test
+        void 일부_클러스터만_거절이면_남은_문항으로_성공한다() {
+            // given
+            when(clusterGenerator.generate(eq(chunks), any(), any()))
+                    .thenReturn(generationOfReasons(EmptyReason.REFUSED, EmptyReason.NONE));
+
+            // when
+            List<QuizCommand> result = generator(20).generate(MD);
+
+            // then
+            assertThat(result).extracting(QuizCommand::question).containsExactly("q2");
+        }
     }
 
     @Test
@@ -155,7 +223,7 @@ class ClusterFileQuizGeneratorTest {
         // given — 청크 2개(minChunks 3 미만). 클러스터링하면 k≤1 → 1문항으로 끝나므로 v4 프롬프트로 통째 생성한다
         List<Chunk> chunks = List.of(Chunk.of("a"), Chunk.of("b"));
         when(splitter.splitFile(MD)).thenReturn(chunks);
-        when(llmClient.generateQuizCommandsFromMarkdown("a\n\nb"))
+        when(llmClient.generateQuizCommandsFromMarkdown("gen-model", "a\n\nb", null))
                 .thenReturn(List.of(quiz("w1"), quiz("w2"), quiz("w3")));
 
         // when
@@ -165,5 +233,33 @@ class ClusterFileQuizGeneratorTest {
         assertThat(result).extracting(QuizCommand::question).containsExactly("w1", "w2", "w3");
         verify(clusterGenerator, never()).generate(any(), any(), any());
         verify(embeddingClient, never()).embedAll(any());
+    }
+
+    @Test
+    void 생성_모델_설정이_production_옵션의_생성_개념_모델로_전달된다() {
+        // 운영 생성 모델 설정(CLUSTER_GENERATION_MODEL_ID)이 "openai:" 면 RoutingLlmClient 가 OpenAI 로 보낸다 (DEV-590)
+        List<Chunk> chunks = List.of(Chunk.of("a"), Chunk.of("b"));
+        when(splitter.splitFile(MD)).thenReturn(chunks);
+        ArgumentCaptor<ClusterOptions> options = ArgumentCaptor.forClass(ClusterOptions.class);
+        when(clusterGenerator.generate(eq(chunks), any(), options.capture()))
+                .thenReturn(generationOf(List.of(quiz("q1"))));
+
+        generator(20, 2, "openai:gpt-6-luna").generate(MD);
+
+        assertThat(options.getValue().generationModelId()).isEqualTo("openai:gpt-6-luna");
+        assertThat(options.getValue().conceptModelId()).isEqualTo("openai:gpt-6-luna");
+        assertThat(options.getValue().summaryModelId()).isEqualTo("summary-model");
+    }
+
+    @Test
+    void 청크가_부족한_짧은_문서_폴백도_생성_모델_설정을_쓴다() {
+        List<Chunk> chunks = List.of(Chunk.of("a"), Chunk.of("b"));
+        when(splitter.splitFile(MD)).thenReturn(chunks);
+        when(llmClient.generateQuizCommandsFromMarkdown("openai:gpt-6-luna", "a\n\nb", null))
+                .thenReturn(List.of(quiz("w1")));
+
+        List<QuizCommand> result = generator(20, 3, "openai:gpt-6-luna").generate(MD);
+
+        assertThat(result).extracting(QuizCommand::question).containsExactly("w1");
     }
 }

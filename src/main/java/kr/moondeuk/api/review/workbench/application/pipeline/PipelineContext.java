@@ -5,7 +5,8 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 // 파이프라인 실행 입력 — chunkEmbeddings는 지연·메모이즈된 공유 임베딩(임베딩을 안 쓰는 baseline은 비용을 안 낸다).
-// generationModelId는 배분·생성 모델(null이면 서버 기본 프로덕션 모델). options는 요청에서 이 파이프라인 몫만 좁혀진 오버라이드.
+// summaryModelId·generationModelId는 실행 단위 기본 모델(WorkbenchRunService 가 비면 운영 생성 모델로 채운다 — null 이 아니다, DEV-596). options는 이 슬롯의 오버라이드 —
+// 호출 역할별 모델은 options[summaryModelId|generationModelId|importanceModelId|conceptModelId]가 실행 단위 값을 덮어쓴다(아래 *Model()).
 public record PipelineContext(
         Supplier<List<float[]>> chunkEmbeddings,
         String summaryModelId,
@@ -52,6 +53,23 @@ public record PipelineContext(
             return Boolean.parseBoolean(text.trim());
         }
         return defaultValue;
+    }
+
+    // 호출 역할별 모델 — 슬롯 옵션이 비어 있으면 실행 단위 모델, importance(세그먼트 중요도 평가)·concept(개념 추출)은 결정된 생성 모델로 후퇴
+    public String summaryModel() {
+        return stringOption("summaryModelId", summaryModelId);
+    }
+
+    public String generationModel() {
+        return stringOption("generationModelId", generationModelId);
+    }
+
+    public String importanceModel() {
+        return stringOption("importanceModelId", generationModel());
+    }
+
+    public String conceptModel() {
+        return stringOption("conceptModelId", generationModel());
     }
 
     public String stringOption(String key, String defaultValue) {

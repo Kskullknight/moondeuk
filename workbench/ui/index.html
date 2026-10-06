@@ -391,17 +391,12 @@
       <button id="wb-btnFiles">새로고침 (GET /api/dev/workbench/files?fileType=…)</button>
     </div>
     <div class="row">
-      <label class="inline">생성 모델 <span class="hint">적용: 전체 (cluster는 개념 추출에도 사용)</span> <select id="wb-genModel" class="w-20"></select></label>
-      <label class="inline">총 문항 예산 <span class="hint">적용: 전체 — 문서당 목표 문항 수</span> <input id="wb-budget" type="number" min="1" max="60" placeholder="25"></label>
-      <label class="inline">요약 모델 <span class="hint">적용: semantic (cluster는 개념 수 방식이라 안 씀)</span> <select id="wb-model" class="w-20"></select></label>
+      <label class="inline">총 문항 예산 <span class="hint">적용: 전체 — 문서당 목표 문항 수, 비우면 운영 기본값</span> <input id="wb-budget" type="number" min="1" max="60" placeholder="(운영 기본)"></label>
+      <span class="hint">모델은 슬롯마다 고른다 — 생성·요약·중요도·개념 추출·텍스트 변환 드롭다운의 "(기본)" 은 운영 설정값</span>
     </div>
 
-    <div id="wb-trRow" class="row" hidden>
-      <label class="inline">텍스트 변환 모델 <span class="hint">적용: pdf·ppt·pptx 페이지 → 텍스트 (모델별로 캐시가 따로 남는다)</span> <select id="wb-trModel" class="w-20"></select></label>
-    </div>
-
-    <h3>청킹 <span class="muted">모든 파이프라인이 같은 청크를 공유 — 비우면 서버 기본값</span></h3>
-    <p id="wb-splitNote" class="muted" hidden>선택한 파일은 페이지 텍스트 변환(서버 설정 창 크기·겹침)으로 청크를 만든다 — 아래 병합 값은 적용되지 않는다. 첫 실행은 텍스트 변환 LLM 호출로 오래 걸리고, 같은 파일은 캐시를 재사용한다.</p>
+    <h3>청킹 <span class="muted">md·txt 는 모든 슬롯이 같은 청크를 공유 — 비우면 서버 기본값</span></h3>
+    <p id="wb-splitNote" class="muted" hidden>선택한 파일은 페이지 텍스트 변환(서버 설정 창 크기·겹침)으로 청크를 만든다 — 아래 병합 값은 적용되지 않는다. 변환 모델은 슬롯마다 고르며(같은 모델 슬롯끼리 청크 공유), 첫 실행은 텍스트 변환 LLM 호출로 오래 걸리고 같은 파일·모델은 캐시를 재사용한다.</p>
     <div class="row">
       <label class="inline">최소 병합(자) <span class="hint">이보다 작은 섹션은 이웃과 합침</span> <input id="wb-spMin" type="number" min="1" placeholder="300"></label>
       <label class="inline">최대 병합(자) <span class="hint">합친 결과의 상한</span> <input id="wb-spMax" type="number" min="1" placeholder="3000"></label>

@@ -26,15 +26,20 @@ public class DevConfigController {
     private final String defaultGenerationModel;
     private final List<String> transcribeModels;
     private final String defaultTranscribeModel;
+    private final int defaultTotalBudget;
+    private final String defaultSummaryModel;
 
     public DevConfigController(WorkbenchRunService workbenchRunService,
                                @Value("${app.workbench.google-client-id}") String googleClientId,
                                @Value("${app.workbench.summary-models}") String summaryModels,
                                @Value("${app.workbench.generation-models}") String generationModels,
-                               @Value("${app.ai.bedrock.sdk.model-id}") String defaultGenerationModel,
+                               @Value("${app.review.generation.cluster.generation-model-id}")
+                               String defaultGenerationModel,
                                @Value("${app.workbench.transcribe-models}") String transcribeModels,
                                @Value("${app.review.generation.pdf.transcribe.model-id}")
-                               String defaultTranscribeModel) {
+                               String defaultTranscribeModel,
+                               @Value("${app.review.generation.cluster.total-budget}") int defaultTotalBudget,
+                               @Value("${app.workbench.default-summary-model}") String defaultSummaryModel) {
         this.workbenchRunService = workbenchRunService;
         // 워크벤치는 로컬 오리진이 등록된 웹 클라이언트(kpscrj…)로 고정 — 인증 aud 목록 순서에 의존하지 않는다
         this.googleClientId = googleClientId.trim();
@@ -43,6 +48,8 @@ public class DevConfigController {
         this.defaultGenerationModel = defaultGenerationModel;
         this.transcribeModels = split(transcribeModels);
         this.defaultTranscribeModel = defaultTranscribeModel;
+        this.defaultTotalBudget = defaultTotalBudget;
+        this.defaultSummaryModel = defaultSummaryModel.trim();
     }
 
     private static List<String> split(String csv) {
@@ -53,13 +60,17 @@ public class DevConfigController {
     @GetMapping
     public DevConfigResponse config() {
         return new DevConfigResponse(googleClientId, workbenchRunService.pipelineIds(), summaryModels,
-                generationModels, defaultGenerationModel, transcribeModels, defaultTranscribeModel);
+                generationModels, defaultGenerationModel, transcribeModels, defaultTranscribeModel, defaultTotalBudget,
+                defaultSummaryModel);
     }
 
     // summaryModels·generationModels·transcribeModels: UI 드롭다운 후보 (프로퍼티). defaultGenerationModel: 프로덕션 생성 모델.
-    // defaultTranscribeModel: 이 서버의 pdf 텍스트 변환 모델(PDF_TRANSCRIBE_MODEL_ID) — 워크벤치가 모델을 안 고르면 이걸 쓴다
+    // defaultTranscribeModel: 이 서버의 pdf 텍스트 변환 모델(PDF_TRANSCRIBE_MODEL_ID) — 워크벤치가 모델을 안 고르면 이걸 쓴다.
+    // defaultTotalBudget: 예산을 비우면 쓰는 문서당 목표 문항 수 — 운영 생성 예산(CLUSTER_TOTAL_BUDGET)과 같다.
+    // defaultSummaryModel: 슬롯 요약 모델을 비우면 쓰는 모델(app.workbench.default-summary-model, 기본은 운영 클러스터 요약 모델 설정)
     public record DevConfigResponse(String googleClientId, List<String> pipelines, List<String> summaryModels,
                                           List<String> generationModels, String defaultGenerationModel,
-                                          List<String> transcribeModels, String defaultTranscribeModel) {
+                                          List<String> transcribeModels, String defaultTranscribeModel,
+                                          int defaultTotalBudget, String defaultSummaryModel) {
     }
 }

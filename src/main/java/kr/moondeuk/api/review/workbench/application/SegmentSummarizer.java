@@ -32,7 +32,7 @@ public class SegmentSummarizer {
     private final int maxInputTokens;
     private final double summaryTargetRatio;
 
-    public SegmentSummarizer(@Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+    public SegmentSummarizer(LlmClient llmClient,
                              StackedSummaryPromptProvider promptProvider,
                              @Qualifier("virtualTaskExecutor") TaskExecutor executor,
                              BedrockConcurrencyLimiter limiter,

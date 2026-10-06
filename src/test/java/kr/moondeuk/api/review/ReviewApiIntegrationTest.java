@@ -10,6 +10,7 @@ import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCardState;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.NotQuizzableSourceException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepository;
@@ -63,6 +64,7 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
                 List.of("도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계")));
         fake.failNext = false;
         fake.error = null;
+        fake.lastWholeFileModelId = null;
     }
 
     @Nested
@@ -104,6 +106,9 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.folderId").isNotEmpty())
                     .andExpect(jsonPath("$.folderName").value("CS 정리"))
                     .andExpect(jsonPath("$.failedFiles.length()").value(0));
+            // env 미설정이면 통째 생성도 지금과 같은 Bedrock 기본 모델(app.ai.bedrock.sdk.model-id)을 명시해 넘긴다 (DEV-596)
+            assertThat(((FakeLlmClient) llmClient).lastWholeFileModelId)
+                    .isEqualTo("us.anthropic.claude-sonnet-4-5-20250929-v1:0");
         }
 
         @Test
@@ -191,6 +196,36 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.failedFileDetails[0].fileName").value("빈 노트"))
                     .andExpect(jsonPath("$.failedFileDetails[0].errorMessage")
                             .value("원본 자료에 콘텐츠가 없어 문제를 생성할 수 없습니다."));
+        }
+
+        @Test
+        void 생성_모델이_출제를_거절하면_잡_응답에_NOT_QUIZZABLE_SOURCE_코드가_담긴다() throws Exception {
+            // given — 입력은 있으나 모델이 빈 배열·거절만 돌려준 경우 EMPTY_CONTENT 와 구분된다 (DEV-598)
+            String accessToken = login("sub-review-not-quizzable");
+            String fileId = seedFile(subjectOf(accessToken), "손글씨 노트");
+            ((FakeLlmClient) llmClient).error = new NotQuizzableSourceException();
+
+            // when
+            MvcResult result = mockMvc.perform(post("/api/reviews")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"folders": [{"fileIds": ["%s"]}]}
+                                    """.formatted(fileId)))
+                    .andExpect(status().isAccepted())
+                    .andReturn();
+
+            // then
+            String jobId = JsonPath.read(result.getResponse().getContentAsString(), "$.jobs[0].jobId");
+            mockMvc.perform(get("/api/reviews/jobs/" + jobId)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("FAILED"))
+                    .andExpect(jsonPath("$.failureCode").value("NOT_QUIZZABLE_SOURCE"))
+                    .andExpect(jsonPath("$.failedFileDetails.length()").value(1))
+                    .andExpect(jsonPath("$.failedFileDetails[0].failureCode").value("NOT_QUIZZABLE_SOURCE"))
+                    .andExpect(jsonPath("$.failedFileDetails[0].errorMessage")
+                            .value("자료에서 문제로 만들 만한 내용을 찾지 못했습니다."));
         }
 
         @Test

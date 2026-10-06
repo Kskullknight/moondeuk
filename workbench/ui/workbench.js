@@ -9,7 +9,7 @@
  * 요청 body: { fileId, summaryModelId, generationModelId, totalBudget?, split?, slots: [{pipeline, options}] }
  * api(): createApiClient.call(절대 throw 안 함) 위에 구 페이지 의미를 얹는다 —
  *        non-2xx는 throw, 401은 자동 로그아웃, 403 TERMS_NOT_AGREED는 약관 동의 후 1회 재시도.
- * localStorage: dev.workbench.tokens({accessToken, refreshToken}) · dev.workbench.model · dev.workbench.genModel · dev.workbench.trModel
+ * localStorage: dev.workbench.tokens({accessToken, refreshToken})
  *               · dev.workbench.slots · dev.workbench.split · dev.workbench.budget
  */
 (function () {
@@ -18,7 +18,7 @@
   const $ = id => section.querySelector("#wb-" + id);
   const client = window.createApiClient({ storageKey: "dev.workbench.tokens", logEl: null });
   const loggedIn = () => !!client.getTokens()?.accessToken;
-  const PREF = { model: "dev.workbench.model", genModel: "dev.workbench.genModel", trModel: "dev.workbench.trModel", slots: "dev.workbench.slots",
+  const PREF = { slots: "dev.workbench.slots",
                  split: "dev.workbench.split", budget: "dev.workbench.budget" };
 
   let config = null;   // /api/dev/config 응답 (첫 표시 때 1회)
@@ -117,20 +117,33 @@
 
   /* ---------- 파이프라인 스펙 ---------- */
   // 파이프라인 카드 — 설명과 옵션 정의. 등록만 되고 여기 없는 파이프라인은 설명 없이 "슬롯에 추가"만 나온다.
-  // 옵션 key는 슬롯 options[key]로 그대로 서버에 전달된다 (type: number | bool | select).
+  // 옵션 key는 슬롯 options[key]로 그대로 서버에 전달된다 (type: number | bool | select | model).
+  // model: 호출 역할별 모델 — 후보는 /api/dev/config 의 모델 목록(source: summary | generation | transcribe | any=생성+요약 합집합), 비우면 서버 기본 모델
+  // (생성: 운영 생성 모델, 요약: default-summary-model, 변환: 서버 PDF_TRANSCRIBE_MODEL_ID, 중요도·개념: 그 슬롯의 생성 모델).
+  // 중요도·개념 추출은 보조 호출이라 요약용 저가 모델도 고를 수 있게 합집합을 쓴다. 변환 옵션은 pdf·ppt·pptx 파일을 골랐을 때만 보인다.
+  const MODEL_OPTS = {
+    transcribe: { key: "transcribeModelId", label: "텍스트 변환 모델", type: "model", source: "transcribe", hint: "같은 모델 슬롯끼리 청크 공유" },
+    generation: { key: "generationModelId", label: "생성 모델", type: "model", source: "generation" },
+    summary: { key: "summaryModelId", label: "요약 모델", type: "model", source: "summary" },
+    importance: { key: "importanceModelId", label: "중요도 모델", type: "model", source: "any", hint: "기본: 생성 모델" },
+    concept: { key: "conceptModelId", label: "개념 추출 모델", type: "model", source: "any", hint: "기본: 생성 모델" },
+  };
   const PIPELINE_SPECS = {
     baseline: {
       desc: "문서 통째로 1회 생성(프로덕션 v4 + 예산 문항 수 지시). 요약 모델 미사용",
-      opts: [] },
+      opts: [MODEL_OPTS.transcribe, MODEL_OPTS.generation] },
     semantic: {
       desc: "인접 청크 임베딩 거리로 경계 판정(LLM 0회). 요약 모델 사용. 예산은 세그먼트 중요도 비율로 배분",
       opts: [{ key: "targetChars", label: "목표 세그먼트(자)", type: "number", ph: "10000" },
              { key: "maxChars", label: "최대(자)", type: "number", ph: "20000" },
-             { key: "minChars", label: "최소(자)", type: "number", ph: "2000" }] },
+             { key: "minChars", label: "최소(자)", type: "number", ph: "2000" },
+             MODEL_OPTS.transcribe, MODEL_OPTS.summary, MODEL_OPTS.importance, MODEL_OPTS.generation] },
     cluster: {
       desc: "응집형 클러스터링(순서 무관) → 클러스터마다 원문으로 생성(DEV-417). k = min(LLM 개념 수, 예산÷클러스터당 문항, 청크 수−1) — 개념 추출은 문서 전문 1회(크기 제한 있음). 문항 수는 청크 수와 무관하게 min(개념 수, 예산)을 클러스터 분량에 비례해 나눈다",
       // k 결정 방식(dendrogram·leiden)과 Leiden 해상도·이웃 수는 일단 UI 에서 뺐다 — 서버는 계속 받고 기본은 concepts(채택)
-      opts: [{ key: "quizzesPerCluster", label: "클러스터당 최소 문항", type: "number", ph: "1", hint: "나머지는 분량 비례 배분" }] },
+      opts: [{ key: "quizzesPerCluster", label: "클러스터당 최소 문항", type: "number", ph: "1", hint: "나머지는 분량 비례 배분" },
+             // 요약 모델은 넣지 않는다 — k 결정 방식이 UI 에서 concepts 고정이라 dendrogram·leiden 의 학습 목표 요약이 돌지 않는다
+             MODEL_OPTS.transcribe, MODEL_OPTS.concept, MODEL_OPTS.generation] },
   };
 
   /* ---------- 파이프라인 팔레트 + 실행 슬롯 ---------- */
@@ -164,6 +177,11 @@
     const attrs = `data-slot="${i}" data-key="${esc(o.key)}" data-type="${o.type}"`;
     if (o.type === "bool") return `<label><span class="k">${esc(o.label)}</span><input type="checkbox" ${attrs} data-def="${o.def}" ${(has ? value : o.def) ? "checked" : ""}></label>`;
     if (o.type === "select") return `<label><span class="k">${esc(o.label)}</span><select ${attrs} data-def="${esc(o.def)}">${o.choices.map(([v, t]) => `<option value="${esc(v)}"${(has ? value : o.def) === v ? " selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+    if (o.type === "model") {
+      const choices = modelChoices(o.source);
+      const extra = has && !choices.includes(value) ? [value] : [];  // 저장된 값이 목록에서 빠져도 보이게
+      return `<label><span class="k">${esc(o.label)}${o.hint ? ` <span class="hint">${esc(o.hint)}</span>` : ""}</span><select ${attrs}><option value="">(기본: ${esc(modelDefault(o.source))})</option>${[...extra, ...choices].map(v => `<option value="${esc(v)}"${has && value === v ? " selected" : ""}>${esc(v)}</option>`).join("")}</select></label>`;
+    }
     return `<label><span class="k">${esc(o.label)}${o.hint ? ` <span class="hint">${esc(o.hint)}</span>` : ""}</span><input type="number" ${attrs} placeholder="${esc(o.ph || "")} (기본)"${o.step ? ` step="${o.step}"` : ""} value="${has ? esc(value) : ""}"></label>`;
   }
   function renderSlots() {
@@ -171,7 +189,8 @@
     $("slots").innerHTML = slots.length
       ? slots.map((sl, i) => {
           const spec = PIPELINE_SPECS[sl.pipeline] || { opts: [] };
-          const opts = spec.opts.length ? spec.opts.map(o => slotOptionField(i, o, (sl.options || {})[o.key])).join("") : '<div class="hint">옵션 없음</div>';
+          const shown = spec.opts.filter(o => o.source !== "transcribe" || isTranscribed($("file").value));
+          const opts = shown.length ? shown.map(o => slotOptionField(i, o, (sl.options || {})[o.key])).join("") : '<div class="hint">옵션 없음</div>';
           return `<div class="slot"><div class="head">${dot(sl.pipeline)}<span class="key">${esc(keys[i])}</span><span class="grow"></span><button class="small" data-remove="${i}">삭제</button></div><div class="opts">${opts}</div></div>`;
         }).join("")
       : '<div class="slot empty">슬롯이 비어 있습니다 — 위 파이프라인에서 "슬롯에 추가"를 누르세요</div>';
@@ -188,6 +207,7 @@
       let value;
       if (type === "bool") { value = el.checked; if (String(value) === el.dataset.def) return; }
       else if (type === "select") { value = el.value; if (value === el.dataset.def) return; }
+      else if (type === "model") { value = el.value; if (value === "") return; }
       else { if (el.value === "") return; value = +el.value; }
       slots[i].options[key] = value;
     });
@@ -198,26 +218,32 @@
   const setSplit = (min, max, force) => { $("spMin").value = min; $("spMax").value = max; $("spForce").value = force; };
   $("presetDefault").onclick = () => setSplit(300, 3000, 100);
   $("presetRecipe").onclick = () => setSplit(500, 3000, 150);
+  // 역할별 모델 드롭다운 후보 — 서버 기본 모델이 목록에 없으면 맨 앞에 끼운다. any 는 생성+요약 합집합(중복 제거)
+  const withDefault = (list, def) => !def || list.includes(def) ? list : [def, ...list];
+  function modelChoices(source) {
+    const c = config || {};
+    if (source === "summary") return withDefault(c.summaryModels || [], c.defaultSummaryModel);
+    if (source === "transcribe") return withDefault(c.transcribeModels || [], c.defaultTranscribeModel);
+    const gens = withDefault(c.generationModels || [], c.defaultGenerationModel);
+    if (source === "any") return [...gens, ...withDefault(c.summaryModels || [], c.defaultSummaryModel).filter(v => !gens.includes(v))];
+    return gens;
+  }
+  // "(기본)" 이 실제로 뜻하는 서버 기본값 — 운영 설정과 같다
+  function modelDefault(source) {
+    const c = config || {};
+    if (source === "summary") return c.defaultSummaryModel || "서버 설정";
+    if (source === "transcribe") return c.defaultTranscribeModel || "서버 설정";
+    if (source === "any") return "생성 모델";
+    return c.defaultGenerationModel || "운영 생성 모델";
+  }
   function renderModels(c) {
-    const opt = (v, selected) => `<option value="${esc(v)}"${selected ? " selected" : ""}>${esc(v)}</option>`;
-    const summaries = c.summaryModels || [];
-    const savedSummary = pref(PREF.model) || summaries[0];
-    $("model").innerHTML = summaries.map(v => opt(v, v === savedSummary)).join("")
-      || '<option value="">(설정 summaryModels 비어 있음)</option>';
-    const gensRaw = c.generationModels || [];
-    const gens = !c.defaultGenerationModel || gensRaw.includes(c.defaultGenerationModel) ? gensRaw : [c.defaultGenerationModel, ...gensRaw];
-    const savedGen = pref(PREF.genModel) || c.defaultGenerationModel;
-    $("genModel").innerHTML = gens.map(v => opt(v, v === savedGen)).join("");
-    // 텍스트 변환 모델 — 서버 설정 모델(PDF_TRANSCRIBE_MODEL_ID)을 후보 맨 앞에 두고 "(서버 기본)" 표기. 저장된 선택이 후보에 없으면 서버 기본으로
-    const trsRaw = c.transcribeModels || [];
-    const trs = !c.defaultTranscribeModel || trsRaw.includes(c.defaultTranscribeModel) ? trsRaw : [c.defaultTranscribeModel, ...trsRaw];
-    const savedTr = trs.includes(pref(PREF.trModel)) ? pref(PREF.trModel) : c.defaultTranscribeModel;
-    $("trModel").innerHTML = trs.map(v => `<option value="${esc(v)}"${v === savedTr ? " selected" : ""}>${esc(v)}${v === c.defaultTranscribeModel ? " (서버 기본)" : ""}</option>`).join("");
     try {
       const s = JSON.parse(pref(PREF.split) || "{}");
       $("spMin").value = s.minChars || ""; $("spMax").value = s.maxChars || ""; $("spForce").value = s.forceMergeChars || "";
     } catch (e) { /* 손상된 저장값 — 기본값 */ }
     $("budget").value = pref(PREF.budget) || "";
+    // 비우면 서버가 운영 생성 예산(defaultTotalBudget)을 쓴다 — 플레이스홀더로 그 값을 보여준다
+    if (c.defaultTotalBudget) $("budget").placeholder = c.defaultTotalBudget + " (운영 기본)";
   }
   // selectId: 소스 준비 카드에서 방금 확보한 fileId — 목록을 다시 읽은 뒤 그 항목을 선택한다.
   // 실행이 받는 형식 — md·txt는 서버가 분할, pdf·ppt·pptx는 페이지 텍스트 변환(운영 DEV-422 경로)으로 청크를 만든다. 목록 API가 형식 하나씩이라 병렬로 불러 합친다.
@@ -225,7 +251,7 @@
   const FILE_TYPES = [...SPLIT_TYPES, ...TRANSCRIBED_TYPES];
   let fileTypes = {};       // fileId → 형식 (텍스트 변환 안내·진행 표시용)
   const isTranscribed = fileId => TRANSCRIBED_TYPES.includes(fileTypes[fileId]);
-  function syncSplitNote() { const tr = isTranscribed($("file").value); $("splitNote").hidden = !tr; $("trRow").hidden = !tr; }
+  function syncSplitNote() { $("splitNote").hidden = !isTranscribed($("file").value); renderSlots(); }  // 변환 옵션은 pdf·ppt·pptx 일 때만 슬롯에 보인다
   async function loadFiles(selectId) {
     showErr("formErr", "");
     setBadge("sFiles", "조회 중…", "wait");
@@ -394,22 +420,17 @@
   $("btnRun").onclick = async () => {
     showErr("formErr", "");
     const fileId = $("file").value;
-    const summaryModelId = $("model").value;
-    const generationModelId = $("genModel").value;
     if (!fileId) return showErr("formErr", "파일을 선택하세요");
     if (!slots.length) return showErr("formErr", "슬롯을 하나 이상 추가하세요");
     readSlotOptions(); saveSlots();
-    if (!summaryModelId) return showErr("formErr", "요약 모델을 선택하세요");
-    setPref(PREF.model, summaryModelId);
-    setPref(PREF.genModel, generationModelId);
-    const body = { fileId, summaryModelId, generationModelId, slots: slots.map(sl => ({ pipeline: sl.pipeline, options: sl.options || {} })) };
+    // 실행 단위 모델은 보내지 않는다 — 서버 기본(운영 설정)을 쓰고 슬롯 옵션이 호출별로 덮어쓴다
+    const body = { fileId, slots: slots.map(sl => ({ pipeline: sl.pipeline, options: sl.options || {} })) };
     if ($("budget").value) body.totalBudget = +$("budget").value;
     setPref(PREF.budget, $("budget").value);
     const split = {};
     if ($("spMin").value) split.minChars = +$("spMin").value;
     if ($("spMax").value) split.maxChars = +$("spMax").value;
     if ($("spForce").value) split.forceMergeChars = +$("spForce").value;
-    if (isTranscribed(fileId) && $("trModel").value) { body.transcribeModelId = $("trModel").value; setPref(PREF.trModel, $("trModel").value); }
     if (Object.keys(split).length && !isTranscribed(fileId)) body.split = split;   // 텍스트 변환 청크에는 병합 값이 적용되지 않는다
     setPref(PREF.split, JSON.stringify(split));
     try {
@@ -443,6 +464,7 @@
     if (!spec) return Object.entries(options || {}).map(([k, v]) => ({ label: k, text: String(v), isDefault: false }));
     const lines = spec.opts.map(o => {
       const has = options && options[o.key] !== undefined && options[o.key] !== "";
+      if (o.type === "model") return { label: o.label, text: has ? options[o.key] : modelDefault(o.source), isDefault: !has };
       const v = has ? options[o.key] : (o.type === "number" ? o.ph : o.def);
       const text = o.type === "select" ? ((o.choices.find(([cv]) => cv === v) || [v, v])[1]) : (o.type === "bool" ? (v ? "켬" : "끔") : String(v));
       return { label: o.label, text, isDefault: !has };
@@ -460,6 +482,14 @@
   function optionSummary(pipeline, options) {
     return optionLines(pipeline, options).map(l => `${l.label}=${l.text}`).join(" · ") || "옵션 없음";
   }
+  // 슬롯별 청크 수 — 텍스트 변환 실행은 슬롯(변환 모델)마다 다를 수 있다. 없으면 실행 청크 수
+  const chunkCountOf = (r, key) => (r.slotChunkCounts && r.slotChunkCounts[key] != null) ? r.slotChunkCounts[key] : (r.chunkCount || 0);
+  const chunkText = r => {
+    const counts = Object.values(r.slotChunkCounts || {});
+    return counts.length && new Set(counts).size > 1
+      ? ` · 청크 슬롯별 (${Object.entries(r.slotChunkCounts).map(([k, v]) => `${k} ${v}`).join(", ")})`
+      : ` · 청크 ${r.chunkCount}`;
+  };
   // 슬롯 키 → 파이프라인 id (옛 결과는 키가 곧 파이프라인)
   const slotOf = (r, key) => (r.slots || []).find(x => x.key === key);
   const pipelineOf = (r, key) => { const sl = slotOf(r, key); return sl ? sl.pipeline : key; };
@@ -468,9 +498,9 @@
   function renderStatus(r) {
     showErr("runErr", "");
     $("runId").textContent = (r.label ? `${r.label} · ` : "") + r.runId
-      + (r.transcribeModelId || isTranscribed(r.fileId) ? " · 페이지 텍스트 변환" + (r.transcribeModelId ? ` (${r.transcribeModelId})` : "")
+      + (r.transcribeModelId || isTranscribed(r.fileId) ? " · 페이지 텍스트 변환" + (r.transcribeModelId ? ` (기본 ${r.transcribeModelId})` : "")
         : r.split ? ` · 청킹 ${r.split.minChars ?? "-"}/${r.split.maxChars ?? "-"}/${r.split.forceMergeChars ?? "-"}` : " · 청킹 기본")
-      + (isTranscribed(r.fileId) && r.status === "RUNNING" && !r.chunkCount ? " · 텍스트 변환 중…(캐시 없으면 수 분)" : ` · 청크 ${r.chunkCount}`)
+      + (isTranscribed(r.fileId) && r.status === "RUNNING" && !r.chunkCount ? " · 텍스트 변환 중…(캐시 없으면 수 분)" : chunkText(r))
       + (r.costs && r.costs.transcribe ? ` · 텍스트 변환 비용 $${Number(r.costs.transcribe.costUsd).toFixed(4)} (${r.costs.transcribe.llmCalls}건)` : "");
     $("statusChips").innerHTML = `<span class="chip ${esc(r.status)}">${esc(r.status)}</span> ` +
       Object.entries(r.pipelines || {}).map(([id, p]) =>
@@ -504,10 +534,11 @@
     ];
     const metricsOf = id => `<table class="metrics">${rows.map(([name, f]) => `<tr><th>${name}</th><td>${f(id)}</td></tr>`).join("")}</table>`;
 
-    // 타임라인 — 청크 축 위 그룹 경계 (cluster는 청크마다 소속 클러스터 번호)
+    // 타임라인 — 청크 축 위 그룹 경계 (cluster는 청크마다 소속 클러스터 번호). 슬롯마다 청크 수가 다를 수 있어(변환 모델별) 트랙은 자기 청크 수를 쓴다
     const n = r.chunkCount || 0;
     const trackOf = id => {
       const groups = groupsOf(id);
+      const n = chunkCountOf(r, id);
       if (!groups.some(g => g.chunks)) {
         return groups.map(g => `<span style="flex:${g.chunkEnd - g.chunkStart};background:${colorOf(pipelineOf(r, id))};opacity:${g.quizCount ? 1 : .35}" title="${esc(`그룹 ${g.index} [${g.chunkStart},${g.chunkEnd}) 중요도 ${g.weight} · 배분 ${g.allocated} · 생성 ${g.quizCount}${g.reason ? "\n" + g.reason : ""}`)}">${g.quizCount}</span>`).join("");
       }
@@ -520,7 +551,7 @@
       }).join("");
     };
     $("timeline").innerHTML = `<div class="muted">청크</div><div class="axis">${Array.from({ length: n }, (_, i) => `<span>${i}</span>`).join("")}</div>` +
-      ok.map(id => `<div>${dot(pipelineOf(r, id))}${esc(id)}</div><div class="track">${trackOf(id)}</div>`).join("");
+      ok.map(id => `<div>${dot(pipelineOf(r, id))}${esc(id)}${chunkCountOf(r, id) !== n ? ` <span class="hint">청크 ${chunkCountOf(r, id)}</span>` : ""}</div><div class="track">${trackOf(id)}</div>`).join("");
 
     // 배분 근거 — 세그먼트별 중요도·배분·생성 (근거가 있는 파이프라인만)
     const allocationOf = id => groupsOf(id).some(g => g.reason)

@@ -38,8 +38,11 @@ class WorkbenchUiApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.googleClientId").value("test-workbench-client-id.apps.googleusercontent.com"))
                     .andExpect(jsonPath("$.pipelines", hasItems("baseline", "cluster", "semantic")))
                     .andExpect(jsonPath("$.pipelines", not(hasItem("refine"))))
+                    // 예산 기본값은 운영 클러스터 생성 예산(app.review.generation.cluster.total-budget)과 같다
+                    .andExpect(jsonPath("$.defaultTotalBudget").value(20))
+                    .andExpect(jsonPath("$.defaultSummaryModel").value("test.summary-model"))
                     .andExpect(jsonPath("$.summaryModels", hasItems("test.summary-model", "other.summary-model")))
-                    .andExpect(jsonPath("$.generationModels", hasItems("test.generation-model")))
+                    .andExpect(jsonPath("$.generationModels", hasItems("test.generation-model", "openai:test.generation-model")))
                     .andExpect(jsonPath("$.defaultGenerationModel").value("us.anthropic.claude-sonnet-4-5-20250929-v1:0"))
                     .andExpect(jsonPath("$.transcribeModels", hasItems("test.transcribe-model", "other.transcribe-model")))
                     .andExpect(jsonPath("$.defaultTranscribeModel").value("test.transcribe-model"));

@@ -5,12 +5,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.review.generation.application.GenerationModels;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.exception.NotQuizzableSourceException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.FileSplitterFactory;
@@ -34,15 +35,17 @@ public class ClusterFileQuizGenerator {
     private final int totalBudget;
     private final int splitMinChars;
     private final int minChunks;
+    private final String generationModelId;
     private final String summaryModelId;
 
     public ClusterFileQuizGenerator(FileSplitterFactory splitterFactory,
                                     EmbeddingClient embeddingClient,
-                                    @Qualifier("sdkBedrockLlmClient") LlmClient llmClient,
+                                    LlmClient llmClient,
                                     ClusterQuizGenerator clusterGenerator,
                                     @Value("${app.review.generation.cluster.total-budget}") int totalBudget,
                                     @Value("${app.review.generation.cluster.split-min-chars}") int splitMinChars,
                                     @Value("${app.review.generation.cluster.min-chunks:3}") int minChunks,
+                                    GenerationModels models,
                                     @Value("${app.review.generation.cluster.summary-model-id}") String summaryModelId) {
         if (totalBudget < 1 || splitMinChars < 1 || minChunks < 1) {
             throw new IllegalArgumentException("cluster 설정이 잘못됨: budget=" + totalBudget + ", splitMin=" + splitMinChars
@@ -55,6 +58,8 @@ public class ClusterFileQuizGenerator {
         this.totalBudget = totalBudget;
         this.splitMinChars = splitMinChars;
         this.minChunks = minChunks;
+        // 운영 생성·개념 추출 모델(DEV-590) — GenerationModels 가 비어 있으면 기동을 거부하므로 null 이 아니다(DEV-596)
+        this.generationModelId = models.generation();
         this.summaryModelId = summaryModelId;
     }
 
@@ -77,12 +82,16 @@ public class ClusterFileQuizGenerator {
         Supplier<List<float[]>> embeddings = memoize(
                 () -> embeddingClient.embedAll(chunks.stream().map(Chunk::getText).toList()));
         ClusterGeneration generation = clusterGenerator.generate(chunks, embeddings,
-                ClusterOptions.production(totalBudget, kMethod, summaryModelId));
+                ClusterOptions.production(totalBudget, kMethod, generationModelId, summaryModelId));
         List<QuizCommand> all = generation.allQuizzes();
         log.info("클러스터 생성 완료 [content={}, chunks={}, kMethod={}, k={}, quizzes={}, empty={}]",
                 content.getId(), chunks.size(), kMethod, generation.k(), all.size(),
                 generation.emptyClusterIndexes().size());
         if (all.isEmpty()) {
+            // 전부 거절이면 길이와 무관하게 통째 생성 경로와 같은 NOT_QUIZZABLE_SOURCE — 구조 불량이 섞이면 AI_ERROR (DEV-598)
+            if (generation.allRefused()) {
+                throw new NotQuizzableSourceException();
+            }
             throw new NoValidQuizException();
         }
         return all.size() > totalBudget ? List.copyOf(all.subList(0, totalBudget)) : all;
@@ -92,7 +101,7 @@ public class ClusterFileQuizGenerator {
     // 통째 생성한다(상한 20은 v4 sanitize 가 지킨다). 예산 절단 없이 그대로 돌려준다 — v4 경로와 같은 결과다.
     private List<QuizCommand> generateWhole(Content content, List<Chunk> chunks) {
         String joined = chunks.stream().map(Chunk::getText).collect(Collectors.joining("\n\n"));
-        List<QuizCommand> quizzes = llmClient.generateQuizCommandsFromMarkdown(joined);
+        List<QuizCommand> quizzes = llmClient.generateQuizCommandsFromMarkdown(generationModelId, joined, null);
         log.info("짧은 문서는 클러스터링 없이 통째 생성 [content={}, chunks={}, minChunks={}, quizzes={}]",
                 content.getId(), chunks.size(), minChunks, quizzes.size());
         return quizzes;
