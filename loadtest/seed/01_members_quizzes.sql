@@ -25,6 +25,11 @@
 --   회원 a0000000-…-<n>, 폴더 b0000000-…-<n*16+j>, 퀴즈·카드 c0000000-…-<n*1024+i>, 복습 기록 d0000000-…-<같은 값>
 -- =============================================================================
 
+-- 안전장치: 회원이 한 명이라도 있는 DB(dev·prod 등)에 잘못 흘리면 여기서 에러로 멈춘다.
+-- 부하테스트 환경은 시드 시점(prepare 5단계)에 회원이 0명이다. 조회만 하고 아무것도 쓰지 않는다 —
+-- 회원이 있으면 서브쿼리가 2행을 돌려 "Subquery returns more than 1 row"(1242)가 나고, mysql 클라이언트는 첫 에러에서 멈춘다.
+SET @loadtest_guard := (SELECT 1 FROM member UNION ALL SELECT 1 FROM member LIMIT 2);
+
 SET @seed_users := COALESCE(@seed_users, 10000);
 SET @active_users := FLOOR(@seed_users / 10);
 SET @bg_users := FLOOR(@seed_users * 3 / 10);

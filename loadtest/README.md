@@ -19,6 +19,9 @@ loadtest/
 
 합계(N=10000): 퀴즈 약 17만, 보기 약 68만, 카드 약 17만, 복습 기록 약 14만. 분포 근거는 운영 DB 실측(2026-10-06).
 
+부하테스트 환경 전용이다. 앱 이미지·Flyway(`src/main/resources/db/migration`)에 들어가지 않고, infra `ops/loadtest.sh prepare` 만
+loadtest RDS 에 실행한다. 실수로 다른 DB 에 흘려도 **회원이 한 명이라도 있으면 첫 문장에서 에러로 멈춘다**(조회만, 쓰기 없음).
+
 k6 가 쓰는 약속:
 
 - 활동 회원 n(1 … N/10)의 구글 ID 토큰: `sub = loadtest-user-<6자리 n>`, `email = lt<n>@loadtest.example.com`, `email_verified = true`
