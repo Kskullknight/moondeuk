@@ -55,9 +55,13 @@ class PdfTranscriptionServiceTest {
     }
 
     private PdfTranscriptionService service(boolean cacheEnabled, PdfTranscriptStore store) {
+        return service(cacheEnabled, store, 2);
+    }
+
+    private PdfTranscriptionService service(boolean cacheEnabled, PdfTranscriptStore store, int pagesPerChunk) {
         return new PdfTranscriptionService(slicing, sliceStore, store, llmClient,
                 PdfTranscribePrompts.realProvider(), new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8),
-                2, 1, MODEL_ID, 8192, cacheEnabled, MAX_SLICE_BYTES);
+                pagesPerChunk, 1, MODEL_ID, 8192, cacheEnabled, MAX_SLICE_BYTES);
     }
 
     private static PdfSliceArtifact slice(int from, int to, String key) {
@@ -93,6 +97,59 @@ class PdfTranscriptionServiceTest {
         assertThat(llmClient.transcribeUserPrompts.get(2)).contains("전사하지");
     }
 
+    // 창별 전사 대상 페이지 수 n(DEV-597) — 첨부 페이지 수에서 겹침 창의 문맥용 첫 장을 뺀 값을 프롬프트에 "최대 n개"로 알린다
+    @Test
+    void 창마다_겹침과_마지막_창_길이를_반영한_전사_대상_페이지_수를_프롬프트에_싣는다() {
+        // given — 12페이지, 창 5장·겹침 1장: 1-5 / 5-9 / 9-12
+        stubSlices(slice(1, 5, "k1"), slice(5, 9, "k2"), slice(9, 12, "k3"));
+
+        // when
+        service(false, transcriptStore, 5).transcribe(PDF);
+
+        // then
+        assertThat(llmClient.transcribeUserPrompts.get(0)).contains("5장").contains("최대 5개");
+        assertThat(llmClient.transcribeUserPrompts.get(1)).contains("4장").contains("최대 4개");
+        assertThat(llmClient.transcribeUserPrompts.get(2)).contains("3장").contains("최대 3개");
+    }
+
+    @Test
+    void 한_페이지짜리_PDF는_전사_대상이_1장이다() {
+        // given
+        stubSlices(slice(1, 1, "k1"));
+
+        // when
+        service(false, transcriptStore, 5).transcribe(PDF);
+
+        // then
+        assertThat(llmClient.transcribeUserPrompts).singleElement()
+                .satisfies(prompt -> assertThat(prompt).contains("1장").contains("최대 1개").doesNotContain("전사하지"));
+    }
+
+    @Test
+    void 마지막_겹침_창에_새_페이지가_한_장뿐이면_전사_대상이_1장이다() {
+        // given — 10페이지: 1-5 / 5-9 / 9-10, 마지막 창은 문맥용 9쪽을 빼면 10쪽 한 장
+        stubSlices(slice(1, 5, "k1"), slice(5, 9, "k2"), slice(9, 10, "k3"));
+
+        // when
+        service(false, transcriptStore, 5).transcribe(PDF);
+
+        // then
+        assertThat(llmClient.transcribeUserPrompts.get(2)).contains("전사하지").contains("1장").contains("최대 1개");
+    }
+
+    @Test
+    void 모델이_전사_대상보다_적은_페이지를_돌려줘도_받은_내용으로_청크를_만든다() {
+        // given — 5장 창인데 전사 텍스트는 한 페이지 분량
+        stubSlices(slice(1, 5, "k1"));
+        llmClient.transcripts.put(sliceStore.urlOf("k1"), "<<<PAGE>>>\n1페이지 본문");
+
+        // when
+        List<Chunk> chunks = service(false, transcriptStore, 5).transcribe(PDF);
+
+        // then
+        assertThat(chunks).extracting(Chunk::getText).containsExactly("<<<PAGE>>>\n1페이지 본문");
+    }
+
     @Test
     void 빈_텍스트_변환은_건너뛰고_전부_비면_전사_결과_없음_예외다() {
         // given — 표지처럼 텍스트가 없는 슬라이스는 건너뛰고, 나머지가 살아있으면 그 청크만 남는다
@@ -113,7 +170,7 @@ class PdfTranscriptionServiceTest {
     @Test
     void 캐시가_있으면_슬라이스와_텍스트_변환을_호출하지_않는다() {
         // given
-        transcriptStore.save("m", "c1", "p2-o1-test.transcribe-model-30",
+        transcriptStore.save("m", "c1", "v2-p2-o1-test.transcribe-model-30",
                 new PdfTranscript(MODEL_ID, 2, 1, List.of(new PdfTranscript.Page(1, 2, "캐시된 본문"))));
 
         // when
@@ -137,7 +194,7 @@ class PdfTranscriptionServiceTest {
 
         // then
         assertThat(transcriptStore.saveCount).isEqualTo(1);
-        PdfTranscript saved = transcriptStore.load("m", "c1", "p2-o1-test.transcribe-model-30").orElseThrow();
+        PdfTranscript saved = transcriptStore.load("m", "c1", "v2-p2-o1-test.transcribe-model-30").orElseThrow();
         assertThat(saved.pages()).extracting(PdfTranscript.Page::pageStart, PdfTranscript.Page::pageEnd)
                 .containsExactly(tuple(1, 2), tuple(2, 3));
     }
@@ -152,9 +209,9 @@ class PdfTranscriptionServiceTest {
 
         // then
         assertThat(llmClient.transcribeModelIds).containsExactly("other.model:0");
-        assertThat(transcriptStore.load("m", "c1", "p2-o1-other.model_0-30")).isPresent();
-        assertThat(transcriptStore.load("m", "c1", "p2-o1-test.transcribe-model-30")).isEmpty();
-        assertThat(transcriptStore.load("m", "c1", "p2-o1-other.model_0-30").orElseThrow().modelId())
+        assertThat(transcriptStore.load("m", "c1", "v2-p2-o1-other.model_0-30")).isPresent();
+        assertThat(transcriptStore.load("m", "c1", "v2-p2-o1-test.transcribe-model-30")).isEmpty();
+        assertThat(transcriptStore.load("m", "c1", "v2-p2-o1-other.model_0-30").orElseThrow().modelId())
                 .isEqualTo("other.model:0");
     }
 

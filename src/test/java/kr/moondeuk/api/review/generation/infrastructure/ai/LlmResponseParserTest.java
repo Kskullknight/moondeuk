@@ -212,4 +212,201 @@ class LlmResponseParserTest {
                     .hasMessageContaining("max_tokens");
         }
     }
+
+    // 전사(DEV-597) — 페이지마다 state·content 를 받아 전사됨(SUCCESS) 페이지만 <<<PAGE>>> 구분자를 붙여 잇는다.
+    // JSON 이 깨지거나 최상위 구조가 어긋나면 content 값만 전부 뽑아 쓰는 폴백, 항목 하나의 위반은 그 항목만 버린다. 예외는 던지지 않는다.
+    @Nested
+    class 전사 {
+
+        @Test
+        void 전사_스키마는_상태_3종을_열거하고_Bedrock_미지원_배열_제약이_없다() {
+            // when & then
+            assertThat(LlmSchemas.TRANSCRIPTION_SCHEMA)
+                    .contains("\"SUCCESS\"", "\"UNREADABLE\"", "\"NO_CONTENT\"")
+                    .contains("\"additionalProperties\": false")
+                    .doesNotContain("maxItems").doesNotContain("minItems");
+        }
+
+        @Nested
+        class 정상_응답 {
+
+            @Test
+            void 전사됨_페이지만_구분자를_붙여_빈_줄로_잇고_상태별_개수를_센다() {
+                // given
+                String json = """
+                        {"pages": [
+                          {"state": "SUCCESS", "content": "# TCP"},
+                          {"state": "UNREADABLE", "content": ""},
+                          {"state": "SUCCESS", "content": "## 흐름 제어"},
+                          {"state": "NO_CONTENT", "content": ""}
+                        ]}
+                        """;
+
+                // when
+                LlmResponseParser.ParsedTranscription result = parser.parseTranscription(json, "end_turn");
+
+                // then
+                assertThat(result.text()).isEqualTo("<<<PAGE>>>\n# TCP\n\n<<<PAGE>>>\n## 흐름 제어");
+                assertThat(result.pageCount()).isEqualTo(4);
+                assertThat(result.unreadableCount()).isEqualTo(1);
+                assertThat(result.noContentCount()).isEqualTo(1);
+                assertThat(result.emptySuccessCount()).isZero();
+                assertThat(result.invalidCount()).isZero();
+                assertThat(result.fallback()).isFalse();
+            }
+
+            @Test
+            void 내용이_비어_있는_전사됨_페이지는_버리고_따로_센다() {
+                // given
+                String json = """
+                        {"pages": [
+                          {"state": "SUCCESS", "content": "  \\n "},
+                          {"state": "SUCCESS", "content": "본문"}
+                        ]}
+                        """;
+
+                // when
+                LlmResponseParser.ParsedTranscription result = parser.parseTranscription(json, "end_turn");
+
+                // then
+                assertThat(result.text()).isEqualTo("<<<PAGE>>>\n본문");
+                assertThat(result.emptySuccessCount()).isEqualTo(1);
+            }
+
+            @Test
+            void 전사됨이_아닌_페이지의_content_는_내용이_있어도_버린다() {
+                // given
+                String json = """
+                        {"pages": [
+                          {"state": "UNREADABLE", "content": "글자를 알아볼 수 없습니다"},
+                          {"state": "SUCCESS", "content": "본문"}
+                        ]}
+                        """;
+
+                // when
+                LlmResponseParser.ParsedTranscription result = parser.parseTranscription(json, "end_turn");
+
+                // then
+                assertThat(result.text()).isEqualTo("<<<PAGE>>>\n본문");
+            }
+
+            @Test
+            void 빈_pages_는_빈_문자열이고_폴백이_아니다() {
+                // when
+                LlmResponseParser.ParsedTranscription result = parser.parseTranscription("{\"pages\": []}", "end_turn");
+
+                // then
+                assertThat(result.text()).isEmpty();
+                assertThat(result.pageCount()).isZero();
+                assertThat(result.fallback()).isFalse();
+            }
+        }
+
+        @Nested
+        class 항목_위반 {
+
+            @Test
+            void 구조가_어긋난_항목만_버리고_나머지는_쓴다() {
+                // given — 객체 아님 / state 숫자 / 3종 외 state / content null / content 숫자
+                String json = """
+                        {"pages": [
+                          "문자열 항목",
+                          {"state": 1, "content": "숫자 상태"},
+                          {"state": "DONE", "content": "모르는 상태"},
+                          {"state": "SUCCESS", "content": null},
+                          {"state": "SUCCESS", "content": 3},
+                          {"state": "SUCCESS", "content": "남는 본문"}
+                        ]}
+                        """;
+
+                // when
+                LlmResponseParser.ParsedTranscription result = parser.parseTranscription(json, "end_turn");
+
+                // then
+                assertThat(result.text()).isEqualTo("<<<PAGE>>>\n남는 본문");
+                assertThat(result.pageCount()).isEqualTo(6);
+                assertThat(result.invalidCount()).isEqualTo(5);
+                assertThat(result.fallback()).isFalse();
+            }
+        }
+
+        @Nested
+        class 폴백 {
+
+            @Test
+            void 출력_상한에_잘린_JSON은_잘린_마지막_값까지_content_를_전부_뽑아_잇는다() {
+                // given — state 는 무시하고 빈 값만 버린다
+                String truncated = """
+                        {"pages":[{"state":"SUCCESS","content":"첫 줄\\n둘째 \\"인용\\""},\
+                        {"state":"NO_CONTENT","content":""},\
+                        {"state":"SUCCESS","content":"흐름 제어는 슬라이딩 윈""";
+
+                // when
+                LlmResponseParser.ParsedTranscription result = parser.parseTranscription(truncated, "max_tokens");
+
+                // then
+                assertThat(result.text())
+                        .isEqualTo("<<<PAGE>>>\n첫 줄\n둘째 \"인용\"\n\n<<<PAGE>>>\n흐름 제어는 슬라이딩 윈");
+                assertThat(result.fallback()).isTrue();
+                assertThat(result.pageCount()).isEqualTo(3);
+            }
+
+            @Test
+            void 유니코드_이스케이프를_복원한다() {
+                // given
+                String truncated = "{\"pages\":[{\"state\":\"SUCCESS\",\"content\":\"\\uAC00\\uB098";
+
+                // when
+                LlmResponseParser.ParsedTranscription result = parser.parseTranscription(truncated, "max_tokens");
+
+                // then
+                assertThat(result.text()).isEqualTo("<<<PAGE>>>\n가나");
+            }
+
+            @Test
+            void 잘린_값이_미완성_이스케이프로_끝나면_그_조각만_버린다() {
+                // given
+                String danglingBackslash = "{\"pages\":[{\"state\":\"SUCCESS\",\"content\":\"본문\\";
+                String partialUnicode = "{\"pages\":[{\"state\":\"SUCCESS\",\"content\":\"본문\\uAC";
+
+                // when
+                String first = parser.parseTranscription(danglingBackslash, "max_tokens").text();
+                String second = parser.parseTranscription(partialUnicode, "max_tokens").text();
+
+                // then
+                assertThat(first).isEqualTo("<<<PAGE>>>\n본문");
+                assertThat(second).isEqualTo("<<<PAGE>>>\n본문");
+            }
+
+            @Test
+            void 최상위_구조가_어긋나면_content_를_뽑아_쓴다() {
+                // given — pages 없음 / pages null / pages 가 객체 / 최상위가 배열
+                List<String> responses = List.of(
+                        "{\"result\": [{\"state\": \"SUCCESS\", \"content\": \"본문\"}]}",
+                        "{\"pages\": null, \"content\": \"본문\"}",
+                        "{\"pages\": {\"state\": \"SUCCESS\", \"content\": \"본문\"}}",
+                        "[{\"state\": \"SUCCESS\", \"content\": \"본문\"}]");
+
+                for (String response : responses) {
+                    // when
+                    LlmResponseParser.ParsedTranscription result = parser.parseTranscription(response, "end_turn");
+
+                    // then
+                    assertThat(result.text()).as(response).isEqualTo("<<<PAGE>>>\n본문");
+                    assertThat(result.fallback()).as(response).isTrue();
+                }
+            }
+
+            @Test
+            void content_가_하나도_없으면_빈_문자열이다() {
+                // when
+                LlmResponseParser.ParsedTranscription result = parser.parseTranscription("평문 응답", "end_turn");
+
+                // then
+                assertThat(result.text()).isEmpty();
+                assertThat(result.pageCount()).isZero();
+                assertThat(result.fallback()).isTrue();
+            }
+        }
+    }
 }

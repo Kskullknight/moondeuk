@@ -40,6 +40,8 @@ class Dev568RefusalE2eTest {
     private static final String TRANSCRIBE_MODEL = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
     private static final int TRANSCRIBE_MAX_TOKENS = 16384;
     private static final int REPEATS = 3;
+    // 입력 PDF 는 사진 한 장짜리 — 창 하나에 전사 대상 1장
+    private static final int SINGLE_PAGE = 1;
 
     private static SdkBedrockLlmClient llm;
     private static PdfTranscribePromptProvider transcribePrompts;
@@ -78,7 +80,7 @@ class Dev568RefusalE2eTest {
 
     private String transcribe(String pdfName) {
         return llm.transcribeDocument(TRANSCRIBE_MODEL, INPUT_DIR.resolve(pdfName).toString(),
-                transcribePrompts.systemPrompt(), transcribePrompts.userPrompt(false), TRANSCRIBE_MAX_TOKENS);
+                transcribePrompts.systemPrompt(), transcribePrompts.userPrompt(false, SINGLE_PAGE), TRANSCRIBE_MAX_TOKENS);
     }
 
     @Test

@@ -218,23 +218,35 @@ public class OpenAiLlmClient implements LlmClient {
         return file;
     }
 
-    // PDF 텍스트 변환(DEV-422) — S3 슬라이스 PDF 를 input_file(base64 data URL)로 첨부한다. 텍스트가 없으면 빈 문자열,
-    // 상한에 잘리면 잘린 대로 반환(호출자가 로그로 관측) — Bedrock 과 같은 계약. 첨부 바이트는 호출자(PdfTranscriptionService)가 슬라이스 상한으로 제한한다.
+    // PDF 전사(DEV-422·DEV-597) — S3 슬라이스 PDF 를 input_file(base64 data URL)로 첨부하고 전사 스키마(strict json_schema)로 받는다.
+    // 텍스트가 없으면 빈 문자열, 상한에 잘려 JSON 이 깨지면 공용 파서의 content 추출 폴백 — Bedrock 과 같은 계약.
+    // 첨부 바이트는 호출자(PdfTranscriptionService)가 슬라이스 상한으로 제한한다.
     @Override
     public String transcribeDocument(String modelId, String documentUrl, String systemPrompt, String userPrompt,
                                      int maxOutputTokens) {
         String fileName = extractFileName(documentUrl);
         byte[] documentBytes = s3ContentReader.download(documentUrl);
         ObjectNode attachment = inputFile(fileName, QuizSourceSupport.SourceFormat.PDF.mimeType(), documentBytes);
-        return call("transcribe", modelId, systemPrompt, userPrompt, List.of(attachment), maxOutputTokens, null, null, null,
+        return call("transcribe", modelId, systemPrompt, userPrompt, List.of(attachment), maxOutputTokens,
+                "transcription", LlmSchemas.TRANSCRIPTION_SCHEMA, null,
                 (text, finishReason, span) -> {
                     metadata.tag(span, "document_name", fileName);
                     metadata.tag(span, "document_size_bytes", documentBytes.length);
                     if ("max_output_tokens".equals(finishReason)) {
-                        log.warn("텍스트 변환 출력이 상한에 잘림 [model={}, maxTokens={}, document={}]",
+                        log.warn("전사 출력이 상한에 잘림 [model={}, maxTokens={}, document={}]",
                                 bareModelId(modelId), maxOutputTokens, fileName);
                     }
-                    return text;
+                    if (text.isEmpty()) {
+                        return text;
+                    }
+                    LlmResponseParser.ParsedTranscription parsed = parser.parseTranscription(text, finishReason);
+                    metadata.tag(span, "transcribe_page_count", parsed.pageCount());
+                    metadata.tag(span, "transcribe_unreadable_count", parsed.unreadableCount());
+                    metadata.tag(span, "transcribe_no_content_count", parsed.noContentCount());
+                    metadata.tag(span, "transcribe_empty_success_count", parsed.emptySuccessCount());
+                    metadata.tag(span, "transcribe_invalid_count", parsed.invalidCount());
+                    metadata.tag(span, "transcribe_fallback", String.valueOf(parsed.fallback()));
+                    return parsed.text();
                 });
     }
 

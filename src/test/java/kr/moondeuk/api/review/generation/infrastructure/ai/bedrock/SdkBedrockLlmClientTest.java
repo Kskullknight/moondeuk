@@ -2,6 +2,10 @@ package kr.moondeuk.api.review.generation.infrastructure.ai.bedrock;
 
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
+import software.amazon.awssdk.services.bedrockruntime.model.OutputFormatType;
+import software.amazon.awssdk.services.bedrockruntime.model.OutputConfig;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
+import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
@@ -1012,18 +1016,22 @@ class SdkBedrockLlmClientTest {
         }
     }
 
-    // PDF 텍스트 변환(DEV-422) — transcribeDocument 전용 계약: 문서 블록 조립·빈 텍스트·MAX_TOKENS·오류 매핑
+    // PDF 전사(DEV-422·DEV-597) — transcribeDocument 전용 계약: 문서 블록 조립·구조화 출력 요청·페이지 조인·폴백·오류 매핑
     @Nested
-    class 텍스트_변환 {
+    class 전사 {
 
         private static final String DOCUMENT_URL = "https://bucket/study.pdf";
 
         private final BedrockRuntimeClient bedrockClient = mock(BedrockRuntimeClient.class);
         private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
+        private final InMemorySpanExporter spanExporter = InMemorySpanExporter.create();
+        private final Tracer tracer = SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(spanExporter))
+                .build()
+                .get("test");
         private final SdkBedrockLlmClient llmClient = new SdkBedrockLlmClient(
                 bedrockClient, mock(QuizPromptProvider.class), s3ContentReader,
-                OpenTelemetry.noop().getTracer("test"), LANGSMITH_METADATA,
-                1024, 8192, false, LIMITS, NO_RETRY);
+                tracer, LANGSMITH_METADATA, 1024, 8192, false, LIMITS, NO_RETRY);
 
         @BeforeEach
         void setUp() {
@@ -1057,13 +1065,14 @@ class SdkBedrockLlmClientTest {
         @Test
         void PDF_문서_블록과_사용자_프롬프트를_보내고_모델_시스템_상한을_설정한다() {
             // given
-            converse가_응답하도록(텍스트_응답("텍스트 변환 결과", StopReason.END_TURN));
+            converse가_응답하도록(텍스트_응답("{\"pages\": [{\"state\": \"SUCCESS\", \"content\": \"전사 결과\"}]}",
+                    StopReason.END_TURN));
 
             // when
             String result = llmClient.transcribeDocument("transcribe-model", DOCUMENT_URL, "system", "user", 2048);
 
             // then
-            assertThat(result).isEqualTo("텍스트 변환 결과");
+            assertThat(result).isEqualTo("<<<PAGE>>>\n전사 결과");
             ConverseRequest request = 요청_캡처();
             assertThat(request.modelId()).isEqualTo("transcribe-model");
             assertThat(request.system().get(0).text()).isEqualTo("system");
@@ -1094,15 +1103,67 @@ class SdkBedrockLlmClientTest {
         }
 
         @Test
-        void 출력이_상한에_잘려도_잘린_텍스트를_그대로_반환한다() {
-            // given — 텍스트 변환은 요약과 달리 잘린 텍스트를 후처리하지 않는다(호출자가 로그로 관측)
-            converse가_응답하도록(텍스트_응답("잘린 텍스트", StopReason.MAX_TOKENS));
+        void 전사_스키마로_구조화_출력을_요청한다() {
+            // given
+            converse가_응답하도록(텍스트_응답("{\"pages\": []}", StopReason.END_TURN));
+
+            // when
+            llmClient.transcribeDocument("transcribe-model", DOCUMENT_URL, "system", "user", 2048);
+
+            // then
+            OutputConfig outputConfig = 요청_캡처().outputConfig();
+            assertThat(outputConfig.textFormat().type()).isEqualTo(OutputFormatType.JSON_SCHEMA);
+            assertThat(outputConfig.textFormat().structure().jsonSchema().name()).isEqualTo("transcription");
+            assertThat(outputConfig.textFormat().structure().jsonSchema().schema())
+                    .isEqualTo(LlmSchemas.TRANSCRIPTION_SCHEMA);
+        }
+
+        @Test
+        void 출력이_상한에_잘려_JSON이_깨지면_content_를_뽑아_잇는다() {
+            // given — 마지막 페이지가 중간에 잘린 응답
+            converse가_응답하도록(텍스트_응답(
+                    "{\"pages\": [{\"state\": \"SUCCESS\", \"content\": \"첫 페이지\"}, "
+                            + "{\"state\": \"SUCCESS\", \"content\": \"잘린 페이",
+                    StopReason.MAX_TOKENS));
 
             // when
             String result = llmClient.transcribeDocument("transcribe-model", DOCUMENT_URL, "system", "user", 2048);
 
             // then
-            assertThat(result).isEqualTo("잘린 텍스트");
+            assertThat(result).isEqualTo("<<<PAGE>>>\n첫 페이지\n\n<<<PAGE>>>\n잘린 페이");
+        }
+
+        @Test
+        void 페이지_상태별_개수와_폴백_여부를_스팬에_남긴다() {
+            // given
+            converse가_응답하도록(텍스트_응답("""
+                    {"pages": [
+                      {"state": "SUCCESS", "content": "본문"},
+                      {"state": "UNREADABLE", "content": ""},
+                      {"state": "NO_CONTENT", "content": ""},
+                      {"state": "SUCCESS", "content": " "},
+                      {"state": "DONE", "content": "x"}
+                    ]}
+                    """, StopReason.END_TURN));
+
+            // when
+            llmClient.transcribeDocument("transcribe-model", DOCUMENT_URL, "system", "user", 2048);
+
+            // then
+            List<SpanData> spans = spanExporter.getFinishedSpanItems();
+            assertThat(spans).hasSize(1);
+            Attributes attributes = spans.get(0).getAttributes();
+            assertThat(attributes.get(AttributeKey.longKey("langsmith.metadata.transcribe_page_count"))).isEqualTo(5L);
+            assertThat(attributes.get(AttributeKey.longKey("langsmith.metadata.transcribe_unreadable_count")))
+                    .isEqualTo(1L);
+            assertThat(attributes.get(AttributeKey.longKey("langsmith.metadata.transcribe_no_content_count")))
+                    .isEqualTo(1L);
+            assertThat(attributes.get(AttributeKey.longKey("langsmith.metadata.transcribe_empty_success_count")))
+                    .isEqualTo(1L);
+            assertThat(attributes.get(AttributeKey.longKey("langsmith.metadata.transcribe_invalid_count")))
+                    .isEqualTo(1L);
+            assertThat(attributes.get(AttributeKey.stringKey("langsmith.metadata.transcribe_fallback")))
+                    .isEqualTo("false");
         }
 
         @Test

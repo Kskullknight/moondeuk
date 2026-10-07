@@ -478,17 +478,23 @@ class OpenAiLlmClientTest {
     private static final byte[] PDF = "%PDF-1.4 tiny".getBytes(StandardCharsets.UTF_8);
 
     @Test
-    void 텍스트_변환은_S3_PDF를_input_file로_첨부하고_호출자_상한으로_평문_요청한다() throws Exception {
+    void 전사는_S3_PDF를_input_file로_첨부하고_호출자_상한과_전사_스키마로_요청한다() throws Exception {
+        // given
         when(s3ContentReader.download(SLICE_URL)).thenReturn(PDF);
-        responseBody.set(completed("변환된 텍스트", 55, 16, 0));
+        responseBody.set(completed("{\"pages\":[{\"state\":\"SUCCESS\",\"content\":\"전사된 텍스트\"}]}", 55, 16, 0));
 
+        // when
         String text = client().transcribeDocument("openai:gpt-6-luna", SLICE_URL, "sys", "usr", 4096);
 
-        assertThat(text).isEqualTo("변환된 텍스트");
+        // then
+        assertThat(text).isEqualTo("<<<PAGE>>>\n전사된 텍스트");
         JsonNode body = body();
         assertThat(body.get("model").asText()).isEqualTo("gpt-6-luna");
         assertThat(body.get("max_output_tokens").asInt()).isEqualTo(4096);
-        assertThat(body.has("text")).isFalse();
+        JsonNode format = body.at("/text/format");
+        assertThat(format.get("type").asText()).isEqualTo("json_schema");
+        assertThat(format.get("name").asText()).isEqualTo("transcription");
+        assertThat(format.get("strict").asBoolean()).isTrue();
         JsonNode content = body.get("input").get(1).get("content");
         assertThat(content.isArray()).isTrue();
         assertThat(content.get(0).get("type").asText()).isEqualTo("input_file");
@@ -504,23 +510,35 @@ class OpenAiLlmClientTest {
     }
 
     @Test
-    void 변환_텍스트가_없으면_예외_없이_빈_문자열이다() {
+    void 전사_텍스트가_없으면_예외_없이_빈_문자열이다() {
+        // given
         when(s3ContentReader.download(SLICE_URL)).thenReturn(PDF);
         responseBody.set("""
                 {"status": "completed", "output": [], "usage": {"input_tokens": 1, "output_tokens": 0, "total_tokens": 1}}
                 """);
 
+        // when & then
         assertThat(client().transcribeDocument("openai:gpt-6-luna", SLICE_URL, "sys", "usr", 100)).isEmpty();
         assertThat(span().getStatus().getStatusCode()).isNotEqualTo(StatusCode.ERROR);
     }
 
     @Test
-    void 변환이_상한에_잘려도_받은_텍스트를_자르지_않고_돌려준다() {
+    void 전사가_상한에_잘려_JSON이_깨지면_content_를_뽑아_잇고_폴백을_스팬에_남긴다() {
+        // given
         when(s3ContentReader.download(SLICE_URL)).thenReturn(PDF);
-        responseBody.set(incomplete("1쪽\n2쪽 중간에서 잘", "max_output_tokens"));
+        responseBody.set(incomplete(
+                "{\"pages\":[{\"state\":\"SUCCESS\",\"content\":\"1쪽\"},{\"state\":\"SUCCESS\",\"content\":\"2쪽 중간에서 잘",
+                "max_output_tokens"));
 
-        assertThat(client().transcribeDocument("openai:gpt-6-luna", SLICE_URL, "sys", "usr", 100)).isEqualTo("1쪽\n2쪽 중간에서 잘");
-        assertThat(span().getAttributes().get(AttributeKey.stringKey("gen_ai.response.finish_reasons"))).isEqualTo("max_output_tokens");
+        // when
+        String text = client().transcribeDocument("openai:gpt-6-luna", SLICE_URL, "sys", "usr", 100);
+
+        // then
+        assertThat(text).isEqualTo("<<<PAGE>>>\n1쪽\n\n<<<PAGE>>>\n2쪽 중간에서 잘");
+        SpanData span = span();
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.response.finish_reasons"))).isEqualTo("max_output_tokens");
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.transcribe_fallback"))).isEqualTo("true");
+        assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.transcribe_page_count"))).isEqualTo(2L);
     }
 
     @Test
