@@ -4,7 +4,8 @@
 
 ```
 loadtest/
-└── seed/   prepare 단계가 사전순으로 실행하는 시드 SQL (SET @seed_users := N; 이 앞에 붙는다)
+├── seed/   prepare 단계가 사전순으로 실행하는 시드 SQL (SET @seed_users := N; 이 앞에 붙는다)
+└── k6/     계단 시나리오. ./ops/loadtest.sh run <스크립트> 가 이 폴더째 k6 서버로 보낸다
 ```
 
 ## 시드 (`seed/01_members_quizzes.sql`)
@@ -28,3 +29,32 @@ k6 가 쓰는 약속:
 - 회원 ID `a0000000-0000-4000-8000-<n 16진수 12자리>`, 퀴즈 ID `c0000000-0000-4000-8000-<(n·1024 + i) 16진수 12자리>`
 - 오늘 대상 카드는 한 번만 채점된다(두 번째는 409) — 채점 시나리오는 `GET /api/reviews/today` 로 받은 카드를 소진하며 돈다
 - 약관 버전(`@terms_version`)은 `app.terms.current-version` 과 같아야 한다 — 바뀌면 시드도 고친다
+
+## k6 계단 시나리오 (`k6/`)
+
+부하를 계단처럼 올리며 칸마다 버텨 "어디서 꺾이는지"를 찾는다. 판정("터짐")은 그 시나리오 요청의 **p95 > 1초 또는 실패율 > 1%**,
+생성은 **성공률 < 95% 또는 완료 p95 > 5분(앱 폴링 한도)** — 넘으면 런이 그 칸에서 멈춘다(30초·2분 유예).
+
+| 스크립트 | 무엇을 | 계단(STEPS 기본) | 근거 |
+|---|---|---|---|
+| `a1-lockscreen.js` | `GET /api/reviews/today` + `/practice` | 초당 요청 5,10,20,40,80 | 잠금화면 동기화 — 운영 요청 대부분(추정) |
+| `a2-grade.js` | `POST /api/reviews/cards/{id}/complete` | 초당 요청 5,10,20,40,80 | 유일한 잦은 쓰기. 환경당 한 번(시드 카드 소진) |
+| `a3-refresh.js` | `POST /api/auth/refresh` | 초당 요청 5,10,20,40,80 | RS256 서명 CPU. 토큰 회전이라 VU = 회원 1:1 |
+| `b-generate.js` | 업로드 → 생성 → 2초 폴링 | 동시 생성 1,2,4,8,16 (칸 5분) | 운영 입력 97% PDF, CPU 100% 구간 |
+| `c-interference.js` | 동기화 고정(BG_RPS 8) + 생성 계단 | 동시 생성 1,2,4,8 (칸 5분) | 생성이 몰릴 때 일반 API 악화 |
+
+공통 env: `STEPS`, `HOLD`(기본 3m, B·C 5m), `RAMP`(30s), `SEED_USERS`(10000), `LOGIN_USERS`. 로그인은 setup 에서 끝내 측정에서 뺀다.
+요청에는 `api` 태그를 붙인다(런 스크립트가 시스템 태그 url·name 을 빼므로 엔드포인트 구분은 이 태그로).
+
+생성(B·C)은 `k6/samples/` 에 PDF 를 두고 `-e SAMPLES=samples/a.pdf,samples/b.pdf` 로 고른다(저장소에는 올리지 않는다, `samples/README.md`).
+`IMAGE_RATIO`(0~1)만큼 이미지 경로(폴더 AI 제목)로 보낸다.
+
+```
+./ops/loadtest.sh run a1-lockscreen.js                       # 내부 ALB 경유
+./ops/loadtest.sh run a1-lockscreen.js --direct              # 태스크 직결(ALB 빼고 앱만)
+./ops/loadtest.sh run b-generate.js -e SAMPLES=samples/a.pdf --timeout-min 90
+```
+
+로컬 검증(2026-10-07): MySQL 스크래치 DB(시드 1,000명·활동 100명) + 이 브랜치 앱 + 로컬 WireMock(infra build.py, 지연 없음) + k6 2.3.0(Docker),
+짧은 계단으로 다섯 스크립트 모두 통과 — 로그인 100/100, 채점 150건 전부 204(409 없음), 갱신 149건 200, 생성 113/113 성공.
+
