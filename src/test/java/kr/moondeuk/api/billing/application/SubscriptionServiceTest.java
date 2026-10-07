@@ -10,6 +10,7 @@ import kr.moondeuk.api.member.domain.Email;
 import kr.moondeuk.api.member.domain.LoginProvider;
 import kr.moondeuk.api.member.domain.Member;
 import kr.moondeuk.api.member.domain.repository.MemberRepository;
+import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -36,8 +37,9 @@ class SubscriptionServiceTest {
             new BillingProperties.RevenueCatProperties("token", null),
             new BillingProperties.SubscriptionProperties(10),
             new BillingProperties.CreditPackProperties("moondeuk_credit_10", 10));
-    private final SubscriptionService service =
-            new SubscriptionService(eventRepository, subscriptionRepository, memberRepository, creditService, properties);
+    private final PostHogAnalytics analytics = mock(PostHogAnalytics.class);
+    private final SubscriptionService service = new SubscriptionService(
+            eventRepository, subscriptionRepository, memberRepository, creditService, properties, analytics);
 
     private static RevenueCatWebhookRequest.Event event(String id, String memberId, Long expirationAtMs) {
         return new RevenueCatWebhookRequest.Event(id, "INITIAL_PURCHASE", memberId,
@@ -286,6 +288,82 @@ class SubscriptionServiceTest {
         service.handleWebhookEvent(typedEvent("evt-1", "RENEWAL", msFromNow(30 * 86_400)));
 
         verifyNoInteractions(creditService);
+    }
+
+    @Test
+    @DisplayName("결제 이벤트 — INITIAL_PURCHASE 는 subscription_started 를 PostHog 에 보낸다")
+    void initialPurchase_capturesSubscriptionStarted() {
+        when(eventRepository.markProcessed("evt-1")).thenReturn(true);
+        when(memberRepository.findById("m1")).thenReturn(Optional.of(member()));
+        when(subscriptionRepository.findById("m1")).thenReturn(Optional.empty());
+
+        service.handleWebhookEvent(event("evt-1", "m1", msFromNow(30 * 86_400)));
+
+        verify(analytics).subscriptionStarted("m1", "moondeuk_basic:monthly", "PLAY_STORE", "NORMAL", "SANDBOX");
+    }
+
+    @Test
+    @DisplayName("결제 이벤트 — RENEWAL 은 subscription_renewed 를 보낸다")
+    void renewal_capturesSubscriptionRenewed() {
+        givenSubscribed("evt-r", 3600);
+
+        service.handleWebhookEvent(typedEvent("evt-r", "RENEWAL", msFromNow(30 * 86_400)));
+
+        verify(analytics).subscriptionRenewed("m1", "moondeuk_basic:monthly", "PLAY_STORE", "NORMAL", "SANDBOX");
+    }
+
+    @Test
+    @DisplayName("결제 이벤트 — EXPIRATION 은 subscription_expired(refund=false) 를 보낸다")
+    void expiration_capturesSubscriptionExpired() {
+        givenSubscribed("evt-e", 3600);
+
+        service.handleWebhookEvent(typedEvent("evt-e", "EXPIRATION", msFromNow(-60)));
+
+        verify(analytics).subscriptionExpired("m1", "moondeuk_basic:monthly", "EXPIRATION", false);
+    }
+
+    @Test
+    @DisplayName("결제 이벤트 — 구독 환불은 subscription_expired(refund=true) 를 보낸다")
+    void subscriptionRefund_capturesExpiredWithRefund() {
+        givenSubscribed("evt-f", 3600);
+
+        service.handleWebhookEvent(cancellationEvent(
+                "evt-f", "m1", "moondeuk_basic:monthly", "CUSTOMER_SUPPORT", msFromNow(3600)));
+
+        verify(analytics).subscriptionExpired("m1", "moondeuk_basic:monthly", "CANCELLATION", true);
+    }
+
+    @Test
+    @DisplayName("결제 이벤트 — 자동갱신 해지(UNSUBSCRIBE, 만료 미래)는 아무 이벤트도 보내지 않는다")
+    void unsubscribe_capturesNothing() {
+        givenSubscribed("evt-u", 3600);
+
+        service.handleWebhookEvent(cancellationEvent(
+                "evt-u", "m1", "moondeuk_basic:monthly", "UNSUBSCRIBE", msFromNow(3600)));
+
+        verifyNoInteractions(analytics);
+    }
+
+    @Test
+    @DisplayName("결제 이벤트 — 크레딧 팩 지급 성공 시에만 credit_pack_purchased 를 보낸다")
+    void creditPack_capturesPurchase() {
+        when(eventRepository.markProcessed("evt-3")).thenReturn(true);
+        when(memberRepository.findById("m1")).thenReturn(Optional.of(member()));
+        when(creditService.grant("m1", CreditTransactionType.PURCHASE, "rc:evt-3", 10)).thenReturn(true);
+
+        service.handleWebhookEvent(packEvent("evt-3", "m1", "moondeuk_credit_10"));
+
+        verify(analytics).creditPackPurchased("m1", "moondeuk_credit_10", "PLAY_STORE", "SANDBOX");
+    }
+
+    @Test
+    @DisplayName("결제 이벤트 — 멱등 게이트에 걸린 재전송은 PostHog 로 중복 집계되지 않는다")
+    void duplicateEvent_capturesNothing() {
+        when(eventRepository.markProcessed("evt-1")).thenReturn(false);
+
+        service.handleWebhookEvent(typedEvent("evt-1", "INITIAL_PURCHASE", msFromNow(30 * 86_400)));
+
+        verifyNoInteractions(analytics);
     }
 
     private static Member member() {
