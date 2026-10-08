@@ -698,6 +698,43 @@ class QuizGenerationServiceTest {
             assertThat(attr(succeeded, "langfuse.trace.metadata.failure_code")).isNull();
         }
 
+        static Long llmInputTokensOf(SpanData span) {
+            return span.getAttributes().get(AttributeKey.longKey("langfuse.trace.metadata.llm_input_tokens"));
+        }
+
+        @Test
+        void 파일에_저장된_LLM_입력_토큰_수를_그_파일의_트레이스에_남기고_없으면_생략한다() {
+            // given — 생성 요청 때 측정된 값(A만 있음)
+            contentRepository.updateLlmInputTokens(fileA.getId(), 13_000);
+            QuizGenerationService service = serviceWith(spanningClient(), new SyncTaskExecutor(),
+                    new BedrockConcurrencyLimiter(8));
+
+            // when
+            service.generateAsync(twoFileJob.getId());
+
+            // then
+            assertThat(llmInputTokensOf(fileSpanOf(fileA))).isEqualTo(13_000L);
+            assertThat(llmInputTokensOf(fileSpanOf(fileB))).isNull();
+        }
+
+        @Test
+        void 라우팅이_실패해도_LLM_입력_토큰_수는_트레이스에_남는다() {
+            // given
+            contentRepository.updateLlmInputTokens(fileA.getId(), 13_000);
+            router = mock(GenerationRouter.class);
+            when(router.route(any())).thenThrow(new IllegalStateException("라우팅 실패"));
+            QuizGenerationService service = serviceWith(spanningClient(), new SyncTaskExecutor(),
+                    new BedrockConcurrencyLimiter(8));
+
+            // when
+            service.generateAsync(twoFileJob.getId());
+
+            // then
+            SpanData fileSpan = fileSpanOf(fileA);
+            assertThat(fileSpan.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+            assertThat(llmInputTokensOf(fileSpan)).isEqualTo(13_000L);
+        }
+
         QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter) {
             return QuizGenerationServiceTest.this.serviceWith(client, executor, limiter,
                     new RecordingAnalytics(), titleGenerator(client, false));
@@ -1181,6 +1218,15 @@ class QuizGenerationServiceTest {
     static class InMemoryContentRepository implements ContentRepository {
 
         private final Map<String, Content> store = new HashMap<>();
+
+        // 컬럼 하나만 바꾸는 UPDATE 를 흉내 낸다 — 다른 필드는 그대로 둔다
+        public void updateLlmInputTokens(String fileId, int llmInputTokens) {
+            Content c = store.get(fileId);
+            if (c != null) {
+                store.put(fileId, Content.reconstitute(c.getId(), c.getMemberId(), c.getName(), c.getFileType(),
+                        c.getFileSize(), c.getUrl(), c.getCreatedAt(), c.getNotionPageId(), llmInputTokens));
+            }
+        }
 
         @Override
         public Content save(Content content) {

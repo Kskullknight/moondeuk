@@ -90,4 +90,28 @@ public final class LlmSchemas {
             }
             """;
 
+    // 전사(DEV-597) — 전사 창의 페이지마다 상태·내용 한 쌍. 페이지 번호는 두지 않고 배열 순서로 대응한다.
+    // 개수 상한은 프롬프트(최대 n개)로만 알린다 — 배열 제약 키워드는 Bedrock 이 거부한다.
+    public static final String TRANSCRIPTION_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "pages": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "state": {"type": "string", "enum": ["SUCCESS", "UNREADABLE", "NO_CONTENT"], "description": "SUCCESS: 전사함 / UNREADABLE: 흐림·회전·저해상도로 글자를 알아볼 수 없음 / NO_CONTENT: 글·그림이 없는 빈 페이지·간지·인사 슬라이드"},
+                      "content": {"type": "string", "description": "SUCCESS 면 페이지에 적힌 내용의 마크다운 전사, 아니면 빈 문자열"}
+                    },
+                    "required": ["state", "content"],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": ["pages"],
+              "additionalProperties": false
+            }
+            """;
+
 }

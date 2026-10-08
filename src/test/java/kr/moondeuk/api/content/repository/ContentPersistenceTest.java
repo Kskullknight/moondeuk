@@ -82,4 +82,40 @@ class ContentPersistenceTest extends AbstractPersistenceTest {
             assertThat(contentRepository.findByMemberIdAndNotionPageId("member-2", "notion-page-1")).isPresent();
         }
     }
+
+    @Nested
+    class LLM_입력_토큰_수 {
+
+        @Test
+        void 토큰_수를_갱신하면_그_값만_저장되고_다른_컬럼은_그대로다() {
+            // given
+            Content saved = saveNotionContent("content-1", "member-1", "notion-page-1");
+
+            // when
+            contentRepository.updateLlmInputTokens("content-1", 13_000);
+
+            // then
+            Content found = contentRepository.findById("content-1").orElseThrow();
+            assertThat(found.getLlmInputTokens()).isEqualTo(13_000);
+            assertThat(found.getFileSize()).isEqualTo(saved.getFileSize());
+            assertThat(found.getUrl()).isEqualTo(saved.getUrl());
+            assertThat(found.getNotionPageId()).isEqualTo("notion-page-1");
+        }
+
+        @Test
+        void 내용을_갱신해_저장하면_토큰_수가_NULL로_저장된다() {
+            // given
+            saveNotionContent("content-1", "member-1", "notion-page-1");
+            contentRepository.updateLlmInputTokens("content-1", 13_000);
+            Content measured = contentRepository.findById("content-1").orElseThrow();
+
+            // when
+            measured.refreshContent(99L, measured.getUrl());
+            contentRepository.save(measured);
+            fileJpaRepository.flush();
+
+            // then
+            assertThat(contentRepository.findById("content-1").orElseThrow().getLlmInputTokens()).isNull();
+        }
+    }
 }

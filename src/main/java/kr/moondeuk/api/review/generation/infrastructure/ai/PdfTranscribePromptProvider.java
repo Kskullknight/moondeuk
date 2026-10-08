@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.infrastructure.ai;
 
+import org.springframework.ai.chat.prompt.PromptTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Component;
@@ -7,8 +8,9 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
-// PDF 텍스트 변환(DEV-422) 프롬프트 — 템플릿은 resources/prompts/ 소속 (StackedSummaryPromptProvider 컨벤션).
+// PDF 전사(DEV-422) 프롬프트 — 템플릿은 resources/prompts/ 소속 (StackedSummaryPromptProvider 컨벤션).
 @Component
 public class PdfTranscribePromptProvider {
 
@@ -29,9 +31,10 @@ public class PdfTranscribePromptProvider {
         return systemPrompt;
     }
 
-    // 겹침 창(두 번째 창부터)은 첫 페이지가 이전 창의 마지막 페이지 — 문맥으로만 쓰고 텍스트 변환에서 제외한다
-    public String userPrompt(boolean skipFirstPage) {
-        return skipFirstPage ? skipFirstTemplate : userTemplate;
+    // 겹침 창(두 번째 창부터)은 첫 페이지가 이전 창의 마지막 페이지 — 문맥으로만 쓰고 전사에서 제외한다.
+    // pageCount 는 이 창에서 실제로 받아 적을 페이지 수 — 응답 pages 의 최대 개수로 알린다(DEV-597)
+    public String userPrompt(boolean skipFirstPage, int pageCount) {
+        return new PromptTemplate(skipFirstPage ? skipFirstTemplate : userTemplate).render(Map.of("n", pageCount));
     }
 
     private static String read(Resource resource) {

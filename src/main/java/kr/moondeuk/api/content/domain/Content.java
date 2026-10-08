@@ -22,6 +22,8 @@ public class Content {
     private Instant createdAt;
     // 노션 유래 콘텐츠만 값이 있고 파일 직접 업로드는 null — (memberId, notionPageId)로 재업로드를 식별한다
     private String notionPageId;
+    // 퀴즈 생성 요청 때 잰 LLM 입력 토큰 수(system 프롬프트 + 문서 + 이미지, 상한 판정 값) — 아직 안 쟀거나 내용이 바뀌었으면 null
+    private Integer llmInputTokens;
 
     public static String generateKey(String memberId, FileSource fileSource,
                                      String pageTitle, FileType fileType) {
@@ -69,14 +71,22 @@ public class Content {
         return content;
     }
 
-    // 재업로드 시 내용 관련 값만 갱신한다 — name·createdAt은 최초 값을 유지한다
+    // 재업로드 시 내용 관련 값만 갱신한다 — name·createdAt은 최초 값을 유지한다.
+    // 토큰 수는 이전 내용으로 잰 값이라 비운다 — 다음 생성 요청 때 다시 잰다.
     public void refreshContent(long fileSize, String url) {
         this.fileSize = fileSize;
         this.url = url;
+        this.llmInputTokens = null;
     }
 
     public static Content reconstitute(String id, String memberId, String name, FileType fileType,
                                        long fileSize, String url, Instant createdAt, String notionPageId) {
+        return reconstitute(id, memberId, name, fileType, fileSize, url, createdAt, notionPageId, null);
+    }
+
+    public static Content reconstitute(String id, String memberId, String name, FileType fileType,
+                                       long fileSize, String url, Instant createdAt, String notionPageId,
+                                       Integer llmInputTokens) {
         Content content = new Content();
         content.id = id;
         content.memberId = memberId;
@@ -86,6 +96,7 @@ public class Content {
         content.url = url;
         content.createdAt = createdAt;
         content.notionPageId = notionPageId;
+        content.llmInputTokens = llmInputTokens;
         return content;
     }
 

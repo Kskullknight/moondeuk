@@ -206,7 +206,8 @@ public class SdkBedrockLlmClient implements LlmClient {
         }
     }
 
-    // PDF 텍스트 변환(DEV-422) — 문서 URL(S3)의 PDF 를 문서 블록으로 첨부해 텍스트를 받는다. 구조화 출력 없음.
+    // PDF 전사(DEV-422·DEV-597) — 문서 URL(S3)의 PDF 를 문서 블록으로 첨부해 페이지별 {state, content} 구조화 출력을 받고,
+    // 공용 파서가 전사됨 페이지만 구분자와 함께 이어 붙인 텍스트를 돌려준다(JSON 이 깨지면 content 추출 폴백).
     @Override
     public String transcribeDocument(String transcribeModelId, String documentUrl, String systemPrompt,
                                      String userPrompt, int maxOutputTokens) {
@@ -237,9 +238,15 @@ public class SdkBedrockLlmClient implements LlmClient {
                             .modelId(transcribeModelId)
                             .system(SystemContentBlock.fromText(systemPrompt))
                             .messages(Message.builder().role(ConversationRole.USER).content(blocks).build())
+                            .outputConfig(output -> output.textFormat(format -> format
+                                    .type(OutputFormatType.JSON_SCHEMA)
+                                    .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
+                                            .name("transcription")
+                                            .description("PDF 페이지별 전사 상태와 내용")
+                                            .schema(LlmSchemas.TRANSCRIPTION_SCHEMA)))))
                             .inferenceConfig(config -> config.maxTokens(maxOutputTokens)));
                 } catch (AwsServiceException e) {
-                    log.error("Bedrock 텍스트 변환 호출 실패 [{} / HTTP {} / model={}]", awsErrorCode(e),
+                    log.error("Bedrock 전사 호출 실패 [{} / HTTP {} / model={}]", awsErrorCode(e),
                             e.statusCode(), transcribeModelId, e);
                     throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
                 } catch (SdkClientException e) {
@@ -254,13 +261,18 @@ public class SdkBedrockLlmClient implements LlmClient {
                     .findFirst()
                     .orElse("");
             if (response.stopReason() == StopReason.MAX_TOKENS) {
-                log.warn("텍스트 변환 출력이 상한에 잘림 [model={}, maxTokens={}, document={}]", transcribeModelId,
+                log.warn("전사 출력이 상한에 잘림 [model={}, maxTokens={}, document={}]", transcribeModelId,
                         maxOutputTokens, extractFileName(documentUrl));
             }
             if (captureContent) {
                 span.setAttribute("gen_ai.completion", text);
             }
-            return text;
+            if (text.isEmpty()) {
+                return text;
+            }
+            LlmResponseParser.ParsedTranscription parsed = parser.parseTranscription(text, response.stopReasonAsString());
+            tagTranscription(span, parsed);
+            return parsed.text();
         } catch (RuntimeException e) {
             span.recordException(e);
             span.setStatus(StatusCode.ERROR);
@@ -269,6 +281,16 @@ public class SdkBedrockLlmClient implements LlmClient {
         } finally {
             span.end();
         }
+    }
+
+    // 전사 페이지 상태별 개수(DEV-597) — n 초과·판독 불가 비율은 로그 대신 스팬으로 관측한다
+    private void tagTranscription(Span span, LlmResponseParser.ParsedTranscription parsed) {
+        metadata.tag(span, "transcribe_page_count", parsed.pageCount());
+        metadata.tag(span, "transcribe_unreadable_count", parsed.unreadableCount());
+        metadata.tag(span, "transcribe_no_content_count", parsed.noContentCount());
+        metadata.tag(span, "transcribe_empty_success_count", parsed.emptySuccessCount());
+        metadata.tag(span, "transcribe_invalid_count", parsed.invalidCount());
+        metadata.tag(span, "transcribe_fallback", String.valueOf(parsed.fallback()));
     }
 
     // 메모리 상 마크다운에서 v4와 동일 프롬프트·스키마로 생성. keywordInstruction이 null이면 v4와 동일한 통째 생성 프롬프트,

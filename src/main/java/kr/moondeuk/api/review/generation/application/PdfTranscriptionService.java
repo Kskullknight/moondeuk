@@ -26,7 +26,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.transcribe.PdfTranscr
 import kr.moondeuk.api.review.generation.infrastructure.ai.transcribe.PdfTranscriptStore;
 import lombok.extern.slf4j.Slf4j;
 
-// PDF 텍스트 변환(DEV-422) — 이미지 위주 PDF 를 페이지 창으로 잘라 저렴한 멀티모달 모델에 원본 그대로 보내 텍스트로 받아 적고,
+// PDF 전사(DEV-422) — 이미지 위주 PDF 를 페이지 창으로 잘라 저렴한 멀티모달 모델에 원본 그대로 보내 텍스트로 받아 적고,
 // 그 텍스트를 Chunk 로 만들어 md 와 같은 클러스터 경로를 태운다. 프로필(창 크기·겹침·모델·파일 크기)이 같으면
 // S3 캐시를 재사용해 재생성 때 재변환을 피한다(재업로드로 파일 크기가 바뀌면 캐시 무효화).
 @Slf4j
@@ -71,7 +71,7 @@ public class PdfTranscriptionService {
         // 잘못된 설정으로 조용히 창이 0장이거나 겹침이 창을 넘어서지 않게 기동 시점에 실패시킨다.
         if (pagesPerChunk < 1 || overlapPages >= pagesPerChunk || maxOutputTokens < 1
                 || modelId == null || modelId.isBlank() || maxSliceBytes < 1) {
-            throw new IllegalArgumentException("PDF 텍스트 변환 설정이 잘못됨: pagesPerChunk=" + pagesPerChunk
+            throw new IllegalArgumentException("PDF 전사 설정이 잘못됨: pagesPerChunk=" + pagesPerChunk
                     + ", overlapPages=" + overlapPages + ", maxOutputTokens=" + maxOutputTokens
                     + ", modelId=" + modelId + ", maxSliceBytes=" + maxSliceBytes);
         }
@@ -126,17 +126,17 @@ public class PdfTranscriptionService {
         return modelId;
     }
 
-    // 캐시 조회는 best-effort(I2) — 역직렬화·네트워크 실패는 캐시 미스로 취급하고 텍스트 변환을 진행한다
+    // 캐시 조회는 best-effort(I2) — 역직렬화·네트워크 실패는 캐시 미스로 취급하고 전사를 진행한다
     private Optional<PdfTranscript> loadCached(Content content, String profile) {
         try {
             return transcriptStore.load(content.getMemberId(), content.getId(), profile);
         } catch (RuntimeException e) {
-            log.warn("PDF 텍스트 변환 캐시 조회 실패, 미스로 처리 [content={}, profile={}]", content.getId(), profile, e);
+            log.warn("PDF 전사 캐시 조회 실패, 미스로 처리 [content={}, profile={}]", content.getId(), profile, e);
             return Optional.empty();
         }
     }
 
-    // 슬라이스 후 팬아웃 전 바이트 상한을 검사하고(I1), 텍스트 변환 후 빈 창을 관측 로그로 남긴다(I5)
+    // 슬라이스 후 팬아웃 전 바이트 상한을 검사하고(I1), 전사 후 빈 창을 관측 로그로 남긴다(I5)
     private List<PdfTranscript.Page> generatePages(Content content, String profile, String model) {
         PdfSplitPreviewResult sliced = slicingService.slice(content.getMemberId(), content,
                 PdfSliceParams.fixedPages(pagesPerChunk, overlapPages));
@@ -156,7 +156,7 @@ public class PdfTranscriptionService {
             pages.add(new PdfTranscript.Page(slice.pageStart(), slice.pageEnd(), text));
         }
         if (!blankWindowRanges.isEmpty()) {
-            log.warn("텍스트 변환 결과 빈 창 [content={}, blankWindows={}, pages={}]", content.getId(),
+            log.warn("전사 결과 빈 창 [content={}, blankWindows={}, pages={}]", content.getId(),
                     blankWindowRanges.size(), blankWindowRanges);
         }
 
@@ -165,7 +165,7 @@ public class PdfTranscriptionService {
                 transcriptStore.save(content.getMemberId(), content.getId(), profile,
                         new PdfTranscript(model, pagesPerChunk, overlapPages, pages));
             } catch (RuntimeException e) {
-                log.warn("PDF 텍스트 변환 캐시 저장 실패, 무시하고 계속 [content={}, profile={}]", content.getId(), profile, e);
+                log.warn("PDF 전사 캐시 저장 실패, 무시하고 계속 [content={}, profile={}]", content.getId(), profile, e);
             }
         }
         return pages;
@@ -189,22 +189,30 @@ public class PdfTranscriptionService {
     // 캐시 히트·미스 완료 로그를 한 곳으로 합친다(I5) — 히트는 cachedPages=, 미스는 slices= 로 창 수를 남긴다
     private void logCompletion(Content content, boolean cached, int pageCount, int chunkCount, long chars) {
         String pagesLabel = cached ? "cachedPages" : "slices";
-        log.info("PDF 텍스트 변환 완료 [content={}, " + pagesLabel + "={}, chunks={}, chars={}, cached={}]",
+        log.info("PDF 전사 완료 [content={}, " + pagesLabel + "={}, chunks={}, chars={}, cached={}]",
                 content.getId(), pageCount, chunkCount, chars, cached);
     }
 
-    // 프로필(DEV-422) — 창 크기·겹침·모델·파일 크기가 모두 같아야 캐시를 재사용한다(재업로드는 파일 크기 변경으로 무효화).
-    private String profileOf(Content content, String model) {
-        String sanitizedModelId = model.replaceAll("[^A-Za-z0-9.-]", "_");
-        return "p%d-o%d-%s-%d".formatted(pagesPerChunk, overlapPages, sanitizedModelId, content.getFileSize());
+    // 창에서 실제로 받아 적을 페이지 수(DEV-597) — 첨부 페이지 수에서 겹침 창의 문맥용 첫 장을 뺀다.
+    // 슬라이서가 이전 창에 완전히 포함되는 창은 만들지 않으므로 겹침 창도 새 페이지가 최소 1장이다
+    private static int pagesToTranscribe(PdfSliceArtifact slice, boolean skipFirstPage) {
+        return slice.pageEnd() - slice.pageStart() + 1 - (skipFirstPage ? 1 : 0);
     }
 
-    // 슬라이스마다 병렬 텍스트 변환 — 두 번째 창부터는 겹친 첫 페이지를 문맥으로만 쓰고 텍스트 변환에서 제외하도록 지시한다.
+    // 프로필(DEV-422) — 출력 형식 버전(v2: 페이지별 구조화 출력, DEV-597)·창 크기·겹침·모델·파일 크기가 모두 같아야 캐시를 재사용한다(재업로드는 파일 크기 변경으로 무효화).
+    private String profileOf(Content content, String model) {
+        String sanitizedModelId = model.replaceAll("[^A-Za-z0-9.-]", "_");
+        return "v2-p%d-o%d-%s-%d".formatted(pagesPerChunk, overlapPages, sanitizedModelId, content.getFileSize());
+    }
+
+    // 슬라이스마다 병렬 전사 — 두 번째 창부터는 겹친 첫 페이지를 문맥으로만 쓰고 전사에서 제외하도록 지시한다.
     private List<String> transcribeSlices(List<PdfSliceArtifact> slices, String model) {
         List<CompletableFuture<String>> futures = new ArrayList<>();
         for (int i = 0; i < slices.size(); i++) {
-            String url = sliceStore.urlOf(slices.get(i).s3Key());
-            String userPrompt = promptProvider.userPrompt(i > 0 && overlapPages > 0);
+            PdfSliceArtifact slice = slices.get(i);
+            String url = sliceStore.urlOf(slice.s3Key());
+            boolean skipFirstPage = i > 0 && overlapPages > 0;
+            String userPrompt = promptProvider.userPrompt(skipFirstPage, pagesToTranscribe(slice, skipFirstPage));
             futures.add(CompletableFuture.supplyAsync(
                     () -> limiter.run(() -> llmClient.transcribeDocument(model, url, promptProvider.systemPrompt(),
                             userPrompt, maxOutputTokens)),

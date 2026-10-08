@@ -237,6 +237,8 @@ public class QuizGenerationService {
         try {
             Content content = contentRepository.findById(file.getFileId())
                     .orElseThrow(() -> new ContentNotFoundException(file.getFileId()));
+            // 라우팅 전에 남긴다 — 라우팅이 실패한 트레이스에도 문서 크기가 보이도록 (DEV-606)
+            fileTrace.tagLlmInputTokens(content.getLlmInputTokens());
             // 파일 경계가 살아 있는 이 지점에서 커맨드에 출처를 태깅한다(DEV-373) —
             // 커맨드가 폴더 단위로 풀링된 뒤에는 어느 파일에서 왔는지 알 수 없다.
             GenerationRoute route = router.route(content);

@@ -7,6 +7,7 @@ import kr.moondeuk.api.billing.domain.repository.RevenueCatEventRepository;
 import kr.moondeuk.api.credit.application.CreditService;
 import kr.moondeuk.api.credit.domain.CreditTransactionType;
 import kr.moondeuk.api.member.domain.repository.MemberRepository;
+import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -43,6 +44,7 @@ public class SubscriptionService {
     private final MemberRepository memberRepository;
     private final CreditService creditService;
     private final BillingProperties properties;
+    private final PostHogAnalytics analytics;
 
     @Transactional
     public void handleWebhookEvent(RevenueCatWebhookRequest.Event event) {
@@ -96,6 +98,24 @@ public class SubscriptionService {
                 () -> subscriptionRepository.save(MemberSubscription.of(
                         event.appUserId(), entitlement, event.store(), event.environment(), expiresAt)));
         log.info("구독 상태 갱신: member={}, type={}, expiresAt={}", event.appUserId(), event.type(), expiresAt);
+        captureSubscriptionEvent(event, expiresAt, now);
+    }
+
+    // 결제 퍼널 정본 이벤트 (페이월 계측) — 전환은 subscription_started, 유지는 renewed, 해지·환불·만료는 expired.
+    // 웹훅이 멱등 게이트를 통과한 뒤에만 호출되므로 재전송으로 중복 집계되지 않는다.
+    private void captureSubscriptionEvent(RevenueCatWebhookRequest.Event event, Instant expiresAt, Instant now) {
+        if (!expiresAt.isAfter(now)) {
+            analytics.subscriptionExpired(
+                    event.appUserId(), event.productId(), event.type(), isSubscriptionRefund(event));
+            return;
+        }
+        if ("INITIAL_PURCHASE".equals(event.type())) {
+            analytics.subscriptionStarted(
+                    event.appUserId(), event.productId(), event.store(), event.periodType(), event.environment());
+        } else if ("RENEWAL".equals(event.type())) {
+            analytics.subscriptionRenewed(
+                    event.appUserId(), event.productId(), event.store(), event.periodType(), event.environment());
+        }
     }
 
     // 구독 크레딧 지급·소멸 — 구독 상태 갱신과 같은 트랜잭션이라 둘이 어긋나지 않는다.
@@ -135,6 +155,10 @@ public class SubscriptionService {
                 event.appUserId(), CreditTransactionType.PURCHASE, "rc:" + event.id(), pack.credits());
         log.info("크레딧 팩 지급: member={}, product={}, credits={}, granted={}",
                 event.appUserId(), event.productId(), pack.credits(), granted);
+        if (granted) {
+            analytics.creditPackPurchased(
+                    event.appUserId(), event.productId(), event.store(), event.environment());
+        }
     }
 
     // 팩 환불 회수(약관 제5조의4④ ⓑ, DEV-443) — 지급량 전량 회수. 이미 사용해 잔액이 부족하면

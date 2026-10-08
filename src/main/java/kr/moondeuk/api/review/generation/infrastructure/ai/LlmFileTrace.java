@@ -60,6 +60,14 @@ public class LlmFileTrace {
         span.setAttribute(TRACE_METADATA + "file_type", fileType);
     }
 
+    // 파일에 저장된 LLM 입력 토큰 수(생성 요청 때 측정) — 트레이스를 문서 크기로 거르고 정렬한다. 측정 전이거나 내용이 바뀌어 비었으면 남기지 않는다
+    public void tagLlmInputTokens(Integer llmInputTokens) {
+        if (llmInputTokens == null) {
+            return;
+        }
+        currentFileSpan().setAttribute(TRACE_METADATA + "llm_input_tokens", llmInputTokens.longValue());
+    }
+
     // 파일 실패 정책이 예외를 삼켜도 트레이스에는 실패와 실패 코드가 남도록 한다
     public void tagFailure(String failureCode) {
         Span span = currentFileSpan();
