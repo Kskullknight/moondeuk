@@ -12,7 +12,8 @@ public record EntitlementResponse(String tier, Credit credit, MonthlyQuota month
     public record Credit(int balance, int subscription, int purchased, int total) {
     }
 
-    // deprecated — 구독 크레딧을 종전 월쿼터 게이지 형태로 보여준다(remaining = 구독 크레딧 잔액). 무료 회원은 null.
+    // deprecated — 종전 월쿼터 게이지. 2026-10 개편(프리미엄 무제한·구독 크레딧 폐지)으로 항상 null 이다.
+    // 구클라 프리미엄 화면은 게이지 숫자가 비지만 기능엔 지장 없다 — 신클라는 "무제한" 표시로 교체한다.
     public record MonthlyQuota(int limit, int used, int remaining) {
     }
 
@@ -22,12 +23,6 @@ public record EntitlementResponse(String tier, Credit credit, MonthlyQuota month
         return new EntitlementResponse(
                 entitlement.premium() ? "premium" : "free",
                 new Credit(purchased, subscription, purchased, entitlement.credit().total()),
-                entitlement.premium() ? legacyQuota(entitlement.monthlyCredits(), subscription) : null);
-    }
-
-    // 정산 환불이 새 기간 잔액에 얹히면 잔액이 지급량을 넘을 수 있다 — 게이지가 음수 used 를 내지 않게 막는다.
-    private static MonthlyQuota legacyQuota(int monthlyCredits, int subscription) {
-        int limit = Math.max(monthlyCredits, subscription);
-        return new MonthlyQuota(limit, limit - subscription, subscription);
+                null);
     }
 }

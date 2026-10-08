@@ -5,7 +5,6 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "app.billing")
 public record BillingProperties(
         RevenueCatProperties revenuecat,
-        SubscriptionProperties subscription,
         CreditPackProperties creditPack
 ) {
 
@@ -13,11 +12,7 @@ public record BillingProperties(
     public record RevenueCatProperties(String webhookAuthToken, String secretApiKey) {
     }
 
-    // 구독 결제 주기마다 지급하는 구독 크레딧 수(이월 없음) — 스토어 등록정보 "문득 베이직 매월 10번"과 같아야 한다.
-    public record SubscriptionProperties(int monthlyCredits) {
-    }
-
-    // 소모성 크레딧 팩 — RevenueCat NON_RENEWING_PURCHASE 의 product_id 가 productId 와 같으면 credits 만큼 지급.
+    // 소모성 크레딧 팩(판매 종료, 2026-10) — 과거 구매분 지연 웹훅·환불 처리용으로 유지.
     public record CreditPackProperties(String productId, int credits) {
     }
 }

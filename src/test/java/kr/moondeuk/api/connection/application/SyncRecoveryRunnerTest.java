@@ -35,8 +35,8 @@ class SyncRecoveryRunnerTest {
     private static GenerationBillingService billingServiceWith(InMemoryCreditRepository creditRepo,
                                                                InMemoryTransactionRepository txRepo) {
         SubscriptionService subscriptionService = mock(SubscriptionService.class);
-        // 구독 중 — 구독 크레딧이 차감 시점 안전망에 소멸되지 않는다
-        when(subscriptionService.isPremium(org.mockito.ArgumentMatchers.anyString())).thenReturn(true);
+        // 무료 회원 — 프리미엄은 무차감(2026-10 개편)이라 선차감·환불 흐름을 보려면 무료여야 한다
+        when(subscriptionService.isPremium(org.mockito.ArgumentMatchers.anyString())).thenReturn(false);
         CreditService creditService = new CreditService(creditRepo, txRepo);
         return new GenerationBillingService(subscriptionService, creditService);
     }
@@ -104,9 +104,9 @@ class SyncRecoveryRunnerTest {
             assertThat(creditRepo.balancesOf("member-1")).isEqualTo(new CreditBalances(0, 3));
             SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing);
 
-            // when — 재기동 복구가 두 번 돌아도(정산 후 bulk-fail 전에 다시 죽은 경우)
+            // when — 재기동 복구가 두 번 돌아도(정산 후 bulk-fail 전에 다시 죽은 경우) — 전량(3크레딧) 재정산
             runner.recover();
-            billing.settle("member-1", job.getId(), 3, 0);
+            billing.settle("member-1", job.getId(), 3);
 
             // then — 잡 FAILED 정리
             assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
@@ -155,6 +155,14 @@ class SyncRecoveryRunnerTest {
         @Override
         public Optional<QuizGenerationJob> findById(String jobId) {
             return Optional.ofNullable(store.get(jobId));
+        }
+
+        @Override
+        public int countFilesStartedSince(String memberId, java.time.Instant since) {
+            return store.values().stream()
+                    .filter(job -> job.getMemberId().equals(memberId))
+                    .mapToInt(job -> job.getFiles().size())
+                    .sum();
         }
 
         @Override

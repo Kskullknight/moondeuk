@@ -19,7 +19,7 @@ import kr.moondeuk.api.invite.exception.RedeemWindowExpiredException;
 import kr.moondeuk.api.invite.exception.SelfInviteException;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
-import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
+import kr.moondeuk.api.review.generation.exception.FairUseExceededException;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.exception.SourceParseException;
@@ -92,15 +92,15 @@ public class GlobalExceptionHandler {
         return problem;
     }
 
-    // LLM 입력 토큰 상한 초과(DEV-447) — 업로드 바이트 상한(SOURCE_SIZE_EXCEEDED)과 별개 계약.
-    // 클라이언트가 "문서 분량" 안내와 해당 파일만 뺀 재요청을 조립할 수 있게 fileId·limit·actual을 내린다.
-    @ExceptionHandler(LlmInputTokenLimitExceededException.class)
-    public ProblemDetail handleLlmInputTokenExceeded(LlmInputTokenLimitExceededException e) {
-        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
-        problem.setProperty("code", "LLM_INPUT_TOKEN_EXCEEDED");
-        problem.setProperty("fileId", e.fileId());
-        problem.setProperty("limit", e.limitTokens());
-        problem.setProperty("actual", e.actualTokens());
+    // 일일 공정사용 초과(2026-10 개편) — 토큰 상한 철폐 후 유일한 생성량 가드. 정상 사용자는 닿지 않는
+    // 스크립트성 남용 방어선이라 429 로 구분한다. 클라이언트 안내용으로 한도·금일 사용량을 내린다.
+    @ExceptionHandler(FairUseExceededException.class)
+    public ProblemDetail handleFairUseExceeded(FairUseExceededException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS, e.getMessage());
+        problem.setProperty("code", "FAIR_USE_EXCEEDED");
+        problem.setProperty("limit", e.limit());
+        problem.setProperty("used", e.used());
+        problem.setProperty("requested", e.requested());
         return problem;
     }
 

@@ -14,27 +14,40 @@ import java.util.UUID;
 public class QuizGenerationJob {
 
     // 잡에 묶인 파일 하나의 진행 상태. fileName은 실패 목록 응답(failedFiles)용으로 스냅샷해 둔다.
+    // credits 는 과금 시점의 토큰 비례 차감량 스냅샷(2026-10 개편) — 정산 환불이 이 값을 쓴다.
+    // 토큰은 재측정으로 바뀔 수 있어 환불을 측정값으로 재계산하면 차감액과 어긋난다. V16 이전 행은 1(종전 파일당 1크레딧).
     @Getter
     public static class JobFile {
         private final String fileId;
         private final String fileName;
+        private final int credits;
         private QuizGenerationFileStatus status;
         // 클라이언트 분기용 안정 식별자(errorMessage 는 표시용) — 실패 전엔 null. V28 이전 레거시 실패 행도 null.
         private QuizGenerationFailureCode failureCode;
         private String errorMessage;
 
         public JobFile(String fileId, String fileName) {
-            this(fileId, fileName, QuizGenerationFileStatus.PENDING, null, null);
+            this(fileId, fileName, 1, QuizGenerationFileStatus.PENDING, null, null);
+        }
+
+        public JobFile(String fileId, String fileName, int credits) {
+            this(fileId, fileName, credits, QuizGenerationFileStatus.PENDING, null, null);
         }
 
         public JobFile(String fileId, String fileName, QuizGenerationFileStatus status, String errorMessage) {
-            this(fileId, fileName, status, null, errorMessage);
+            this(fileId, fileName, 1, status, null, errorMessage);
         }
 
         public JobFile(String fileId, String fileName, QuizGenerationFileStatus status,
                        QuizGenerationFailureCode failureCode, String errorMessage) {
+            this(fileId, fileName, 1, status, failureCode, errorMessage);
+        }
+
+        public JobFile(String fileId, String fileName, int credits, QuizGenerationFileStatus status,
+                       QuizGenerationFailureCode failureCode, String errorMessage) {
             this.fileId = fileId;
             this.fileName = fileName;
+            this.credits = credits;
             this.status = status;
             this.failureCode = failureCode;
             this.errorMessage = errorMessage;
@@ -179,6 +192,17 @@ public class QuizGenerationJob {
     public List<FailedFile> failedFileDetails() {
         return files.stream().filter(f -> f.status == QuizGenerationFileStatus.FAILED)
                 .map(f -> new FailedFile(f.fileName, f.failureCode, f.errorMessage)).toList();
+    }
+
+    // 잡 전체 선차감량(토큰 비례 크레딧 합) — 과금·취소·전량 환불의 기준.
+    public int totalCredits() {
+        return files.stream().mapToInt(JobFile::getCredits).sum();
+    }
+
+    // 정산 환불량 — 성공하지 못한 파일들의 차감 스냅샷 합(순비용 = 성공 파일분만).
+    public int refundableCredits() {
+        return files.stream().filter(f -> f.status != QuizGenerationFileStatus.SUCCEEDED)
+                .mapToInt(JobFile::getCredits).sum();
     }
 
     /**

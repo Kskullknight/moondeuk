@@ -4,6 +4,7 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -32,6 +33,11 @@ public class QuizGenerationJobRepositoryImpl implements QuizGenerationJobReposit
     @Override
     public Optional<QuizGenerationJob> findById(String jobId) {
         return jpa.findById(jobId).map(QuizGenerationJobJpaEntity::toQuizGenerationJob);
+    }
+
+    @Override
+    public int countFilesStartedSince(String memberId, Instant since) {
+        return jpa.countFilesStartedSince(memberId, since);
     }
 
     @Override

@@ -34,12 +34,8 @@ public class SyncRecoveryRunner {
         List<QuizGenerationJob> unfinished = jobRepository.findAllUnfinished();
         for (QuizGenerationJob job : unfinished) {
             try {
-                generationBillingService.settle(
-                        job.getMemberId(),
-                        job.getId(),
-                        job.getFiles().size(),
-                        0 // 재기동으로 중단된 잡 — 성공 파일 없음, 전량 환불
-                );
+                // 재기동으로 중단된 잡 — 성공 파일 없음, 선차감 크레딧 전량 환불
+                generationBillingService.settle(job.getMemberId(), job.getId(), job.totalCredits());
             } catch (Exception e) {
                 log.warn("잡 {} 크레딧 정산 실패 — 복구는 계속됩니다. (memberId={})",
                         job.getId(), job.getMemberId(), e);

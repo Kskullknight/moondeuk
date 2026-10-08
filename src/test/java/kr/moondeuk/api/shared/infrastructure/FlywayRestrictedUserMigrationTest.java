@@ -275,7 +275,8 @@ class FlywayRestrictedUserMigrationTest extends AbstractIntegrationTest {
 
         @Test
         void 월쿼터_테이블과_과금_방식_컬럼을_제거하고_잔액과_원장은_그대로_둔다() throws SQLException {
-            restrictedFlyway(null).migrate();
+            // V10 까지만 — 이후 V15(토큰 비례 개편 전환)가 잔액을 바꾸므로 수축 단계만 떼어 검증한다
+            restrictedFlyway("10").migrate();
 
             try (Connection c = restrictedConnection()) {
                 assertThat(ids(c, "SELECT table_name FROM information_schema.tables WHERE table_schema = '"
@@ -294,13 +295,60 @@ class FlywayRestrictedUserMigrationTest extends AbstractIntegrationTest {
 
         @Test
         void bucket_기본값이_사라져_버킷_없는_INSERT는_거부된다() throws SQLException {
-            restrictedFlyway(null).migrate();
+            restrictedFlyway("10").migrate();
 
             try (Connection c = restrictedConnection(); Statement st = c.createStatement()) {
                 org.assertj.core.api.Assertions.assertThatThrownBy(() -> st.execute(
                         "INSERT INTO credit_transaction (member_id, amount, type, ref_id, created_at)"
                                 + " VALUES ('m1', 1, 'SIGNUP', 'x', NOW(6))"))
                         .isInstanceOf(SQLException.class);
+            }
+        }
+    }
+
+    // 2026-10 토큰 비례 개편 전환(V15) — 영구 잔액 ×10, 구독 잔액은 ×10 영구 이관(소멸 아님), 음수 부채는 전환 제외.
+    @Nested
+    class V15_토큰_비례_전환 {
+
+        @BeforeEach
+        void migrateToV14AndSeed() throws SQLException {
+            restrictedFlyway("14").migrate();
+            try (Connection c = restrictedConnection(); Statement st = c.createStatement()) {
+                // 영구 7 + 구독 4 — 전환 후 7×10 + 4×10 = 110, 구독 0
+                st.execute("INSERT INTO member_credit (member_id, subscription_balance, balance, updated_at)"
+                        + " VALUES ('conv-mixed', 4, 7, NOW(6))");
+                // 음수 부채(팩 환불 미회수) — 부채를 10배로 불리지 않는다
+                st.execute("INSERT INTO member_credit (member_id, subscription_balance, balance, updated_at)"
+                        + " VALUES ('conv-debt', 0, -3, NOW(6))");
+            }
+        }
+
+        @Test
+        void 영구_잔액은_10배로_구독_잔액은_영구로_이관되고_원장이_전환을_자체_설명한다() throws SQLException {
+            restrictedFlyway("15").migrate();
+
+            try (Connection c = restrictedConnection()) {
+                assertThat(ids(c, "SELECT CONCAT(subscription_balance, ':', balance) FROM member_credit"
+                        + " WHERE member_id = 'conv-mixed'")).containsExactly("0:110");
+                // 원장 — 영구 +9배(63), 구독 소멸(-4), 구독 ×10 이관(+40)
+                assertThat(ids(c, "SELECT CONCAT(type, ':', bucket, ':', amount) FROM credit_transaction"
+                        + " WHERE member_id = 'conv-mixed' ORDER BY type, ref_id"))
+                        .containsExactly(
+                                "POLICY_CONVERSION:PURCHASED:63",
+                                "POLICY_CONVERSION:PURCHASED:40",
+                                "SUBSCRIPTION_EXPIRE:SUBSCRIPTION:-4");
+            }
+        }
+
+        @Test
+        void 음수_부채는_전환하지_않고_원장도_남기지_않는다() throws SQLException {
+            restrictedFlyway("15").migrate();
+
+            try (Connection c = restrictedConnection()) {
+                assertThat(count(c, "SELECT balance FROM member_credit WHERE member_id = 'conv-debt'"))
+                        .isEqualTo(-3);
+                assertThat(count(c, "SELECT COUNT(*) FROM credit_transaction WHERE member_id = 'conv-debt'"))
+                        .isZero();
             }
         }
     }

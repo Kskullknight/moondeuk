@@ -8,7 +8,7 @@ import kr.moondeuk.api.content.exception.NotionPageSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.S3ReadException;
 import kr.moondeuk.api.content.exception.SourceConversionException;
 import kr.moondeuk.api.content.domain.FileType;
-import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
+import kr.moondeuk.api.review.generation.exception.FairUseExceededException;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.exception.QuizGenerationJobNotFoundException;
@@ -120,24 +120,24 @@ class GlobalExceptionHandlerTest {
         }
     }
 
+    // 토큰 상한 거절(LLM_INPUT_TOKEN_EXCEEDED)은 2026-10 개편으로 철폐 — 유일한 생성량 가드는 일일 공정사용이다.
     @Nested
-    class LLM_입력_토큰_상한 {
+    class 일일_공정사용_초과 {
 
         @Test
-        void 상한_초과는_전용_코드와_파일ID_기준값_초과값을_담아_400으로_응답한다() {
-            // given
-            LlmInputTokenLimitExceededException e =
-                    new LlmInputTokenLimitExceededException("file-1", 100_001, 100_000);
+        void 공정사용_초과는_429와_한도_사용량_요청량을_담아_FAIR_USE_EXCEEDED로_응답한다() {
+            // given — 한도 50, 금일 48파일 사용, 3파일 추가 요청
+            FairUseExceededException e = new FairUseExceededException(50, 48, 3);
 
             // when
-            ProblemDetail problem = sut.handleLlmInputTokenExceeded(e);
+            ProblemDetail problem = sut.handleFairUseExceeded(e);
 
-            // then
-            assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
-            assertThat(problem.getProperties()).containsEntry("code", "LLM_INPUT_TOKEN_EXCEEDED");
-            assertThat(problem.getProperties()).containsEntry("fileId", "file-1");
-            assertThat(problem.getProperties()).containsEntry("limit", 100_000);
-            assertThat(problem.getProperties()).containsEntry("actual", 100_001);
+            // then — 정상 사용자는 닿지 않는 남용 방어선이라 429 로 구분한다
+            assertThat(problem.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+            assertThat(problem.getProperties()).containsEntry("code", "FAIR_USE_EXCEEDED");
+            assertThat(problem.getProperties()).containsEntry("limit", 50);
+            assertThat(problem.getProperties()).containsEntry("used", 48);
+            assertThat(problem.getProperties()).containsEntry("requested", 3);
             assertThat(problem.getDetail()).isEqualTo(e.getMessage());
         }
     }

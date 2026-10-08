@@ -152,25 +152,31 @@ class QuizGenerationJobJpaEntity {
         @Column(name = "error_message", length = 1024)
         private String errorMessage;
 
+        // 과금 시점 차감 스냅샷(2026-10 토큰 비례 개편, V16) — null 은 개편 전 행(종전 파일당 1크레딧).
+        @Column(name = "credits")
+        private Integer credits;
+
         protected JobFileEmbeddable() {
         }
 
         JobFileEmbeddable(String fileId, String fileName, QuizGenerationFileStatus status,
-                          QuizGenerationFailureCode failureCode, String errorMessage) {
+                          QuizGenerationFailureCode failureCode, String errorMessage, Integer credits) {
             this.fileId = fileId;
             this.fileName = fileName;
             this.status = status;
             this.failureCode = failureCode;
             this.errorMessage = errorMessage;
+            this.credits = credits;
         }
 
         static JobFileEmbeddable from(QuizGenerationJob.JobFile f) {
             return new JobFileEmbeddable(f.getFileId(), f.getFileName(), f.getStatus(),
-                    f.getFailureCode(), f.getErrorMessage());
+                    f.getFailureCode(), f.getErrorMessage(), f.getCredits());
         }
 
         QuizGenerationJob.JobFile toDomain() {
-            return new QuizGenerationJob.JobFile(fileId, fileName, status, failureCode, errorMessage);
+            return new QuizGenerationJob.JobFile(fileId, fileName, credits != null ? credits : 1,
+                    status, failureCode, errorMessage);
         }
 
         @Override

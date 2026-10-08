@@ -49,21 +49,21 @@ class CreditGrantIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     @Test
-    void 가입하면_기본_지급_6크레딧으로_시작한다() throws Exception {
+    void 가입하면_기본_지급_30크레딧으로_시작한다() throws Exception {
         String token = login(uniqueSubject());
 
-        assertThat(balanceOf(token)).isEqualTo(6);
+        assertThat(balanceOf(token)).isEqualTo(30);
     }
 
     @Test
-    void 초대_귀속되면_초대자_피초대자_모두_5씩_적립된다() throws Exception {
+    void 초대_귀속되면_초대자_피초대자_모두_30씩_적립된다() throws Exception {
         String inviter = login(uniqueSubject());
         String invitee = login(uniqueSubject());
 
         redeem(invitee, myCode(inviter));
 
-        assertThat(balanceOf(inviter)).isEqualTo(11); // 가입 6 + 초대 5
-        assertThat(balanceOf(invitee)).isEqualTo(11);
+        assertThat(balanceOf(inviter)).isEqualTo(60); // 가입 30 + 초대 30 (2026-10 개편)
+        assertThat(balanceOf(invitee)).isEqualTo(60);
     }
 
     @Test
@@ -79,8 +79,8 @@ class CreditGrantIntegrationTest extends AbstractApiIntegrationTest {
                         .content("{\"code\":\"" + myCode(a) + "\"}"))
                 .andExpect(status().isConflict());
 
-        assertThat(balanceOf(a)).isEqualTo(11); // 가입 6 + 피초대 5
-        assertThat(balanceOf(b)).isEqualTo(11); // 가입 6 + 초대자 5 — 역방향 보상 없음
+        assertThat(balanceOf(a)).isEqualTo(60); // 가입 30 + 피초대 30
+        assertThat(balanceOf(b)).isEqualTo(60); // 가입 30 + 초대자 30 — 역방향 보상 없음
     }
 
     @Test
@@ -94,8 +94,8 @@ class CreditGrantIntegrationTest extends AbstractApiIntegrationTest {
             redeem(lastInvitee, code);
         }
 
-        assertThat(balanceOf(inviter)).isEqualTo(6 + 10 * 5); // 가입 6 + 상한 10명 × 5
-        assertThat(balanceOf(lastInvitee)).isEqualTo(11);      // 11번째 피초대자도 정상 지급
+        assertThat(balanceOf(inviter)).isEqualTo(30 + 10 * 30); // 가입 30 + 상한 10명 × 30
+        assertThat(balanceOf(lastInvitee)).isEqualTo(60);        // 11번째 피초대자도 정상 지급
     }
 
     @Test
@@ -132,7 +132,7 @@ class CreditGrantIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         // 상한 10명 정확히 — 동시 귀속에도 초과 지급이 없어야 한다
-        assertThat(balanceOf(inviter)).isEqualTo(6 + 10 * 5); // 가입 6 + 상한 10명 × 5
+        assertThat(balanceOf(inviter)).isEqualTo(30 + 10 * 30); // 가입 30 + 상한 10명 × 30
     }
 
     @Test
@@ -140,7 +140,7 @@ class CreditGrantIntegrationTest extends AbstractApiIntegrationTest {
         String subject = uniqueSubject();
         String token = login(subject);
         String memberId = subjectOf(token);
-        assertThat(balanceOf(token)).isEqualTo(6);
+        assertThat(balanceOf(token)).isEqualTo(30);
 
         mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                         .delete("/api/members/me")

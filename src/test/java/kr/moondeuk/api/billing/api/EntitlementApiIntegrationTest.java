@@ -35,15 +35,16 @@ class EntitlementApiIntegrationTest extends AbstractApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.tier").value("free"))
                 .andExpect(jsonPath("$.credit.subscription").value(0))
-                .andExpect(jsonPath("$.credit.purchased").value(6))
-                .andExpect(jsonPath("$.credit.total").value(6))
-                // 구버전 앱 호환 — balance 는 종전 의미(유효기간 없는 크레딧), 무료 회원의 monthlyQuota 는 null
-                .andExpect(jsonPath("$.credit.balance").value(6))
+                .andExpect(jsonPath("$.credit.purchased").value(30))
+                .andExpect(jsonPath("$.credit.total").value(30))
+                // 구버전 앱 호환 — balance 는 종전 의미(유효기간 없는 크레딧), monthlyQuota 는 항상 null(2026-10 개편)
+                .andExpect(jsonPath("$.credit.balance").value(30))
                 .andExpect(jsonPath("$.monthlyQuota").value(org.hamcrest.Matchers.nullValue()));
     }
 
+    // 2026-10 개편 — 구독 혜택은 크레딧이 아니라 무제한 생성. 웹훅은 tier 만 바꾸고 크레딧을 건드리지 않는다.
     @Test
-    void 구독_결제_웹훅은_구독_크레딧을_지급하고_재전송에는_이중_지급하지_않는다() throws Exception {
+    void 구독_결제_웹훅은_tier만_premium으로_바꾸고_크레딧은_지급하지_않는다() throws Exception {
         String token = login(uniqueSubject());
         String memberId = subjectOf(token);
         String eventId = "evt-" + UUID.randomUUID();
@@ -55,45 +56,37 @@ class EntitlementApiIntegrationTest extends AbstractApiIntegrationTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.tier").value("premium"))
-                .andExpect(jsonPath("$.credit.subscription").value(10))
-                .andExpect(jsonPath("$.credit.purchased").value(6))
-                .andExpect(jsonPath("$.credit.total").value(16))
-                // 구버전 앱 호환 — 구독 크레딧이 종전 월쿼터 게이지로도 보인다
-                .andExpect(jsonPath("$.credit.balance").value(6))
-                .andExpect(jsonPath("$.monthlyQuota.limit").value(10))
-                .andExpect(jsonPath("$.monthlyQuota.used").value(0))
-                .andExpect(jsonPath("$.monthlyQuota.remaining").value(10));
+                .andExpect(jsonPath("$.credit.subscription").value(0))
+                .andExpect(jsonPath("$.credit.purchased").value(30))
+                .andExpect(jsonPath("$.credit.total").value(30))
+                .andExpect(jsonPath("$.credit.balance").value(30))
+                // 구버전 앱 호환 게이지 — 프리미엄도 null(무제한 전환, 구클라는 게이지가 빈다)
+                .andExpect(jsonPath("$.monthlyQuota").value(org.hamcrest.Matchers.nullValue()));
     }
 
     @Test
-    void 갱신_웹훅은_미사용_구독_크레딧을_소멸시키고_새로_지급하며_만료_웹훅은_전부_소멸시킨다() throws Exception {
+    void 갱신과_만료_웹훅은_구독_상태만_바꾸고_크레딧_원장을_건드리지_않는다() throws Exception {
         String token = login(uniqueSubject());
         String memberId = subjectOf(token);
         webhook("evt-" + UUID.randomUUID(), "INITIAL_PURCHASE", memberId, daysFromNow(1));
-        // 이번 주기에 7개를 썼다고 가정 — 3개가 미사용으로 남는다
-        jdbcTemplate.update("UPDATE member_credit SET subscription_balance = 3 WHERE member_id = ?", memberId);
 
-        // 갱신 — 이월 없음: 3 소멸 후 10 지급. 유효기간 없는 크레딧(6)은 그대로.
-        mockMvc.perform(get("/api/members/me/entitlement")
-                        .header("Authorization", "Bearer " + token))
-                .andExpect(jsonPath("$.monthlyQuota.used").value(7))
-                .andExpect(jsonPath("$.monthlyQuota.remaining").value(3));
+        // 갱신 — 지급·소멸 없음(가입 보너스 30 그대로)
         webhook("evt-" + UUID.randomUUID(), "RENEWAL", memberId, daysFromNow(31));
-        assertThat(balances(memberId)).containsExactly(10, 6);
-        assertThat(ledger(memberId, "SUBSCRIPTION_EXPIRE")).containsExactly(-3);
-        assertThat(ledger(memberId, "SUBSCRIPTION_GRANT")).containsExactly(10, 10);
+        assertThat(balances(memberId)).containsExactly(0, 30);
+        assertThat(ledger(memberId, "SUBSCRIPTION_EXPIRE")).isEmpty();
+        assertThat(ledger(memberId, "SUBSCRIPTION_GRANT")).isEmpty();
 
         // 결제 없는 연장 — 구독 상태만 갱신
         webhook("evt-" + UUID.randomUUID(), "SUBSCRIPTION_EXTENDED", memberId, daysFromNow(40));
-        assertThat(balances(memberId)).containsExactly(10, 6);
+        assertThat(balances(memberId)).containsExactly(0, 30);
 
-        // 만료 — 구독 크레딧 전부 소멸, tier 는 free
+        // 만료 — tier 만 free 로, 크레딧은 그대로
         webhook("evt-" + UUID.randomUUID(), "EXPIRATION", memberId, daysFromNow(-1));
-        assertThat(balances(memberId)).containsExactly(0, 6);
+        assertThat(balances(memberId)).containsExactly(0, 30);
         mockMvc.perform(get("/api/members/me/entitlement")
                         .header("Authorization", "Bearer " + token))
                 .andExpect(jsonPath("$.tier").value("free"))
-                .andExpect(jsonPath("$.credit.total").value(6));
+                .andExpect(jsonPath("$.credit.total").value(30));
     }
 
     @Test
@@ -113,13 +106,13 @@ class EntitlementApiIntegrationTest extends AbstractApiIntegrationTest {
         mockMvc.perform(get("/api/members/me/credits")
                         .header("Authorization", "Bearer " + invitee))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.balance").value(11)) // 기본 지급 6 + 피초대 5
+                .andExpect(jsonPath("$.balance").value(60)) // 기본 지급 30 + 피초대 30 (2026-10 개편)
                 .andExpect(jsonPath("$.transactions.length()").value(2))
                 .andExpect(jsonPath("$.transactions[0].type").value("INVITE_INVITEE"))
                 .andExpect(jsonPath("$.transactions[0].bucket").value("PURCHASED"))
-                .andExpect(jsonPath("$.transactions[0].amount").value(5))
+                .andExpect(jsonPath("$.transactions[0].amount").value(30))
                 .andExpect(jsonPath("$.transactions[1].type").value("SIGNUP"))
-                .andExpect(jsonPath("$.transactions[1].amount").value(6));
+                .andExpect(jsonPath("$.transactions[1].amount").value(30));
     }
 
     @Test

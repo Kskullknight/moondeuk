@@ -2,12 +2,16 @@ package kr.moondeuk.api.review.generation.repository;
 
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
 public interface QuizGenerationJobRepository {
 
     QuizGenerationJob save(QuizGenerationJob job);
+
+    // 일일 공정사용 가드(2026-10 개편) — 기준 시각 이후 생성 시작한 파일 수
+    int countFilesStartedSince(String memberId, Instant since);
 
     Optional<QuizGenerationJob> findById(String jobId);
 

@@ -3,13 +3,23 @@ package kr.moondeuk.api.review.generation.repository;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
+import java.time.Instant;
 import java.util.List;
 
 public interface QuizGenerationJobJpaRepository extends JpaRepository<QuizGenerationJobJpaEntity, String> {
 
     // 하드 삭제 purge 용
     List<QuizGenerationJobJpaEntity> findAllByMemberId(String memberId);
+
+    // 일일 공정사용 가드(2026-10 개편) — 기준 시각 이후 생성 시작한 파일 수. 잡 상태와 무관하게 센다
+    // (실패·환불돼도 시도는 시도 — 재시도 루프 남용을 막는 게 목적이라 성공 여부로 깎아주지 않는다).
+    @Query("""
+            SELECT COUNT(f) FROM QuizGenerationJobJpaEntity j JOIN j.files f
+            WHERE j.memberId = :memberId AND j.createdAt >= :since
+            """)
+    int countFilesStartedSince(@Param("memberId") String memberId, @Param("since") Instant since);
 
     // 재기동 크레딧 정산용 — PENDING/RUNNING 잡 전체 로드 (bulk-fail 전 호출)
     @Query("""

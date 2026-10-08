@@ -244,26 +244,26 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
-        void 입력_토큰_상한을_넘는_파일이_있으면_400과_에러_코드_파일ID_기준값_초과값을_반환한다() throws Exception {
-            // given — 테스트 프로파일은 local(JTokkit) 계산: 한글은 자당 1토큰 이상이라 상한 100,000을 확실히 넘긴다
+        void 토큰이_큰_파일은_상한_거절_대신_토큰_비례_크레딧이_차감되고_잔액_부족이면_403이다() throws Exception {
+            // given — 2026-10 개편: 토큰 상한 거절(LLM_INPUT_TOKEN_EXCEEDED) 철폐, 잔액이 곧 상한.
+            // 테스트 프로파일은 local(JTokkit) 계산: 한글은 자당 1토큰 이상이라 40만 자 파일은 40크레딧을 훌쩍 넘긴다
+            // — 가입 보너스(30)로는 부족해 403 INSUFFICIENT_CREDIT, 잡 없음.
             String accessToken = login("sub-review-token-limit");
             String memberId = subjectOf(accessToken);
             String small = seedFile(memberId, "작은 노트");
             String huge = seedFile(memberId, "거대 노트",
                     "가나다라마바사 ".repeat(40_000).getBytes(StandardCharsets.UTF_8));
 
-            // when & then — 하나만 넘어도 요청 전체 거부, 잡 없음
+            // when & then — 거대 파일이어도 400 거절이 아니라 크레딧 부족(403)으로 떨어진다
             mockMvc.perform(post("/api/reviews")
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
                                     {"folders": [{"fileIds": ["%s", "%s"]}]}
                                     """.formatted(small, huge)))
-                    .andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.code").value("LLM_INPUT_TOKEN_EXCEEDED"))
-                    .andExpect(jsonPath("$.fileId").value(huge))
-                    .andExpect(jsonPath("$.limit").value(100000))
-                    .andExpect(jsonPath("$.actual", org.hamcrest.Matchers.greaterThan(100000)));
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("INSUFFICIENT_CREDIT"))
+                    .andExpect(jsonPath("$.requested", org.hamcrest.Matchers.greaterThan(30)));
         }
 
         @Test
@@ -287,8 +287,8 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
-        void 입력_토큰_상한을_넘어_거부돼도_LLM_입력_토큰_수는_커밋된다() throws Exception {
-            // given — 요청 경로에 트랜잭션이 없어도 기록이 거부 예외와 함께 롤백되지 않는지 본다
+        void 크레딧_부족으로_거부돼도_LLM_입력_토큰_수는_커밋된다() throws Exception {
+            // given — 측정은 과금보다 먼저다. 요청 경로에 트랜잭션이 없어도 기록이 거부 예외와 함께 롤백되지 않는지 본다
             String accessToken = login("sub-review-token-record-reject");
             String memberId = subjectOf(accessToken);
             String huge = seedFile(memberId, "거대 노트",
@@ -301,8 +301,8 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
                             .content("""
                                     {"folders": [{"fileIds": ["%s"]}]}
                                     """.formatted(huge)))
-                    .andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.code").value("LLM_INPUT_TOKEN_EXCEEDED"));
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("INSUFFICIENT_CREDIT"));
 
             // then
             assertThat(contentRepository.findById(huge).orElseThrow().getLlmInputTokens()).isGreaterThan(100_000);

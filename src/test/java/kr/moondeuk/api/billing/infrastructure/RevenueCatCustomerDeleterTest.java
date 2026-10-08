@@ -54,7 +54,6 @@ class RevenueCatCustomerDeleterTest {
     private static RevenueCatCustomerDeleter deleter(String secretApiKey) {
         return new RevenueCatCustomerDeleter(new BillingProperties(
                 new BillingProperties.RevenueCatProperties("webhook-token", secretApiKey),
-                new BillingProperties.SubscriptionProperties(10),
                 new BillingProperties.CreditPackProperties("moondeuk_credit_10", 10)), baseUrl);
     }
 

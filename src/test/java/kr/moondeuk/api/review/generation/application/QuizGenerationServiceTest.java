@@ -62,6 +62,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.ArgumentMatchers.any;
@@ -83,6 +84,7 @@ class QuizGenerationServiceTest {
     InMemorySpanExporter spanExporter;
     Tracer spanTracer;
     LlmFileTrace fileTrace;
+    GenerationBillingService billingService;
     QuizGenerationService generationService;
 
     Content content;
@@ -107,6 +109,7 @@ class QuizGenerationServiceTest {
                 .build()
                 .get("test");
         fileTrace = new LlmFileTrace(spanTracer);
+        billingService = mock(GenerationBillingService.class);
         generationService = serviceWith(new RecordingAnalytics());
 
         content = contentRepository.save(Content.create(
@@ -132,7 +135,7 @@ class QuizGenerationServiceTest {
                                       PostHogAnalytics analytics, FolderTitleGenerator titleGenerator) {
         return new QuizGenerationService(
                 jobRepository, folderRepository, contentRepository, notionImageRepository, client,
-                new ReviewCardService(reviewCardRepository), analytics, mock(GenerationBillingService.class),
+                new ReviewCardService(reviewCardRepository), analytics, billingService,
                 router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, meterRegistry,
                 mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace,
                 titleGenerator, MODELS);
@@ -957,6 +960,59 @@ class QuizGenerationServiceTest {
         }
     }
 
+    // 2026-10 개편 — 정산 환불은 파일 수가 아니라 잡 파일에 스냅샷된 크레딧으로 계산한다.
+    @Nested
+    class 크레딧_정산 {
+
+        Content fail;
+        Content ok;
+        QuizGenerationJob chargedJob;
+
+        @BeforeEach
+        void chargedTwoFileJob() {
+            // 토큰 비례 차감 스냅샷 — 첫 파일 3크레딧, 두 번째 파일 2크레딧(총 5 선차감 가정)
+            fail = contentRepository.save(Content.create(
+                    "file-fail", "member-1", "실패 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/fail.md"));
+            ok = contentRepository.save(Content.create(
+                    "file-ok", "member-1", "성공 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/ok.md"));
+            chargedJob = jobRepository.save(QuizGenerationJob.start("member-1", "정산 폴더",
+                    List.of(new QuizGenerationJob.JobFile(fail.getId(), fail.getName(), 3),
+                            new QuizGenerationJob.JobFile(ok.getId(), ok.getName(), 2))));
+        }
+
+        @Test
+        void 부분_실패_잡은_실패_파일의_크레딧_스냅샷만_환불한다() {
+            llmClient.commands = List.of(mcq("q", "a"));
+            llmClient.failOnce = true; // 첫 파일(3크레딧)만 실패
+
+            generationService.generateAsync(chargedJob.getId());
+
+            assertThat(chargedJob.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            verify(billingService).settle("member-1", chargedJob.getId(), 3);
+        }
+
+        @Test
+        void 전_파일_성공이면_환불_0으로_정산한다() {
+            llmClient.commands = List.of(mcq("q", "a"));
+
+            generationService.generateAsync(chargedJob.getId());
+
+            verify(billingService).settle("member-1", chargedJob.getId(), 0);
+        }
+
+        @Test
+        void 전_파일_실패_잡은_선차감_전량을_환불한다() {
+            llmClient.error = new EmptyQuizSourceException();
+
+            generationService.generateAsync(chargedJob.getId());
+
+            assertThat(chargedJob.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            verify(billingService).settle("member-1", chargedJob.getId(), 5);
+        }
+    }
+
     @Nested
     class 애널리틱스_이벤트 {
 
@@ -1162,6 +1218,14 @@ class QuizGenerationServiceTest {
         @Override
         public Optional<QuizGenerationJob> findById(String jobId) {
             return Optional.ofNullable(store.get(jobId));
+        }
+
+        @Override
+        public int countFilesStartedSince(String memberId, java.time.Instant since) {
+            return store.values().stream()
+                    .filter(job -> job.getMemberId().equals(memberId))
+                    .mapToInt(job -> job.getFiles().size())
+                    .sum();
         }
 
         @Override
