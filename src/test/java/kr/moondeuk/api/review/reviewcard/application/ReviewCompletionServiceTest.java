@@ -44,8 +44,7 @@ class ReviewCompletionServiceTest {
         // FSRS 계산은 여기서 관심사 밖 — 예측 가능한 갱신 카드를 돌려주는 페이크
         scheduler = (card, grade, now) -> ReviewCard.reconstitute(card.getQuizId(),
                 5.0, 5.0, ReviewCardState.REVIEW, now.plus(10, ChronoUnit.DAYS), now);
-        service = new ReviewCompletionService(accessReader, cardRepository, logRepository, scheduler,
-                new NoopPushRescheduler());
+        service = new ReviewCompletionService(accessReader, cardRepository, logRepository, scheduler);
     }
 
     @Test
@@ -150,10 +149,5 @@ class ReviewCompletionServiceTest {
             saved.add(log);
             return log;
         }
-    }
-
-    static class NoopPushRescheduler implements kr.moondeuk.api.push.application.PushRescheduler {
-        @Override public void reschedule(String memberId) { }
-        @Override public void scheduleImmediate(String memberId) { }
     }
 }

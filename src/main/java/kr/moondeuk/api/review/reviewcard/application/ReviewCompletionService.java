@@ -8,7 +8,6 @@ import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAccessDeniedExcepti
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAlreadyReviewedException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotActiveException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotFoundException;
-import kr.moondeuk.api.push.application.PushRescheduler;
 import kr.moondeuk.api.review.reviewcard.repository.QuizReviewAccess;
 import kr.moondeuk.api.review.reviewcard.repository.QuizReviewAccessReader;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepository;
@@ -22,6 +21,9 @@ import java.time.Instant;
 // due가 미래인 카드는 이미 채점된 것이므로 재채점을 거부한다(DEV-253) — 낡은 클라이언트
 // 큐에서 온 중복 채점이 FSRS 기록을 오염시키는 것을 막는다. 날 단위 스케줄러(ADR 0013)
 // 전제이며, 단기 학습 스텝 도입 시 이 기준은 재검토가 필요하다.
+// 푸시 발사 예약 갱신(PushRescheduler.reschedule)은 여기서 부르지 않는다 — 호출자(ReviewCardController)가
+// 이 트랜잭션이 커밋돼 커넥션을 반납한 뒤 이어서 부른다(DEV-609). 트랜잭션 안에서 부르면 예약 쓰기가
+// 두 번째 커넥션을 요구해 풀 교착을 낸다. 다른 경로에서 complete 를 재사용할 때도 같은 순서를 지킬 것.
 @Service
 public class ReviewCompletionService {
 
@@ -29,18 +31,15 @@ public class ReviewCompletionService {
     private final ReviewCardRepository reviewCardRepository;
     private final ReviewLogRepository reviewLogRepository;
     private final ReviewScheduler reviewScheduler;
-    private final PushRescheduler pushRescheduler;
 
     public ReviewCompletionService(QuizReviewAccessReader accessReader,
                                    ReviewCardRepository reviewCardRepository,
                                    ReviewLogRepository reviewLogRepository,
-                                   ReviewScheduler reviewScheduler,
-                                   PushRescheduler pushRescheduler) {
+                                   ReviewScheduler reviewScheduler) {
         this.accessReader = accessReader;
         this.reviewCardRepository = reviewCardRepository;
         this.reviewLogRepository = reviewLogRepository;
         this.reviewScheduler = reviewScheduler;
-        this.pushRescheduler = pushRescheduler;
     }
 
     @Transactional
@@ -70,6 +69,5 @@ public class ReviewCompletionService {
             throw new ReviewCardAlreadyReviewedException(quizId);                 // 409
         }
         reviewLogRepository.save(ReviewLog.of(quizId, grade, dueBefore, now));
-        pushRescheduler.reschedule(memberId); // 다음 due 발사 예약 갱신 (DEV-528, 실패 삼킴)
     }
 }
