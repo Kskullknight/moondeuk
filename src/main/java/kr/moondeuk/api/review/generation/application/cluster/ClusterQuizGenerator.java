@@ -24,7 +24,7 @@ import kr.moondeuk.api.review.generation.exception.NotQuizzableSourceException;
 import kr.moondeuk.api.review.generation.domain.cluster.AgglomerativeClusterer;
 import kr.moondeuk.api.review.generation.domain.cluster.ClusterPlan;
 import kr.moondeuk.api.review.generation.domain.cluster.LeidenClusterer;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.ClusterPromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -49,14 +49,14 @@ public class ClusterQuizGenerator {
     private final ConceptExtractor conceptExtractor;
     private final ClusterPromptProvider promptProvider;
     private final TaskExecutor executor;
-    private final BedrockConcurrencyLimiter limiter;
+    private final LlmConcurrencyLimiter limiter;
     private final int maxInputTokens;
 
     public ClusterQuizGenerator(LlmClient llmClient,
                                 ConceptExtractor conceptExtractor,
                                 ClusterPromptProvider promptProvider,
                                 @Qualifier("virtualTaskExecutor") TaskExecutor executor,
-                                BedrockConcurrencyLimiter limiter,
+                                LlmConcurrencyLimiter limiter,
                                 @Value("${stacked.max-input-tokens:100000}") int maxInputTokens) {
         this.llmClient = llmClient;
         this.conceptExtractor = conceptExtractor;

@@ -21,7 +21,7 @@ import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.application.dto.PdfSplitPreviewResult;
 import kr.moondeuk.api.review.generation.exception.TranscriptionEmptyException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceArtifact;
 import kr.moondeuk.api.review.generation.infrastructure.ai.transcribe.PdfTranscript;
@@ -60,7 +60,7 @@ class PdfTranscriptionServiceTest {
 
     private PdfTranscriptionService service(boolean cacheEnabled, PdfTranscriptStore store, int pagesPerChunk) {
         return new PdfTranscriptionService(slicing, sliceStore, store, llmClient,
-                PdfTranscribePrompts.realProvider(), new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8),
+                PdfTranscribePrompts.realProvider(), new SyncTaskExecutor(), new LlmConcurrencyLimiter(8),
                 pagesPerChunk, 1, MODEL_ID, 8192, cacheEnabled, MAX_SLICE_BYTES);
     }
 
@@ -291,7 +291,7 @@ class PdfTranscriptionServiceTest {
     void overlap_pages가_1을_넘으면_기동_실패한다() {
         // given — 프롬프트가 첫 페이지 1장만 제외를 지시하므로 2 이상은 중복 변환(I4)
         assertThatThrownBy(() -> new PdfTranscriptionService(slicing, sliceStore, transcriptStore, llmClient,
-                PdfTranscribePrompts.realProvider(), new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8),
+                PdfTranscribePrompts.realProvider(), new SyncTaskExecutor(), new LlmConcurrencyLimiter(8),
                 5, 2, MODEL_ID, 8192, true, MAX_SLICE_BYTES))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("overlap-pages");

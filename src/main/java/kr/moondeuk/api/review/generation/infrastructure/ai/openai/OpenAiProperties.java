@@ -17,7 +17,7 @@ public record OpenAiProperties(
 
     public OpenAiProperties {
         baseUrl = baseUrl != null ? baseUrl : "https://api.openai.com/v1";
-        // 연결 타임아웃 — 없으면 JDK HttpClient 가 무한 대기해 BedrockConcurrencyLimiter 퍼밋을 쥔 채 멈춘다
+        // 연결 타임아웃 — 없으면 JDK HttpClient 가 무한 대기해 LlmConcurrencyLimiter 퍼밋을 쥔 채 멈춘다
         connectTimeout = connectTimeout != null ? connectTimeout : Duration.ofSeconds(10);
         readTimeout = readTimeout != null ? readTimeout : Duration.ofMinutes(3);
         // 구조화 생성 상한 — OpenAI 는 reasoning 토큰도 출력 상한에 포함되므로 Bedrock(8192)의 두 배

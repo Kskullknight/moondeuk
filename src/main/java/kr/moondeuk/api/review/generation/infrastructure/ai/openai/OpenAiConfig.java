@@ -17,7 +17,7 @@ public class OpenAiConfig {
     @Bean
     public RestClient openAiRestClient(OpenAiProperties properties) {
         // 연결 타임아웃은 JDK HttpClient 쪽 설정(요청 팩토리에는 읽기 타임아웃만 있다) — 없으면 연결 대기가 무한이라
-        // BedrockConcurrencyLimiter 퍼밋을 쥔 채 멈춘다(DEV-590)
+        // LlmConcurrencyLimiter 퍼밋을 쥔 채 멈춘다(DEV-590)
         HttpClient httpClient = HttpClient.newBuilder().connectTimeout(properties.connectTimeout()).build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(properties.readTimeout());

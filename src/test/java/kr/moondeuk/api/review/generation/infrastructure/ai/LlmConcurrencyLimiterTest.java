@@ -10,12 +10,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-class BedrockConcurrencyLimiterTest {
+class LlmConcurrencyLimiterTest {
 
     @Test
     void 동시_실행_수가_허용치를_넘지_않는다() throws Exception {
         // given — 허용 2, 작업 6개를 동시에 던진다
-        BedrockConcurrencyLimiter limiter = new BedrockConcurrencyLimiter(2);
+        LlmConcurrencyLimiter limiter = new LlmConcurrencyLimiter(2);
         AtomicInteger inFlight = new AtomicInteger();
         AtomicInteger peak = new AtomicInteger();
         CountDownLatch done = new CountDownLatch(6);
@@ -47,7 +47,7 @@ class BedrockConcurrencyLimiterTest {
     @Test
     void 작업이_예외를_던져도_허용치가_반환된다() {
         // given
-        BedrockConcurrencyLimiter limiter = new BedrockConcurrencyLimiter(1);
+        LlmConcurrencyLimiter limiter = new LlmConcurrencyLimiter(1);
 
         // when
         assertThatThrownBy(() -> limiter.run(() -> {
@@ -60,6 +60,6 @@ class BedrockConcurrencyLimiterTest {
 
     @Test
     void 허용치가_0_이하면_예외다() {
-        assertThatThrownBy(() -> new BedrockConcurrencyLimiter(0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new LlmConcurrencyLimiter(0)).isInstanceOf(IllegalArgumentException.class);
     }
 }

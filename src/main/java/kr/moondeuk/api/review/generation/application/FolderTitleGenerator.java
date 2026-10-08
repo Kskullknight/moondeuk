@@ -2,7 +2,7 @@ package kr.moondeuk.api.review.generation.application;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import kr.moondeuk.api.review.generation.domain.FolderNamingPolicy;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.FolderTitlePromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
@@ -25,7 +25,7 @@ public class FolderTitleGenerator {
     private final LlmClient llmClient;
     private final FolderTitlePromptProvider prompts;
     private final FolderNamingPolicy namingPolicy;
-    private final BedrockConcurrencyLimiter limiter;
+    private final LlmConcurrencyLimiter limiter;
     private final MeterRegistry meterRegistry;
     private final boolean enabled;
     private final String modelId;
@@ -34,7 +34,7 @@ public class FolderTitleGenerator {
     public FolderTitleGenerator(LlmClient llmClient,
                                 FolderTitlePromptProvider prompts,
                                 FolderNamingPolicy namingPolicy,
-                                BedrockConcurrencyLimiter limiter,
+                                LlmConcurrencyLimiter limiter,
                                 MeterRegistry meterRegistry,
                                 @Value("${app.review.generation.folder-title.enabled}") boolean enabled,
                                 GenerationModels models) {

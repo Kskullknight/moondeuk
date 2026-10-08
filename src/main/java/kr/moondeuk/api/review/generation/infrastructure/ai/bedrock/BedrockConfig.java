@@ -41,7 +41,7 @@ public class BedrockConfig {
                                 .maxAttempts(maxAttempts)
                                 .build()))
                 // 연결 풀: 워크벤치 팬아웃(DEV-442)이 여러 호출을 동시에 내므로 SDK 기본(50, 10초 대기)보다 넉넉히.
-                // 풀이 차면 실패 대신 기다린다 — 동시성 상한은 BedrockConcurrencyLimiter가 별도로 건다
+                // 풀이 차면 실패 대신 기다린다 — 동시성 상한은 LlmConcurrencyLimiter가 별도로 건다
                 .httpClientBuilder(ApacheHttpClient.builder()
                         .socketTimeout(readTimeout)
                         .connectionTimeout(Duration.ofSeconds(10))

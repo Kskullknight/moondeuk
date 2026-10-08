@@ -21,7 +21,8 @@ import java.util.function.Supplier;
 // 공유 BedrockRuntimeClient 는 max-attempts=1, OpenAI RestClient 도 재시도가 없어 SDK/클라이언트 층은 재시도하지 않는다 — 값비싼 호출을
 // 무차별로 두 번 돌리지 않기 위해서다. 대신 여기서 사유를 가려 리프 호출 단위로만 다시 부른다(파일 단위 재시도는 클러스터 하나의 429 에
 // 임베딩·요약·생성 전체를 반복하므로 제외).
-//  - 스로틀(429)·5xx·연결 오류: maxRetries 까지. 첫 호출이 거절된 것이라 추가 과금 없음. Bedrock 은 원인 AWS 예외로, OpenAI 는 HTTP 상태로 판정
+//  - 스로틀(429)·5xx·연결 오류: maxRetries 까지. 첫 호출이 거절된 것이라 추가 과금 없음. Bedrock 은 원인 AWS 예외로, OpenAI 는 HTTP 상태로 판정.
+//    OpenAI 429 가 Retry-After 를 주면 백오프 대신 그만큼 기다린다(DEV-610, MAX_RETRY_AFTER 상한)
 //  - 응답 JSON 파싱 실패(출력 절단이 아닌 경우): 같은 상한. 구조화 출력이 어긋난 드문 사건이라 재호출로
 //    대개 정상이고, 재과금 비용은 빈도가 낮아 무시할 수준(2026-09-30 결정). 절단(Bedrock max_tokens / OpenAI max_output_tokens)은
 //    다시 불러도 같은 길이에서 잘리므로 제외
@@ -32,6 +33,9 @@ import java.util.function.Supplier;
 public class GenerationRetry {
 
     static final String METRIC = "quiz.generation.retried";
+    // Retry-After 는 이 상한까지만 따른다 — 재시도 대기는 LlmConcurrencyLimiter 퍼밋을 쥔 채 이뤄지므로(호출측이 limiter 안에서
+    // 클라이언트를 부른다) 벤더가 아주 긴 값을 주면 생성 전체가 그만큼 멈춘다. 상한을 넘기면 상한만큼만 기다리고 다시 부른다.
+    static final Duration MAX_RETRY_AFTER = Duration.ofSeconds(30);
 
     private final int maxRetries;
     private final Duration delay;
@@ -64,9 +68,10 @@ public class GenerationRetry {
                 }
                 retries++;
                 meterRegistry.counter(METRIC, "operation", operation, "reason", reason).increment();
-                log.warn("LLM {} 재시도 [reason={}, attempt={}/{}]: {}", operation, reason,
-                        retries + 1, maxRetries + 1, e.getMessage());
-                sleep(backoff(retries));
+                Duration wait = waitBefore(e, retries);
+                log.warn("LLM {} 재시도 [reason={}, attempt={}/{}, wait={}ms]: {}", operation, reason,
+                        retries + 1, maxRetries + 1, wait.toMillis(), e.getMessage());
+                sleep(wait);
             }
         }
     }
@@ -125,6 +130,22 @@ public class GenerationRetry {
             }
         }
         return false;
+    }
+
+    // 지수 백오프와 벤더가 알려준 Retry-After(OpenAI 429) 중 긴 쪽 — 벤더가 "n초 뒤"라고 했는데 더 일찍 두드리면 또 429 다.
+    // Retry-After 는 MAX_RETRY_AFTER 까지만. Bedrock 스로틀은 헤더를 주지 않아 백오프만 쓴다.
+    Duration waitBefore(RuntimeException e, int attempt) {
+        Duration wait = backoff(attempt);
+        if (e instanceof OpenAiApiException openAi && openAi.retryAfter().isPresent()) {
+            Duration retryAfter = openAi.retryAfter().get();
+            if (retryAfter.compareTo(MAX_RETRY_AFTER) > 0) {
+                retryAfter = MAX_RETRY_AFTER;
+            }
+            if (retryAfter.compareTo(wait) > 0) {
+                wait = retryAfter;
+            }
+        }
+        return wait;
     }
 
     // 지수 백오프(1s → 2s) + 지터(0~50%) — 같은 잡의 파일들이 동시에 스로틀되면 같은 순간에 재시도하지 않게.

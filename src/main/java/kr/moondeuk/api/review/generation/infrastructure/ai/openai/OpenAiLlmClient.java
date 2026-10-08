@@ -15,6 +15,7 @@ import kr.moondeuk.api.review.generation.exception.OpenAiApiException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.GenerationRetry;
+import kr.moondeuk.api.review.generation.infrastructure.ai.RetryAfterHeader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmResponseParser;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
@@ -40,6 +41,8 @@ import org.springframework.web.client.RestClientException;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.ArrayList;
 import java.util.List;
@@ -54,7 +57,7 @@ import java.util.function.Function;
  * 구조화 출력은 strict json_schema 로 Bedrock 과 같은 스키마(LlmSchemas)를 쓰고 파싱은 공용 LlmResponseParser 가 한다.
  * 문서는 input_file(base64), 노션 이미지는 input_image 로 첨부한다. 형식 판정·빈 문서·이미지 참조 규칙은 Bedrock 과 공유(QuizSourceSupport).
  * 재시도는 GenerationRetry(스로틀·5xx·연결 오류·JSON 파싱 실패, 절단·타임아웃 제외)가 한 번의 호출+파싱 단위로 한다 — Bedrock 과 같은 규칙.
- * 동시성은 호출측 BedrockConcurrencyLimiter 게이트를 그대로 공유한다.
+ * 동시성은 호출측 LlmConcurrencyLimiter 게이트를 그대로 공유한다.
  * Jackson 2 로 요청을 직렬화하고 응답을 String 으로 받아 직접 파싱한다 — RestClient 컨버터(Jackson 3)와 분리(LangfuseCostSource 와 동일).
  */
 @Slf4j
@@ -371,9 +374,13 @@ public class OpenAiLlmClient implements LlmClient {
                     .onStatus(HttpStatusCode::isError, (request, response) -> {
                         String errorBody = new String(response.getBody().readAllBytes(), StandardCharsets.UTF_8);
                         int status = response.getStatusCode().value();
+                        // 429 의 Retry-After 를 예외에 실어 GenerationRetry 가 그만큼 기다리게 한다(DEV-610)
+                        Duration retryAfter = RetryAfterHeader.parse(
+                                response.getHeaders().getFirst(HttpHeaders.RETRY_AFTER), Instant.now());
                         // 상세 message 는 로그로만 — 예외 메시지(클라이언트 노출)에는 코드·상태만
-                        log.error("OpenAI 호출 실패 [HTTP {}]: {}", status, errorBody);
-                        throw new OpenAiApiException(errorCode(errorBody, status), status, null);
+                        log.error("OpenAI 호출 실패 [HTTP {}{}]: {}", status,
+                                retryAfter == null ? "" : ", Retry-After " + retryAfter.toMillis() + "ms", errorBody);
+                        throw new OpenAiApiException(errorCode(errorBody, status), status, retryAfter, null);
                     })
                     .body(String.class);
         } catch (ResourceAccessException e) {

@@ -82,6 +82,10 @@ class GenerationRetryTest {
         return new OpenAiApiException("rate_limit_exceeded", 429, null);
     }
 
+    private static OpenAiApiException openAiThrottled(Duration retryAfter) {
+        return new OpenAiApiException("rate_limit_exceeded", 429, retryAfter, null);
+    }
+
     private static OpenAiApiException openAiServerError() {
         return new OpenAiApiException("server_error", 503, null);
     }
@@ -268,5 +272,50 @@ class GenerationRetryTest {
 
         assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(failure);
         assertThat(flaky.calls.get()).isEqualTo(1);
+    }
+
+    // --- Retry-After (DEV-610) ---
+
+    @Test
+    void OpenAI_429_의_Retry_After_가_백오프보다_길면_그만큼_기다린다() {
+        GenerationRetry retry = new GenerationRetry(2, Duration.ZERO, meterRegistry);
+
+        assertThat(retry.waitBefore(openAiThrottled(Duration.ofSeconds(7)), 1)).isEqualTo(Duration.ofSeconds(7));
+    }
+
+    @Test
+    void Retry_After_가_백오프보다_짧으면_백오프를_쓴다() {
+        GenerationRetry retry = new GenerationRetry(2, Duration.ofSeconds(4), meterRegistry);
+
+        // 백오프 1회차 = 4s + 지터(0~2s) ≥ 4s > Retry-After 1s
+        assertThat(retry.waitBefore(openAiThrottled(Duration.ofSeconds(1)), 1))
+                .isGreaterThanOrEqualTo(Duration.ofSeconds(4));
+    }
+
+    @Test
+    void Retry_After_는_상한까지만_따른다() {
+        GenerationRetry retry = new GenerationRetry(2, Duration.ZERO, meterRegistry);
+
+        assertThat(retry.waitBefore(openAiThrottled(Duration.ofMinutes(10)), 1))
+                .isEqualTo(GenerationRetry.MAX_RETRY_AFTER);
+    }
+
+    @Test
+    void Retry_After_가_없거나_Bedrock_스로틀이면_백오프만_쓴다() {
+        GenerationRetry retry = new GenerationRetry(2, Duration.ZERO, meterRegistry);
+
+        assertThat(retry.waitBefore(openAiThrottled(), 1)).isEqualTo(Duration.ZERO);
+        assertThat(retry.waitBefore(throttled(), 1)).isEqualTo(Duration.ZERO);
+    }
+
+    @Test
+    void Retry_After_를_실은_429_도_throttle_사유로_재시도된다() {
+        Flaky flaky = new Flaky(openAiThrottled(Duration.ofMillis(10)));
+
+        String result = retry(2).run("generate", flaky::call);
+
+        assertThat(result).isEqualTo("ok");
+        assertThat(flaky.calls.get()).isEqualTo(2);
+        assertThat(retried("throttle")).isEqualTo(1);
     }
 }

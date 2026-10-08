@@ -22,7 +22,7 @@ import org.springframework.core.task.SyncTaskExecutor;
 
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.exception.ConceptExtractionEmptyException;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
@@ -56,7 +56,7 @@ class ClusterPipelineTest {
 
     private ClusterPipeline pipeline() {
         return new ClusterPipeline(new ClusterQuizGenerator(llmClient, extractor, ClusterPrompts.realProvider(),
-                new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8), 100_000));
+                new SyncTaskExecutor(), new LlmConcurrencyLimiter(8), 100_000));
     }
 
     private PipelineContext context(int budget, String model) {

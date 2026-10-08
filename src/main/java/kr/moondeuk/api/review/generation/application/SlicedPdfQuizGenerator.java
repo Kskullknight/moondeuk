@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
 
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.application.dto.PdfSplitPreviewResult;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
 import kr.moondeuk.api.review.generation.infrastructure.ai.StackedSummaryPromptProvider;
@@ -36,7 +36,7 @@ public class SlicedPdfQuizGenerator {
     private final GenerationModels models;
     private final StackedSummaryPromptProvider promptProvider;
     private final TaskExecutor executor;
-    private final BedrockConcurrencyLimiter limiter;
+    private final LlmConcurrencyLimiter limiter;
     private final int totalBudget;
     private final long maxSliceBytes;
     private final int maxPagesPerSlice;
@@ -46,7 +46,7 @@ public class SlicedPdfQuizGenerator {
                                   LlmClient llmClient,
                                   StackedSummaryPromptProvider promptProvider,
                                   @Qualifier("virtualTaskExecutor") TaskExecutor executor,
-                                  BedrockConcurrencyLimiter limiter,
+                                  LlmConcurrencyLimiter limiter,
                                   GenerationModels models,
                                   @Value("${app.review.generation.cluster.total-budget}") int totalBudget,
                                   @Value("${app.review.split.pdf-max-slice-bytes}") long maxSliceBytes,

@@ -59,6 +59,8 @@ class OpenAiLlmClientTest {
     static final AtomicInteger slowRequests = new AtomicInteger();
     // 요청별 상태 코드 큐 — 비어 있으면 status 를 쓴다. 재시도(첫 요청 429 → 다음 200)를 흉내 낸다
     static final Deque<Integer> statusQueue = new ConcurrentLinkedDeque<>();
+    // 오류 응답에 실을 Retry-After 헤더 — null 이면 보내지 않는다 (DEV-610)
+    static final AtomicReference<String> retryAfterHeader = new AtomicReference<>();
     // 노션 이미지 첨부 상한 — 운영 ImageDeliveryConfig 기본과 같은 20장 (Bedrock 과 같은 상한을 공유)
     static final kr.moondeuk.api.content.domain.ImageDeliveryLimits LIMITS =
             new kr.moondeuk.api.content.domain.ImageDeliveryLimits(8000, 3_932_160L, 20);
@@ -84,6 +86,10 @@ class OpenAiLlmClientTest {
             lastBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             lastAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
             Integer queued = statusQueue.pollFirst();
+            String retryAfter = retryAfterHeader.get();
+            if (retryAfter != null) {
+                exchange.getResponseHeaders().add("Retry-After", retryAfter);
+            }
             respond(exchange, queued != null ? queued : status.get(),
                     responseBody.get().getBytes(StandardCharsets.UTF_8));
         });
@@ -141,6 +147,7 @@ class OpenAiLlmClientTest {
     void setUp() {
         status.set(200);
         statusQueue.clear();
+        retryAfterHeader.set(null);
         slowRequests.set(0);
         lastBody.set(null);
         lastAuth.set(null);
@@ -330,6 +337,30 @@ class OpenAiLlmClientTest {
         assertThatThrownBy(() -> client().generateQuizCommandsFromMarkdown("openai:gpt-6.1-sol", "  \n", null))
                 .isInstanceOf(EmptyQuizSourceException.class);
         assertThat(requests.get()).isEqualTo(before);
+    }
+
+    @Test
+    void HTTP_429_의_Retry_After_헤더를_예외에_담는다() {
+        status.set(429);
+        retryAfterHeader.set("7");
+        responseBody.set("""
+                {"error": {"message": "Rate limit reached", "type": "rate_limit_error", "code": "rate_limit_exceeded"}}
+                """);
+
+        assertThatThrownBy(() -> client().summarize("openai:gpt-6-luna", "sys", "usr", 100))
+                .isInstanceOfSatisfying(OpenAiApiException.class,
+                        e -> assertThat(e.retryAfter()).contains(Duration.ofSeconds(7)));
+    }
+
+    @Test
+    void Retry_After_가_없으면_예외의_retryAfter_도_비어_있다() {
+        status.set(503);
+        responseBody.set("""
+                {"error": {"message": "overloaded", "type": "server_error", "code": "server_error"}}
+                """);
+
+        assertThatThrownBy(() -> client().summarize("openai:gpt-6-luna", "sys", "usr", 100))
+                .isInstanceOfSatisfying(OpenAiApiException.class, e -> assertThat(e.retryAfter()).isEmpty());
     }
 
     @Test

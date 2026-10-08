@@ -15,7 +15,7 @@ import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.application.dto.PdfSplitPreviewResult;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.exception.TranscriptionEmptyException;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.PdfTranscribePromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -39,7 +39,7 @@ public class PdfTranscriptionService {
     private final LlmClient llmClient;
     private final PdfTranscribePromptProvider promptProvider;
     private final TaskExecutor executor;
-    private final BedrockConcurrencyLimiter limiter;
+    private final LlmConcurrencyLimiter limiter;
     private final int pagesPerChunk;
     private final int overlapPages;
     private final String modelId;
@@ -53,7 +53,7 @@ public class PdfTranscriptionService {
                                    LlmClient llmClient,
                                    PdfTranscribePromptProvider promptProvider,
                                    @Qualifier("virtualTaskExecutor") TaskExecutor executor,
-                                   BedrockConcurrencyLimiter limiter,
+                                   LlmConcurrencyLimiter limiter,
                                    @Value("${app.review.generation.pdf.transcribe.pages-per-chunk}")
                                    int pagesPerChunk,
                                    @Value("${app.review.generation.pdf.transcribe.overlap-pages}") int overlapPages,

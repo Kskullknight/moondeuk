@@ -22,7 +22,7 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import io.micrometer.core.instrument.MeterRegistry;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmFileTrace;
 import kr.moondeuk.api.push.application.PushRescheduler;
@@ -66,7 +66,7 @@ public class QuizGenerationService {
     private final MeterRegistry meterRegistry;
     private final PushRescheduler pushRescheduler;
     private final TaskExecutor executor;
-    private final BedrockConcurrencyLimiter limiter;
+    private final LlmConcurrencyLimiter limiter;
     private final LlmFileTrace fileTrace;
     private final FolderTitleGenerator titleGenerator;
 
@@ -85,7 +85,7 @@ public class QuizGenerationService {
                                  MeterRegistry meterRegistry,
                                  PushRescheduler pushRescheduler,
                                  @Qualifier("virtualTaskExecutor") TaskExecutor executor,
-                                 BedrockConcurrencyLimiter limiter,
+                                 LlmConcurrencyLimiter limiter,
                                  LlmFileTrace fileTrace,
                                  FolderTitleGenerator titleGenerator,
                                  GenerationModels models) {
@@ -134,7 +134,7 @@ public class QuizGenerationService {
 
         // 파일별로 독립 시도 — 하나가 실패해도 나머지는 계속 (부분 실패 정책).
         // 파일들은 가상 스레드로 동시에 처리한다 — 폴더 생성 시간이 파일 시간의 합이 아니라 가장 느린 파일 하나가 된다.
-        // 동시 실행 상한은 따로 두지 않고 LLM 리프 호출의 BedrockConcurrencyLimiter 하나로 묶는다(2026-09-30 결정).
+        // 동시 실행 상한은 따로 두지 않고 LLM 리프 호출의 LlmConcurrencyLimiter 하나로 묶는다(2026-09-30 결정).
         // 각 파일 결과는 끝나는 즉시 잡에 반영·저장돼 폴링하는 앱이 progress 를 실시간으로 본다.
         // join 은 파일 순서대로 — 어느 파일이 먼저 끝나든 폴더 문항 순서·소스 태깅은 순차 처리와 같다.
         List<CompletableFuture<FileOutcome>> futures = job.getFiles().stream()

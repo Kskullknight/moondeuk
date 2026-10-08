@@ -33,7 +33,7 @@ import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.content.domain.ImageType;
 import kr.moondeuk.api.content.domain.NotionImage;
 import kr.moondeuk.api.content.repository.NotionImageRepository;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.FolderTitlePromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmFileTrace;
@@ -120,15 +120,15 @@ class QuizGenerationServiceTest {
     // 기본은 동기 실행기 — 파일 팬아웃이 호출 스레드에서 순차로 돌아 기존 테스트가 실행 순서에 의존하지 않는다.
     // 폴더 제목 생성(DEV-567)도 기본은 비활성 — 제목 흐름은 폴더_제목_자동_생성 테스트만 켠다.
     QuizGenerationService serviceWith(PostHogAnalytics analytics) {
-        return serviceWith(new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8), analytics);
+        return serviceWith(new SyncTaskExecutor(), new LlmConcurrencyLimiter(8), analytics);
     }
 
-    QuizGenerationService serviceWith(TaskExecutor executor, BedrockConcurrencyLimiter limiter,
+    QuizGenerationService serviceWith(TaskExecutor executor, LlmConcurrencyLimiter limiter,
                                       PostHogAnalytics analytics) {
         return serviceWith(llmClient, executor, limiter, analytics, titleGenerator(llmClient, false));
     }
 
-    QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter,
+    QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, LlmConcurrencyLimiter limiter,
                                       PostHogAnalytics analytics, FolderTitleGenerator titleGenerator) {
         return new QuizGenerationService(
                 jobRepository, folderRepository, contentRepository, notionImageRepository, client,
@@ -147,7 +147,7 @@ class QuizGenerationServiceTest {
                         new ClassPathResource("prompts/folder-title-system.st"),
                         new ClassPathResource("prompts/folder-title-user.st")),
                 new FolderNamingPolicy(255, "제목 없음"),
-                new BedrockConcurrencyLimiter(8), meterRegistry, enabled, MODELS);
+                new LlmConcurrencyLimiter(8), meterRegistry, enabled, MODELS);
     }
 
     // 운영과 같은 가상 스레드 실행기 — 파일 팬아웃이 실제로 병렬인지 검증할 때만 쓴다
@@ -467,7 +467,7 @@ class QuizGenerationServiceTest {
                 }
                 return List.of(mcq(source.documentUrl(), "정답"));
             });
-            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new LlmConcurrencyLimiter(8));
 
             parallel.generateAsync(twoFileJob.getId());
 
@@ -490,7 +490,7 @@ class QuizGenerationServiceTest {
                 bDone.countDown();
                 return b;
             });
-            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new LlmConcurrencyLimiter(8));
 
             parallel.generateAsync(twoFileJob.getId());
 
@@ -513,7 +513,7 @@ class QuizGenerationServiceTest {
                 }
                 return List.of(mcq(source.documentUrl(), "정답"));
             });
-            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new LlmConcurrencyLimiter(8));
 
             Thread jobThread = new Thread(() -> parallel.generateAsync(twoFileJob.getId()));
             jobThread.start();
@@ -542,7 +542,7 @@ class QuizGenerationServiceTest {
                 }
                 return List.of(mcq("B 질문", "B 정답"));
             });
-            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new LlmConcurrencyLimiter(8));
 
             parallel.generateAsync(twoFileJob.getId());
 
@@ -570,7 +570,7 @@ class QuizGenerationServiceTest {
                 }
                 return List.of(mcq(source.documentUrl(), "정답"));
             });
-            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(1));
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new LlmConcurrencyLimiter(1));
 
             parallel.generateAsync(twoFileJob.getId());
 
@@ -578,7 +578,7 @@ class QuizGenerationServiceTest {
             assertThat(maxInFlight.get()).as("동시에 나간 LLM 호출 수").isEqualTo(1);
         }
 
-        QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter) {
+        QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, LlmConcurrencyLimiter limiter) {
             return QuizGenerationServiceTest.this.serviceWith(client, executor, limiter,
                     new RecordingAnalytics(), titleGenerator(client, false));
         }
@@ -640,7 +640,7 @@ class QuizGenerationServiceTest {
         void 파일마다_LLM_호출이_그_파일의_트레이스_하나로_묶인다() {
             // given
             QuizGenerationService service = serviceWith(spanningClient(), virtualThreads(),
-                    new BedrockConcurrencyLimiter(8));
+                    new LlmConcurrencyLimiter(8));
 
             // when
             service.generateAsync(twoFileJob.getId());
@@ -660,7 +660,7 @@ class QuizGenerationServiceTest {
         void 파일_트레이스에_잡은_세션_회원은_사용자_경로는_트레이스_이름으로_남는다() {
             // given
             QuizGenerationService service = serviceWith(spanningClient(), new SyncTaskExecutor(),
-                    new BedrockConcurrencyLimiter(8));
+                    new LlmConcurrencyLimiter(8));
 
             // when
             service.generateAsync(twoFileJob.getId());
@@ -683,7 +683,7 @@ class QuizGenerationServiceTest {
                 return List.of(mcq(source.documentUrl(), "정답"));
             });
             QuizGenerationService service = serviceWith(failingB, new SyncTaskExecutor(),
-                    new BedrockConcurrencyLimiter(8));
+                    new LlmConcurrencyLimiter(8));
 
             // when
             service.generateAsync(twoFileJob.getId());
@@ -707,7 +707,7 @@ class QuizGenerationServiceTest {
             // given — 생성 요청 때 측정된 값(A만 있음)
             contentRepository.updateLlmInputTokens(fileA.getId(), 13_000);
             QuizGenerationService service = serviceWith(spanningClient(), new SyncTaskExecutor(),
-                    new BedrockConcurrencyLimiter(8));
+                    new LlmConcurrencyLimiter(8));
 
             // when
             service.generateAsync(twoFileJob.getId());
@@ -724,7 +724,7 @@ class QuizGenerationServiceTest {
             router = mock(GenerationRouter.class);
             when(router.route(any())).thenThrow(new IllegalStateException("라우팅 실패"));
             QuizGenerationService service = serviceWith(spanningClient(), new SyncTaskExecutor(),
-                    new BedrockConcurrencyLimiter(8));
+                    new LlmConcurrencyLimiter(8));
 
             // when
             service.generateAsync(twoFileJob.getId());
@@ -735,7 +735,7 @@ class QuizGenerationServiceTest {
             assertThat(llmInputTokensOf(fileSpan)).isEqualTo(13_000L);
         }
 
-        QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter) {
+        QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, LlmConcurrencyLimiter limiter) {
             return QuizGenerationServiceTest.this.serviceWith(client, executor, limiter,
                     new RecordingAnalytics(), titleGenerator(client, false));
         }
@@ -748,7 +748,7 @@ class QuizGenerationServiceTest {
 
         @BeforeEach
         void enableTitleGeneration() {
-            generationService = serviceWith(llmClient, new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8),
+            generationService = serviceWith(llmClient, new SyncTaskExecutor(), new LlmConcurrencyLimiter(8),
                     new RecordingAnalytics(), titleGenerator(llmClient, true));
             llmClient.commands = List.of(mcq("라운드 로빈이란?", "답"));
             // AI 제목 적용 대상 — 자동 명명 + 이미지 소스(2026-10-01 이미지 한정 결정).

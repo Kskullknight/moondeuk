@@ -19,7 +19,7 @@ import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.exception.ConceptExtractionEmptyException;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.exception.NotQuizzableSourceException;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
@@ -44,7 +44,7 @@ class ClusterQuizGeneratorTest {
 
     private ClusterQuizGenerator generator(int maxInputTokens) {
         return new ClusterQuizGenerator(llmClient, extractor, ClusterPrompts.realProvider(), new SyncTaskExecutor(),
-                new BedrockConcurrencyLimiter(8), maxInputTokens);
+                new LlmConcurrencyLimiter(8), maxInputTokens);
     }
 
     private static QuizCommand quiz(String question) {
