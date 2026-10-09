@@ -30,5 +30,15 @@ python3 loadtest/k6/samples/make-samples.py --src <텍스트 PDF 몇 개가 있�
 창(청크)이 3개 미만, 즉 **9페이지 이하면 클러스터링 없이 통째 생성 1회**(개념 추출·임베딩 없음) — 운영 잡의 약 49%가 이 경로다(2026-10-07, 14일).
 10페이지 이상이면 개념 추출 1회 + 청크마다 임베딩 1회 + 클러스터(≈청크−1)마다 생성 1회. 운영 슬라이스 p50 3·p90 10·최대 30.
 
-권장 구성: 짧은 것(≤9쪽)과 긴 것(17~37쪽) 반반, 바이트는 1~6MB 안팎. 같은 파일을 반복 올려도 전사가 생략되지 않도록 loadtest 는
+## 운영 파일 혼합 세트 (2026-10-08 결정, `prod/`)
+
+합성 세트는 이미지 페이지가 150dpi 라 운영 CPU 100% 구간(20~30MB 래스터 PDF 슬라이스·다운샘플)이 재현되지 않았다(1차 B 런 CPU ≤9%).
+운영 Langfuse 10일 758건을 전사 창 수×원본 크기×다운샘플 여부로 층화한 비율로 **운영 파일 15개 + 합성 4개**를 섞는다.
+
+- `prod/sources.txt`: file_id 앞 8자 → 로컬 이름·크기·창·선정 이유. 내려받기는 사용자가 직접 한다(학습 자료). `prod/*.pdf` 는 gitignore
+- `prod/manifest-mix.json`: 운영 재현(가중치 합 100, images.pdf 약 55%·다운샘플 약 24%·15MB+ 약 12%). B·C 런 기본. 약 165MB/VU
+- `prod/manifest-stress.json`: CPU 스트레스(20~30MB 래스터 6개 균등). 동시 1·2·4 로 1태스크 CPU 포화 확인. 약 150MB/VU
+- `SAMPLES=$(jq -r .SAMPLES loadtest/k6/samples/prod/manifest-mix.json)` 로 넘긴다
+
+권장 구성(합성만 쓸 때): 짧은 것(≤9쪽)과 긴 것(17~37쪽) 반반, 바이트는 1~6MB 안팎. 같은 파일을 반복 올려도 전사가 생략되지 않도록 loadtest 는
 `PDF_TRANSCRIBE_CACHE_ENABLED=false` 로 둔다(infra tfvars) — 켜져 있으면 두 번째 건부터 전사 호출이 0이 된다.

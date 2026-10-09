@@ -19,6 +19,7 @@ import { base, breakThresholds, dueCount, jsonHeaders, ladder, LOGIN_USERS, logi
 const RATES = steps('5,10,20,40,80');
 const PEAK = RATES[RATES.length - 1];
 const skipped = new Counter('grade_skipped_exhausted');
+const CARD_OFFSET = parseInt(__ENV.CARD_OFFSET || '0', 10);
 // 운영 채점 비율을 모르니 대부분 GOOD, 나머지를 섞는다 — FSRS 경로(AGAIN 은 안정도 리셋)를 고르게 탄다
 const GRADES = ['GOOD', 'GOOD', 'GOOD', 'GOOD', 'GOOD', 'GOOD', 'EASY', 'HARD', 'AGAIN', 'GOOD'];
 
@@ -44,7 +45,9 @@ export async function setup() {
 export default function (members) {
   const i = exec.scenario.iterationInTest;
   const m = members[i % members.length];
-  const k = Math.floor(i / members.length);
+  // CARD_OFFSET: 같은 환경에서 두 번째 런이면 앞 런이 소진한 카드 번호를 건너뛴다(없으면 전부 409, 2026-10-08).
+  // 앞 런 반복 수 ÷ 로그인 수 올림 이상으로 준다. 예: 3,560 반복·1,000명 → 4 이상
+  const k = CARD_OFFSET + Math.floor(i / members.length);
   if (k >= dueCount(m.n)) {
     skipped.add(1);
     return;
