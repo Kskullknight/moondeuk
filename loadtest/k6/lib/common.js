@@ -132,11 +132,14 @@ export function ladder(values, defaultHold = '3m') {
 
 /**
  * "터졌다" 판정 — 이 시나리오 요청의 p95 > 1초 또는 실패율 > 1% 면 런을 멈춘다(설계 2026-10-07).
- * 계단 초반의 잡음으로 멈추지 않게 판정은 30초 늦게 시작한다. setup(로그인) 요청은 시나리오 태그가 없어 빠진다.
+ * 계단 초반의 잡음으로 멈추지 않게 판정은 ABORT_DELAY(기본 30초) 늦게 시작한다. setup(로그인) 요청은 시나리오 태그가 없어 빠진다.
+ * 주의: 이 지연은 setup 을 포함한 테스트 시작부터 센다 — 로그인 1,000명이 35초 걸리면 30초는 이미 지나 있어 첫 계단의
+ * 콜드 JIT 요청(1.7초)만으로 멈춘다(2026-10-08 2차 런 A-1·A-3). 첫 칸이 높으면 ABORT_DELAY=90s 와 워밍업 칸을 같이 준다.
  */
 export function breakThresholds(scenario) {
+  const delay = __ENV.ABORT_DELAY || '30s';
   return {
-    [`http_req_duration{scenario:${scenario}}`]: [{ threshold: 'p(95)<1000', abortOnFail: true, delayAbortEval: '30s' }],
-    [`http_req_failed{scenario:${scenario}}`]: [{ threshold: 'rate<0.01', abortOnFail: true, delayAbortEval: '30s' }],
+    [`http_req_duration{scenario:${scenario}}`]: [{ threshold: 'p(95)<1000', abortOnFail: true, delayAbortEval: delay }],
+    [`http_req_failed{scenario:${scenario}}`]: [{ threshold: 'rate<0.01', abortOnFail: true, delayAbortEval: delay }],
   };
 }

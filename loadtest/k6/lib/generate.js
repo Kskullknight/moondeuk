@@ -77,8 +77,10 @@ export function generateOnce(member, seq) {
     folder.source = 'image';
   }
   const started = Date.now();
+  // 생성 시작은 서버가 파일별 토큰을 동기로 재고(크레딧 계산) 답한다 — 20~30MB 스캔 PDF 가 겹치면 0.5 vCPU 에서 60초를 넘겨
+  // k6 기본 타임아웃(60s)에 걸렸다(2026-10-08 B-3). START_TIMEOUT 으로 늘린다. 운영 앱 클라이언트 타임아웃과 비교할 것
   const start = http.post(`${base()}/api/reviews`, JSON.stringify({ folders: [folder] }),
-    { headers, tags: { api: 'reviews_generate' } });
+    { headers, tags: { api: 'reviews_generate' }, timeout: __ENV.START_TIMEOUT || '180s' });
   if (!check(start, { 'generate 2xx': ok2xx })) {
     fail();
     return;
@@ -108,7 +110,8 @@ export function generateOnce(member, seq) {
 /** 생성 "터짐" 판정 — 성공률 95% 미만이거나 완료 p95 가 앱 폴링 한도(5분)를 넘으면 멈춘다. */
 export function generationThresholds() {
   return {
-    generation_success: [{ threshold: 'rate>0.95', abortOnFail: true, delayAbortEval: '2m' }],
-    generation_seconds: [{ threshold: `p(95)<${TIMEOUT_S}`, abortOnFail: true, delayAbortEval: '2m' }],
+    // GEN_ABORT_DELAY: setup(로그인)까지 포함해 세므로 무거운 세트는 더 길게 — 첫 1건 실패로 멈추지 않게(2026-10-08 B-3)
+    generation_success: [{ threshold: 'rate>0.95', abortOnFail: true, delayAbortEval: __ENV.GEN_ABORT_DELAY || '2m' }],
+    generation_seconds: [{ threshold: `p(95)<${TIMEOUT_S}`, abortOnFail: true, delayAbortEval: __ENV.GEN_ABORT_DELAY || '2m' }],
   };
 }
