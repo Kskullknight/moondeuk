@@ -351,6 +351,27 @@ class LlmResponseParserTest {
                 assertThat(result.pageCount()).isEqualTo(3);
             }
 
+            // 출력 상한(16,384 토큰)에 잘린 응답은 수만 자다 — 반복마다 재귀하는 정규식은 수천 자에서 StackOverflowError 가 났다(prod 2026-10-09~11)
+            @Test
+            void 수만_자_content_도_스택_넘침_없이_뽑는다() {
+                // given — 평문 6만 자, 이스케이프 2만 개, 절단된 마지막 값 세 가지
+                String plain = "가나다라 abc ".repeat(6_000);
+                String escaped = "줄\\n".repeat(20_000);
+                String longPages = "{\"pages\":[{\"state\":\"SUCCESS\",\"content\":\"" + plain + "\"},"
+                        + "{\"state\":\"SUCCESS\",\"content\":\"" + escaped + "\"},"
+                        + "{\"state\":\"SUCCESS\",\"content\":\"" + plain;
+
+                // when
+                LlmResponseParser.ParsedTranscription result = parser.parseTranscription(longPages, "max_tokens");
+
+                // then
+                assertThat(result.fallback()).isTrue();
+                assertThat(result.pageCount()).isEqualTo(3);
+                assertThat(result.text())
+                        .isEqualTo("<<<PAGE>>>\n" + plain + "\n\n<<<PAGE>>>\n" + "줄\n".repeat(20_000)
+                                + "\n\n<<<PAGE>>>\n" + plain);
+            }
+
             @Test
             void 유니코드_이스케이프를_복원한다() {
                 // given
