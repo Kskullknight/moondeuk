@@ -42,6 +42,7 @@ k6 가 쓰는 약속:
 | `a3-refresh.js` | `POST /api/auth/refresh` | 초당 요청 5,10,20,40,80 | RS256 서명 CPU. 토큰 회전이라 VU = 회원 1:1 |
 | `b-generate.js` | 업로드 → 생성 → 2초 폴링 | 동시 생성 1,2,4,8,16 (칸 5분) | 운영 입력 97% PDF, CPU 100% 구간 |
 | `c-interference.js` | 동기화 고정(BG_RPS 8) + 생성 계단 | 동시 생성 1,2,4,8 (칸 5분) | 생성이 몰릴 때 일반 API 악화 |
+| `b3-generate-multifile.js` | 잡 하나에 PDF `FILES_PER_JOB`(3)개 → 생성 → 폴링 | 동시 잡 1,2,3,4 (칸 3분) | 2026-10-09 prod OOM(한 잡 스캔 PDF 3개 동시 팬아웃) 재현·동시 파일 수별 힙 피크 측정 |
 
 공통 env: `STEPS`, `HOLD`(기본 3m, B·C 5m), `RAMP`(30s), `SEED_USERS`(10000), `LOGIN_USERS`. 로그인은 setup 에서 끝내 측정에서 뺀다.
 요청에는 `api` 태그를 붙인다(런 스크립트가 시스템 태그 url·name 을 빼므로 엔드포인트 구분은 이 태그로).
@@ -53,6 +54,8 @@ k6 가 쓰는 약속:
 ./ops/loadtest.sh run a1-lockscreen.js                       # 내부 ALB 경유
 ./ops/loadtest.sh run a1-lockscreen.js --direct              # 태스크 직결(ALB 빼고 앱만)
 ./ops/loadtest.sh run b-generate.js -e SAMPLES=samples/a.pdf --timeout-min 90
+./ops/loadtest.sh run b3-generate-multifile.js -e FILES=samples/prod/a.pdf,samples/prod/b.pdf,samples/prod/c.pdf \
+    -e FILES_PER_JOB=3 -e STEPS=1,2,3,4 -e LOGIN_USERS=100 --timeout-min 30   # 힙 피크는 Grafana JVM 패널에서 읽는다
 ```
 
 로컬 검증(2026-10-07): MySQL 스크래치 DB(시드 1,000명·활동 100명) + 이 브랜치 앱 + 로컬 WireMock(infra build.py, 지연 없음) + k6 2.3.0(Docker),
