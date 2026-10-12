@@ -21,7 +21,9 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmFileTrace;
@@ -33,6 +35,7 @@ import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -40,6 +43,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.MDC;
 
 // 파일 여러 개 → 폴더 1개 파이프라인(DEV-248). 파일별로 독립 시도 — 부분 실패 정책.
@@ -56,6 +60,11 @@ public class QuizGenerationService {
     private final NotionImageRepository notionImageRepository;
     private final LlmClient llmClient;
     private final GenerationModels models;
+    // 생성 소요 관측(DEV-615 후속) — PostHog 이벤트와 별개로 그라파나에서 잡·파일 소요와 진행 중 잡 수를 본다.
+    // 잡 타이머 버킷은 앱 폴링 한도(300초) 앞뒤로 둔다: 30s·60s·120s·180s·300s·600s·900s
+    private final AtomicInteger activeJobs = new AtomicInteger();
+    // 잡 타이머의 source 태그용 — 성공 파일 중 노션이 있던 잡 ID(기록 뒤 제거)
+    private final java.util.Set<String> notionJobs = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final ReviewCardService reviewCardService;
     private final PostHogAnalytics analytics;
     private final GenerationBillingService generationBillingService;
@@ -108,6 +117,8 @@ public class QuizGenerationService {
         this.fileTrace = fileTrace;
         this.titleGenerator = titleGenerator;
         this.models = models;
+        Gauge.builder("quiz.generation.jobs.active", activeJobs, AtomicInteger::get)
+                .description("진행 중인 퀴즈 생성 잡 수").register(meterRegistry);
     }
 
     // 잡 실행 동안 MDC에 jobId를 심는다 — 로그의 구조화 필드이자 Sentry 이벤트 태그(SentryMdcContextProcessor)가 된다.
@@ -129,6 +140,30 @@ public class QuizGenerationService {
             log.warn("생성 대상 잡이 사라졌습니다: {}", jobId);
             return;
         }
+        activeJobs.incrementAndGet();
+        try {
+            generateJob(job, startNanos);
+        } finally {
+            activeJobs.decrementAndGet();
+            recordJobDuration(job, startNanos);
+        }
+    }
+
+    // 잡 소요 타이머 — 성공·실패 모두 기록한다. source 는 PostHog 와 같은 규칙(노션 파일이 하나라도 있으면 notion)
+    private void recordJobDuration(QuizGenerationJob job, long startNanos) {
+        String result = job.getStatus() == QuizGenerationStatus.SUCCEEDED ? "succeeded" : "failed";
+        String source = notionJobs.remove(job.getId()) ? "notion" : job.getSource().analyticsValue();
+        Timer.builder("quiz.generation.job")
+                .description("퀴즈 생성 잡 소요(run→succeed/fail)")
+                .tags("result", result, "source", source)
+                .serviceLevelObjectives(Duration.ofSeconds(30), Duration.ofSeconds(60), Duration.ofSeconds(120),
+                        Duration.ofSeconds(180), Duration.ofSeconds(300), Duration.ofSeconds(600), Duration.ofSeconds(900))
+                .register(meterRegistry)
+                .record(Duration.ofNanos(System.nanoTime() - startNanos));
+    }
+
+    private void generateJob(QuizGenerationJob job, long startNanos) {
+        String jobId = job.getId();
         job.run();
         jobRepository.save(job);
 
@@ -155,6 +190,9 @@ public class QuizGenerationService {
                 continue;
             }
             anyNotion |= outcome.content().isFromNotion();
+            if (outcome.content().isFromNotion()) {
+                notionJobs.add(job.getId());
+            }
             commands.addAll(outcome.commands());
             loadedContents.put(outcome.content().getId(), outcome.content());
         }
@@ -234,26 +272,44 @@ public class QuizGenerationService {
     }
 
     private FileOutcome generateFile(String jobId, QuizGenerationJob.JobFile file) {
+        long startNanos = System.nanoTime();
+        String routeTag = "unknown";
+        String fileTypeTag = "unknown";
         try {
             Content content = contentRepository.findById(file.getFileId())
                     .orElseThrow(() -> new ContentNotFoundException(file.getFileId()));
+            fileTypeTag = content.getFileType().name();
             // 라우팅 전에 남긴다 — 라우팅이 실패한 트레이스에도 문서 크기가 보이도록 (DEV-606)
             fileTrace.tagLlmInputTokens(content.getLlmInputTokens());
             // 파일 경계가 살아 있는 이 지점에서 커맨드에 출처를 태깅한다(DEV-373) —
             // 커맨드가 폴더 단위로 풀링된 뒤에는 어느 파일에서 왔는지 알 수 없다.
             GenerationRoute route = router.route(content);
+            routeTag = route.name();
             fileTrace.tagRoute(route.name(), content.getFileType().name());
             log.info("퀴즈 생성 경로 [job={}, file={}, type={}, route={}]", jobId, file.getFileId(),
                     content.getFileType(), route);
             List<QuizCommand> commands = generateByRoute(route, content).stream()
                     .map(command -> command.withSource(content.getId(), content.getName(), sourceTypeOf(content)))
                     .toList();
+            recordFileDuration(startNanos, "succeeded", routeTag, fileTypeTag);
             return FileOutcome.success(content, commands);
         } catch (Exception e) {
             log.error("파일 퀴즈 생성 실패: job={}, file={}", jobId, file.getFileId(), e);
             fileTrace.tagFailure(QuizGenerationFailureCode.from(e).name());
+            recordFileDuration(startNanos, "failed", routeTag, fileTypeTag);
             return FileOutcome.failure(file.getFileId(), e);
         }
+    }
+
+    // 파일 소요 타이머 — 라우팅 전에 실패하면 route·file_type 은 unknown
+    private void recordFileDuration(long startNanos, String result, String route, String fileType) {
+        Timer.builder("quiz.generation.file")
+                .description("파일 하나의 퀴즈 생성 소요(라우팅→커맨드)")
+                .tags("result", result, "route", route, "file_type", fileType)
+                .serviceLevelObjectives(Duration.ofSeconds(10), Duration.ofSeconds(30), Duration.ofSeconds(60),
+                        Duration.ofSeconds(120), Duration.ofSeconds(180), Duration.ofSeconds(300), Duration.ofSeconds(600))
+                .register(meterRegistry)
+                .record(Duration.ofNanos(System.nanoTime() - startNanos));
     }
 
     // 파일 결과를 잡에 반영하고 저장한다. 여러 가상 스레드가 같은 잡 객체를 바꾸고 저장하므로 잡 객체로 직렬화한다 —

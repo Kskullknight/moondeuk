@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.application;
 
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.StatusCode;
@@ -164,6 +165,50 @@ class QuizGenerationServiceTest {
     private static QuizCommand mcq(String question, String answer) {
         return new QuizCommand(question, answer,
                 List.of(answer, answer + "-오답1", answer + "-오답2", answer + "-오답3"));
+    }
+
+    // 생성 소요 관측(DEV-616) — 잡·파일 단위 타이머와 진행 중 잡 게이지. 그라파나 "퀴즈 생성에 걸린 시간" 패널의 원천
+    @Nested
+    class 생성_소요_메트릭 {
+
+        @Test
+        void 잡이_성공하면_잡_타이머와_파일_타이머가_succeeded_로_기록된다() {
+            // given
+            generationService = serviceWith(new RecordingAnalytics());
+            llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then — 잡 타이머는 result·source 태그, 파일 타이머는 result·route·file_type 태그를 가진다
+            Timer jobTimer = meterRegistry.find("quiz.generation.job").tag("result", "succeeded").tag("source", "file").timer();
+            assertThat(jobTimer).isNotNull();
+            assertThat(jobTimer.count()).isEqualTo(1);
+            Timer fileTimer = meterRegistry.find("quiz.generation.file").tag("result", "succeeded").timer();
+            assertThat(fileTimer).isNotNull();
+            assertThat(fileTimer.count()).isEqualTo(1);
+            assertThat(fileTimer.getId().getTag("route")).isNotBlank();
+            assertThat(fileTimer.getId().getTag("file_type")).isNotBlank();
+        }
+
+        @Test
+        void 잡이_실패하면_failed_로_기록되고_진행_중_게이지는_0으로_돌아온다() {
+            // given
+            generationService = serviceWith(new RecordingAnalytics());
+            llmClient.error = new EmptyQuizSourceException();
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            Timer jobTimer = meterRegistry.find("quiz.generation.job").tag("result", "failed").timer();
+            assertThat(jobTimer).isNotNull();
+            assertThat(jobTimer.count()).isEqualTo(1);
+            Timer fileTimer = meterRegistry.find("quiz.generation.file").tag("result", "failed").timer();
+            assertThat(fileTimer).isNotNull();
+            assertThat(fileTimer.count()).isEqualTo(1);
+            assertThat(meterRegistry.get("quiz.generation.jobs.active").gauge().value()).isZero();
+        }
     }
 
     @Nested
