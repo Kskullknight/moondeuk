@@ -34,9 +34,11 @@ public class LlmResponseParser {
     // 전사 페이지 구분자(DEV-597) — 모델이 아니라 파서가 전사됨 페이지 앞마다 붙인다
     static final String PAGE_DELIMITER = "<<<PAGE>>>";
     private static final Set<String> TRANSCRIPTION_STATES = Set.of("SUCCESS", "UNREADABLE", "NO_CONTENT");
-    // "content" 키 뒤 문자열 값 — 닫는 따옴표 또는 입력 끝(절단)까지. 끝에 홀로 남은 \ 도 잡아 trimDanglingEscape 가 처리한다
+    // "content" 키 뒤 문자열 값 — 닫는 따옴표 또는 입력 끝(절단)까지. 끝에 홀로 남은 \ 도 잡아 trimDanglingEscape 가 처리한다.
+    // 값 본문은 `[^"\\]*+(?:\\.[^"\\]*+)*+` 꼴(unrolled loop + possessive) — `(?:[^"\\]|\\.)*` 는 Java 정규식이 글자마다 재귀해
+    // 출력 상한에 잘린 수만 자 응답에서 StackOverflowError 가 났다(prod 2026-10-09~11, DEV-613). 매칭 의미는 같다.
     private static final Pattern TRANSCRIPTION_CONTENT =
-            Pattern.compile("\"content\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*\\\\?)(?:\"|\\z)", Pattern.DOTALL);
+            Pattern.compile("\"content\"\\s*:\\s*\"([^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\\\\?)(?:\"|\\z)", Pattern.DOTALL);
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ObjectReader lenientReader = objectMapper.reader().with(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS);
