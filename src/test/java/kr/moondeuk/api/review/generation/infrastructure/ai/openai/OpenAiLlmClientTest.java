@@ -17,6 +17,7 @@ import kr.moondeuk.api.review.generation.application.dto.SegmentImportance;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.exception.OpenAiApiException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.GenerationRetry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata;
@@ -584,6 +585,28 @@ class OpenAiLlmClientTest {
         assertThat(concepts.learningGoal()).isEqualTo("목표");
         assertThat(concepts.concepts()).containsExactly("A: a");
         assertThat(body().get("text").get("format").get("name").asText()).isEqualTo("concepts");
+    }
+
+    @Test
+    void 구조화_호출은_넘긴_스키마_이름과_출력_상한으로_요청하고_응답_JSON_을_그대로_돌려준다() throws Exception {
+        responseBody.set(completed("{\"groups\":[{\"name\":\"PCB\",\"definition\":\"d\",\"members\":[1,3]}]}", 10, 20, 0));
+
+        String json = client().completeStructured("openai:gpt-6-luna", "sys", "usr", "concept_merge",
+                LlmSchemas.CONCEPT_MERGE_SCHEMA, 777);
+
+        assertThat(json).isEqualTo("{\"groups\":[{\"name\":\"PCB\",\"definition\":\"d\",\"members\":[1,3]}]}");
+        assertThat(body().get("text").get("format").get("name").asText()).isEqualTo("concept_merge");
+        assertThat(body().get("text").get("format").get("strict").asBoolean()).isTrue();
+        assertThat(body().get("max_output_tokens").asInt()).isEqualTo(777);
+    }
+
+    @Test
+    void 구조화_호출_응답에_텍스트가_없으면_종료_사유를_담은_파싱_예외() {
+        responseBody.set(incomplete("", "max_output_tokens"));
+
+        assertThatThrownBy(() -> client(NO_RETRY).completeStructured("openai:gpt-6-luna", "sys", "usr", "x",
+                LlmSchemas.CONCEPT_MERGE_SCHEMA, 10))
+                .isInstanceOf(QuizJsonParseException.class);
     }
 
     @Test

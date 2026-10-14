@@ -45,6 +45,7 @@ docker/.env
 ### Local tooling ###
 /workbench/*
 !/workbench/ui/
+!/workbench/scripts/
 .claude/
 .serena/
 .remember/

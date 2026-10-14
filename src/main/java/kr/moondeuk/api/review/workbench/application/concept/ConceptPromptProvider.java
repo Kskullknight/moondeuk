@@ -1,0 +1,111 @@
+package kr.moondeuk.api.review.workbench.application.concept;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import org.springframework.ai.chat.prompt.PromptTemplate;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.Resource;
+import org.springframework.stereotype.Component;
+
+import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
+import kr.moondeuk.api.review.workbench.domain.ConceptPlan.Concept;
+import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
+
+// 개념 단위 실험(워크벤치) 프롬프트 — 구간별 개념 추출·전역 병합·LLM 개념 분할·담당 개념 생성 지시.
+// 생성 시스템·사용자 프롬프트는 운영 v4(QuizPromptProvider)를 그대로 쓰고 지시문만 덧붙인다 — 다른 파이프라인과 조건 통일.
+// JSON 전용 시스템 프롬프트는 클러스터 개념 추출 것(cluster-extract-system.st)을 공유한다.
+@Component
+public class ConceptPromptProvider {
+
+    private final String jsonSystemPrompt;
+    private final String groupExtractUserTemplate;
+    private final String mergeUserTemplate;
+    private final String generationInstructionTemplate;
+    private final String segmentationUserTemplate;
+    private final String quizSystemPromptV5;
+    private final QuizPromptProvider quizPromptProvider;
+
+    public ConceptPromptProvider(
+            @Value("classpath:prompts/cluster-extract-system.st") Resource jsonSystemResource,
+            @Value("classpath:prompts/concept-group-extract-user.st") Resource groupExtractUserResource,
+            @Value("classpath:prompts/concept-merge-user.st") Resource mergeUserResource,
+            @Value("classpath:prompts/concept-generation-instruction.st") Resource generationInstructionResource,
+            @Value("classpath:prompts/concept-segmentation-user.st") Resource segmentationUserResource,
+            @Value("classpath:prompts/quiz-system-v5.st") Resource quizSystemV5Resource,
+            QuizPromptProvider quizPromptProvider) {
+        this.jsonSystemPrompt = read(jsonSystemResource);
+        this.groupExtractUserTemplate = read(groupExtractUserResource);
+        this.mergeUserTemplate = read(mergeUserResource);
+        this.generationInstructionTemplate = read(generationInstructionResource);
+        this.segmentationUserTemplate = read(segmentationUserResource);
+        this.quizSystemPromptV5 = read(quizSystemV5Resource);
+        this.quizPromptProvider = quizPromptProvider;
+    }
+
+    // 추출·병합·분할 공용 — "요청된 JSON 형식으로만 답합니다"
+    public String jsonSystemPrompt() {
+        return jsonSystemPrompt;
+    }
+
+    // 구간(조각 묶음) 하나의 개념 추출 — 보통 1~3개, 최대 max 개
+    public String groupExtractUserPrompt(String document, int max) {
+        return new PromptTemplate(groupExtractUserTemplate).render(Map.of("document", document, "max", max));
+    }
+
+    // 전역 병합 — 병합 전 후보를 "[번호] 개념명: 정의 (구간 g)" 로 나열
+    public String mergeUserPrompt(List<CandidateConcept> candidates) {
+        String lines = candidates.stream()
+                .map(c -> "[%d] %s: %s (구간 %d)".formatted(c.index(), c.name(), c.definition(), c.group()))
+                .collect(Collectors.joining("\n"));
+        return new PromptTemplate(mergeUserTemplate).render(Map.of("concepts", lines));
+    }
+
+    // LLM 개념 분할 — 번호 붙인 조각 전문
+    public String segmentationUserPrompt(List<Fragment> fragments) {
+        String numbered = fragments.stream()
+                .map(f -> "[%d] %s".formatted(f.index() + 1, f.text()))
+                .collect(Collectors.joining("\n\n"));
+        return new PromptTemplate(segmentationUserTemplate).render(Map.of("fragments", numbered));
+    }
+
+    public String quizSystemPrompt() {
+        return quizPromptProvider.systemPrompt();
+    }
+
+    // 생성 시스템 프롬프트 버전(슬롯 옵션 quizPrompt) — v4: 운영 QuizPromptProvider, v5: 워크벤치 실험 프롬프트(quiz-system-v5.st,
+    // 2026-10-14 사용자 제공 — 학습 항목 식별·유형 선택·반환 전 검증 포함). 그 외 값은 거부
+    public String quizSystemPrompt(String version) {
+        return switch (version) {
+            case "v4" -> quizPromptProvider.systemPrompt();
+            case "v5" -> quizSystemPromptV5;
+            default -> throw new IllegalArgumentException("quizPrompt 는 v4 또는 v5: " + version);
+        };
+    }
+
+    // 생성 사용자 프롬프트 — 자료 → v4 생성 지시 → 담당 개념 지시 순서(OpenAiLlmClient.generateQuizCommandsFromMarkdown 와 같게)
+    public String quizUserPrompt(String markdown, List<Concept> concepts, int perConcept) {
+        String lines = concepts.stream()
+                .map(c -> "[%d] %s: %s".formatted(c.index(), c.name(), c.definition()))
+                .collect(Collectors.joining("\n"));
+        String instruction = new PromptTemplate(generationInstructionTemplate)
+                .render(Map.of("concepts", lines, "perConcept", perConcept));
+        return markdown + "\n\n" + quizPromptProvider.userPrompt("") + "\n\n" + instruction;
+    }
+
+    // 병합 전 후보 개념 — index 는 전 구간을 통틀어 1-base, group 은 1-base 구간 번호
+    public record CandidateConcept(int index, String name, String definition, int group) {
+    }
+
+    private static String read(Resource resource) {
+        try {
+            return resource.getContentAsString(StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException("프롬프트 템플릿을 읽을 수 없습니다: " + resource, e);
+        }
+    }
+}

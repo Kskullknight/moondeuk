@@ -231,8 +231,16 @@ public class WorkbenchRunService {
         return pipelines.keySet().stream().sorted().toList();
     }
 
+    // 메모리에 없으면 저장 파일(runs/<runId>.json)에서 되살려 등록한다 — 앱 재기동 뒤에도 지난 실행을 열어 채점하기 위함
+    // (개념 실험). memberId 가 없는 옛 파일은 소유를 확인할 수 없어 없는 것으로 본다
     public WorkbenchRun get(String memberId, String runId) {
-        WorkbenchRun run = registry.find(runId).orElseThrow(() -> new WorkbenchRunNotFoundException(runId));
+        WorkbenchRun run = registry.find(runId)
+                .or(() -> fileStore.load(runId).filter(loaded -> loaded.memberId() != null).map(loaded -> {
+                    log.info("워크벤치 실행을 파일에서 되살림 [runId={}]", runId);
+                    registry.put(loaded);
+                    return loaded;
+                }))
+                .orElseThrow(() -> new WorkbenchRunNotFoundException(runId));
         if (!run.isOwnedBy(memberId)) {
             throw new WorkbenchRunAccessDeniedException();
         }
@@ -295,8 +303,9 @@ public class WorkbenchRunService {
                 if (i < 0 || i >= quizCount) {
                     throw new IllegalArgumentException("슬롯 " + slot + "에 없는 문항 인덱스: " + index);
                 }
-                if (!"PASS".equals(verdict) && !"FAIL".equals(verdict)) {
-                    throw new IllegalArgumentException("verdict는 PASS 또는 FAIL: " + verdict);
+                // MISMATCH: 문항은 성립하지만 붙은 개념(conceptIndex)과 묻는 대상이 다름 — 개념 단위 실험의 연결 오류 라벨
+                if (!"PASS".equals(verdict) && !"FAIL".equals(verdict) && !"MISMATCH".equals(verdict)) {
+                    throw new IllegalArgumentException("verdict는 PASS, FAIL, MISMATCH 중 하나: " + verdict);
                 }
                 cleanVerdicts.put(index, verdict);
             });

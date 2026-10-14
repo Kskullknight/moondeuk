@@ -97,6 +97,25 @@ public class FakeLlmClient implements LlmClient {
         return extraction;
     }
 
+    // 구조화 JSON 호출(워크벤치 개념 실험) — 스키마 이름별 등록 응답, 없으면 빈 객체. 호출 순서·프롬프트를 기록한다
+    public final java.util.Map<String, java.util.Deque<String>> structuredResponses =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    public final List<String> structuredPrompts = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+
+    @Override
+    public String completeStructured(String modelId, String systemPrompt, String userPrompt, String schemaName,
+                                     String schemaJson, int maxOutputTokens) {
+        structuredPrompts.add(schemaName + "\n" + userPrompt);
+        if (error != null) {
+            throw error;
+        }
+        java.util.Deque<String> queue = structuredResponses.get(schemaName);
+        if (queue == null || queue.isEmpty()) {
+            return "{}";
+        }
+        return queue.size() == 1 ? queue.peekFirst() : queue.pollFirst();
+    }
+
     // PDF 텍스트 변환(DEV-422) — URL 별 등록 텍스트, 없으면 URL 을 새긴 기본 텍스트. 호출 순서·프롬프트를 기록한다
     public final java.util.Map<String, String> transcripts = new java.util.concurrent.ConcurrentHashMap<>();
     public final List<String> transcribedUrls = java.util.Collections.synchronizedList(new java.util.ArrayList<>());

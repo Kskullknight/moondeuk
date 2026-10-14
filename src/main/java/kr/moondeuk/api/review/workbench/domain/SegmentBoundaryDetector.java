@@ -45,6 +45,19 @@ public final class SegmentBoundaryDetector {
         for (int i = 0; i < n - 1; i++) {
             distances[i] = 1 - VectorMath.cosine(embeddings.get(i), embeddings.get(i + 1));
         }
+        return detectWithDistances(chunkChars, distances);
+    }
+
+    // 경계 거리를 밖에서 계산해 넘기는 변형 — 개념 실험의 창 평균 거리(WindowDistances, TextTiling 식)처럼 인접 쌍이 아닌
+    // 신호로 판정할 때 쓴다. distances 길이는 단위 수 − 1
+    public BoundaryPlan detectWithDistances(List<Integer> chunkChars, double[] distances) {
+        int n = chunkChars.size();
+        if (n == 0) {
+            return new BoundaryPlan(List.of(), new double[0], List.of(), List.of(), 0, 0, List.of());
+        }
+        if (distances.length != n - 1) {
+            throw new IllegalArgumentException("거리 수는 단위 수 − 1 이어야 함: " + distances.length + " vs " + (n - 1));
+        }
 
         List<Integer> initialCuts = chooseCuts(chunkChars, distances);
         List<int[]> segments = split(n, initialCuts);

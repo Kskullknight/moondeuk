@@ -202,6 +202,50 @@ class SdkBedrockLlmClientTest {
             assertThat(meterRegistry.counter("quiz.generation.retried", "operation", "rate_segments", "reason",
                     "server_error").count()).isEqualTo(1);
         }
+
+        // 워크벤치 개념 실험용 구조화 호출 — 스키마 이름·호출별 출력 상한을 요청에 싣고 응답 JSON 을 그대로 돌려준다
+        @Test
+        void 구조화_호출은_스키마_이름과_호출별_출력_상한을_요청에_싣고_JSON_을_그대로_돌려준다() {
+            String json = "{\"groups\": [{\"name\": \"PCB\", \"definition\": \"d\", \"members\": [1, 2]}]}";
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenReturn(ConverseResponse.builder()
+                            .output(ConverseOutput.fromMessage(Message.builder()
+                                    .role(ConversationRole.ASSISTANT)
+                                    .content(ContentBlock.fromText(json))
+                                    .build()))
+                            .stopReason(StopReason.END_TURN)
+                            .usage(TokenUsage.builder().inputTokens(1).outputTokens(1).totalTokens(2).build())
+                            .build());
+
+            String result = llmClient.completeStructured("gen-model", "system", "user", "concept_merge",
+                    LlmSchemas.CONCEPT_MERGE_SCHEMA, 777);
+
+            assertThat(result).isEqualTo(json);
+            ArgumentCaptor<Consumer<ConverseRequest.Builder>> captor = ArgumentCaptor.forClass(Consumer.class);
+            verify(bedrockClient).converse(captor.capture());
+            ConverseRequest.Builder builder = ConverseRequest.builder();
+            captor.getValue().accept(builder);
+            ConverseRequest request = builder.build();
+            assertThat(request.inferenceConfig().maxTokens()).isEqualTo(777);
+            assertThat(request.outputConfig().textFormat().structure().jsonSchema().name()).isEqualTo("concept_merge");
+        }
+
+        @Test
+        void 구조화_호출_응답에_텍스트_블록이_없으면_파싱_예외() {
+            when(bedrockClient.converse(ArgumentMatchers.<Consumer<ConverseRequest.Builder>>any()))
+                    .thenReturn(ConverseResponse.builder()
+                            .output(ConverseOutput.fromMessage(Message.builder()
+                                    .role(ConversationRole.ASSISTANT)
+                                    .content(ContentBlock.fromText(""))
+                                    .build()))
+                            .stopReason(StopReason.MAX_TOKENS)
+                            .usage(TokenUsage.builder().inputTokens(1).outputTokens(1).totalTokens(2).build())
+                            .build());
+
+            assertThatThrownBy(() -> llmClient.completeStructured("gen-model", "system", "user", "x",
+                    LlmSchemas.CONCEPT_MERGE_SCHEMA, 10))
+                    .isInstanceOf(QuizJsonParseException.class);
+        }
     }
 
     @Nested

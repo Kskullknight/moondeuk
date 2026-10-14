@@ -66,6 +66,86 @@ public final class LlmSchemas {
             }
             """;
 
+    // 개념 단위 생성 실험(워크벤치) — 문항마다 담당 개념 번호(conceptIndex, 지시문의 [n] 번호)를 함께 받는다.
+    // 운영 QUIZZES_SCHEMA 와 분리해 둔다 — 운영 생성 경로는 건드리지 않는다. 개수 제약 키워드는 Bedrock 이 거부하므로 프롬프트로만.
+    public static final String QUIZZES_WITH_CONCEPT_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "quizzes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "conceptIndex": {"type": "integer", "description": "이 문항이 묻는 개념의 번호. 지시문의 [n] 번호 중 하나"},
+                      "question": {"type": "string", "description": "보기 없이 단답형으로 답할 수 있는 질문. '다음 중', '옳은 것은', '고르시오' 같은 보기 의존형·전제형 표현 금지"},
+                      "answer": {"type": "string", "description": "정답. choices 중 정확히 하나와 완전히 동일한 문자열"},
+                      "choices": {
+                        "type": "array",
+                        "description": "객관식 보기 정확히 4개. 정확히 하나가 answer 와 동일해야 하며 나머지 3개는 서로 겹치지 않는 오답",
+                        "items": {"type": "string"}
+                      },
+                      "negative": {"type": "boolean", "description": "부정형 문항('~이 아닌 것은?')이면 true, 긍정문 단답형이면 false"}
+                    },
+                    "required": ["conceptIndex", "question", "answer", "choices", "negative"],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": ["quizzes"],
+              "additionalProperties": false
+            }
+            """;
+
+    // 개념 단위 생성 실험 — 구간별로 뽑은 개념 목록을 전역에서 같은 개념끼리 묶는 병합 응답. members 는 입력 목록의 1-base 번호.
+    public static final String CONCEPT_MERGE_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {"type": "string", "description": "묶인 개념의 대표 이름"},
+                      "definition": {"type": "string", "description": "대표 한 줄 정의"},
+                      "members": {"type": "array", "items": {"type": "integer"}, "description": "같은 개념으로 묶인 입력 개념 번호들(1-base). 다른 개념과 겹치지 않는다"}
+                    },
+                    "required": ["name", "definition", "members"],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": ["groups"],
+              "additionalProperties": false
+            }
+            """;
+
+    // 개념 단위 생성 실험 — LLM 개념 분할: 번호 붙인 조각 전문을 읽고 개념마다 근거 조각 번호(1-base)를 함께 돌려받는다.
+    public static final String CONCEPT_SEGMENTATION_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "learningGoal": {"type": "string", "description": "학습 목표·핵심 주제 요약 (500자 이내)"},
+                "concepts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {"type": "string", "description": "개념명"},
+                      "definition": {"type": "string", "description": "한 줄 정의"},
+                      "fragments": {"type": "array", "items": {"type": "integer"}, "description": "이 개념을 설명하는 조각 번호들([n] 의 n, 1-base)"}
+                    },
+                    "required": ["name", "definition", "fragments"],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": ["learningGoal", "concepts"],
+              "additionalProperties": false
+            }
+            """;
+
     // DEV-415 적층 실험 — 세그먼트별 출제 키워드 배분 응답 스키마 (segment는 1부터 시작하는 번호)
     public static final String IMPORTANCE_SCHEMA = """
             {

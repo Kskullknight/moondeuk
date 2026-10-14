@@ -482,6 +482,68 @@ public class SdkBedrockLlmClient implements LlmClient {
         }
     }
 
+    // 워크벤치 개념 단위 실험 — 호출자가 고른 JSON 스키마로 강제한 응답 본문을 그대로 돌려준다(파싱은 호출자).
+    // 다른 구조화 호출과 달리 출력 상한을 호출별로 받는다 — 문항 수가 개념 수 × 3 으로 커질 수 있어 전역 maxTokens 에 묶지 않는다.
+    @Override
+    public String completeStructured(String modelId, String systemPrompt, String userPrompt, String schemaName,
+                                     String schemaJson, int maxOutputTokens) {
+        Span span = tracer.spanBuilder("chat " + modelId).startSpan();
+        metadata.tagWorkbench(span);
+        try (Scope ignored = span.makeCurrent()) {
+            span.setAttribute("gen_ai.system", "aws.bedrock");
+            metadata.tagDefaults(span);
+            span.setAttribute("gen_ai.operation.name", "chat");
+            span.setAttribute("gen_ai.request.model", modelId);
+            span.setAttribute("gen_ai.request.max_tokens", maxOutputTokens);
+            if (captureContent) {
+                span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
+            }
+            return retry.run("complete_structured", () -> {
+                ConverseResponse response;
+                try {
+                    response = bedrockClient.converse(request -> request
+                            .modelId(modelId)
+                            .system(SystemContentBlock.fromText(systemPrompt))
+                            .messages(Message.builder()
+                                    .role(ConversationRole.USER)
+                                    .content(ContentBlock.fromText(userPrompt))
+                                    .build())
+                            .outputConfig(output -> output.textFormat(format -> format
+                                    .type(OutputFormatType.JSON_SCHEMA)
+                                    .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
+                                            .name(schemaName)
+                                            .description("구조화 응답: " + schemaName)
+                                            .schema(schemaJson)))))
+                            .inferenceConfig(config -> config.maxTokens(maxOutputTokens)));
+                } catch (AwsServiceException e) {
+                    log.error("Bedrock 구조화 호출 실패 [schema={}, {} / HTTP {}]", schemaName, awsErrorCode(e),
+                            e.statusCode(), e);
+                    throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
+                } catch (SdkClientException e) {
+                    log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
+                    throw new BedrockApiException(e);
+                }
+                tagUsage(span, response, modelId);
+                String json = response.output().message().content().stream()
+                        .map(ContentBlock::text)
+                        .filter(text -> text != null && !text.isBlank())
+                        .findFirst()
+                        .orElseThrow(() -> new QuizJsonParseException(response.stopReasonAsString(), null));
+                if (captureContent) {
+                    span.setAttribute("gen_ai.completion", json);
+                }
+                return json;
+            });
+        } catch (RuntimeException e) {
+            span.recordException(e);
+            span.setStatus(StatusCode.ERROR);
+            span.setAttribute("error.type", e.getClass().getSimpleName());
+            throw e;
+        } finally {
+            span.end();
+        }
+    }
+
     // 폴더 제목 생성(DEV-567) — 퀴즈 질문 목록 1회 호출로 제목 하나를 JSON 스키마로 강제 추출.
     @Override
     public String generateFolderTitle(String titleModelId, String systemPrompt, String userPrompt) {

@@ -15,7 +15,13 @@ public record PipelineResult(
         Map<String, Object> meta
 ) {
 
-    public record GeneratedQuiz(String question, String answer, List<String> choices, Provenance provenance) {
+    // conceptIndex: 개념 단위 파이프라인이 문항에 붙인 개념 번호(meta.concepts 의 1-base index). 개념을 모르는 파이프라인은 null.
+    public record GeneratedQuiz(String question, String answer, List<String> choices, Provenance provenance,
+                                Integer conceptIndex) {
+
+        public GeneratedQuiz(String question, String answer, List<String> choices, Provenance provenance) {
+            this(question, answer, choices, provenance, null);
+        }
     }
 
     // index는 1-base. [chunkStart, chunkEnd)는 0-base 청크 범위. weight/reason은 LLM 중요도(없으면 0/null),

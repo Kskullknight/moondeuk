@@ -1,0 +1,139 @@
+package kr.moondeuk.api.review.workbench.application.concept;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
+import kr.moondeuk.api.review.quiz.domain.QuizCommand;
+
+// 개념 실험의 구조화 응답(completeStructured 가 돌려준 JSON 본문) 파서 — 운영 LlmResponseParser 와 분리해 실험 스키마를
+// 자유롭게 바꾼다. 관대하게 읽는다: 항목 하나의 구조 위반은 그 항목만 버리고, 번호가 없거나 정수가 아니면 null 로 둬
+// 상위(ConceptPlan.linkError)가 MISSING 으로 분류한다. JSON 자체가 깨졌으면 QuizJsonParseException.
+public final class ConceptJson {
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    // 전역 병합 응답 묶음 하나 — members 는 입력 후보 번호(1-base)
+    public record MergeGroup(String name, String definition, List<Integer> members) {
+    }
+
+    // LLM 개념 분할 응답의 개념 하나 — fragments 는 조각 번호(1-base, 프롬프트의 [n])
+    public record SegmentedConcept(String name, String definition, List<Integer> fragments) {
+    }
+
+    public record Segmentation(String learningGoal, List<SegmentedConcept> concepts) {
+    }
+
+    // 담당 개념 생성 응답의 문항 하나 — conceptIndex 가 없거나 정수가 아니면 null. negative 는 부정형 표기(없으면 false)
+    public record ConceptQuiz(Integer conceptIndex, QuizCommand quiz, boolean negative) {
+
+        public ConceptQuiz(Integer conceptIndex, QuizCommand quiz) {
+            this(conceptIndex, quiz, false);
+        }
+    }
+
+    public List<MergeGroup> parseMerge(String json) {
+        JsonNode root = read(json);
+        List<MergeGroup> groups = new ArrayList<>();
+        for (JsonNode node : array(root, "groups")) {
+            if (!node.isObject()) {
+                continue;
+            }
+            groups.add(new MergeGroup(text(node, "name"), text(node, "definition"), integers(node.get("members"))));
+        }
+        return groups;
+    }
+
+    public Segmentation parseSegmentation(String json) {
+        JsonNode root = read(json);
+        List<SegmentedConcept> concepts = new ArrayList<>();
+        for (JsonNode node : array(root, "concepts")) {
+            if (!node.isObject() || text(node, "name").isBlank()) {
+                continue;
+            }
+            concepts.add(new SegmentedConcept(text(node, "name"), text(node, "definition"),
+                    integers(node.get("fragments"))));
+        }
+        return new Segmentation(text(root, "learningGoal"), concepts);
+    }
+
+    public List<ConceptQuiz> parseQuizzes(String json) {
+        JsonNode root = read(json);
+        List<ConceptQuiz> quizzes = new ArrayList<>();
+        for (JsonNode node : array(root, "quizzes")) {
+            if (!node.isObject()) {
+                continue;
+            }
+            JsonNode choicesNode = node.get("choices");
+            List<String> choices = new ArrayList<>();
+            if (choicesNode != null && choicesNode.isArray()) {
+                for (JsonNode choice : choicesNode) {
+                    choices.add(choice.isTextual() ? choice.asText() : "");
+                }
+            }
+            JsonNode indexNode = node.get("conceptIndex");
+            Integer conceptIndex = indexNode != null && indexNode.isIntegralNumber() ? indexNode.intValue() : null;
+            JsonNode negativeNode = node.get("negative");
+            boolean negative = negativeNode != null && negativeNode.isBoolean() && negativeNode.booleanValue();
+            quizzes.add(new ConceptQuiz(conceptIndex,
+                    new QuizCommand(text(node, "question"), text(node, "answer"), choices), negative));
+        }
+        return quizzes;
+    }
+
+    // "개념명: 한 줄 정의" → [개념명, 정의]. 구분자가 없으면 전체가 개념명, 정의는 빈 문자열
+    public static String[] splitNameDefinition(String line) {
+        String stripped = line == null ? "" : line.strip();
+        int colon = stripped.indexOf(':');
+        if (colon < 0) {
+            colon = stripped.indexOf('：');
+        }
+        if (colon < 0) {
+            return new String[] {stripped, ""};
+        }
+        if (colon == 0) {
+            // 이름 없이 정의만 온 줄 — 이름이 비어 상위가 버린다
+            return new String[] {"", stripped.substring(1).strip()};
+        }
+        return new String[] {stripped.substring(0, colon).strip(), stripped.substring(colon + 1).strip()};
+    }
+
+    private JsonNode read(String json) {
+        try {
+            JsonNode root = objectMapper.readTree(json);
+            if (root == null || !root.isObject()) {
+                throw new QuizJsonParseException("structure", null);
+            }
+            return root;
+        } catch (QuizJsonParseException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new QuizJsonParseException("syntax", e);
+        }
+    }
+
+    private static Iterable<JsonNode> array(JsonNode root, String field) {
+        JsonNode node = root.get(field);
+        return node != null && node.isArray() ? node : List.of();
+    }
+
+    private static String text(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value == null || !value.isTextual() ? "" : value.asText().strip();
+    }
+
+    private static List<Integer> integers(JsonNode node) {
+        List<Integer> values = new ArrayList<>();
+        if (node != null && node.isArray()) {
+            for (JsonNode value : node) {
+                if (value.isIntegralNumber()) {
+                    values.add(value.intValue());
+                }
+            }
+        }
+        return values;
+    }
+}

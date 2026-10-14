@@ -1480,6 +1480,12 @@ class QuizGenerationServiceTest {
         }
 
         @Override
+        public String completeStructured(String modelId, String systemPrompt, String userPrompt, String schemaName,
+                                         String schemaJson, int maxOutputTokens) {
+            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
+
+        @Override
         public String transcribeDocument(String modelId, String documentUrl, String systemPrompt,
                                          String userPrompt, int maxOutputTokens) {
             throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");

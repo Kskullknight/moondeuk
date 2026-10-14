@@ -64,6 +64,13 @@ public class RoutingLlmClient implements LlmClient {
     }
 
     @Override
+    public String completeStructured(String modelId, String systemPrompt, String userPrompt, String schemaName,
+                                     String schemaJson, int maxOutputTokens) {
+        return byModel(modelId).completeStructured(modelId, systemPrompt, userPrompt, schemaName, schemaJson,
+                maxOutputTokens);
+    }
+
+    @Override
     public String transcribeDocument(String modelId, String documentUrl, String systemPrompt, String userPrompt,
                                      int maxOutputTokens) {
         return byModel(modelId).transcribeDocument(modelId, documentUrl, systemPrompt, userPrompt, maxOutputTokens);

@@ -25,7 +25,8 @@
   let run = null;      // 마지막 실행 결과 (폴링·costs·grades로 갱신)
   let timer = null;    // 폴링 타이머
 
-  const COLORS = { baseline: "var(--p-baseline)", semantic: "var(--p-semantic)", cluster: "var(--p-cluster)" };
+  const COLORS = { baseline: "var(--p-baseline)", semantic: "var(--p-semantic)", cluster: "var(--p-cluster)",
+    "cluster-concept": "var(--p-cluster-concept)", "semantic-concept": "var(--p-semantic-concept)", "llm-concept": "var(--p-llm-concept)" };
   const colorOf = id => COLORS[id] || "var(--p-other)";
   const dot = id => `<span class="dot" style="background:${colorOf(id)}"></span>`;
 
@@ -128,6 +129,14 @@
     importance: { key: "importanceModelId", label: "중요도 모델", type: "model", source: "any", hint: "기본: 생성 모델" },
     concept: { key: "conceptModelId", label: "개념 추출 모델", type: "model", source: "any", hint: "기본: 생성 모델" },
   };
+  // 개념 실험 3갈래 공통 옵션 — 서버 ConceptOptions 기본값과 같다(단락·80자·개념당 3문항·구간당 최대 3개념)
+  const CONCEPT_COMMON_OPTS = [
+    { key: "fragmentUnit", label: "조각 단위", type: "select", def: "paragraph", choices: [["paragraph", "단락"], ["sentence", "문장"], ["chunk", "청크(현 입자)"]] },
+    { key: "minFragmentChars", label: "조각 최소(자)", type: "number", ph: "80", hint: "미만은 이웃에 병합" },
+    { key: "quizzesPerConcept", label: "개념당 문항", type: "number", ph: "3" },
+    { key: "maxConceptsPerGroup", label: "구간당 최대 개념", type: "number", ph: "3", hint: "llm-concept 는 미사용" },
+    { key: "quizPrompt", label: "생성 프롬프트", type: "select", def: "v4", choices: [["v4", "v4: 운영 시스템 프롬프트"], ["v5", "v5: 실험(학습 항목 식별·유형·검증)"]] },
+  ];
   const PIPELINE_SPECS = {
     baseline: {
       desc: "문서 통째로 1회 생성(프로덕션 v4 + 예산 문항 수 지시). 요약 모델 미사용",
@@ -143,6 +152,27 @@
       // k 결정 방식(dendrogram·leiden)과 Leiden 해상도·이웃 수는 일단 UI 에서 뺐다 — 서버는 계속 받고 기본은 concepts(채택)
       opts: [{ key: "quizzesPerCluster", label: "클러스터당 최소 문항", type: "number", ph: "1", hint: "나머지는 분량 비례 배분" },
              // 요약 모델은 넣지 않는다 — k 결정 방식이 UI 에서 concepts 고정이라 dendrogram·leiden 의 학습 목표 요약이 돌지 않는다
+             MODEL_OPTS.transcribe, MODEL_OPTS.concept, MODEL_OPTS.generation] },
+    // ---- 개념 단위 실험(2026-10-14) — 분할 주체만 다른 3갈래. 공통: 조각(기본 단락) → 개념 → 개념당 N문항, 문항마다 conceptIndex ----
+    "cluster-concept": {
+      desc: "개념 실험 ① 클러스터링 — 조각(단락)을 임베딩해 순서 무관 k 묶음 → 묶음별 개념 추출 → 전역 병합(LLM 1회) → 담당 개념으로 생성",
+      opts: [...CONCEPT_COMMON_OPTS,
+             { key: "kMethod", label: "k 결정", type: "select", def: "target", choices: [["target", "target: 총 글자÷목표"], ["dendrogram", "dendrogram: 급증점"], ["fixed", "fixed: 직접 입력"]] },
+             { key: "targetChars", label: "묶음 목표(자)", type: "number", ph: "1500", hint: "kMethod=target" },
+             { key: "k", label: "k", type: "number", ph: "1", hint: "kMethod=fixed" },
+             MODEL_OPTS.transcribe, MODEL_OPTS.concept, MODEL_OPTS.generation] },
+    "semantic-concept": {
+      desc: "개념 실험 ② 시멘틱 청킹 — 조각(단락) 임베딩의 경계 거리로 순서를 지키는 구간 → 구간별 개념 추출 → 전역 병합 → 담당 개념으로 생성",
+      opts: [...CONCEPT_COMMON_OPTS,
+             { key: "targetChars", label: "목표 구간(자)", type: "number", ph: "1500" },
+             { key: "maxChars", label: "최대(자)", type: "number", ph: "4000" },
+             { key: "minChars", label: "최소(자)", type: "number", ph: "300" },
+             { key: "window", label: "경계 창", type: "number", ph: "1", hint: "1=인접 쌍, 2+=앞뒤 창 평균(TextTiling)" },
+             MODEL_OPTS.transcribe, MODEL_OPTS.concept, MODEL_OPTS.generation] },
+    "llm-concept": {
+      desc: "개념 실험 ③ LLM 개념 분할 — 번호 붙인 조각 전문을 1회 호출해 개념마다 근거 조각 번호를 받음(임베딩 0회) → 조각을 공유하는 개념끼리 한 호출로 생성",
+      opts: [...CONCEPT_COMMON_OPTS,
+             { key: "groupShared", label: "조각 공유 개념 묶어 호출", type: "bool", def: true },
              MODEL_OPTS.transcribe, MODEL_OPTS.concept, MODEL_OPTS.generation] },
   };
 
@@ -458,6 +488,17 @@
     } catch (e) { showErr("runErr", e.message); $("btnRun").disabled = false; }
   }
 
+  // 지난 실행 불러오기 — 실험 비교 때 저장된 run 을 다시 열어 채점(개념 불일치 라벨)·비교 패널을 쓴다. 폴링과 같은 경로
+  $("btnLoadRun").onclick = () => {
+    const runId = $("loadRunId").value.trim().replace(/\.json$/, "");
+    if (!runId) return showErr("runErr", "runId 를 입력하세요");
+    showErr("runErr", "");
+    $("compare").hidden = true; $("status").hidden = false;
+    $("runId").textContent = runId;
+    poll(runId);
+  };
+  $("loadRunId").onkeydown = e => { if (e.key === "Enter") $("btnLoadRun").click(); };
+
   // 파이프라인의 모든 옵션을 실제 적용값으로 — 지정하지 않은 것은 기본값에 (기본) 표기
   function optionLines(pipeline, options) {
     const spec = PIPELINE_SPECS[pipeline];
@@ -515,6 +556,9 @@
     const ok = ids.filter(id => r.pipelines[id].status === "SUCCEEDED");
     const groupsOf = id => r.pipelines[id].groups || [];
     const quizzesOfId = id => r.pipelines[id].quizzes || [];
+    const metaOfId = id => r.pipelines[id].meta || {};
+    // 개념 실험 파이프라인 판별 — 운영 cluster 의 meta.concepts 는 문자열 목록이라 concepts 유무로는 가를 수 없다
+    const isConceptMeta = mt => Array.isArray(mt.conceptGroups);
     const c = id => r.costs && r.costs[id];
 
     // 지표 (슬롯 열 안에 세로 표)
@@ -526,11 +570,17 @@
       ["토큰(추정)", id => m[id] ? Number(m[id].estimatedTokens).toLocaleString() : "–"],
       ["지연", id => r.pipelines[id].durationMs ? (r.pipelines[id].durationMs / 1000).toFixed(1) + "s" : "–"],
       ["그룹 수", id => groupsOf(id).length || "–"],
+      // 개념 실험 지표 — meta.concepts 가 있는 파이프라인만 값, 나머지는 –
+      ["개념 수 (병합 전→후)", id => { const mt = metaOfId(id); return isConceptMeta(mt) ? `${mt.conceptCountBeforeMerge != null ? mt.conceptCountBeforeMerge + " → " : ""}<b>${mt.conceptCount}</b>${mt.rawConceptCount != null && mt.rawConceptCount !== mt.conceptCount ? ` <span class="hint">(응답 ${mt.rawConceptCount}, 근거 없음 ${(mt.ungroundedConcepts || []).length})</span>` : ""}` : "–"; }],
+      ["개념 커버리지", id => { const mt = metaOfId(id); if (!isConceptMeta(mt) || !mt.coverage) return "–"; const w = mt.coverage.withQuiz.length, t = mt.conceptCount; return `${w}/${t}${mt.coverage.without.length ? ` <span class="err">미출제 ${mt.coverage.without.length}</span>` : ""}`; }],
+      ["연결 오류 (자동 / 사람)", id => { const mt = metaOfId(id); if (!isConceptMeta(mt)) return "–"; const g = gradeSummary(r, id); return `${(mt.linkErrors || []).length} / ${g.mismatch}`; }],
+      ["정답 중복 묶음 · 초과", id => { const mt = metaOfId(id); return isConceptMeta(mt) ? `${(mt.answerDuplicates || []).length} · ${(mt.overflowQuizzes || []).length}` : "–"; }],
+      ["부정형 (개념당 2+)", id => { const mt = metaOfId(id); return isConceptMeta(mt) ? `${(mt.negativeQuizzes || []).length}${(mt.negativeOverConcepts || []).length ? ` <span class="err">(개념 ${esc(mt.negativeOverConcepts.join(","))} 초과)</span>` : ""}` : "–"; }],
       ["LLM 호출", id => callSummary(r.pipelines[id].steps)],
       ["실사용 토큰 (LangSmith)", id => c(id) ? `${Number(c(id).promptTokens).toLocaleString()} / ${Number(c(id).completionTokens).toLocaleString()} · ${c(id).llmCalls}건` : '<span class="muted">미조회</span>'],
       ["비용 $ (LangSmith)", id => c(id) ? `${Number(c(id).costUsd).toFixed(4)}${(c(id).unpricedModels || []).length ? ` <span class="err" title="가격표 미등록: ${esc(c(id).unpricedModels.join(", "))}">⚠ 일부 미산정</span>` : ""}` : '<span class="muted">미조회</span>'],
       ["문항당 $", id => c(id) && c(id).costPerQuizUsd != null ? Number(c(id).costPerQuizUsd).toFixed(4) : "–"],
-      ["채점", id => { const g = gradeSummary(r, id); return g.graded ? `PASS ${g.pass} · FAIL ${g.fail} · 미채점 ${g.total - g.graded} · <b>FAIL율 ${(g.fail / g.graded * 100).toFixed(0)}%</b>` : `<span class="muted">미채점 (${g.total}문항)</span>`; }],
+      ["채점", id => { const g = gradeSummary(r, id); return g.graded ? `PASS ${g.pass} · FAIL ${g.fail}${g.mismatch ? ` · 불일치 ${g.mismatch}` : ""} · 미채점 ${g.total - g.graded} · <b>FAIL율 ${(g.fail / g.graded * 100).toFixed(0)}%</b>` : `<span class="muted">미채점 (${g.total}문항)</span>`; }],
     ];
     const metricsOf = id => `<table class="metrics">${rows.map(([name, f]) => `<tr><th>${name}</th><td>${f(id)}</td></tr>`).join("")}</table>`;
 
@@ -559,14 +609,54 @@
         groupsOf(id).map(g => `<tr><td>${g.index}</td><td>${g.chunkStart}–${g.chunkEnd - 1}</td><td>${g.weight}</td><td>${g.allocated}</td><td>${g.quizCount}</td><td class="muted">${esc(g.reason || "")}</td></tr>`).join("") + "</table></details>"
       : "";
 
-    // 문항 + 채점 버튼 (PASS/FAIL 토글, 같은 버튼 재클릭은 해제)
-    const quizzesOf = id => `<details open><summary><b>${quizzesOfId(id).length}문항</b></summary>` +
-      quizzesOfId(id).map((q, i) => {
-        const v = verdictOf(r, id, i);
-        return `<div class="quiz${v === "FAIL" ? " graded-fail" : ""}"><div class="question">${esc(q.question)}${q.provenance ? `<span class="badge">청크 ${q.provenance.chunkStart}–${q.provenance.chunkEnd - 1}</span>` : '<span class="badge">출처 없음</span>'}` +
-          `<span class="grade"><button class="pass${v === "PASS" ? " on" : ""}" data-grade="${esc(id)}" data-idx="${i}" data-verdict="PASS">PASS</button><button class="fail${v === "FAIL" ? " on" : ""}" data-grade="${esc(id)}" data-idx="${i}" data-verdict="FAIL">FAIL</button></span></div>` +
-          `<ol>${(q.choices || []).map(ch => `<li class="${ch === q.answer ? "ans" : ""}">${esc(ch)}</li>`).join("")}</ol></div>`;
-      }).join("") + "</details>";
+    // 문항 하나 — 출처·개념 배지 + 채점 버튼(PASS/FAIL, 개념 파이프라인은 '개념 불일치'(MISMATCH) 추가. 같은 버튼 재클릭은 해제)
+    const conceptNameOf = (id, idx) => { const cs = metaOfId(id).concepts || []; const cpt = cs.find(x => x.index === idx); return cpt ? cpt.name : `#${idx}`; };
+    const quizHtml = (id, q, i, withConcept) => {
+      const v = verdictOf(r, id, i);
+      const mt = metaOfId(id);
+      const linkError = (mt.linkErrors || []).find(e => e.quiz === i);
+      const overflow = (mt.overflowQuizzes || []).includes(i);
+      const negative = (mt.negativeQuizzes || []).includes(i);
+      const conceptBadge = !isConceptMeta(mt) ? "" : q.conceptIndex != null
+        ? `<span class="badge concept" title="개념 ${q.conceptIndex}">개념 ${q.conceptIndex}${withConcept ? " · " + esc(conceptNameOf(id, q.conceptIndex)) : ""}</span>`
+        : `<span class="badge err" title="${esc(linkError ? linkError.reason + (linkError.conceptIndex >= 0 ? " (응답 " + linkError.conceptIndex + ")" : "") : "개념 없음")}">연결 오류${linkError ? " " + esc(linkError.reason) : ""}</span>`;
+      return `<div class="quiz${v === "FAIL" ? " graded-fail" : v === "MISMATCH" ? " graded-mismatch" : ""}"><div class="question">${esc(q.question)}${q.provenance ? `<span class="badge">청크 ${q.provenance.chunkStart}–${q.provenance.chunkEnd - 1}</span>` : '<span class="badge">출처 없음</span>'}${conceptBadge}${overflow ? '<span class="badge wait" title="개념당 문항 수 초과분">초과</span>' : ""}${negative ? '<span class="badge" title="모델이 부정형으로 표기한 문항">부정형</span>' : ""}` +
+        `<span class="grade"><button class="pass${v === "PASS" ? " on" : ""}" data-grade="${esc(id)}" data-idx="${i}" data-verdict="PASS">PASS</button><button class="fail${v === "FAIL" ? " on" : ""}" data-grade="${esc(id)}" data-idx="${i}" data-verdict="FAIL">FAIL</button>${isConceptMeta(mt) ? `<button class="mismatch${v === "MISMATCH" ? " on" : ""}" data-grade="${esc(id)}" data-idx="${i}" data-verdict="MISMATCH" title="문항은 성립하지만 붙은 개념과 묻는 대상이 다름">개념 불일치</button>` : ""}</span></div>` +
+        `<ol>${(q.choices || []).map(ch => `<li class="${ch === q.answer ? "ans" : ""}">${esc(ch)}</li>`).join("")}</ol></div>`;
+    };
+    const quizzesOf = id => `<details${isConceptMeta(metaOfId(id)) ? "" : " open"}><summary><b>${quizzesOfId(id).length}문항</b>${isConceptMeta(metaOfId(id)) ? ' <span class="hint">(개념별 보기는 아래 "개념 → 조각 → 문항")</span>' : ""}</summary>` +
+      quizzesOfId(id).map((q, i) => quizHtml(id, q, i, true)).join("") + "</details>";
+
+    // 개념 → 근거 조각 → 문항 (개념 실험 파이프라인). 미출제 개념은 빨간 행, 연결 오류 문항은 별도 절
+    const fragmentHtml = (mt, fi) => { const f = (mt.fragments || [])[fi]; return f ? `<details class="frag"><summary><span class="muted">[${f.index + 1}]</span> 청크 ${f.chunk}${f.page ? " · " + esc(f.page) : ""} · ${f.chars}자 — ${esc(f.preview)}</summary><pre>${esc(f.text)}</pre></details>` : `<div class="muted">[${fi + 1}] (조각 없음)</div>`; };
+    const conceptsOf = id => {
+      const mt = metaOfId(id);
+      if (!isConceptMeta(mt)) return "";
+      const quizzes = quizzesOfId(id);
+      const rowsHtml = mt.concepts.map(cpt => {
+        const mine = quizzes.map((q, i) => [q, i]).filter(([q]) => q.conceptIndex === cpt.index);
+        return `<div class="concept${mine.length ? "" : " missing"}"><div class="chead"><b>[${cpt.index}] ${esc(cpt.name)}</b> <span class="muted">${esc(cpt.definition)}</span>` +
+          `<span class="grow"></span><span class="badge">구간 ${cpt.group}</span>${cpt.mergedFrom && cpt.mergedFrom.length ? `<span class="badge" title="병합 전 후보 번호">병합 ${esc(cpt.mergedFrom.join("+"))}</span>` : ""}<span class="badge ${mine.length ? "ok" : "err"}">${mine.length}/${cpt.planned}문항</span></div>` +
+          `<details class="frags"><summary class="muted">근거 조각 ${cpt.fragments.length}개</summary>${cpt.fragments.map(fi => fragmentHtml(mt, fi)).join("")}</details>` +
+          (mine.length ? mine.map(([q, i]) => quizHtml(id, q, i, false)).join("") : '<div class="err">미출제</div>') + "</div>";
+      }).join("");
+      const orphans = quizzes.map((q, i) => [q, i]).filter(([q]) => q.conceptIndex == null);
+      const orphanHtml = orphans.length ? `<div class="concept orphan"><div class="chead"><b>개념에 연결되지 않은 문항 ${orphans.length}</b> <span class="hint">응답 conceptIndex 가 없거나 담당 밖</span></div>${orphans.map(([q, i]) => quizHtml(id, q, i, false)).join("")}</div>` : "";
+      const ungrounded = (mt.ungroundedConcepts || []).length ? `<div class="muted top-gap">근거 조각이 없어 제외된 개념: ${mt.ungroundedConcepts.map(u => esc(u.name)).join(", ")}</div>` : "";
+      return `<details open class="concepts"><summary><b>개념 → 조각 → 문항</b> <span class="hint">${mt.conceptCount}개념 · 커버 ${mt.coverage ? mt.coverage.withQuiz.length : "–"} · 미출제 ${mt.coverage ? mt.coverage.without.length : "–"}</span></summary>${rowsHtml}${orphanHtml}${ungrounded}</details>`;
+    };
+
+    // 구간이 어떻게 나뉘었는지 — 조각 순서대로 구간 색 띠 + 구간별 조각·담당 개념
+    const groupsPanelOf = id => {
+      const mt = metaOfId(id);
+      if (!mt.conceptGroups) return "";
+      const frags = mt.fragments || [];
+      const groupOfFragment = new Map();
+      mt.conceptGroups.forEach(g => g.fragments.forEach(fi => groupOfFragment.set(fi, g.index)));
+      const band = `<div class="band">${frags.map(f => { const g = groupOfFragment.get(f.index); return `<span style="flex:${Math.max(1, f.chars)};opacity:${g ? (g % 2 ? 1 : .6) : .15}" title="${esc(`[${f.index + 1}] 구간 ${g ?? "없음"} · 청크 ${f.chunk} · ${f.preview}`)}"></span>`; }).join("")}</div>`;
+      const list = mt.conceptGroups.map(g => `<details class="group"><summary>구간 ${g.index} · 조각 ${g.fragments.length}개 · ${g.chars}자 · 담당 개념 ${g.concepts.length ? g.concepts.map(ci => `[${ci}] ${esc(conceptNameOf(id, ci))}`).join(", ") : '<span class="err">없음</span>'}</summary>${g.fragments.map(fi => fragmentHtml(mt, fi)).join("")}</details>`).join("");
+      return `<details class="groups"><summary><b>구간 나누기</b> <span class="hint">${mt.fragmentUnit} 조각 ${mt.fragmentCount}개 → 구간 ${mt.conceptGroups.length}개${mt.k != null ? ` · k=${esc(mt.k)}(${esc(mt.kSource)})` : ""}${mt.window != null ? ` · 창 ${esc(mt.window)}` : ""}${mt.invalidFragmentRefs && mt.invalidFragmentRefs.length ? ` · 범위 밖 번호 ${mt.invalidFragmentRefs.length}` : ""}</span></summary>${band}${list}${mt.conceptsBeforeMerge ? `<details><summary class="muted">병합 전 후보 ${mt.conceptsBeforeMerge.length}개${mt.mergeIgnoredMembers && mt.mergeIgnoredMembers.length ? ` · 무시한 응답 번호 ${esc(mt.mergeIgnoredMembers.join(","))}` : ""}</summary><ol>${mt.conceptsBeforeMerge.map(cb => `<li>${esc(cb.name)} <span class="muted">${esc(cb.definition)} · 구간 ${cb.group}</span></li>`).join("")}</ol></details>` : ""}</details>`;
+    };
 
     // 메타 — semantic 거리·cluster k 결정·LLM 호출
     const metaOf = id => {
@@ -575,13 +665,20 @@
       if (meta.distances) {
         const cuts = new Set(meta.finalCuts || []);
         const max = Math.max(...meta.distances, 1e-9);
-        html += `<div class="muted">인접 거리 (1−cos) · median ${num(meta.median)} · MAD ${num(meta.mad)} · target/max/min ${meta.targetChars}/${meta.maxChars}/${meta.minChars}${meta.oversizedSegments && meta.oversizedSegments.length ? " · 과대 세그먼트 " + esc(meta.oversizedSegments.join(",")) : ""}</div>` +
-          `<div class="bars">${meta.distances.map((d, i) => `<i class="${cuts.has(i) ? "cut" : ""}" style="height:${(d / max * 100).toFixed(0)}%" title="청크 ${i}|${i + 1}: ${num(d)}"></i>`).join("")}</div>`;
+        const unit = meta.fragmentCount != null ? "조각" : "청크";
+        html += `<div class="muted">${meta.window > 1 ? `창 ${esc(meta.window)} 평균` : "인접"} 거리 (1−cos) · median ${num(meta.median)} · MAD ${num(meta.mad)} · target/max/min ${meta.targetChars}/${meta.maxChars}/${meta.minChars}${meta.oversizedSegments && meta.oversizedSegments.length ? " · 과대 세그먼트 " + esc(meta.oversizedSegments.join(",")) : ""}</div>` +
+          `<div class="bars">${meta.distances.map((d, i) => `<i class="${cuts.has(i) ? "cut" : ""}" style="height:${(d / max * 100).toFixed(0)}%" title="${unit} ${i}|${i + 1}: ${num(d)}"></i>`).join("")}</div>`;
       }
       if (meta.budget !== undefined && !meta.concepts && !meta.distances) {
         html += `<div class="muted">예산 ${esc(meta.budget)}문항 지시 적용</div>`;
       }
-      if (meta.kMethod) {
+      // 개념 실험 클러스터(cluster-concept)는 kMethod 가 있어도 아래 운영 cluster 블록이 아니라 "구간 나누기" 패널에서 보여 준다
+      if (meta.kMethod && meta.conceptGroups && meta.mergeDistances && meta.mergeDistances.length) {
+        const h = meta.mergeDistances, max = Math.max(...h, 1e-9), cut = h.length - meta.k;
+        html += `<div class="muted">병합 거리 (응집형 순서) · ✂ = k=${esc(meta.k)} 위치 (${esc(meta.kSource)})</div>` +
+          `<div class="bars">${h.map((d, i) => `<i class="${i === cut ? "cut" : ""}" style="height:${(d / max * 100).toFixed(0)}%" title="병합 ${i + 1}: ${num(d)} → 남은 묶음 ${h.length - i}"></i>`).join("")}</div>`;
+      }
+      if (meta.kMethod && !meta.conceptGroups) {
         html += `<div class="muted">학습 목표 (${meta.learningGoalSource === "summaries" ? "청크 그룹 요약" : "개념 추출"})</div><div>${esc(meta.learningGoal || "")}</div>` +
           `<div class="muted top-gap">k 결정 ${esc(meta.kMethod)} · k=${esc(meta.k)} (${esc(meta.kSource)})${meta.conceptCount !== undefined ? ` · 개념 ${esc(meta.conceptCount)}개` : ""} · 급증점 제안 k=${esc(meta.dendrogramK)}${meta.communities !== undefined ? ` · Leiden 커뮤니티 ${esc(meta.communities)}개(이웃 ${esc(meta.leidenNeighbors)}, 해상도 ${esc(meta.leidenResolution)})${meta.mergedToCap ? " → 상한까지 병합" : ""}` : ""} · 문항 배분 ${meta.plannedCounts ? `[${esc(meta.plannedCounts.join(", "))}]` : `클러스터당 ${esc(meta.quizzesPerCluster)}`} · 학습 목표 ${meta.injectLearningGoal ? "주입" : "미주입"}${meta.emptyClusters && meta.emptyClusters.length ? " · 빈 클러스터 " + esc(meta.emptyClusters.join(",")) : ""}</div>`;
         if (meta.mergeDistances && meta.mergeDistances.length) {
@@ -606,7 +703,7 @@
       const slot = slotOf(r, id);
       const head = `<div class="head">${dot(pipelineOf(r, id))}${esc(id)} <span class="chip ${esc(p.status)}">${esc(p.status)}</span></div><div class="opt-lines">${optionLinesHtml(pipelineOf(r, id), slot ? slot.options : {})}</div>`;
       if (p.status !== "SUCCEEDED") return `<div class="col">${head}<div class="err">${esc(p.error || "")}</div></div>`;
-      return `<div class="col">${head}${metricsOf(id)}${quizzesOf(id)}${allocationOf(id)}${metaOf(id)}</div>`;
+      return `<div class="col">${head}${metricsOf(id)}${conceptsOf(id)}${groupsPanelOf(id)}${quizzesOf(id)}${allocationOf(id)}${metaOf(id)}</div>`;
     }).join("") || '<span class="muted">결과 없음</span>';
     section.querySelectorAll("#wb-slotResults [data-grade]").forEach(b => b.onclick = () => toggleGrade(b.dataset.grade, +b.dataset.idx, b.dataset.verdict));
 
@@ -618,8 +715,9 @@
   function gradeSummary(r, id) {
     const total = (r.pipelines[id].quizzes || []).length;
     const v = Object.values((r.grades && r.grades[id]) || {});
-    const pass = v.filter(x => x === "PASS").length, fail = v.filter(x => x === "FAIL").length;
-    return { total, pass, fail, graded: pass + fail };
+    const pass = v.filter(x => x === "PASS").length, fail = v.filter(x => x === "FAIL").length,
+      mismatch = v.filter(x => x === "MISMATCH").length;   // 개념 불일치 — 문항은 성립, 붙은 개념이 다름(개념 실험의 연결 오류 라벨)
+    return { total, pass, fail, mismatch, graded: pass + fail + mismatch };
   }
   let gradeTimer = null;
   function toggleGrade(id, i, verdict) {

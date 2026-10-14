@@ -424,7 +424,10 @@
 
   <!-- STATUS -->
   <div id="wb-status" class="card" hidden>
-    <h2>진행 <span id="wb-runId" class="muted"></span></h2>
+    <h2>진행 <span id="wb-runId" class="muted"></span>
+      <span class="grow"></span>
+      <label class="inline load-run">지난 실행 불러오기 <input id="wb-loadRunId" type="text" placeholder="runId (workbench/runs/*.json 파일명)" size="38"> <button id="wb-btnLoadRun" class="small">불러오기</button></label>
+    </h2>
     <div id="wb-statusChips"></div>
     <p id="wb-runErr" class="err" hidden></p>
   </div>

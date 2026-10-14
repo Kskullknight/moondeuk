@@ -160,6 +160,14 @@ public class OpenAiLlmClient implements LlmClient {
                 (text, finishReason, span) -> parser.parseConcepts(text, finishReason));
     }
 
+    // 워크벤치 개념 단위 실험 — 스키마를 호출자가 고르는 구조화 응답. 응답 JSON 본문을 그대로 돌려주고 파싱은 호출자 몫.
+    @Override
+    public String completeStructured(String modelId, String systemPrompt, String userPrompt, String schemaName,
+                                     String schemaJson, int maxOutputTokens) {
+        return call("complete_structured", modelId, systemPrompt, userPrompt, List.of(), maxOutputTokens, schemaName,
+                schemaJson, reason -> new QuizJsonParseException(reason, null), (text, finishReason, span) -> text);
+    }
+
     // 통째 생성(WHOLE_FILE·PDF 슬라이스, DEV-596) — Bedrock 과 같은 준비 규칙(QuizSourceSupport)·문서→이미지→지시문 순서.
     // md·txt 는 본문을 텍스트로, pdf·doc·docx 는 input_file 로 첨부한다(doc·docx 는 gpt-6-luna 실호출로 읽힘 확인, 2026-10-02).
     // 노션 이미지는 앞에서부터 상한(ImageDeliveryLimits.maxCount)까지 input_image 로 붙이고 본문의 S3 URL 은 첨부 번호로 바꾼다.

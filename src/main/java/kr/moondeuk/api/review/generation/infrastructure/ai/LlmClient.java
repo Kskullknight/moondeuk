@@ -34,4 +34,10 @@ public interface LlmClient {
 
     // 폴더 제목 생성(DEV-567) — 퀴즈 질문 목록에서 자료 주제 제목 하나를 구조화 출력으로 받는다.
     String generateFolderTitle(String modelId, String systemPrompt, String userPrompt);
+
+    // 벤더 공용 구조화 JSON 1회 호출(워크벤치 개념 단위 실험) — 주어진 JSON 스키마(LlmSchemas 상수)로 강제한 응답 본문을
+    // 그대로 돌려준다. 파싱은 호출자가 한다 — 운영 생성 경로의 스키마·파서를 건드리지 않고 실험용 스키마를 바꿔 끼우기 위함.
+    // 텍스트 블록이 없으면(출력 상한 절단 등) QuizJsonParseException. 재시도·동시성 제한은 다른 호출과 같다.
+    String completeStructured(String modelId, String systemPrompt, String userPrompt, String schemaName,
+                              String schemaJson, int maxOutputTokens);
 }
