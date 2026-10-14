@@ -13,6 +13,8 @@ import org.slf4j.LoggerFactory;
 import javax.management.MBeanException;
 import javax.management.MBeanServer;
 import java.lang.management.ManagementFactory;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -70,6 +72,60 @@ class HeapHistogramSchedulerTest {
             assertThat(HeapHistogramScheduler.topLines(histogram, 10)).isEqualTo(histogram);
             assertThat(HeapHistogramScheduler.topLines(histogram, 1))
                     .isEqualTo(" num  #instances  #bytes  class name\n----\n   1:  10  100  [B");
+        }
+    }
+
+    @Nested
+    class 리스너_연계 {
+
+        @Test
+        void 로그를_남긴_뒤_리스너에_GC_직후_Old_Gen_MB_를_전달한다() {
+            // given
+            List<Long> received = new ArrayList<>();
+            HeapHistogramScheduler scheduler = new HeapHistogramScheduler(
+                    ManagementFactory.getPlatformMBeanServer(), 5, List.of(received::add, received::add));
+
+            // when
+            scheduler.logHistogram();
+
+            // then
+            assertThat(received).hasSize(2);                       // 리스너마다 한 번씩
+            assertThat(received.get(0)).isEqualTo(received.get(1));
+            assertThat(received.get(0)).isGreaterThanOrEqualTo(-1L); // G1 이면 실제 MB, 아니면 -1
+            assertThat(logs.list).hasSize(1);
+            assertThat(logs.list.getFirst().getFormattedMessage())
+                    .contains("oldGenAfterGcMB=" + received.get(0));   // 로그에 찍힌 값과 같은 값
+        }
+
+        @Test
+        void 리스너가_예외를_던져도_스케줄러는_삼키고_에러_로그만_남긴다() {
+            // given
+            OldGenAfterGcListener failing = mb -> { throw new IllegalStateException("dump failed"); };
+            HeapHistogramScheduler scheduler = new HeapHistogramScheduler(
+                    ManagementFactory.getPlatformMBeanServer(), 5, List.of(failing));
+
+            // when & then
+            assertThatCode(scheduler::logHistogram).doesNotThrowAnyException();
+            assertThat(logs.list).hasSize(2);                               // 히스토그램 WARN + 리스너 ERROR
+            assertThat(logs.list.get(0).getLevel()).isEqualTo(Level.WARN);
+            assertThat(logs.list.get(1).getLevel()).isEqualTo(Level.ERROR);
+            assertThat(logs.list.get(1).getFormattedMessage()).startsWith("힙 히스토그램 리스너 실패");
+        }
+
+        @Test
+        void MBean_호출이_실패하면_리스너를_부르지_않는다() throws Exception {
+            // given
+            MBeanServer failing = mock(MBeanServer.class);
+            when(failing.invoke(any(), any(), any(), any()))
+                    .thenThrow(new MBeanException(new IllegalStateException("boom")));
+            List<Long> received = new ArrayList<>();
+            HeapHistogramScheduler scheduler = new HeapHistogramScheduler(failing, 40, List.of(received::add));
+
+            // when
+            scheduler.logHistogram();
+
+            // then
+            assertThat(received).isEmpty();
         }
     }
 
