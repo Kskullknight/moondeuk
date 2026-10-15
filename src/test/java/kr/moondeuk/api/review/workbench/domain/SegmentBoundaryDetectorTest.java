@@ -143,4 +143,123 @@ class SegmentBoundaryDetectorTest {
             assertSegments(plan, new int[]{0, 2});
         }
     }
+
+    // 백분위 임계 모드 — 거리 분포의 백분위를 임계로 두고 그보다 큰 경계만 컷으로 고른다(문장 파이프라인).
+    // 목표 크기 역산과 달리 컷 수가 문서마다 달라진다. 크기 보정(max 재분할·min 병합)은 두 모드가 공유한다.
+    @Nested
+    class 백분위_컷 {
+
+        @Test
+        void 백분위_범위를_벗어나거나_min이_max보다_크면_예외다() {
+            // when & then
+            assertThatThrownBy(() -> SegmentBoundaryDetector.byPercentile(0, 20, 1))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> SegmentBoundaryDetector.byPercentile(100.1, 20, 1))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> SegmentBoundaryDetector.byPercentile(95, 20, 21))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> SegmentBoundaryDetector.byPercentile(95, 20, 0))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        void 임계는_최근접_순위_백분위다() {
+            // given
+            double[] distances = {0.1, 0.4, 0.2, 0.3};
+
+            // when & then — 정렬 [0.1, 0.2, 0.3, 0.4], 75 → ceil(0.75×4)=3번째 → 0.3, 100 → 최대, 작은 백분위는 첫 값
+            assertThat(SegmentBoundaryDetector.percentile(distances, 75)).isCloseTo(0.3, within(1e-9));
+            assertThat(SegmentBoundaryDetector.percentile(distances, 100)).isCloseTo(0.4, within(1e-9));
+            assertThat(SegmentBoundaryDetector.percentile(distances, 1)).isCloseTo(0.1, within(1e-9));
+        }
+
+        @Test
+        void 임계보다_큰_거리만_컷이_되고_초기_컷으로_기록된다() {
+            // given — d=[0, 1, 0, 0], 50 백분위 임계 = 0 → 1번 경계만 넘는다
+            SegmentBoundaryDetector detector = SegmentBoundaryDetector.byPercentile(50, 1000, 1);
+
+            // when
+            BoundaryPlan plan = detector.detect(chars(10, 10, 10, 10, 10), List.of(X, X, Y, Y, Y));
+
+            // then
+            assertThat(plan.initialCuts()).containsExactly(1);
+            assertSegments(plan, new int[]{0, 2}, new int[]{2, 5});
+        }
+
+        @Test
+        void 임계와_같은_거리는_컷이_아니다() {
+            // given — d=[0, 1, 0, 0], 100 백분위 임계 = 1 → 넘는 경계 없음
+            SegmentBoundaryDetector detector = SegmentBoundaryDetector.byPercentile(100, 1000, 1);
+
+            // when
+            BoundaryPlan plan = detector.detect(chars(10, 10, 10, 10, 10), List.of(X, X, Y, Y, Y));
+
+            // then
+            assertThat(plan.initialCuts()).isEmpty();
+            assertSegments(plan, new int[]{0, 5});
+        }
+
+        @Test
+        void 거리가_모두_같으면_컷이_없다() {
+            // given
+            SegmentBoundaryDetector detector = SegmentBoundaryDetector.byPercentile(50, 1000, 1);
+
+            // when
+            BoundaryPlan plan = detector.detect(chars(10, 10, 10), List.of(X, X, X));
+
+            // then
+            assertSegments(plan, new int[]{0, 3});
+        }
+
+        @Test
+        void 단위가_하나면_단일_세그먼트다() {
+            // when
+            BoundaryPlan plan = SegmentBoundaryDetector.byPercentile(95, 1000, 1).detect(chars(50), List.of(X));
+
+            // then
+            assertSegments(plan, new int[]{0, 1});
+            assertThat(plan.distances()).isEmpty();
+        }
+
+        @Test
+        void 컷이_없어도_max_초과_세그먼트는_내부_최대_거리에서_재분할된다() {
+            // given — 임계 100 → 컷 0개, 30자 > max 15 → d=[1, 0]의 0번에서 재분할, 남은 [1,3) 20자도 초과 → 1번에서 재분할
+            SegmentBoundaryDetector detector = SegmentBoundaryDetector.byPercentile(100, 15, 1);
+
+            // when
+            BoundaryPlan plan = detector.detect(chars(10, 10, 10), List.of(X, Y, Y));
+
+            // then
+            assertThat(plan.initialCuts()).isEmpty();
+            assertSegments(plan, new int[]{0, 1}, new int[]{1, 2}, new int[]{2, 3});
+        }
+
+        @Test
+        void min_미만_세그먼트는_경계_거리가_작은_이웃에_병합된다() {
+            // given — d=[0, 1, 0], 50 백분위 임계 0 → 컷 1번 → [0,2) 4자, [2,4) 20자. min 5 → 앞 세그먼트가 유일한 이웃(뒤)에 병합
+            SegmentBoundaryDetector detector = SegmentBoundaryDetector.byPercentile(50, 1000, 5);
+
+            // when
+            BoundaryPlan plan = detector.detect(chars(2, 2, 10, 10), List.of(X, X, Y, Y));
+
+            // then
+            assertThat(plan.initialCuts()).containsExactly(1);
+            assertThat(plan.finalCuts()).isEmpty();
+            assertSegments(plan, new int[]{0, 4});
+        }
+
+        @Test
+        void 외부_거리를_넘겨도_같은_규칙으로_컷을_고른다() {
+            // given — 창 평균 거리(WindowDistances)처럼 밖에서 계산한 거리
+            double[] distances = {0.05, 0.9, 0.1};
+
+            // when — 50 백분위 임계 = 정렬 [0.05, 0.1, 0.9]의 2번째 0.1 → 1번 경계만
+            BoundaryPlan plan = SegmentBoundaryDetector.byPercentile(50, 1000, 1)
+                    .detectWithDistances(chars(10, 10, 10, 10), distances);
+
+            // then
+            assertThat(plan.initialCuts()).containsExactly(1);
+            assertSegments(plan, new int[]{0, 2}, new int[]{2, 4});
+        }
+    }
 }

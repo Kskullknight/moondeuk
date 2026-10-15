@@ -6,6 +6,8 @@
   --p-baseline: #8b93a7; --p-semantic: #6ea8fe; --p-cluster: #b48cff; --p-other: #4cd08a;
   /* 개념 단위 실험 3갈래 — 기존 cluster·semantic 과 같은 계열의 밝은 톤, llm-concept 는 주황 */
   --p-cluster-concept: #d7b8ff; --p-semantic-concept: #a7cbff; --p-llm-concept: #ffb366;
+  /* 문장 임베딩 청킹 — semantic 계열이되 구분되는 청록 */
+  --p-sentence: #5ed3c8;
   /* 하네스 호환 별칭 */
   --err: var(--bad); --wait: var(--warn);
 }
@@ -196,3 +198,24 @@ th { color: var(--muted); font-weight: 500; font-size: 12px; }
 #tab-workbench .sources .list { max-height: 220px; overflow: auto; }
 #tab-workbench .sources .list:empty { display: none; }
 @media (max-width: 760px) { #tab-workbench .sources { grid-template-columns: 1fr; } }
+
+/* ---------- 문장 청킹 추적 탭 (#tab-sentence, sentence.js) ---------- */
+#tab-sentence .w-6 { width: 6rem; }
+#tab-sentence .bars { position: relative; display: flex; align-items: flex-end; gap: 2px; height: 110px; border-bottom: 1px solid var(--line); padding-bottom: 2px; margin-top: 18px; }
+#tab-sentence .bars i { display: block; flex: 1; background: var(--muted); min-height: 1px; border-radius: 2px 2px 0 0; position: relative; }
+#tab-sentence .bars i.cut { background: var(--p-sentence); }
+#tab-sentence .bars i.cut::after { content: "✂"; position: absolute; top: -16px; left: 0; right: 0; text-align: center; font-size: 10px; color: var(--p-sentence); }
+#tab-sentence .bars i.merged { background: var(--warn); opacity: .6; }
+#tab-sentence .bars .thr { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--warn); pointer-events: none; }
+#tab-sentence .sc-chunk { border-left: 3px solid var(--p-sentence); background: #0f1115; border-radius: 0 8px 8px 0; padding: 6px 10px; margin: 10px 0; }
+#tab-sentence .sc-head { font-size: 13px; margin-bottom: 4px; }
+#tab-sentence .sc-sent { display: grid; grid-template-columns: 3rem 9rem 1fr; gap: 6px; font-size: 13px; padding: 2px 0; align-items: baseline; }
+#tab-sentence .sc-idx { color: var(--accent); font-weight: 700; font-size: 11px; }
+#tab-sentence .sc-src { font-size: 11px; }
+#tab-sentence .sc-text { white-space: pre-wrap; }
+#tab-sentence .sc-bound { display: flex; gap: 10px; font-size: 11px; color: var(--muted); padding: 1px 0 1px 3rem; border-top: 1px dotted var(--line); }
+#tab-sentence .sc-bound.sc-over { color: var(--warn); }
+#tab-sentence .sc-bound.sc-cut { color: var(--p-sentence); font-weight: 700; border-top: 1px dashed var(--p-sentence); }
+#tab-sentence .sc-d { font-family: ui-monospace, monospace; min-width: 7rem; }
+#tab-sentence .sc-full summary { font-size: 12px; color: var(--muted); cursor: pointer; margin-top: 4px; }
+#tab-sentence .sc-full pre { white-space: pre-wrap; font-size: 12px; margin: 4px 0 6px 12px; }

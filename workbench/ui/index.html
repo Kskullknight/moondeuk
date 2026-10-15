@@ -15,6 +15,7 @@
     <button type="button" role="tab" data-tab="e2e" aria-selected="true">서버 워크플로우</button>
     <button type="button" role="tab" data-tab="previews" aria-selected="false">청킹 미리보기</button>
     <button type="button" role="tab" data-tab="workbench" aria-selected="false">퀴즈 생성 테스트</button>
+    <button type="button" role="tab" data-tab="sentence" aria-selected="false">문장 청킹 추적</button>
   </nav>
   <p class="muted note">탭은 서로 독립입니다 — 로그인·토큰·로그·파일 목록·설정을 공유하지 않으며, 각 탭이 <code>/api/dev/config</code>를 따로 읽습니다.
   이 페이지는 <code>app.dev-api.enabled=true</code>(dev 프로파일)에서만 서빙됩니다.</p>
@@ -451,6 +452,71 @@
 
 </section>
 
+<!-- ========================= 탭 4: 문장 청킹 추적 ========================= -->
+<section id="tab-sentence" hidden>
+  <p class="muted">워크벤치 <code>sentence</code> 파이프라인의 청킹만 돌려(생성 0회, LLM 호출은 pdf·ppt 텍스트 변환뿐) <strong>문장 → 경계 거리 → 임계/컷 → 청크</strong>를 추적합니다.
+  같은 <code>SentenceChunker</code>를 쓰므로 여기서 본 청크가 그대로 생성에 들어갑니다. 이 탭의 로그인·토큰·파일 목록은 다른 탭과 독립입니다.</p>
+
+  <!-- LOGIN -->
+  <div class="card">
+    <h2>로그인 <span id="sc-sLogin" class="badge">미완료</span></h2>
+    <div class="row">
+      <div id="sc-gsi"></div>
+      <button id="sc-btnLogout" disabled>로그아웃 (토큰 지우기)</button>
+      <span id="sc-who" class="muted"></span>
+    </div>
+    <p id="sc-loginErr" class="err" hidden></p>
+  </div>
+
+  <!-- FILE + OPTIONS -->
+  <div class="card">
+    <h2>파일 · 옵션 <span id="sc-sFiles" class="badge">대기</span></h2>
+    <div class="row">
+      <select id="sc-file" class="grow"><option value="">파일 선택 (목록 새로고침 후)</option></select>
+      <button id="sc-btnFiles" disabled>새로고침 (GET /api/dev/workbench/files)</button>
+    </div>
+    <div class="row" id="sc-trRow" hidden>
+      <label class="inline">텍스트 변환 모델 <select id="sc-trModel"><option value="">(기본)</option></select></label>
+      <span class="muted">pdf·ppt·pptx 는 운영 페이지 텍스트 변환(LLM)으로 원본 청크를 만듭니다 — 같은 파일·모델은 S3 캐시 재사용</span>
+    </div>
+    <div class="row">
+      <label class="inline">임계 백분위 <input id="sc-percentile" type="number" min="0.1" max="100" step="0.5" placeholder="95" class="w-6"></label>
+      <label class="inline">청크 최대(자) <input id="sc-maxChars" type="number" min="1" placeholder="4000" class="w-6"></label>
+      <label class="inline">청크 최소(자) <input id="sc-minChars" type="number" min="1" placeholder="300" class="w-6"></label>
+      <label class="inline">문장 최소(자) <input id="sc-minFragmentChars" type="number" min="1" placeholder="20" class="w-6"></label>
+      <label class="inline">경계 창 <input id="sc-window" type="number" min="1" placeholder="1" class="w-6"></label>
+      <button id="sc-btnRun" class="primary" disabled>청킹 추적 (POST /api/dev/previews/sentence-split)</button>
+      <span id="sc-sRun" class="badge">대기</span>
+    </div>
+    <p class="muted">비우면 서버 기본값. <b>임계 백분위</b>: 인접 문장 거리(1−cos) 분포의 이 백분위를 임계로 두고 <em>초과</em>하는 경계만 컷(동률 제외).
+    컷 뒤 크기 보정 — max 초과 청크는 내부 최대 거리에서 재분할, min 미만 청크는 거리가 작은 이웃에 병합. <b>문장 최소</b> 미만 문장은 이웃 문장에 붙여 임베딩합니다.
+    <b>경계 창</b> 2 이상이면 앞뒤 창 평균 임베딩의 거리(TextTiling)로 노이즈를 줄입니다.</p>
+    <p id="sc-runErr" class="err" hidden></p>
+  </div>
+
+  <!-- RESULT -->
+  <div class="card" id="sc-result" hidden>
+    <h2>결과 <button id="sc-btnRaw" class="small">원본 JSON 보기</button> <button id="sc-btnDownload" class="small">다운로드</button></h2>
+    <p id="sc-summary" class="muted"></p>
+
+    <h3>경계 거리 <span class="muted">막대 하나 = 문장 i|i+1 경계. 점선 = 임계, ✂ = 최종 컷, 흐린 강조 = 임계는 넘었지만 min 병합으로 사라진 컷. 마우스를 올리면 값</span></h3>
+    <div class="bars" id="sc-bars"></div>
+
+    <h3>추적 <span class="muted">청크마다 문장을 순서대로 — 문장 사이 줄이 경계 거리와 컷 사유</span></h3>
+    <div id="sc-trace"></div>
+
+    <h3>청크 전문 <span class="muted">생성 입력이 되는 텍스트 그대로(문장은 줄바꿈으로 이어짐)</span></h3>
+    <div id="sc-chunks"></div>
+    <pre id="sc-raw" class="raw" hidden></pre>
+  </div>
+
+  <!-- LOG -->
+  <div class="card">
+    <h2>요청/응답 로그 <button id="sc-btnClearLog" class="small">비우기</button></h2>
+    <div id="sc-log"><p class="muted">아직 요청 없음</p></div>
+  </div>
+</section>
+
 </main>
 
 <script src="api.js"></script>
@@ -458,13 +524,14 @@
 <script src="e2e.js"></script>
 <script src="previews.js"></script>
 <script src="workbench.js"></script>
+<script src="sentence.js"></script>
 <script>
-// 탭 전환기 — 세 <section>의 hidden만 토글하고, 보이게 된 탭에 `dev:tab-shown`을 알린다(GIS 재마운트용). 그 외 공유 없음.
+// 탭 전환기 — 네 <section>의 hidden만 토글하고, 보이게 된 탭에 `dev:tab-shown`을 알린다(GIS 재마운트용). 그 외 공유 없음.
 (function () {
   const buttons = document.querySelectorAll("nav.tabs [data-tab]");
   function show(tab) {
     buttons.forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
-    ["e2e", "previews", "workbench"].forEach(t => { document.getElementById("tab-" + t).hidden = t !== tab; });
+    ["e2e", "previews", "workbench", "sentence"].forEach(t => { document.getElementById("tab-" + t).hidden = t !== tab; });
     window.scrollTo(0, 0); // 탭마다 문서 높이가 달라 스크롤 위치가 남으면 화면이 튄다
     document.dispatchEvent(new CustomEvent("dev:tab-shown", { detail: { tab } }));
   }

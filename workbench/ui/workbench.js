@@ -26,7 +26,8 @@
   let timer = null;    // 폴링 타이머
 
   const COLORS = { baseline: "var(--p-baseline)", semantic: "var(--p-semantic)", cluster: "var(--p-cluster)",
-    "cluster-concept": "var(--p-cluster-concept)", "semantic-concept": "var(--p-semantic-concept)", "llm-concept": "var(--p-llm-concept)" };
+    "cluster-concept": "var(--p-cluster-concept)", "semantic-concept": "var(--p-semantic-concept)", "llm-concept": "var(--p-llm-concept)",
+    sentence: "var(--p-sentence)" };
   const colorOf = id => COLORS[id] || "var(--p-other)";
   const dot = id => `<span class="dot" style="background:${colorOf(id)}"></span>`;
 
@@ -185,6 +186,15 @@
       opts: [...CONCEPT_COMMON_OPTS,
              { key: "groupShared", label: "조각 공유 개념 묶어 호출", type: "bool", def: true },
              MODEL_OPTS.transcribe, MODEL_OPTS.concept, MODEL_OPTS.generation, MODEL_OPTS.verify] },
+    // ---- 문장 청킹(2026-10-14) — 전사 전체를 문장으로 나눠 임베딩, 인접 거리가 백분위 임계를 넘는 곳이 청크 경계. 청크마다 원문으로 직접 생성 ----
+    sentence: {
+      desc: "문장 임베딩 청킹 — 문장마다 임베딩해 인접 거리(1−cos)가 백분위 임계를 넘는 곳에서 청크를 만들고(LLM 0회), 청크마다 원문으로 직접 생성. 예산은 청크 글자 수 비례(요약·중요도·개념 추출 없음)",
+      opts: [{ key: "percentile", label: "임계 백분위", type: "number", ph: "95", step: "0.5", hint: "거리 분포의 이 백분위를 넘는 경계만 컷" },
+             { key: "maxChars", label: "청크 최대(자)", type: "number", ph: "4000", hint: "초과는 내부 최대 거리에서 재분할" },
+             { key: "minChars", label: "청크 최소(자)", type: "number", ph: "300", hint: "미만은 가까운 이웃에 병합" },
+             { key: "minFragmentChars", label: "문장 최소(자)", type: "number", ph: "20", hint: "미만은 이웃 문장에 병합" },
+             { key: "window", label: "경계 창", type: "number", ph: "1", hint: "1=인접 쌍, 2+=앞뒤 창 평균(TextTiling)" },
+             MODEL_OPTS.transcribe, MODEL_OPTS.generation] },
   };
 
   /* ---------- 파이프라인 팔레트 + 실행 슬롯 ---------- */
@@ -709,8 +719,10 @@
       if (meta.distances) {
         const cuts = new Set(meta.finalCuts || []);
         const max = Math.max(...meta.distances, 1e-9);
-        const unit = meta.fragmentCount != null ? "조각" : "청크";
-        html += `<div class="muted">${meta.window > 1 ? `창 ${esc(meta.window)} 평균` : "인접"} 거리 (1−cos) · median ${num(meta.median)} · MAD ${num(meta.mad)} · target/max/min ${meta.targetChars}/${meta.maxChars}/${meta.minChars}${meta.oversizedSegments && meta.oversizedSegments.length ? " · 과대 세그먼트 " + esc(meta.oversizedSegments.join(",")) : ""}</div>` +
+        const unit = meta.sentenceCount != null ? "문장" : meta.fragmentCount != null ? "조각" : "청크";
+        // 컷 기준 — sentence 는 백분위 임계(threshold), 그 밖은 목표 크기 역산(targetChars)
+        const rule = meta.threshold != null ? `임계 p${esc(meta.percentile)}=${num(meta.threshold)} · max/min ${meta.maxChars}/${meta.minChars}` : `target/max/min ${meta.targetChars}/${meta.maxChars}/${meta.minChars}`;
+        html += `<div class="muted">${meta.window > 1 ? `창 ${esc(meta.window)} 평균` : "인접"} 거리 (1−cos) · median ${num(meta.median)} · MAD ${num(meta.mad)} · ${rule}${meta.sentenceCount != null ? ` · 문장 ${meta.sentenceCount} → 청크 ${(meta.segmentChars || []).length}` : ""}${meta.oversizedSegments && meta.oversizedSegments.length ? " · 과대 세그먼트 " + esc(meta.oversizedSegments.join(",")) : ""}</div>` +
           `<div class="bars">${meta.distances.map((d, i) => `<i class="${cuts.has(i) ? "cut" : ""}" style="height:${(d / max * 100).toFixed(0)}%" title="${unit} ${i}|${i + 1}: ${num(d)}"></i>`).join("")}</div>`;
       }
       if (meta.budget !== undefined && !meta.concepts && !meta.distances) {

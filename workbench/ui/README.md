@@ -93,6 +93,22 @@
 
 마지막에 고른 예산·청킹 값·슬롯 구성(모델 포함)은 `dev.workbench.budget`·`split`·`slots` 에 기억된다.
 
+### 문장 청킹 추적 (`sentence.js`, 접두사 `sc-`)
+워크벤치 `sentence` 파이프라인(문장 임베딩 백분위 임계 청킹 + 청크별 비례 직접 생성)의 **청킹만** 돌려 결과를 추적하는 탭. `POST /api/dev/previews/sentence-split` 하나를 호출하며
+생성 LLM 호출이 없다(pdf·ppt·pptx 는 운영 텍스트 변환 LLM 1회, S3 캐시 재사용). 파이프라인과 같은 `SentenceChunker` 를 쓰므로 여기서 본 청크가 생성에 들어가는 청크와 같다.
+
+1. **파일·옵션** — MD·TXT·PDF·PPT·PPTX 목록(형식별 호출 후 합침). pdf·ppt·pptx 면 변환 모델 드롭다운(`/api/dev/config` 의 `transcribeModels`)이 나타난다.
+   옵션은 슬롯 옵션과 같은 키: `percentile`(임계 백분위, 기본 95 — 거리 분포의 이 백분위를 **초과**하는 경계만 컷), `maxChars`/`minChars`(청크 크기 보정, 기본 4000/300),
+   `minFragmentChars`(이보다 짧은 문장은 이웃 문장에 병합, 기본 20), `window`(경계 창, 1=인접 쌍·2+=TextTiling 창 평균). 비우면 서버 기본값, 입력값은 `dev.sentence.opts` 에 기억.
+2. **결과** — 요약 줄(원본 청크 → 문장 → 청크 수, 임계값, median/MAD, 임계 컷 수 → 크기 보정 후 컷 수, 과대 청크),
+   **경계 거리 막대**(막대 = 문장 i|i+1, 점선 = 임계, ✂ = 최종 컷, 흐린 강조 = 임계는 넘었지만 min 병합으로 사라진 컷),
+   **추적**(청크마다 문장을 순서대로 나열하고 문장 사이 줄에 거리와 컷 사유 — "임계 초과 → 컷" / "임계 이하지만 max 초과 재분할 → 컷" / "임계 초과였으나 min 미만 병합 → 유지" / "임계 이하 → 유지"),
+   **청크 전문**(생성 입력 텍스트 그대로), 원본 JSON 보기·다운로드.
+
+응답 형태: `{fileType, transcribeModelId, sourceChunkCount, sentenceCount, chunkCount, percentile, threshold, window, maxChars, minChars, minFragmentChars, median, mad,
+distances[], initialCuts[], finalCuts[], oversizedSegments[], sentences:[{index, sourceChunk, page, chars, text, distanceToNext, cut}], chunks:[{index, sentenceStart, sentenceEnd, chars, sourceChunks[], text}]}`.
+토큰은 `localStorage["dev.sentence.tokens"]`.
+
 ## 구조
 
 ```
@@ -104,12 +120,13 @@ src/main/resources/devconsole/
 ├── e2e.js          # 서버 워크플로우 탭 (IIFE)
 ├── previews.js     # 청킹 미리보기 탭 (IIFE)
 ├── workbench.js    # 퀴즈 생성 테스트 탭 (IIFE)
+├── sentence.js     # 문장 청킹 추적 탭 (IIFE)
 └── README.md
 ```
 
 - **탭 간 상태 공유 없음** — 로그인·토큰·로그·파일 목록·설정 전부 탭 로컬이다. 각 탭 IIFE 는 자기 `<section>` 안의 DOM 만 조회하고
   (`section.querySelector("#<접두사>-…")`), `createApiClient` 를 따로 만들며, `/api/dev/config` 도 탭마다 따로 읽는다(3회 감수). **로그인도 탭마다** 한다.
-- **탭 전환** — `index.html` 의 전환기가 세 섹션의 `hidden` 만 토글하고 `document` 에 `dev:tab-shown`(`detail.tab`) CustomEvent 를 쏜다.
+- **탭 전환** — `index.html` 의 전환기가 네 섹션의 `hidden` 만 토글하고 `document` 에 `dev:tab-shown`(`detail.tab`) CustomEvent 를 쏜다.
 - **GIS 싱글턴 재마운트 규칙** — Google Identity Services 는 페이지 하나에 콜백 하나뿐이라 마지막 `initialize` 가 이긴다.
   그래서 각 탭은 `dev:tab-shown` 을 받을 때마다 `mountGoogleLogin` 으로 자기 컨테이너에 버튼을 다시 그린다. 보이는 탭의 버튼만 누를 수 있으므로 이 규칙만 지키면 다른 탭 토큰이 섞이지 않는다.
   이것이 탭 간 유일한 공유 자원이다.
@@ -122,6 +139,7 @@ src/main/resources/devconsole/
   | 서버 워크플로우 | `dev.e2e.tokens` |
   | 청킹 미리보기 | `dev.previews.tokens` |
   | 퀴즈 생성 테스트 | `dev.workbench.tokens`, `dev.workbench.model`, `dev.workbench.genModel` |
+  | 문장 청킹 추적 | `dev.sentence.tokens`, `dev.sentence.opts` |
 
   값은 `{accessToken, refreshToken}` JSON. 구 키(`moondeuk_tokens`, `wb.token`, `wb.model`, `wb.genModel`)는 읽지 않는다.
 
@@ -134,7 +152,7 @@ src/main/resources/devconsole/
 `POST/GET /api/exams`, `GET/DELETE /api/exams/{id}`, `PATCH /api/exams/{id}/answers`, `POST /api/exams/{id}/complete`·`/restart`, `GET /api/exams/{id}/result`
 (+ 만능 콘솔로 임의 경로).
 
-**개발자용 API** (`/api/dev/**`, 9개)
+**개발자용 API** (`/api/dev/**`, 10개)
 
 | 메서드·경로 | 인증 | 쓰는 탭 |
 |-------------|------|---------|
@@ -148,8 +166,9 @@ src/main/resources/devconsole/
 | `POST /api/dev/previews/stacked-generate` | Bearer | 청킹 미리보기 4.6 |
 | `POST /api/dev/previews/pdf-split` | Bearer | 청킹 미리보기 4.7 |
 | `POST /api/dev/previews/token-count` | Bearer | 청킹 미리보기 4.8 |
+| `POST /api/dev/previews/sentence-split` | Bearer | 문장 청킹 추적 |
 
-Swagger 는 dev 프로파일에서 그룹 `dev`(`/v3/api-docs/dev`)에 이 9개만, 그룹 `app` 에는 `/api/dev/**` 가 없다.
+Swagger 는 dev 프로파일에서 그룹 `dev`(`/v3/api-docs/dev`)에 이 10개만, 그룹 `app` 에는 `/api/dev/**` 가 없다.
 
 ## 트러블슈팅
 

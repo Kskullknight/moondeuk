@@ -212,4 +212,79 @@ class SegmentQuizGeneratorTest {
             verify(llmClient, never()).rateSegments(eq("gen-model"), anyString(), anyString(), anyInt());
         }
     }
+
+    // 비례 생성 — 중요도 평가(LLM) 없이 세그먼트 글자 수를 가중치로 예산을 나누고 원문으로 바로 생성한다 (워크벤치 문장 파이프라인).
+    @Nested
+    class 비례_생성 {
+
+        private static final List<Chunk> SIZED = List.of(
+                Chunk.of("가".repeat(30)), Chunk.of("나".repeat(10)), Chunk.of("다".repeat(20)));
+
+        @Test
+        void 중요도_평가_없이_글자_수_비례로_배분하고_세그먼트_원문으로_생성한다() {
+            // given — [0,1) 30자, [1,3) 30자, 예산 4 → 2 / 2
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), eq("가".repeat(30)), anyString()))
+                    .thenReturn(List.of(quiz("q1"), quiz("q2")));
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), eq("나".repeat(10) + "\n\n" + "다".repeat(20)), anyString()))
+                    .thenReturn(List.of(quiz("q3"), quiz("q4")));
+
+            // when
+            SegmentGeneration result = generator.generateProportional(SIZED,
+                    List.of(new SegmentSpec(0, 1, ""), new SegmentSpec(1, 3, "")), 4, "gen-model");
+
+            // then
+            verify(llmClient, never()).rateSegments(anyString(), anyString(), anyString(), anyInt());
+            assertThat(result.segments()).extracting(s -> s.allocated()).containsExactly(2, 2);
+            assertThat(result.segments()).extracting(s -> s.weight()).containsExactly(0, 0);
+            assertThat(result.segments()).extracting(s -> s.reason()).containsOnlyNulls();
+            assertThat(result.allQuizzes()).extracting(QuizCommand::question).containsExactly("q1", "q2", "q3", "q4");
+        }
+
+        @Test
+        void 지시문은_배분_수_지시만이고_다른_세그먼트_맥락은_붙지_않는다() {
+            // given
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), anyString()))
+                    .thenReturn(List.of(quiz("q")));
+
+            // when
+            generator.generateProportional(SIZED, List.of(new SegmentSpec(0, 3, "")), 3, "gen-model");
+
+            // then
+            ArgumentCaptor<String> instruction = ArgumentCaptor.forClass(String.class);
+            verify(llmClient).generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), instruction.capture());
+            assertThat(instruction.getValue()).isEqualTo(StackedSummaryPrompts.realProvider().countInstruction(3));
+        }
+
+        @Test
+        void 몫이_0인_세그먼트는_생성을_건너뛰고_기록에는_생성만_남는다() {
+            // given — 30자 vs 10자, 예산 1 → 1 / 0
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), eq("가".repeat(30)), anyString()))
+                    .thenReturn(List.of(quiz("q1")));
+
+            // when
+            SegmentGeneration result = generator.generateProportional(SIZED,
+                    List.of(new SegmentSpec(0, 1, ""), new SegmentSpec(1, 2, "")), 1, "gen-model");
+
+            // then
+            verify(llmClient, never()).generateQuizCommandsFromMarkdown(eq("gen-model"), eq("나".repeat(10)), anyString());
+            assertThat(result.segments()).extracting(s -> s.allocated()).containsExactly(1, 0);
+            assertThat(result.segments().get(1).quizzes()).isEmpty();
+            assertThat(result.calls()).extracting(LlmCallRecord::kind).containsExactly("generate");
+            assertThat(result.calls().get(0).segment()).isEqualTo(1);
+        }
+
+        @Test
+        void 세그먼트당_상한은_비례_배분에도_적용된다() {
+            // given — 상한 8, 단일 세그먼트에 예산 10 → 8
+            when(llmClient.generateQuizCommandsFromMarkdown(eq("gen-model"), anyString(), anyString()))
+                    .thenReturn(List.of(quiz("q")));
+
+            // when
+            SegmentGeneration result = generator.generateProportional(SIZED, List.of(new SegmentSpec(0, 3, "")), 10,
+                    "gen-model");
+
+            // then
+            assertThat(result.segments().get(0).allocated()).isEqualTo(8);
+        }
+    }
 }

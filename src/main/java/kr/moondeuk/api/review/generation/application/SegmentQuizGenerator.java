@@ -73,34 +73,56 @@ public class SegmentQuizGenerator {
 
         List<SegmentQuizzes> results = new ArrayList<>();
         for (int s = 0; s < segments.size(); s++) {
-            SegmentSpec spec = segments.get(s);
             SegmentImportance rating = importance.get(s);
-            int count = allocated.get(s);
-            // 0문항 세그먼트는 출제 가치 없음 — 생성 호출 없이 빈 결과
-            if (count == 0) {
-                results.add(new SegmentQuizzes(s + 1, spec.chunkStart(), spec.chunkEnd(), rating.weight(),
-                        rating.reason(), 0, List.of()));
-                continue;
-            }
-            String markdown = joinChunks(chunks, spec.chunkStart(), spec.chunkEnd());
-            String instruction = promptProvider.countInstruction(count) + "\n\n"
+            String instruction = promptProvider.countInstruction(allocated.get(s)) + "\n\n"
                     + promptProvider.generationContext(allocationInputs, s + 1);
-            long generateStart = System.nanoTime();
-            List<QuizCommand> generated = llmClient.generateQuizCommandsFromMarkdown(generationModelId, markdown,
-                    instruction);
-            long durationMs = elapsedMs(generateStart);
-            // 배분 수 계약을 코드가 강제 — 초과분은 절단하되 조용히 넘어가지 않는다
-            if (generated.size() > count) {
-                log.warn("배분 수 초과 생성 절단 [seg={}, 배분={}, 생성={}]", s + 1, count, generated.size());
-                generated = generated.subList(0, count);
-            }
-            calls.add(new LlmCallRecord("generate", s + 1, generationModelId,
-                    TokenEstimator.estimateTokens(markdown) + TokenEstimator.estimateTokens(instruction),
-                    estimateQuizTokens(generated), durationMs));
-            results.add(new SegmentQuizzes(s + 1, spec.chunkStart(), spec.chunkEnd(), rating.weight(),
-                    rating.reason(), count, generated));
+            results.add(generateSegment(chunks, segments.get(s), s + 1, allocated.get(s), rating.weight(),
+                    rating.reason(), instruction, generationModelId, calls));
         }
         return new SegmentGeneration(results, calls);
+    }
+
+    // 비례 생성 — 중요도 평가(LLM) 없이 세그먼트 글자 수를 가중치로 예산을 나누고 원문으로 바로 생성한다.
+    // 워크벤치 문장 파이프라인용: 청킹 효과만 보기 위해 요약·맥락 지시문을 붙이지 않는다(지시문은 문항 수뿐). weight 0·reason null.
+    public SegmentGeneration generateProportional(List<Chunk> chunks, List<SegmentSpec> segments, int totalBudget,
+                                                  String generationModelId) {
+        List<LlmCallRecord> calls = new ArrayList<>();
+        List<Integer> weights = segments.stream()
+                .map(spec -> joinChunks(chunks, spec.chunkStart(), spec.chunkEnd()).length())
+                .toList();
+        List<Integer> allocated = allocateCounts(weights, totalBudget, maxPerSegment);
+        log.info("세그먼트 문항 비례 배분 [예산={}, 글자수={}, 배분={}]", totalBudget, weights, allocated);
+
+        List<SegmentQuizzes> results = new ArrayList<>();
+        for (int s = 0; s < segments.size(); s++) {
+            results.add(generateSegment(chunks, segments.get(s), s + 1, allocated.get(s), 0, null,
+                    promptProvider.countInstruction(allocated.get(s)), generationModelId, calls));
+        }
+        return new SegmentGeneration(results, calls);
+    }
+
+    // 세그먼트 하나 생성 — 두 경로가 공유하는 0문항 건너뛰기·배분 수 절단·호출 기록 규칙
+    private SegmentQuizzes generateSegment(List<Chunk> chunks, SegmentSpec spec, int segmentNo, int count, int weight,
+                                           String reason, String instruction, String generationModelId,
+                                           List<LlmCallRecord> calls) {
+        // 0문항 세그먼트는 출제 가치 없음 — 생성 호출 없이 빈 결과
+        if (count == 0) {
+            return new SegmentQuizzes(segmentNo, spec.chunkStart(), spec.chunkEnd(), weight, reason, 0, List.of());
+        }
+        String markdown = joinChunks(chunks, spec.chunkStart(), spec.chunkEnd());
+        long generateStart = System.nanoTime();
+        List<QuizCommand> generated = llmClient.generateQuizCommandsFromMarkdown(generationModelId, markdown,
+                instruction);
+        long durationMs = elapsedMs(generateStart);
+        // 배분 수 계약을 코드가 강제 — 초과분은 절단하되 조용히 넘어가지 않는다
+        if (generated.size() > count) {
+            log.warn("배분 수 초과 생성 절단 [seg={}, 배분={}, 생성={}]", segmentNo, count, generated.size());
+            generated = generated.subList(0, count);
+        }
+        calls.add(new LlmCallRecord("generate", segmentNo, generationModelId,
+                TokenEstimator.estimateTokens(markdown) + TokenEstimator.estimateTokens(instruction),
+                estimateQuizTokens(generated), durationMs));
+        return new SegmentQuizzes(segmentNo, spec.chunkStart(), spec.chunkEnd(), weight, reason, count, generated);
     }
 
     // 가중치 비율로 예산을 나눈다 (최대 잉여 반올림, 동률은 앞 세그먼트). weight 0은 항상 0문항.

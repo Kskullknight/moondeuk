@@ -19,7 +19,12 @@ import java.util.stream.IntStream;
 // 이웃에 병합(동률·끝단은 왼쪽). 병합이 max를 넘겨도 허용한다 — 두 패스가 서로를 되돌리지 않아 종료가 보장된다.
 public final class SegmentBoundaryDetector {
 
-    private final int targetChars;
+    // 초기 컷 선택 규칙 — 목표 크기 역산(기본) 또는 백분위 임계(문장 파이프라인). 크기 보정은 공통.
+    private interface CutRule {
+        List<Integer> choose(List<Integer> chunkChars, double[] distances);
+    }
+
+    private final CutRule cutRule;
     private final int maxChars;
     private final int minChars;
 
@@ -28,9 +33,43 @@ public final class SegmentBoundaryDetector {
             throw new IllegalArgumentException("0 < min ≤ target ≤ max 이어야 합니다: min=" + minChars
                     + ", target=" + targetChars + ", max=" + maxChars);
         }
-        this.targetChars = targetChars;
+        this.cutRule = (chunkChars, distances) -> chooseCutsByTarget(targetChars, chunkChars, distances);
         this.maxChars = maxChars;
         this.minChars = minChars;
+    }
+
+    private SegmentBoundaryDetector(CutRule cutRule, int maxChars, int minChars) {
+        this.cutRule = cutRule;
+        this.maxChars = maxChars;
+        this.minChars = minChars;
+    }
+
+    public static SegmentBoundaryDetector byTarget(int targetChars, int maxChars, int minChars) {
+        return new SegmentBoundaryDetector(targetChars, maxChars, minChars);
+    }
+
+    // 백분위 임계 모드 — 거리 분포의 percentile(0 < p ≤ 100, 최근접 순위)을 임계로 두고 그보다 큰(동률 제외) 경계만 초기 컷.
+    // "의미가 바뀌는 곳"을 개수가 아니라 분포 기준으로 고르므로 컷 수가 문서마다 달라진다. 거리가 전부 같으면 컷이 없다.
+    public static SegmentBoundaryDetector byPercentile(double percentile, int maxChars, int minChars) {
+        if (percentile <= 0 || percentile > 100) {
+            throw new IllegalArgumentException("percentile 은 0 초과 100 이하: " + percentile);
+        }
+        if (minChars <= 0 || minChars > maxChars) {
+            throw new IllegalArgumentException("0 < min ≤ max 이어야 합니다: min=" + minChars + ", max=" + maxChars);
+        }
+        return new SegmentBoundaryDetector(
+                (chunkChars, distances) -> chooseCutsByPercentile(percentile, distances), maxChars, minChars);
+    }
+
+    // 최근접 순위 백분위 — 정렬 후 ceil(p/100 × m)번째 값(1-base). m = 0 이면 0.
+    public static double percentile(double[] distances, double percentile) {
+        if (distances.length == 0) {
+            return 0;
+        }
+        double[] sorted = distances.clone();
+        Arrays.sort(sorted);
+        int rank = (int) Math.ceil(percentile / 100 * sorted.length);
+        return sorted[Math.max(0, Math.min(sorted.length, rank) - 1)];
     }
 
     public BoundaryPlan detect(List<Integer> chunkChars, List<float[]> embeddings) {
@@ -59,7 +98,7 @@ public final class SegmentBoundaryDetector {
             throw new IllegalArgumentException("거리 수는 단위 수 − 1 이어야 함: " + distances.length + " vs " + (n - 1));
         }
 
-        List<Integer> initialCuts = chooseCuts(chunkChars, distances);
+        List<Integer> initialCuts = cutRule.choose(chunkChars, distances);
         List<int[]> segments = split(n, initialCuts);
         List<Integer> oversized = resplitOversized(segments, chunkChars, distances);
         mergeUndersized(segments, chunkChars, distances);
@@ -70,7 +109,7 @@ public final class SegmentBoundaryDetector {
     }
 
     // 목표 세그먼트 수 k를 문서 크기에서 역산하고 거리 상위 k−1개를 고른다. 동률은 낮은 인덱스 우선(결정적).
-    private List<Integer> chooseCuts(List<Integer> chunkChars, double[] distances) {
+    private static List<Integer> chooseCutsByTarget(int targetChars, List<Integer> chunkChars, double[] distances) {
         int totalChars = chunkChars.stream().mapToInt(Integer::intValue).sum();
         int k = Math.max(1, Math.min(chunkChars.size(), ceilDiv(totalChars, targetChars)));
         return IntStream.range(0, distances.length).boxed()
@@ -78,6 +117,11 @@ public final class SegmentBoundaryDetector {
                 .limit(k - 1)
                 .sorted()
                 .toList();
+    }
+
+    private static List<Integer> chooseCutsByPercentile(double percentile, double[] distances) {
+        double threshold = percentile(distances, percentile);
+        return IntStream.range(0, distances.length).filter(i -> distances[i] > threshold).boxed().toList();
     }
 
     private static List<int[]> split(int n, List<Integer> cuts) {
