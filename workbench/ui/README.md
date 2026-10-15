@@ -81,7 +81,7 @@
    같은 파일·같은 모델은 S3 텍스트 변환 캐시를 재사용한다. 텍스트 변환 LLM 비용은 LangSmith 에서 슬롯과 별도 키 `transcribe` 로 집계돼 상태 줄에 표시된다.
 2. **파이프라인 팔레트 → 실행 슬롯** — 팔레트 카드의 "슬롯에 추가"로 슬롯(최대 4개)을 만들고 슬롯 카드 안에서 옵션을 바꾼다
    (semantic: target·max·min 자 / cluster: 클러스터당 최소 문항 — 목표 min(개념 수, 예산)을 클러스터 분량 비례로 나누고, 배분은 결과 메타 "문항 배분 [..]"에 표시).
-   **호출 역할별 모델** — 슬롯 옵션 `summaryModelId`·`generationModelId`·`importanceModelId`(세그먼트 중요도 평가)·`conceptModelId`(개념 추출)로
+   **호출 역할별 모델** — 슬롯 옵션 `summaryModelId`·`generationModelId`·`importanceModelId`(세그먼트 중요도 평가)·`conceptModelId`(개념 추출)·`verifyModelId`(규칙 판정)로
    파이프라인 안의 LLM 호출마다 모델을 따로 고른다(드롭다운 "(기본)" = 공통 조건의 실행 기본 모델, importance·concept 미지정은 생성 모델을 따르며 후보는 생성+요약 목록 합집합). 요약 모델은 semantic 에서만 쓰인다(cluster 는 UI 에서 k 방식이 concepts 고정).
    같은 파이프라인을 다른 옵션으로 여러 번 넣을 수 있고, 서버가 `id#n` 키를 붙인다. 옵션 정의는 `PIPELINE_SPECS`(설정에만 있고 여기 없는 파이프라인은 옵션 없이 추가 가능).
    실행 → `POST /api/dev/workbench/runs` body `{ fileId, totalBudget?, split?, slots: [{pipeline, options}] }` (`summaryModelId`·`generationModelId`·`transcribeModelId` 는 실행 기본값으로 선택 — UI 는 보내지 않고 슬롯 옵션으로만 지정).
@@ -169,3 +169,16 @@ Swagger 는 dev 프로파일에서 그룹 `dev`(`/v3/api-docs/dev`)에 이 9개�
 2. 프론트: `index.html` 의 `#tab-previews` 에 카드(`pv-` 접두사 id: 파일 select + fileId 직접 입력 + 파라미터 + 실행 버튼 + 결과 div + 상태 badge)를 추가하고,
    `previews.js` 의 `CARDS` 배열에 카드 키를 넣은 뒤 `$("btn<Name>").onclick` 핸들러를 기존 카드처럼 작성한다(`fileIdOf(card)`·`setBadge`·`preBlock` 재사용).
 3. `README.md` 의 미리보기 표·엔드포인트 표에 한 줄 추가한다.
+
+## 과생성 → 규칙 판정 → 제거 (개념 파이프라인 3갈래, 2026-10-14)
+
+개념 파이프라인(cluster-concept·semantic-concept·llm-concept) 공통 옵션 `overgenerate`(기본 2)·`verify`(기본 켬)·`verifyModelId`(기본 생성 모델).
+개념당 문항 × 배수를 생성하고, 생성 호출마다 판정 호출 1회(같은 원문·담당 개념 + 번호 붙인 문항)로 v5 규칙 위반을 받는다. 코드로 재는
+규칙(Q1·Q2·Q3·A1·A6·A7)은 서버가 먼저 재고, 위반이 하나라도 있으면 제거, 남은 것 중 개념당 문항 수를 넘는 분량은 초과(OVERFLOW)로 제거.
+규칙 ID 는 서버 `QuizRule` 과 같고, 판정 응답이 비거나 깨진 호출은 fail-open(제거 없음, `meta.verify.calls[].error`).
+
+- 결과 열 지표: "생성 → 유지 (규칙 / 초과 제거)", "위반 규칙 상위", "잘못 제거 (사람)".
+- "제거 문항 N" 패널: 규칙별 묶음으로 제거 문항을 보여 주고, 개념 행 아래에도 유지 문항 뒤에 회색·취소선으로 붙는다. 위반 배지에 마우스를 올리면 사유.
+- 제거 문항의 "잘못 제거" 버튼은 `PUT …/grades` 에 키 `r<제거 목록 인덱스>`, 값 `WRONG_REMOVAL` 로 저장된다(판정기 오탐 집계용).
+- `verify` 를 끄면 과생성만 하고 판정·코드 검사·초과 제거를 전부 건너뛴다(대조군). `overgenerate=1`·`verify=false` 가 PR #278 과 같은 동작.
+- `scripts/compare_runs.py` 열: 생성·규칙제거·초과제거·잘못제거(사람).

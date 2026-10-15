@@ -64,16 +64,18 @@ public class ConceptQuizGenerator {
     }
 
     // 문항 하나 — group 은 호출을 맡은 그룹, linkError 는 정상이면 null, overflow 는 개념당 N 을 넘어 나온 문항,
-    // negative 는 모델이 부정형으로 표기한 문항(v5 프롬프트 규칙: 학습 항목당 1문항)
+    // negative 는 모델이 부정형으로 표기한 문항(v5 프롬프트 규칙: 학습 항목당 1문항), call 은 이 문항을 낸 호출(plannedCalls 의 위치)
     public record ConceptQuizResult(QuizCommand quiz, Integer conceptIndex, int group, LinkError linkError,
-                                    boolean overflow, boolean negative) {
+                                    boolean overflow, boolean negative, int call) {
     }
 
     // 호출 하나의 관측 — concepts 는 담당 개념 번호, dropped 는 정제로 버린 수, error 는 파싱 실패 사유(정상이면 null)
     public record CallOutcome(int group, List<Integer> concepts, int returned, int dropped, String error) {
     }
 
-    public record Generation(List<ConceptQuizResult> quizzes, List<LlmCallRecord> calls, List<CallOutcome> outcomes) {
+    // plannedCalls: 실제로 보낸 호출 계획(그룹·담당 개념·원문) — 판정 단계가 같은 원문·개념으로 다시 묻는다
+    public record Generation(List<ConceptQuizResult> quizzes, List<LlmCallRecord> calls, List<CallOutcome> outcomes,
+                             List<Call> plannedCalls) {
     }
 
     public Generation generate(List<Fragment> fragments, ConceptPlan plan, int perConcept, String modelId) {
@@ -84,11 +86,14 @@ public class ConceptQuizGenerator {
     public Generation generate(List<Fragment> fragments, ConceptPlan plan, int perConcept, String modelId,
                                String quizPrompt) {
         List<Call> calls = planCalls(fragments, plan);
-        List<CompletableFuture<CallResult>> futures = calls.stream()
-                .map(call -> CompletableFuture.supplyAsync(
-                        () -> limiter.run(() -> generateOne(call, fragments, plan, perConcept, modelId, quizPrompt)),
-                        executor))
-                .toList();
+        List<CompletableFuture<CallResult>> futures = new ArrayList<>();
+        for (int i = 0; i < calls.size(); i++) {
+            Call call = calls.get(i);
+            int callIndex = i;
+            futures.add(CompletableFuture.supplyAsync(
+                    () -> limiter.run(() -> generateOne(call, callIndex, plan, perConcept, modelId, quizPrompt)),
+                    executor));
+        }
         List<CallResult> results;
         try {
             results = futures.stream().map(CompletableFuture::join).toList();
@@ -110,14 +115,14 @@ public class ConceptQuizGenerator {
                     overflow = count > perConcept;
                 }
                 quizzes.add(new ConceptQuizResult(quiz.quiz(), quiz.conceptIndex(), quiz.group(), quiz.linkError(),
-                        overflow, quiz.negative()));
+                        overflow, quiz.negative(), quiz.call()));
             }
             records.add(result.record());
             outcomes.add(result.outcome());
         }
         log.info("담당 개념 생성 완료 [calls={}, quizzes={}, linkErrors={}, model={}]", calls.size(), quizzes.size(),
                 quizzes.stream().filter(q -> q.linkError() != null).count(), modelId);
-        return new Generation(List.copyOf(quizzes), List.copyOf(records), List.copyOf(outcomes));
+        return new Generation(List.copyOf(quizzes), List.copyOf(records), List.copyOf(outcomes), List.copyOf(calls));
     }
 
     // 개념이 있는 그룹마다 호출 하나. 그룹 원문이 마진을 넘으면 개념마다 그 개념의 조각만으로 호출을 나눈다
@@ -143,8 +148,8 @@ public class ConceptQuizGenerator {
         return calls;
     }
 
-    private CallResult generateOne(Call call, List<Fragment> fragments, ConceptPlan plan, int perConcept,
-                                   String modelId, String quizPrompt) {
+    private CallResult generateOne(Call call, int callIndex, ConceptPlan plan, int perConcept, String modelId,
+                                   String quizPrompt) {
         List<Concept> concepts = call.concepts().stream().map(plan::concept).toList();
         String userPrompt = promptProvider.quizUserPrompt(call.markdown(), concepts, perConcept);
         int maxOutput = Math.min(OUTPUT_TOKENS_CAP,
@@ -173,7 +178,7 @@ public class ConceptQuizGenerator {
                 continue;
             }
             quizzes.add(new ConceptQuizResult(quiz, item.conceptIndex(), call.group(),
-                    plan.linkError(call.group(), item.conceptIndex()), false, item.negative()));
+                    plan.linkError(call.group(), item.conceptIndex()), false, item.negative(), callIndex));
         }
         LlmCallRecord record = new LlmCallRecord("generate", call.group(), modelId,
                 TokenEstimator.estimateTokens(userPrompt), TokenEstimator.estimateTokens(response), durationMs);
@@ -181,7 +186,11 @@ public class ConceptQuizGenerator {
                 error));
     }
 
-    record Call(int group, List<Integer> concepts, String markdown) {
+    // 호출 하나 — group 은 담당 그룹 번호, concepts 는 이 호출에 넘긴 담당 개념 번호, markdown 은 보낸 원문
+    public record Call(int group, List<Integer> concepts, String markdown) {
+        public Call {
+            concepts = List.copyOf(concepts);
+        }
     }
 
     private record CallResult(List<ConceptQuizResult> quizzes, LlmCallRecord record, CallOutcome outcome) {

@@ -8,6 +8,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
+import kr.moondeuk.api.review.workbench.domain.QuizRule;
+import kr.moondeuk.api.review.workbench.domain.Violation;
+import kr.moondeuk.api.review.workbench.domain.Violation.Source;
 
 // 개념 실험의 구조화 응답(completeStructured 가 돌려준 JSON 본문) 파서 — 운영 LlmResponseParser 와 분리해 실험 스키마를
 // 자유롭게 바꾼다. 관대하게 읽는다: 항목 하나의 구조 위반은 그 항목만 버리고, 번호가 없거나 정수가 아니면 null 로 둬
@@ -32,6 +35,49 @@ public final class ConceptJson {
 
         public ConceptQuiz(Integer conceptIndex, QuizCommand quiz) {
             this(conceptIndex, quiz, false);
+        }
+    }
+
+    // 규칙 판정 응답의 문항 하나 — quiz 는 프롬프트의 [문항 n] 번호(1-base), violations 는 JUDGE 출처 위반
+    public record Verdict(int quiz, List<Violation> violations) {
+        public Verdict {
+            violations = List.copyOf(violations);
+        }
+    }
+
+    // 판정 응답 — 번호가 정수가 아닌 항목은 버리고, 모르는 규칙 이름이나 OVERFLOW(코드 전용)는 그 위반만 버린다
+    public List<Verdict> parseVerdicts(String json) {
+        JsonNode root = read(json);
+        List<Verdict> verdicts = new ArrayList<>();
+        for (JsonNode node : array(root, "verdicts")) {
+            if (!node.isObject()) {
+                continue;
+            }
+            JsonNode quiz = node.get("quiz");
+            if (quiz == null || !quiz.isIntegralNumber()) {
+                continue;
+            }
+            List<Violation> violations = new ArrayList<>();
+            for (JsonNode violation : array(node, "violations")) {
+                if (!violation.isObject()) {
+                    continue;
+                }
+                QuizRule rule = ruleOf(text(violation, "rule"));
+                if (rule == null || rule == QuizRule.OVERFLOW) {
+                    continue;
+                }
+                violations.add(new Violation(rule, Source.JUDGE, text(violation, "reason")));
+            }
+            verdicts.add(new Verdict(quiz.intValue(), violations));
+        }
+        return verdicts;
+    }
+
+    private static QuizRule ruleOf(String name) {
+        try {
+            return QuizRule.valueOf(name.strip().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
 

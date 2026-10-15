@@ -173,6 +173,15 @@ th { color: var(--muted); font-weight: 500; font-size: 12px; }
 #tab-workbench .concept.orphan { border-color: var(--warn); }
 #tab-workbench .concept .chead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 #tab-workbench .concept .quiz { border-top: 1px dashed var(--line); }
+/* 과생성 → 규칙 판정 → 제거: 제거 문항은 회색·취소선, 위반 배지는 고정폭 규칙 ID, "잘못 제거" 라벨은 경고색 */
+#tab-workbench .quiz.removed { opacity: .65; }
+#tab-workbench .quiz.removed .question { text-decoration: line-through; font-weight: 500; }
+#tab-workbench .quiz.removed.wrong-removal { opacity: 1; border-left: 2px solid var(--warn); padding-left: 6px; }
+#tab-workbench .quiz.removed .reasons { font-size: 11px; margin: 4px 0 0 18px; }
+#tab-workbench .badge.rule { font-family: ui-monospace, monospace; }
+#tab-workbench .grade button.on.wrong { background: var(--warn); color: #0b1020; border-color: var(--warn); }
+#tab-workbench .removed-panel { margin-top: 8px; }
+#tab-workbench .rule-group { margin: 4px 0 0 8px; }
 #tab-workbench .frags, #tab-workbench .group { margin-top: 4px; }
 #tab-workbench .frag summary { font-size: 12px; color: var(--muted); cursor: pointer; }
 #tab-workbench .frag pre { white-space: pre-wrap; font-size: 12px; margin: 4px 0 6px 12px; padding: 6px 8px; border-left: 2px solid var(--line); color: var(--fg); }

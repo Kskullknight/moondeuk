@@ -282,7 +282,17 @@ public class WorkbenchRunService {
     }
 
     // LangSmith에서 이 실행의 LLM 호출 실사용량·비용을 불러와 파이프라인별로 합산해 저장한다 (내보내기 지연 — 재호출 가능)
-    // 사람 채점 저장 — 슬롯 키와 문항 인덱스가 실행에 있는 것만 받고 verdict는 PASS|FAIL. 통째 교체 후 파일에도 남긴다.
+    // 제거 문항 수 — 개념 파이프라인의 meta.removedQuizzes(없으면 0)
+    private static int removedQuizCount(PipelineOutcome outcome) {
+        if (outcome.result() == null || outcome.result().meta() == null) {
+            return 0;
+        }
+        Object removed = outcome.result().meta().get("removedQuizzes");
+        return removed instanceof java.util.List<?> list ? list.size() : 0;
+    }
+
+    // 사람 채점 저장 — 슬롯 키와 문항 인덱스가 실행에 있는 것만 받고 verdict는 PASS|FAIL|MISMATCH. 통째 교체 후 파일에도 남긴다.
+    // 제거 문항(meta.removedQuizzes)은 "r<인덱스>" 키로 WRONG_REMOVAL(잘못 제거) 라벨만 받는다 — 판정기의 오탐을 사람이 세는 용도.
     public WorkbenchRun grade(String memberId, String runId, Map<String, Map<String, String>> grades) {
         WorkbenchRun run = get(memberId, runId);
         Map<String, Map<String, String>> clean = new java.util.LinkedHashMap<>();
@@ -292,13 +302,25 @@ public class WorkbenchRunService {
                 throw new IllegalArgumentException("실행에 없는 슬롯: " + slot);
             }
             int quizCount = outcome.result() == null ? 0 : outcome.result().quizzes().size();
+            int removedCount = removedQuizCount(outcome);
             Map<String, String> cleanVerdicts = new java.util.LinkedHashMap<>();
             (verdicts == null ? Map.<String, String>of() : verdicts).forEach((index, verdict) -> {
+                boolean removed = index.startsWith("r");
                 int i;
                 try {
-                    i = Integer.parseInt(index);
+                    i = Integer.parseInt(removed ? index.substring(1) : index);
                 } catch (NumberFormatException e) {
                     throw new IllegalArgumentException("문항 인덱스가 정수가 아님: " + index);
+                }
+                if (removed) {
+                    if (i < 0 || i >= removedCount) {
+                        throw new IllegalArgumentException("슬롯 " + slot + "에 없는 제거 문항 인덱스: " + index);
+                    }
+                    if (!"WRONG_REMOVAL".equals(verdict)) {
+                        throw new IllegalArgumentException("제거 문항의 verdict는 WRONG_REMOVAL 만: " + verdict);
+                    }
+                    cleanVerdicts.put(index, verdict);
+                    return;
                 }
                 if (i < 0 || i >= quizCount) {
                     throw new IllegalArgumentException("슬롯 " + slot + "에 없는 문항 인덱스: " + index);

@@ -73,6 +73,10 @@ class ConceptQuizGeneratorTest {
                 .containsExactly(false, true, false, false, false, false, true);
         assertThat(generation.quizzes()).extracting(ConceptQuizResult::group).containsExactly(1, 1, 1, 1, 1, 2, 2);
         assertThat(generation.calls()).extracting(c -> c.segment()).containsExactly(1, 2);
+        // 판정 단계가 같은 원문·담당 개념으로 다시 묻도록 호출 계획을 보존하고, 문항마다 어느 호출에서 나왔는지 남긴다
+        assertThat(generation.plannedCalls()).extracting(Call::group).containsExactly(1, 2);
+        assertThat(generation.plannedCalls().get(0).markdown()).contains("프로세스 설명").contains("PCB 설명");
+        assertThat(generation.quizzes()).extracting(ConceptQuizResult::call).containsExactly(0, 0, 0, 0, 0, 1, 1);
         assertThat(generation.outcomes()).extracting(o -> o.concepts()).containsExactly(List.of(1, 2), List.of(3));
     }
 

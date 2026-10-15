@@ -27,7 +27,8 @@ def grade_counts(run, slot):
         "pass": values.count("PASS"),
         "fail": values.count("FAIL"),
         "mismatch": values.count("MISMATCH"),
-        "graded": len(values),
+        "wrong_removal": values.count("WRONG_REMOVAL"),
+        "graded": len([v for v in values if v != "WRONG_REMOVAL"]),
     }
 
 
@@ -39,6 +40,7 @@ def row_of(run, slot, item, label):
     cost = (run.get("costs") or {}).get(slot) or {}
     grades = grade_counts(run, slot)
     concept = "concepts" in meta and isinstance(meta.get("concepts"), list) and meta.get("conceptGroups") is not None
+    verify = meta.get("verify") if concept and isinstance(meta.get("verify"), dict) else None
     row = {
         "run": label,
         "slot": slot,
@@ -64,6 +66,11 @@ def row_of(run, slot, item, label):
         "cost_usd": cost.get("costUsd"),
         "ungrounded": len(meta.get("ungroundedConcepts") or []) if concept else None,
         "invalid_refs": len(meta.get("invalidFragmentRefs") or []) if concept else None,
+        # 과생성 → 규칙 판정 → 제거 (meta.verify) — 판정을 끈 슬롯은 생성 수만
+        "generated": verify.get("generated") if verify else None,
+        "removed_rule": verify.get("removedByRule") if verify and verify.get("enabled") else None,
+        "removed_overflow": verify.get("removedByOverflow") if verify and verify.get("enabled") else None,
+        "wrong_removal": grades["wrong_removal"] if verify and verify.get("enabled") else None,
     }
     return row
 
@@ -75,6 +82,7 @@ COLUMNS = [
     ("answer_dup_groups", "정답중복"), ("overflow", "초과"), ("orphan_quizzes", "개념밖"),
     ("fragments", "조각"), ("groups", "구간"), ("llm_calls", "호출"), ("est_tokens", "추정토큰"),
     ("duration_s", "초"), ("cost_usd", "비용$"), ("ungrounded", "근거없음"), ("invalid_refs", "범위밖번호"),
+    ("generated", "생성"), ("removed_rule", "규칙제거"), ("removed_overflow", "초과제거"), ("wrong_removal", "잘못제거(사람)"),
 ]
 
 

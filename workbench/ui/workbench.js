@@ -128,6 +128,7 @@
     summary: { key: "summaryModelId", label: "요약 모델", type: "model", source: "summary" },
     importance: { key: "importanceModelId", label: "중요도 모델", type: "model", source: "any", hint: "기본: 생성 모델" },
     concept: { key: "conceptModelId", label: "개념 추출 모델", type: "model", source: "any", hint: "기본: 생성 모델" },
+    verify: { key: "verifyModelId", label: "규칙 판정 모델", type: "model", source: "any", hint: "기본: 생성 모델" },
   };
   // 개념 실험 3갈래 공통 옵션 — 서버 ConceptOptions 기본값과 같다(단락·80자·개념당 3문항·구간당 최대 3개념)
   const CONCEPT_COMMON_OPTS = [
@@ -136,7 +137,17 @@
     { key: "quizzesPerConcept", label: "개념당 문항", type: "number", ph: "3" },
     { key: "maxConceptsPerGroup", label: "구간당 최대 개념", type: "number", ph: "3", hint: "llm-concept 는 미사용" },
     { key: "quizPrompt", label: "생성 프롬프트", type: "select", def: "v4", choices: [["v4", "v4: 운영 시스템 프롬프트"], ["v5", "v5: 실험(학습 항목 식별·유형·검증)"]] },
+    // 과생성 → 규칙 판정 → 제거(2026-10-14): 개념당 문항 × 배수를 생성하고, 생성 호출마다 판정 호출 1회로 v5 규칙 위반·초과분을 제거
+    { key: "overgenerate", label: "과생성 배수", type: "number", ph: "2", hint: "개념당 문항 × 배수 생성 → 판정 후 개념당 문항만 유지" },
+    { key: "verify", label: "규칙 판정으로 제거", type: "bool", def: true },
   ];
+  // 규칙 ID → 짧은 설명(서버 QuizRule 과 같은 ID). 제거 문항 패널의 규칙별 묶음 제목에 쓴다
+  const RULE_TEXT = {
+    Q1: "질문 55자 이내", Q2: "긍정문 단답형·보기 의존 문구 금지", Q3: "질문에 정답 노출 없음", Q4: "비유·예시 코드·출력값 자체를 묻지 않음",
+    Q5: "정답·조건이 자료로 뒷받침", Q6: "담당 개념의 학습 항목 하나만", A1: "정답 45자 이내", A2: "정답·보기 명사구 종결",
+    A3: "보기 4개 같은 범주·구체성", A4: "보기 순서 정답·혼동·같은 범주·인접", A5: "오답은 자료에 비춰 명백히 틀림", A6: "터무니없는·겹치는 보기, 모두 정답 금지",
+    A7: "정답만 유독 길지 않음", X1: "같은 사실 반복 금지", X2: "다른 문항이 정답 노출 금지", N1: "부정형 규칙", OVERFLOW: "개념당 유지 수 초과",
+  };
   const PIPELINE_SPECS = {
     baseline: {
       desc: "문서 통째로 1회 생성(프로덕션 v4 + 예산 문항 수 지시). 요약 모델 미사용",
@@ -160,7 +171,7 @@
              { key: "kMethod", label: "k 결정", type: "select", def: "target", choices: [["target", "target: 총 글자÷목표"], ["dendrogram", "dendrogram: 급증점"], ["fixed", "fixed: 직접 입력"]] },
              { key: "targetChars", label: "묶음 목표(자)", type: "number", ph: "1500", hint: "kMethod=target" },
              { key: "k", label: "k", type: "number", ph: "1", hint: "kMethod=fixed" },
-             MODEL_OPTS.transcribe, MODEL_OPTS.concept, MODEL_OPTS.generation] },
+             MODEL_OPTS.transcribe, MODEL_OPTS.concept, MODEL_OPTS.generation, MODEL_OPTS.verify] },
     "semantic-concept": {
       desc: "개념 실험 ② 시멘틱 청킹 — 조각(단락) 임베딩의 경계 거리로 순서를 지키는 구간 → 구간별 개념 추출 → 전역 병합 → 담당 개념으로 생성",
       opts: [...CONCEPT_COMMON_OPTS,
@@ -168,12 +179,12 @@
              { key: "maxChars", label: "최대(자)", type: "number", ph: "4000" },
              { key: "minChars", label: "최소(자)", type: "number", ph: "300" },
              { key: "window", label: "경계 창", type: "number", ph: "1", hint: "1=인접 쌍, 2+=앞뒤 창 평균(TextTiling)" },
-             MODEL_OPTS.transcribe, MODEL_OPTS.concept, MODEL_OPTS.generation] },
+             MODEL_OPTS.transcribe, MODEL_OPTS.concept, MODEL_OPTS.generation, MODEL_OPTS.verify] },
     "llm-concept": {
       desc: "개념 실험 ③ LLM 개념 분할 — 번호 붙인 조각 전문을 1회 호출해 개념마다 근거 조각 번호를 받음(임베딩 0회) → 조각을 공유하는 개념끼리 한 호출로 생성",
       opts: [...CONCEPT_COMMON_OPTS,
              { key: "groupShared", label: "조각 공유 개념 묶어 호출", type: "bool", def: true },
-             MODEL_OPTS.transcribe, MODEL_OPTS.concept, MODEL_OPTS.generation] },
+             MODEL_OPTS.transcribe, MODEL_OPTS.concept, MODEL_OPTS.generation, MODEL_OPTS.verify] },
   };
 
   /* ---------- 파이프라인 팔레트 + 실행 슬롯 ---------- */
@@ -576,6 +587,10 @@
       ["연결 오류 (자동 / 사람)", id => { const mt = metaOfId(id); if (!isConceptMeta(mt)) return "–"; const g = gradeSummary(r, id); return `${(mt.linkErrors || []).length} / ${g.mismatch}`; }],
       ["정답 중복 묶음 · 초과", id => { const mt = metaOfId(id); return isConceptMeta(mt) ? `${(mt.answerDuplicates || []).length} · ${(mt.overflowQuizzes || []).length}` : "–"; }],
       ["부정형 (개념당 2+)", id => { const mt = metaOfId(id); return isConceptMeta(mt) ? `${(mt.negativeQuizzes || []).length}${(mt.negativeOverConcepts || []).length ? ` <span class="err">(개념 ${esc(mt.negativeOverConcepts.join(","))} 초과)</span>` : ""}` : "–"; }],
+      // 과생성·판정 — meta.verify 가 있는 슬롯만. 판정을 끈 슬롯은 생성 수만
+      ["생성 → 유지 (규칙 / 초과 제거)", id => { const v = metaOfId(id).verify; if (!v) return "–"; return v.enabled ? `${v.generated} → <b>${v.kept}</b> (${v.removedByRule} / ${v.removedByOverflow})` : `${v.generated} <span class="muted">판정 끔</span>`; }],
+      ["위반 규칙 상위 (문항 수)", id => { const v = metaOfId(id).verify; if (!v || !v.enabled) return "–"; const top = Object.entries(v.ruleCounts || {}).sort((a, b) => b[1] - a[1]).slice(0, 3); return top.length ? top.map(([k, n]) => `<span class="badge err rule">${esc(k)}×${n}</span>`).join(" ") + ` <span class="hint">위반 건수 코드 ${v.codeViolations} · 판정 ${v.judgeViolations}</span>` : '<span class="muted">위반 없음</span>'; }],
+      ["잘못 제거 (사람)", id => { const v = metaOfId(id).verify; if (!v || !v.enabled) return "–"; const g = gradeSummary(r, id); return `${g.wrongRemoval} / ${v.removedByRule}${v.removedByRule ? ` <span class="hint">(${(g.wrongRemoval / v.removedByRule * 100).toFixed(0)}%)</span>` : ""}`; }],
       ["LLM 호출", id => callSummary(r.pipelines[id].steps)],
       ["실사용 토큰 (LangSmith)", id => c(id) ? `${Number(c(id).promptTokens).toLocaleString()} / ${Number(c(id).completionTokens).toLocaleString()} · ${c(id).llmCalls}건` : '<span class="muted">미조회</span>'],
       ["비용 $ (LangSmith)", id => c(id) ? `${Number(c(id).costUsd).toFixed(4)}${(c(id).unpricedModels || []).length ? ` <span class="err" title="가격표 미등록: ${esc(c(id).unpricedModels.join(", "))}">⚠ 일부 미산정</span>` : ""}` : '<span class="muted">미조회</span>'],
@@ -624,6 +639,33 @@
         `<span class="grade"><button class="pass${v === "PASS" ? " on" : ""}" data-grade="${esc(id)}" data-idx="${i}" data-verdict="PASS">PASS</button><button class="fail${v === "FAIL" ? " on" : ""}" data-grade="${esc(id)}" data-idx="${i}" data-verdict="FAIL">FAIL</button>${isConceptMeta(mt) ? `<button class="mismatch${v === "MISMATCH" ? " on" : ""}" data-grade="${esc(id)}" data-idx="${i}" data-verdict="MISMATCH" title="문항은 성립하지만 붙은 개념과 묻는 대상이 다름">개념 불일치</button>` : ""}</span></div>` +
         `<ol>${(q.choices || []).map(ch => `<li class="${ch === q.answer ? "ans" : ""}">${esc(ch)}</li>`).join("")}</ol></div>`;
     };
+    // 제거 문항 하나 — 회색·취소선, 위반 규칙 배지(마우스 올리면 사유), 초과 배지, "잘못 제거" 라벨(grades 키 r<k>, WRONG_REMOVAL)
+    const removedQuizHtml = (id, q, k) => {
+      const on = verdictOf(r, id, "r" + k) === "WRONG_REMOVAL";
+      const badges = (q.violations || []).map(v => `<span class="badge err rule" title="${esc(v.reason || "")}">${esc(v.rule)}·${v.source === "CODE" ? "코드" : "판정"}</span>`).join("") +
+        (q.overflow ? '<span class="badge wait" title="규칙은 통과했으나 개념당 유지 수 초과">초과</span>' : "") +
+        (q.linkError ? `<span class="badge err" title="${esc(q.linkError)}">연결 오류</span>` : "");
+      // 초과로만 제거된 문항은 판정 오탐이 아니라 "잘못 제거" 라벨을 받지 않는다(지표 분모가 규칙 제거 수)
+      const labelable = (q.violations || []).some(v => v.rule !== "OVERFLOW");
+      return `<div class="quiz removed${on ? " wrong-removal" : ""}"><div class="question">${esc(q.question)}<span class="badge" title="생성 순서">생성 #${q.index + 1}</span>${badges}` +
+        (labelable ? `<span class="grade"><button class="wrong${on ? " on" : ""}" data-grade="${esc(id)}" data-idx="r${k}" data-verdict="WRONG_REMOVAL" title="사람이 보기에 제거할 이유가 없는 문항">잘못 제거</button></span>` : "") + `</div>` +
+        `<ol>${(q.choices || []).map(ch => `<li class="${ch === q.answer ? "ans" : ""}">${esc(ch)}</li>`).join("")}</ol>` +
+        `${(q.violations || []).length ? `<div class="muted reasons">${(q.violations || []).map(v => `${esc(v.rule)}: ${esc(v.reason || "")}`).join(" · ")}</div>` : ""}</div>`;
+    };
+    const removedOf = id => (metaOfId(id).removedQuizzes || []).map((q, k) => [q, k]);
+    // 제거 문항 패널 — 규칙별 묶음(한 문항이 여러 규칙을 어기면 각 규칙 아래 다시 나온다), 초과는 따로
+    const removedPanelOf = id => {
+      const v = metaOfId(id).verify;
+      if (!v || !v.enabled) return "";
+      const removed = removedOf(id);
+      if (!removed.length) return '<div class="muted top-gap">규칙 판정: 제거된 문항 없음</div>';
+      const byRule = new Map();
+      removed.forEach(([q, k]) => (q.violations || []).forEach(vi => { if (!byRule.has(vi.rule)) byRule.set(vi.rule, []); byRule.get(vi.rule).push([q, k]); }));
+      const sections = [...byRule.entries()].sort((a, b) => b[1].length - a[1].length)
+        .map(([rule, items]) => `<details class="rule-group"><summary><span class="badge err rule">${esc(rule)}</span> ${items.length}문항${RULE_TEXT[rule] ? ` <span class="hint">${esc(RULE_TEXT[rule])}</span>` : ""}</summary>${items.map(([q, k]) => removedQuizHtml(id, q, k)).join("")}</details>`).join("");
+      const errors = (v.calls || []).filter(c => c.error);
+      return `<details class="removed-panel"><summary><b>제거 문항 ${removed.length}</b> <span class="hint">규칙 ${v.removedByRule} · 초과 ${v.removedByOverflow} · 판정 모델 ${esc(v.model || "")}${errors.length ? ` · <span class="err">판정 실패·부분 응답 ${errors.length}건(해당 문항은 판정 없이 유지)</span>` : ""}</span></summary>${sections}${errors.length ? `<div class="muted top-gap">판정 실패: ${errors.map(c => `호출 ${c.call}(구간 ${c.group}) ${esc(c.error)}`).join(" · ")}</div>` : ""}</details>`;
+    };
     const quizzesOf = id => `<details${isConceptMeta(metaOfId(id)) ? "" : " open"}><summary><b>${quizzesOfId(id).length}문항</b>${isConceptMeta(metaOfId(id)) ? ' <span class="hint">(개념별 보기는 아래 "개념 → 조각 → 문항")</span>' : ""}</summary>` +
       quizzesOfId(id).map((q, i) => quizHtml(id, q, i, true)).join("") + "</details>";
 
@@ -636,12 +678,14 @@
       const rowsHtml = mt.concepts.map(cpt => {
         const mine = quizzes.map((q, i) => [q, i]).filter(([q]) => q.conceptIndex === cpt.index);
         return `<div class="concept${mine.length ? "" : " missing"}"><div class="chead"><b>[${cpt.index}] ${esc(cpt.name)}</b> <span class="muted">${esc(cpt.definition)}</span>` +
-          `<span class="grow"></span><span class="badge">구간 ${cpt.group}</span>${cpt.mergedFrom && cpt.mergedFrom.length ? `<span class="badge" title="병합 전 후보 번호">병합 ${esc(cpt.mergedFrom.join("+"))}</span>` : ""}<span class="badge ${mine.length ? "ok" : "err"}">${mine.length}/${cpt.planned}문항</span></div>` +
+          `<span class="grow"></span><span class="badge">구간 ${cpt.group}</span>${cpt.mergedFrom && cpt.mergedFrom.length ? `<span class="badge" title="병합 전 후보 번호">병합 ${esc(cpt.mergedFrom.join("+"))}</span>` : ""}<span class="badge ${mine.length ? "ok" : "err"}">${mine.length}/${cpt.planned}문항</span>${cpt.generatedCount != null && (cpt.removedCount || cpt.generatedCount !== mine.length) ? `<span class="hint">생성 ${cpt.generatedCount} · 제거 ${cpt.removedCount || 0}</span>` : ""}</div>` +
           `<details class="frags"><summary class="muted">근거 조각 ${cpt.fragments.length}개</summary>${cpt.fragments.map(fi => fragmentHtml(mt, fi)).join("")}</details>` +
-          (mine.length ? mine.map(([q, i]) => quizHtml(id, q, i, false)).join("") : '<div class="err">미출제</div>') + "</div>";
+          (mine.length ? mine.map(([q, i]) => quizHtml(id, q, i, false)).join("") : '<div class="err">미출제</div>') +
+          removedOf(id).filter(([q]) => q.conceptIndex === cpt.index).map(([q, k]) => removedQuizHtml(id, q, k)).join("") + "</div>";
       }).join("");
       const orphans = quizzes.map((q, i) => [q, i]).filter(([q]) => q.conceptIndex == null);
-      const orphanHtml = orphans.length ? `<div class="concept orphan"><div class="chead"><b>개념에 연결되지 않은 문항 ${orphans.length}</b> <span class="hint">응답 conceptIndex 가 없거나 담당 밖</span></div>${orphans.map(([q, i]) => quizHtml(id, q, i, false)).join("")}</div>` : "";
+      const orphanRemoved = removedOf(id).filter(([q]) => q.conceptIndex == null);
+      const orphanHtml = orphans.length || orphanRemoved.length ? `<div class="concept orphan"><div class="chead"><b>개념에 연결되지 않은 문항 ${orphans.length}${orphanRemoved.length ? ` (+제거 ${orphanRemoved.length})` : ""}</b> <span class="hint">응답 conceptIndex 가 없거나 담당 밖</span></div>${orphans.map(([q, i]) => quizHtml(id, q, i, false)).join("")}${orphanRemoved.map(([q, k]) => removedQuizHtml(id, q, k)).join("")}</div>` : "";
       const ungrounded = (mt.ungroundedConcepts || []).length ? `<div class="muted top-gap">근거 조각이 없어 제외된 개념: ${mt.ungroundedConcepts.map(u => esc(u.name)).join(", ")}</div>` : "";
       return `<details open class="concepts"><summary><b>개념 → 조각 → 문항</b> <span class="hint">${mt.conceptCount}개념 · 커버 ${mt.coverage ? mt.coverage.withQuiz.length : "–"} · 미출제 ${mt.coverage ? mt.coverage.without.length : "–"}</span></summary>${rowsHtml}${orphanHtml}${ungrounded}</details>`;
     };
@@ -703,9 +747,10 @@
       const slot = slotOf(r, id);
       const head = `<div class="head">${dot(pipelineOf(r, id))}${esc(id)} <span class="chip ${esc(p.status)}">${esc(p.status)}</span></div><div class="opt-lines">${optionLinesHtml(pipelineOf(r, id), slot ? slot.options : {})}</div>`;
       if (p.status !== "SUCCEEDED") return `<div class="col">${head}<div class="err">${esc(p.error || "")}</div></div>`;
-      return `<div class="col">${head}${metricsOf(id)}${conceptsOf(id)}${groupsPanelOf(id)}${quizzesOf(id)}${allocationOf(id)}${metaOf(id)}</div>`;
+      return `<div class="col">${head}${metricsOf(id)}${removedPanelOf(id)}${conceptsOf(id)}${groupsPanelOf(id)}${quizzesOf(id)}${allocationOf(id)}${metaOf(id)}</div>`;
     }).join("") || '<span class="muted">결과 없음</span>';
-    section.querySelectorAll("#wb-slotResults [data-grade]").forEach(b => b.onclick = () => toggleGrade(b.dataset.grade, +b.dataset.idx, b.dataset.verdict));
+    // data-idx 는 유지 문항이면 정수, 제거 문항이면 "r<k>" — 그대로 문자열 키로 쓴다
+    section.querySelectorAll("#wb-slotResults [data-grade]").forEach(b => b.onclick = () => toggleGrade(b.dataset.grade, b.dataset.idx, b.dataset.verdict));
 
     $("raw").textContent = JSON.stringify(r, null, 2);
   }
@@ -716,8 +761,9 @@
     const total = (r.pipelines[id].quizzes || []).length;
     const v = Object.values((r.grades && r.grades[id]) || {});
     const pass = v.filter(x => x === "PASS").length, fail = v.filter(x => x === "FAIL").length,
-      mismatch = v.filter(x => x === "MISMATCH").length;   // 개념 불일치 — 문항은 성립, 붙은 개념이 다름(개념 실험의 연결 오류 라벨)
-    return { total, pass, fail, mismatch, graded: pass + fail + mismatch };
+      mismatch = v.filter(x => x === "MISMATCH").length,   // 개념 불일치 — 문항은 성립, 붙은 개념이 다름(개념 실험의 연결 오류 라벨)
+      wrongRemoval = v.filter(x => x === "WRONG_REMOVAL").length;   // 제거 문항(r<k> 키) 라벨 — 유지 문항 채점 수에는 안 센다
+    return { total, pass, fail, mismatch, wrongRemoval, graded: pass + fail + mismatch };
   }
   let gradeTimer = null;
   function toggleGrade(id, i, verdict) {

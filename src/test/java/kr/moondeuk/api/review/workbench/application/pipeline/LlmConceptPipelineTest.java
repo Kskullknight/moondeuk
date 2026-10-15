@@ -23,6 +23,7 @@ import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.Segmente
 import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.Segmentation;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptPromptProvider;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizGenerator;
+import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizVerifier;
 import kr.moondeuk.api.review.workbench.application.pipeline.LlmConceptPipeline.Planned;
 import kr.moondeuk.api.review.workbench.domain.ConceptPlan;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
@@ -36,8 +37,9 @@ class LlmConceptPipelineTest {
     private final LlmClient llmClient = mock(LlmClient.class);
     private final ConceptPromptProvider prompts = ConceptPrompts.realProvider();
     private final LlmConcurrencyLimiter limiter = new LlmConcurrencyLimiter(4);
+    private final ConceptQuizVerifier verifier = new ConceptQuizVerifier(llmClient, prompts, new SyncTaskExecutor(), limiter);
     private final LlmConceptPipeline pipeline = new LlmConceptPipeline(llmClient, prompts, limiter,
-            new ConceptQuizGenerator(llmClient, prompts, new SyncTaskExecutor(), limiter, 100_000), 200_000);
+            new ConceptQuizGenerator(llmClient, prompts, new SyncTaskExecutor(), limiter, 100_000), verifier, 200_000);
 
     // 조각: [1] 프로세스 [2] PCB (청크 0) / [3] 스레드 (청크 1)
     private static final List<Chunk> CHUNKS = List.of(
@@ -74,7 +76,13 @@ class LlmConceptPipelineTest {
         assertThat(result.quizzes().get(2).provenance().chunks()).containsExactly(1);
         assertThat(result.groups()).hasSize(2);
         assertThat(result.groups().get(0).chunks()).containsExactly(0);
-        assertThat(result.steps()).extracting(s -> s.kind()).containsExactly("segment", "generate", "generate");
+        // 기본 옵션은 과생성 2배·판정 켬 — 생성 호출마다 판정 호출이 따르고, 판정 응답이 없으면(mock null) 아무도 안 지운다
+        assertThat(result.steps()).extracting(s -> s.kind()).containsExactly("segment", "generate", "generate", "verify", "verify");
+        assertThat(result.quizzes()).hasSize(3);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> verify = (Map<String, Object>) result.meta().get("verify");
+        assertThat(verify).containsEntry("enabled", true).containsEntry("kept", 3);
+        assertThat((List<?>) result.meta().get("removedQuizzes")).isEmpty();
         assertThat(result.meta().get("conceptCount")).isEqualTo(3);
         assertThat(result.meta().get("rawConceptCount")).isEqualTo(4);
         assertThat(result.meta().get("invalidFragmentRefs")).isEqualTo(List.of(9));
@@ -112,7 +120,7 @@ class LlmConceptPipelineTest {
     @Test
     void 입력이_토큰_마진을_넘으면_호출_전에_실패한다() {
         LlmConceptPipeline tiny = new LlmConceptPipeline(llmClient, prompts, limiter,
-                new ConceptQuizGenerator(llmClient, prompts, new SyncTaskExecutor(), limiter, 100_000), 10);
+                new ConceptQuizGenerator(llmClient, prompts, new SyncTaskExecutor(), limiter, 100_000), verifier, 10);
 
         assertThatThrownBy(() -> tiny.run(CHUNKS, context(Map.of())))
                 .isInstanceOf(IllegalStateException.class)

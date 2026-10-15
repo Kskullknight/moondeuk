@@ -108,15 +108,17 @@ class PipelinesTest {
             assertThat(plain.generationModel()).isEqualTo("gen");
             assertThat(plain.importanceModel()).isEqualTo("gen");
             assertThat(plain.conceptModel()).isEqualTo("gen");
+            assertThat(plain.verifyModel()).isEqualTo("gen");
 
             // 옵션 지정 → 옵션. 빈 문자열은 미지정. importance 미지정이면 슬롯이 덮어쓴 생성 모델을 따른다
             PipelineContext overridden = new PipelineContext(() -> List.of(), "sum", "gen", 1, Map.of(
                     "summaryModelId", " slot-sum ", "generationModelId", "slot-gen", "conceptModelId", "slot-concept",
-                    "importanceModelId", ""));
+                    "importanceModelId", "", "verifyModelId", "slot-verify"));
             assertThat(overridden.summaryModel()).isEqualTo("slot-sum");
             assertThat(overridden.generationModel()).isEqualTo("slot-gen");
             assertThat(overridden.importanceModel()).isEqualTo("slot-gen");
             assertThat(overridden.conceptModel()).isEqualTo("slot-concept");
+            assertThat(overridden.verifyModel()).isEqualTo("slot-verify");
 
             // 실행 생성 모델 null + 옵션 없음 → 생성 계열 전부 null (운영 실행은 WorkbenchRunService 가 기본 생성 모델로 채워 넘긴다)
             PipelineContext production = new PipelineContext(() -> List.of(), "sum", null, 1, Map.of());

@@ -13,6 +13,8 @@ import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Component;
 
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
+import kr.moondeuk.api.review.quiz.domain.QuizCommand;
+import kr.moondeuk.api.review.workbench.domain.QuizRule;
 import kr.moondeuk.api.review.workbench.domain.ConceptPlan.Concept;
 import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
 
@@ -28,6 +30,7 @@ public class ConceptPromptProvider {
     private final String generationInstructionTemplate;
     private final String segmentationUserTemplate;
     private final String quizSystemPromptV5;
+    private final String verifyUserTemplate;
     private final QuizPromptProvider quizPromptProvider;
 
     public ConceptPromptProvider(
@@ -37,6 +40,7 @@ public class ConceptPromptProvider {
             @Value("classpath:prompts/concept-generation-instruction.st") Resource generationInstructionResource,
             @Value("classpath:prompts/concept-segmentation-user.st") Resource segmentationUserResource,
             @Value("classpath:prompts/quiz-system-v5.st") Resource quizSystemV5Resource,
+            @Value("classpath:prompts/concept-verify-user.st") Resource verifyUserResource,
             QuizPromptProvider quizPromptProvider) {
         this.jsonSystemPrompt = read(jsonSystemResource);
         this.groupExtractUserTemplate = read(groupExtractUserResource);
@@ -44,6 +48,7 @@ public class ConceptPromptProvider {
         this.generationInstructionTemplate = read(generationInstructionResource);
         this.segmentationUserTemplate = read(segmentationUserResource);
         this.quizSystemPromptV5 = read(quizSystemV5Resource);
+        this.verifyUserTemplate = read(verifyUserResource);
         this.quizPromptProvider = quizPromptProvider;
     }
 
@@ -95,6 +100,33 @@ public class ConceptPromptProvider {
         String instruction = new PromptTemplate(generationInstructionTemplate)
                 .render(Map.of("concepts", lines, "perConcept", perConcept));
         return markdown + "\n\n" + quizPromptProvider.userPrompt("") + "\n\n" + instruction;
+    }
+
+    // 판정 대상 문항 하나 — 보기는 생성 응답 순서 그대로(v5 규칙: 1 정답·2 혼동·3 같은 범주·4 인접), negative 는 모델 표기
+    public record VerifyQuiz(QuizCommand quiz, boolean negative) {
+    }
+
+    // 규칙 판정 사용자 프롬프트 — 생성 호출과 같은 원문·담당 개념 + 규칙표(QuizRule.checklist) + 번호 붙인 문항. 시스템 프롬프트는
+    // jsonSystemPrompt(). 템플릿 자리표시자는 document·concepts·rules·quizzes (템플릿 본문에 리터럴 중괄호를 두면 StringTemplate 이 거부한다)
+    public String verifyUserPrompt(String markdown, List<Concept> concepts, List<VerifyQuiz> quizzes) {
+        String conceptLines = concepts.stream()
+                .map(c -> "[%d] %s: %s".formatted(c.index(), c.name(), c.definition()))
+                .collect(Collectors.joining("\n"));
+        StringBuilder quizLines = new StringBuilder();
+        for (int i = 0; i < quizzes.size(); i++) {
+            VerifyQuiz item = quizzes.get(i);
+            QuizCommand quiz = item.quiz();
+            quizLines.append("[문항 ").append(i + 1).append("]\n질문: ").append(quiz.question()).append('\n');
+            for (int c = 0; c < quiz.choices().size(); c++) {
+                quizLines.append(c + 1).append(". ").append(quiz.choices().get(c)).append('\n');
+            }
+            quizLines.append("정답: ").append(quiz.answer()).append("\nnegative: ").append(item.negative()).append("\n\n");
+        }
+        return new PromptTemplate(verifyUserTemplate).render(Map.of(
+                "document", markdown == null ? "" : markdown,
+                "concepts", conceptLines,
+                "rules", QuizRule.checklist(),
+                "quizzes", quizLines.toString().strip()));
     }
 
     // 병합 전 후보 개념 — index 는 전 구간을 통틀어 1-base, group 은 1-base 구간 번호

@@ -11,6 +11,9 @@ import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.ConceptQuiz;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.MergeGroup;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.Segmentation;
+import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.Verdict;
+import kr.moondeuk.api.review.workbench.domain.QuizRule;
+import kr.moondeuk.api.review.workbench.domain.Violation.Source;
 
 // 개념 실험 구조화 응답 파서 — 관대하게 읽고(항목 하나의 위반은 그 항목만), JSON 자체가 깨졌을 때만 예외
 class ConceptJsonTest {
@@ -71,5 +74,32 @@ class ConceptJsonTest {
                 .containsExactly("PCB", "프로세스 제어 블록: 자료구조");
         assertThat(ConceptJson.splitNameDefinition("스레드")).containsExactly("스레드", "");
         assertThat(ConceptJson.splitNameDefinition("fork()： 복사")).containsExactly("fork()", "복사");
+    }
+
+    @Test
+    void 판정_응답은_문항_번호와_위반을_읽고_모르는_규칙_정수_아닌_번호는_버린다() {
+        List<Verdict> verdicts = json.parseVerdicts("""
+                {"verdicts":[
+                  {"quiz":1,"violations":[{"rule":"A5","reason":"보기 3도 정답 가능"},{"rule":"ZZ","reason":"x"}]},
+                  {"quiz":2,"violations":[]},
+                  {"quiz":"3","violations":[{"rule":"Q1","reason":"길다"}]},
+                  {"quiz":4,"violations":[{"rule":"OVERFLOW","reason":"코드 전용 규칙은 무시"}]}
+                ]}
+                """);
+
+        assertThat(verdicts).hasSize(3);
+        assertThat(verdicts.get(0).quiz()).isEqualTo(1);
+        assertThat(verdicts.get(0).violations()).hasSize(1);
+        assertThat(verdicts.get(0).violations().get(0).rule()).isEqualTo(QuizRule.A5);
+        assertThat(verdicts.get(0).violations().get(0).source()).isEqualTo(Source.JUDGE);
+        assertThat(verdicts.get(0).violations().get(0).reason()).isEqualTo("보기 3도 정답 가능");
+        assertThat(verdicts.get(1).violations()).isEmpty();
+        assertThat(verdicts.get(2).quiz()).isEqualTo(4);
+        assertThat(verdicts.get(2).violations()).isEmpty();
+    }
+
+    @Test
+    void 판정_응답에_verdicts_가_없으면_빈_목록() {
+        assertThat(json.parseVerdicts("{}")).isEmpty();
     }
 }

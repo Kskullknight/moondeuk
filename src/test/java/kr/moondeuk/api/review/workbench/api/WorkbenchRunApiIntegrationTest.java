@@ -173,13 +173,17 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
             llmClient.structuredResponses.put("quizzes_with_concept", new java.util.ArrayDeque<>(List.of("""
                     {"quizzes":[{"conceptIndex":1,"question":"질문?","answer":"정답","choices":["정답","오답1","오답2","오답3"]}]}
                     """)));
+            // 규칙 판정 응답은 모든 호출의 1번 문항에 A5 — 판정을 켠 슬롯(cluster·semantic)은 문항이 전부 제거되고 llm-concept 는 판정을 꺼 그대로
+            llmClient.structuredResponses.put("quiz_verdicts", new java.util.ArrayDeque<>(List.of("""
+                    {"verdicts":[{"quiz":1,"violations":[{"rule":"A5","reason":"오답1 도 자료상 정답"}]}]}
+                    """)));
             MvcResult started = mockMvc.perform(post("/api/dev/workbench/runs")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
                                     {"fileId": "%s", "slots": [{"pipeline": "cluster-concept", "options": {"minFragmentChars": 1}},
                                                                {"pipeline": "semantic-concept", "options": {"minFragmentChars": 1}},
-                                                               {"pipeline": "llm-concept", "options": {"minFragmentChars": 1}}]}
+                                                               {"pipeline": "llm-concept", "options": {"minFragmentChars": 1, "verify": false}}]}
                                     """.formatted(fileId)))
                     .andExpect(status().isAccepted())
                     .andReturn();
@@ -207,7 +211,16 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.pipelines.cluster-concept.meta.concepts.length()").value(3))
                     .andExpect(jsonPath("$.pipelines.cluster-concept.meta.conceptCountBeforeMerge").value(3))
                     .andExpect(jsonPath("$.pipelines.cluster-concept.meta.kSource").value("target"))
-                    .andExpect(jsonPath("$.pipelines.cluster-concept.quizzes[0].conceptIndex").value(1))
+                    .andExpect(jsonPath("$.pipelines.llm-concept.meta.verify.enabled").value(false))
+                    .andExpect(jsonPath("$.pipelines.llm-concept.meta.removedQuizzes.length()").value(0))
+                    .andExpect(jsonPath("$.pipelines.cluster-concept.quizzes.length()").value(0))
+                    .andExpect(jsonPath("$.pipelines.cluster-concept.meta.verify.enabled").value(true))
+                    .andExpect(jsonPath("$.pipelines.cluster-concept.meta.verify.removedByRule").value(1))
+                    .andExpect(jsonPath("$.pipelines.cluster-concept.meta.removedQuizzes[0].conceptIndex").value(1))
+                    .andExpect(jsonPath("$.pipelines.cluster-concept.meta.removedQuizzes[0].question").value("질문?"))
+                    .andExpect(jsonPath("$.pipelines.cluster-concept.meta.removedQuizzes[0].violations[0].rule").value("A5"))
+                    .andExpect(jsonPath("$.pipelines.cluster-concept.meta.removedQuizzes[0].violations[0].source").value("JUDGE"))
+                    .andExpect(jsonPath("$.pipelines.cluster-concept.steps[?(@.kind == 'verify')]").isNotEmpty())
                     .andExpect(jsonPath("$.pipelines.semantic-concept.meta.window").value(1))
                     .andExpect(jsonPath("$.pipelines.semantic-concept.meta.finalCuts").isArray())
                     .andExpect(jsonPath("$.pipelines.semantic-concept.meta.fragments[0].preview").isString());
@@ -216,9 +229,10 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
             mockMvc.perform(put("/api/dev/workbench/runs/" + runId + "/grades")
                             .header("Authorization", "Bearer " + token)
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"llm-concept\": {\"0\": \"MISMATCH\"}}"))
+                            .content("{\"llm-concept\": {\"0\": \"MISMATCH\"}, \"cluster-concept\": {\"r0\": \"WRONG_REMOVAL\"}}"))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.grades.llm-concept.0").value("MISMATCH"));
+                    .andExpect(jsonPath("$.grades.llm-concept.0").value("MISMATCH"))
+                    .andExpect(jsonPath("$.grades.cluster-concept.r0").value("WRONG_REMOVAL"));
         }
 
         @Test

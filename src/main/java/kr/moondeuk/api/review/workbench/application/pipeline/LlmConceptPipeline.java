@@ -21,6 +21,7 @@ import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.Segmenta
 import kr.moondeuk.api.review.workbench.application.concept.ConceptOptions;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptPromptProvider;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizGenerator;
+import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizVerifier;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptResults;
 import kr.moondeuk.api.review.workbench.domain.ConceptPlan;
 import kr.moondeuk.api.review.workbench.domain.ConceptPlan.Concept;
@@ -45,6 +46,7 @@ public class LlmConceptPipeline implements QuizPipeline {
     private final ConceptPromptProvider promptProvider;
     private final LlmConcurrencyLimiter limiter;
     private final ConceptQuizGenerator quizGenerator;
+    private final ConceptQuizVerifier verifier;
     private final int maxInputTokens;
     private final ConceptJson json = new ConceptJson();
 
@@ -52,11 +54,13 @@ public class LlmConceptPipeline implements QuizPipeline {
                               ConceptPromptProvider promptProvider,
                               LlmConcurrencyLimiter limiter,
                               ConceptQuizGenerator quizGenerator,
+                              ConceptQuizVerifier verifier,
                               @Value("${app.review.generation.cluster.extract-max-input-tokens}") int maxInputTokens) {
         this.llmClient = llmClient;
         this.promptProvider = promptProvider;
         this.limiter = limiter;
         this.quizGenerator = quizGenerator;
+        this.verifier = verifier;
         this.maxInputTokens = maxInputTokens;
     }
 
@@ -93,14 +97,16 @@ public class LlmConceptPipeline implements QuizPipeline {
                 planned.plan().groups().size(), planned.invalidRefs().size());
 
         ConceptQuizGenerator.Generation generation = quizGenerator.generate(fragments, planned.plan(),
-                options.quizzesPerConcept(), context.generationModel(), options.quizPrompt());
+                options.generatedPerConcept(), context.generationModel(), options.quizPrompt());
+        ConceptQuizVerifier.Verification verification = verifier.verify(planned.plan(), generation, options,
+                context.verifyModel());
 
         Map<String, Object> extra = new LinkedHashMap<>();
         extra.put("groupShared", groupShared);
         extra.put("rawConceptCount", segmentation.concepts().size());
         extra.put("invalidFragmentRefs", planned.invalidRefs());
         extra.put("ungroundedConcepts", planned.ungrounded());
-        return ConceptResults.build(fragments, planned.plan(), generation, List.of(segmentCall),
+        return ConceptResults.build(fragments, planned.plan(), generation, verification, List.of(segmentCall),
                 segmentation.learningGoal(), options.fragmentUnit(), options.quizzesPerConcept(), extra);
     }
 

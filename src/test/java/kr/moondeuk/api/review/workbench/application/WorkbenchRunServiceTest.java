@@ -571,6 +571,29 @@ class WorkbenchRunServiceTest {
     }
 
     @Test
+    void 제거_문항은_r_인덱스_키로_잘못_제거_라벨만_받는다() {
+        // given — 유지 문항 1개, 제거 문항 1개(meta.removedQuizzes)
+        QuizPipeline verified = pipeline("verified", ctx -> new PipelineResult(
+                List.of(new PipelineResult.GeneratedQuiz("q1", "a", List.of("a", "b", "c", "d"), null)),
+                List.of(), List.of(), Map.of("removedQuizzes", List.of(Map.of("index", 1, "question", "q2")))));
+        WorkbenchRunService service = service(verified);
+        WorkbenchRun run = service.start(MEMBER, FILE, List.of("verified"), "model", Map.of());
+
+        // when
+        WorkbenchRun graded = service.grade(MEMBER, run.runId(),
+                Map.of("verified", Map.of("0", "PASS", "r0", "WRONG_REMOVAL")));
+
+        // then — 제거 문항 라벨은 removedQuizzes 범위 안에서 WRONG_REMOVAL 만, 유지 문항 키에는 못 쓴다
+        assertThat(graded.grades().get("verified")).containsEntry("0", "PASS").containsEntry("r0", "WRONG_REMOVAL");
+        assertThatThrownBy(() -> service.grade(MEMBER, run.runId(), Map.of("verified", Map.of("r1", "WRONG_REMOVAL"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.grade(MEMBER, run.runId(), Map.of("verified", Map.of("r0", "PASS"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.grade(MEMBER, run.runId(), Map.of("verified", Map.of("0", "WRONG_REMOVAL"))))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void 청킹_오버라이드가_없으면_기본값으로_분할한다() {
         WorkbenchRun run = service(okPipeline).start(MEMBER, FILE, List.of("ok"), "model", null, null, Map.of(), null);
 

@@ -19,6 +19,7 @@ public final class ConceptPrompts {
                 new ClassPathResource("prompts/concept-generation-instruction.st"),
                 new ClassPathResource("prompts/concept-segmentation-user.st"),
                 new ClassPathResource("prompts/quiz-system-v5.st"),
+                new ClassPathResource("prompts/concept-verify-user.st"),
                 new QuizPromptProvider(new ClassPathResource("prompts/quiz-system.st"),
                         new ClassPathResource("prompts/quiz-user.st")));
     }

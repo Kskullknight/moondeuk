@@ -97,6 +97,42 @@ public final class LlmSchemas {
             }
             """;
 
+    // 개념 단위 생성 실험 — 과생성 문항의 규칙 판정 응답. quiz 는 프롬프트의 [문항 n] 번호(1-base), rule 은 QuizRule 이름
+    // (OVERFLOW 는 코드 전용이라 제외). 위반이 없는 문항도 빈 violations 로 돌려받아 "봤는데 문제없음" 과 "응답 누락" 을 가른다.
+    public static final String QUIZ_VERDICTS_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "verdicts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "quiz": {"type": "integer", "description": "판정한 문항 번호([문항 n] 의 n)"},
+                      "violations": {
+                        "type": "array",
+                        "description": "이 문항이 어긴 규칙들. 없으면 빈 배열",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "rule": {"type": "string", "enum": ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "X1", "X2", "N1"], "description": "규칙표의 ID"},
+                            "reason": {"type": "string", "description": "무엇이 어떻게 어겼는지 한 줄. 자료·보기 번호를 들어 구체적으로"}
+                          },
+                          "required": ["rule", "reason"],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": ["quiz", "violations"],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": ["verdicts"],
+              "additionalProperties": false
+            }
+            """;
+
     // 개념 단위 생성 실험 — 구간별로 뽑은 개념 목록을 전역에서 같은 개념끼리 묶는 병합 응답. members 는 입력 목록의 1-base 번호.
     public static final String CONCEPT_MERGE_SCHEMA = """
             {
