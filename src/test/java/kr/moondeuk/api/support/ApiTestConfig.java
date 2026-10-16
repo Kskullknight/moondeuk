@@ -125,4 +125,20 @@ public class ApiTestConfig {
     public RemoteImageDownloader fakeRemoteImageDownloader() {
         return new FakeRemoteImageDownloader();
     }
+
+    // 브로드캐스트 푸시(DEV-619) — 실 FCM/APNS 호출 없이 발송을 기록한다
+    // (운영 센더는 키 미설정으로 ready=false, 이 빈이 유일한 ready 센더가 된다.
+    //  기존 리마인더 cron은 test application.properties에서 "-"로 꺼 둔다)
+    @Bean
+    public RecordingReminderSender recordingReminderSender() {
+        return new RecordingReminderSender();
+    }
+
+    // 브로드캐스트 푸시(DEV-619) — reminder_sent 계측 발행을 기록한다
+    // (PostHog 클라이언트 부재 시 운영 빈은 no-op이라 관찰 불가 — @Primary로 대체)
+    @Bean
+    @Primary
+    public RecordingPostHogAnalytics recordingPostHogAnalytics() {
+        return new RecordingPostHogAnalytics();
+    }
 }

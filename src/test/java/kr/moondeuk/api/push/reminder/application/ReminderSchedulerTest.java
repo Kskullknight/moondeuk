@@ -200,6 +200,11 @@ class ReminderSchedulerTest {
         public List<LapsedReviewer> findLapsedReviewers(Instant dayStart, Instant dayEnd, Instant now) {
             return lapsedByWindow.getOrDefault(dayStart.toString(), List.of());
         }
+
+        @Override
+        public List<String> findBroadcastTargets() {
+            return List.of(); // 브로드캐스트(DEV-619)는 이 테스트의 관심사가 아니다
+        }
     }
 
     static class FakeReminderStore implements ReminderStore {

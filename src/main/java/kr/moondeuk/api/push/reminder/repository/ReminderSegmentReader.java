@@ -15,6 +15,9 @@ public interface ReminderSegmentReader {
     /** 마지막 복습이 [dayStart, dayEnd) 구간인 멤버 + 현재 due 개수. 발송 이력 판정은 호출부가 한다. */
     List<LapsedReviewer> findLapsedReviewers(Instant dayStart, Instant dayEnd, Instant now);
 
+    /** 브로드캐스트(DEV-619) 대상 — 공통 전제만 적용한 전 회원. 발송 이력 판정은 호출부가 한다. */
+    List<String> findBroadcastTargets();
+
     record LapsedReviewer(String memberId, long dueCount, Instant lastReviewedAt) {
     }
 }
