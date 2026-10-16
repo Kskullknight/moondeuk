@@ -206,6 +206,32 @@ public final class LlmSchemas {
             }
             """;
 
+    // 단계 파이프라인(워크벤치 staged) — 생성 문항을 자료에 비춰 남길지(keep) 판정하는 LLM 필터 응답. quiz 는 프롬프트의
+    // [문항 n] 번호(1-base). 응답에 없는 문항은 코드가 keep(fail-open)으로 둔다. 배열 제약 키워드는 Bedrock 이 거부하므로 없음.
+    public static final String QUIZ_FILTER_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "verdicts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "quiz": {"type": "integer", "description": "판정한 문항 번호([문항 n] 의 n)"},
+                      "keep": {"type": "boolean", "description": "자료에 근거해 남길 문항이면 true, 버릴 문항이면 false"},
+                      "reason": {"type": "string", "description": "판정 사유 한 줄. 어느 보기·어느 자료 내용 때문인지 구체적으로"},
+                      "score": {"type": "integer", "description": "문항 품질 점수 0~100 — 자료 근거의 명확성·정답 유일성·오답의 명백성·개념 핵심 적합도. 탈락 문항도 매긴다"}
+                    },
+                    "required": ["quiz", "keep", "reason", "score"],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": ["verdicts"],
+              "additionalProperties": false
+            }
+            """;
+
     // 전사(DEV-597) — 전사 창의 페이지마다 상태·내용 한 쌍. 페이지 번호는 두지 않고 배열 순서로 대응한다.
     // 개수 상한은 프롬프트(최대 n개)로만 알린다 — 배열 제약 키워드는 Bedrock 이 거부한다.
     public static final String TRANSCRIPTION_SCHEMA = """
