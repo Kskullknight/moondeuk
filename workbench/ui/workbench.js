@@ -144,10 +144,10 @@
   ];
   // 규칙 ID → 짧은 설명(서버 QuizRule 과 같은 ID). 제거 문항 패널의 규칙별 묶음 제목에 쓴다
   const RULE_TEXT = {
-    Q1: "질문 55자 이내", Q2: "긍정문 단답형·보기 의존 문구 금지", Q3: "질문에 정답 노출 없음", Q4: "비유·예시 코드·출력값 자체를 묻지 않음",
-    Q5: "정답·조건이 자료로 뒷받침", Q6: "담당 개념의 학습 항목 하나만", A1: "정답 45자 이내", A2: "정답·보기 명사구 종결",
-    A3: "보기 4개 같은 범주·구체성", A4: "보기 순서 정답·혼동·같은 범주·인접", A5: "오답은 자료에 비춰 명백히 틀림", A6: "터무니없는·겹치는 보기, 모두 정답 금지",
-    A7: "정답만 유독 길지 않음", X1: "같은 사실 반복 금지", X2: "다른 문항이 정답 노출 금지", N1: "부정형 규칙", OVERFLOW: "개념당 유지 수 초과",
+    Q1: "질문 55자 이내", Q2: "긍정문 단답형·보기 의존 문구 금지", Q3: "질문에 정답 노출 없음", Q4: "비유·지어낸 이름·출력값 자체를 물음",
+    Q5: "정답·조건이 자료로 뒷받침", Q6: "담당 개념과 무관", A1: "정답 45자 이내", A2: "정답·보기가 절·문장",
+    A3: "보기 종류가 달라 정답 드러남", A4: "오답이 학습에 의미 없음", A5: "정답이 될 수 있는 오답 있음", A6: "같은 뜻 보기·모두 정답",
+    A7: "정답만 유독 길지 않음", X1: "사실상 같은 문제", X2: "다른 문항 질문이 정답 진술", N1: "부정형 규칙", OVERFLOW: "개념당 유지 수 초과",
   };
   const PIPELINE_SPECS = {
     baseline: {
@@ -302,7 +302,28 @@
   const FILE_TYPES = [...SPLIT_TYPES, ...TRANSCRIBED_TYPES];
   let fileTypes = {};       // fileId → 형식 (텍스트 변환 안내·진행 표시용)
   const isTranscribed = fileId => TRANSCRIBED_TYPES.includes(fileTypes[fileId]);
-  function syncSplitNote() { $("splitNote").hidden = !isTranscribed($("file").value); renderSlots(); }  // 변환 옵션은 pdf·ppt·pptx 일 때만 슬롯에 보인다
+  function syncSplitNote() {  // 변환 옵션·전사 저장 버튼은 pdf·ppt·pptx 일 때만 보인다
+    const transcribed = isTranscribed($("file").value);
+    $("splitNote").hidden = !transcribed;
+    $("transcriptBox").hidden = !transcribed;
+    if (transcribed && !$("transcriptModel").options.length) {
+      $("transcriptModel").innerHTML = `<option value="">(기본: ${esc(modelDefault("transcribe"))})</option>` + modelChoices("transcribe").map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+    }
+    renderSlots();
+  }
+  // 전사 결과 → md 파일. 캐시가 맞으면 LLM 호출 없이 바로 저장되고, 저장된 파일을 목록에서 자동 선택한다
+  $("btnSaveTranscript").onclick = async () => {
+    const fileId = $("file").value;
+    if (!fileId || !isTranscribed(fileId)) return;
+    const model = $("transcriptModel").value;
+    const badge = $("sTranscript"); badge.hidden = false;
+    setBadge("sTranscript", "저장 중… (캐시가 없으면 변환까지 수 분)", "wait");
+    try {
+      const saved = await api("POST", "/api/dev/workbench/files/" + encodeURIComponent(fileId) + "/transcript-markdown" + (model ? "?transcribeModelId=" + encodeURIComponent(model) : ""));
+      setBadge("sTranscript", `저장 · ${saved.name} · ${(saved.fileSize / 1024).toFixed(1)}KB`, "ok");
+      await loadFiles(saved.fileId);
+    } catch (e) { setBadge("sTranscript", "실패", "err"); showErr("formErr", e.message); }
+  };
   async function loadFiles(selectId) {
     showErr("formErr", "");
     setBadge("sFiles", "조회 중…", "wait");

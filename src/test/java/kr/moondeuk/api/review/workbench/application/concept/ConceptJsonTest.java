@@ -8,6 +8,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
+import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.ConceptNode;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.ConceptQuiz;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.MergeGroup;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.Segmentation;
@@ -101,5 +102,25 @@ class ConceptJsonTest {
     @Test
     void 판정_응답에_verdicts_가_없으면_빈_목록() {
         assertThat(json.parseVerdicts("{}")).isEmpty();
+    }
+    @Test
+    void 지식_노드_응답은_제목_없는_노드를_버리고_문자열이_아닌_배열_항목은_그_항목만_버린다() {
+        List<ConceptNode> nodes = json.parseNodes("""
+                {"nodes":[
+                  {"title":"가상 메모리 페이징","summary":"요약","key_mechanisms":["페이지 테이블로 변환", 7, " "],"trade_offs":["TLB 미스 비용"]},
+                  {"title":" ","summary":"x","key_mechanisms":[],"trade_offs":[]},
+                  "문자열 항목"
+                ]}
+                """);
+
+        assertThat(nodes).containsExactly(
+                new ConceptNode("가상 메모리 페이징", "요약", List.of("페이지 테이블로 변환"), List.of("TLB 미스 비용")));
+        assertThat(nodes.get(0).definition()).isEqualTo("요약 | 메커니즘: 페이지 테이블로 변환 | 조건·트레이드오프: TLB 미스 비용");
+    }
+
+    @Test
+    void 지식_노드_정의는_비어_있는_부분을_생략한다() {
+        assertThat(new ConceptNode("t", "요약만", List.of(), List.of()).definition()).isEqualTo("요약만");
+        assertThat(new ConceptNode("t", "", List.of("a", "b"), List.of()).definition()).isEqualTo("메커니즘: a; b");
     }
 }

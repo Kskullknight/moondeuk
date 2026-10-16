@@ -20,11 +20,13 @@ import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
 
 // 개념 단위 실험(워크벤치) 프롬프트 — 구간별 개념 추출·전역 병합·LLM 개념 분할·담당 개념 생성 지시.
 // 생성 시스템·사용자 프롬프트는 운영 v4(QuizPromptProvider)를 그대로 쓰고 지시문만 덧붙인다 — 다른 파이프라인과 조건 통일.
-// JSON 전용 시스템 프롬프트는 클러스터 개념 추출 것(cluster-extract-system.st)을 공유한다.
+// JSON 전용 시스템 프롬프트는 클러스터 개념 추출 것(cluster-extract-system.st)을 공유한다. 구간별 개념 추출만 지식 노드
+// 지시문(concept-node-extract-system.st)을 시스템 프롬프트로 따로 쓴다 — 노드 = 정의·메커니즘·트레이드오프가 결합된 지식 단위.
 @Component
 public class ConceptPromptProvider {
 
     private final String jsonSystemPrompt;
+    private final String nodeExtractSystemPrompt;
     private final String groupExtractUserTemplate;
     private final String mergeUserTemplate;
     private final String generationInstructionTemplate;
@@ -35,6 +37,7 @@ public class ConceptPromptProvider {
 
     public ConceptPromptProvider(
             @Value("classpath:prompts/cluster-extract-system.st") Resource jsonSystemResource,
+            @Value("classpath:prompts/concept-node-extract-system.st") Resource nodeExtractSystemResource,
             @Value("classpath:prompts/concept-group-extract-user.st") Resource groupExtractUserResource,
             @Value("classpath:prompts/concept-merge-user.st") Resource mergeUserResource,
             @Value("classpath:prompts/concept-generation-instruction.st") Resource generationInstructionResource,
@@ -43,6 +46,7 @@ public class ConceptPromptProvider {
             @Value("classpath:prompts/concept-verify-user.st") Resource verifyUserResource,
             QuizPromptProvider quizPromptProvider) {
         this.jsonSystemPrompt = read(jsonSystemResource);
+        this.nodeExtractSystemPrompt = read(nodeExtractSystemResource);
         this.groupExtractUserTemplate = read(groupExtractUserResource);
         this.mergeUserTemplate = read(mergeUserResource);
         this.generationInstructionTemplate = read(generationInstructionResource);
@@ -57,7 +61,12 @@ public class ConceptPromptProvider {
         return jsonSystemPrompt;
     }
 
-    // 구간(조각 묶음) 하나의 개념 추출 — 보통 1~3개, 최대 max 개
+    // 구간별 지식 노드 추출 시스템 프롬프트 — 추출 규칙·출력 스키마(title·summary·key_mechanisms·trade_offs) 지시
+    public String nodeExtractSystemPrompt() {
+        return nodeExtractSystemPrompt;
+    }
+
+    // 구간(조각 묶음) 하나의 지식 노드 추출 사용자 프롬프트 — 문서 + 상한(최대 max 개)
     public String groupExtractUserPrompt(String document, int max) {
         return new PromptTemplate(groupExtractUserTemplate).render(Map.of("document", document, "max", max));
     }

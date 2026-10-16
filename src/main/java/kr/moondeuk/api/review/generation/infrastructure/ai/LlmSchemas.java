@@ -133,6 +133,32 @@ public final class LlmSchemas {
             }
             """;
 
+    // 개념 단위 생성 실험(워크벤치) — 구간별 지식 노드 추출. 노드 = 정의(summary) + 동작 메커니즘 + 조건/트레이드오프가 결합된
+    // 완결 지식 단위. 벤더 구조화 출력은 루트가 객체여야 하므로 배열을 nodes 로 감싼다. 개수 제약은 프롬프트(최대 N개)로만.
+    public static final String CONCEPT_NODE_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "nodes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {"type": "string", "description": "지식 노드 제목. 단일 명사가 아니라 완결된 지식 단위를 가리키는 명사구"},
+                      "summary": {"type": "string", "description": "노드의 정의와 핵심 내용 요약 (2~3문장)"},
+                      "key_mechanisms": {"type": "array", "items": {"type": "string"}, "description": "동작 메커니즘·절차·원리. 항목마다 한 문장"},
+                      "trade_offs": {"type": "array", "items": {"type": "string"}, "description": "성립 조건·한계·트레이드오프·연관 용어와의 구별. 항목마다 한 문장"}
+                    },
+                    "required": ["title", "summary", "key_mechanisms", "trade_offs"],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": ["nodes"],
+              "additionalProperties": false
+            }
+            """;
+
     // 개념 단위 생성 실험 — 구간별로 뽑은 개념 목록을 전역에서 같은 개념끼리 묶는 병합 응답. members 는 입력 목록의 1-base 번호.
     public static final String CONCEPT_MERGE_SCHEMA = """
             {

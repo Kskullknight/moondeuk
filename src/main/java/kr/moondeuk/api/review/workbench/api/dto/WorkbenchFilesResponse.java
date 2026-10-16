@@ -8,11 +8,15 @@ public record WorkbenchFilesResponse(List<FileItem> files) {
 
     public static WorkbenchFilesResponse from(List<Content> contents) {
         return new WorkbenchFilesResponse(contents.stream()
-                .map(c -> new FileItem(c.getId(), c.getName(), c.getFileSize(),
-                        c.getCreatedAt() == null ? null : c.getCreatedAt().toString()))
+                .map(FileItem::from)
                 .toList());
     }
 
     public record FileItem(String fileId, String name, long fileSize, String createdAt) {
+
+        public static FileItem from(Content c) {
+            return new FileItem(c.getId(), c.getName(), c.getFileSize(),
+                    c.getCreatedAt() == null ? null : c.getCreatedAt().toString());
+        }
     }
 }

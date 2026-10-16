@@ -61,6 +61,19 @@ public interface WorkbenchApi {
     WorkbenchRunResponse grade(Jwt jwt, @Parameter(description = "실행 ID", required = true) String runId,
                                java.util.Map<String, java.util.Map<String, String>> grades);
 
+    @Operation(summary = "텍스트 변환 결과를 마크다운 파일로 저장",
+            description = "pdf·ppt·pptx 의 페이지 텍스트 변환 결과(캐시)를 이어 붙여 본인의 md 파일로 저장한다. 다음 실행부터 그 md 를 고르면 변환 단계 없이 분할부터 돈다. "
+                    + "transcribeModelId 는 실행 슬롯에서 쓴 변환 모델과 같아야 캐시를 맞춘다(생략 시 서버 기본, 캐시가 없으면 그 자리에서 변환). 같은 이름의 md 가 있으면 덮어쓴다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "저장된 md 파일", useReturnTypeSchema = true),
+            @ApiResponse(responseCode = "400", description = "pdf·ppt·pptx 가 아닌 파일"),
+            @ApiResponse(responseCode = "403", description = "본인 소유가 아닌 파일"),
+            @ApiResponse(responseCode = "404", description = "파일을 찾을 수 없음")
+    })
+    WorkbenchFilesResponse.FileItem saveTranscriptAsMarkdown(Jwt jwt,
+                                                            @Parameter(description = "원본 pdf·ppt·pptx 파일 ID", required = true) String fileId,
+                                                            @Parameter(description = "변환 모델 ID(실행 슬롯과 동일하게, 생략 시 서버 기본)") String transcribeModelId);
+
     @Operation(summary = "워크벤치 대상 파일 목록", description = "본인의 콘텐츠를 형식별로 최신순 반환한다 (UI 파일 선택용). fileType 생략 시 마크다운(MD).")
     @ApiResponses({@ApiResponse(responseCode = "200", description = "파일 목록", useReturnTypeSchema = true)})
     WorkbenchFilesResponse files(Jwt jwt, @Parameter(description = "파일 형식(기본 MD)") FileType fileType);

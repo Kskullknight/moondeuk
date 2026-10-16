@@ -170,6 +170,13 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                       {"name":"개념A","definition":"a","fragments":[1]},
                       {"name":"개념B","definition":"b","fragments":[2,3]}]}
                     """)));
+            // 구간별 지식 노드 추출(cluster-concept·semantic-concept)은 구간마다 노드 3개 — 단락 3개가 한 구간이면 병합 전 후보 3개
+            llmClient.structuredResponses.put("concept_nodes", new java.util.ArrayDeque<>(List.of("""
+                    {"nodes":[
+                      {"title":"노드A","summary":"a","key_mechanisms":["a1"],"trade_offs":[]},
+                      {"title":"노드B","summary":"b","key_mechanisms":[],"trade_offs":["b1"]},
+                      {"title":"노드C","summary":"c","key_mechanisms":[],"trade_offs":[]}]}
+                    """)));
             llmClient.structuredResponses.put("quizzes_with_concept", new java.util.ArrayDeque<>(List.of("""
                     {"quizzes":[{"conceptIndex":1,"question":"질문?","answer":"정답","choices":["정답","오답1","오답2","오답3"]}]}
                     """)));
@@ -209,6 +216,8 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.pipelines.llm-concept.meta.coverage.without[0]").value(2))
                     .andExpect(jsonPath("$.pipelines.llm-concept.steps[0].kind").value("segment"))
                     .andExpect(jsonPath("$.pipelines.cluster-concept.meta.concepts.length()").value(3))
+                    .andExpect(jsonPath("$.pipelines.cluster-concept.meta.concepts[0].name").value("노드A"))
+                    .andExpect(jsonPath("$.pipelines.cluster-concept.meta.concepts[0].definition").value("a | 메커니즘: a1"))
                     .andExpect(jsonPath("$.pipelines.cluster-concept.meta.conceptCountBeforeMerge").value(3))
                     .andExpect(jsonPath("$.pipelines.cluster-concept.meta.kSource").value("target"))
                     .andExpect(jsonPath("$.pipelines.llm-concept.meta.verify.enabled").value(false))

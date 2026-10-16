@@ -14,6 +14,7 @@ public final class ConceptPrompts {
     public static ConceptPromptProvider realProvider() {
         return new ConceptPromptProvider(
                 new ClassPathResource("prompts/cluster-extract-system.st"),
+                new ClassPathResource("prompts/concept-node-extract-system.st"),
                 new ClassPathResource("prompts/concept-group-extract-user.st"),
                 new ClassPathResource("prompts/concept-merge-user.st"),
                 new ClassPathResource("prompts/concept-generation-instruction.st"),

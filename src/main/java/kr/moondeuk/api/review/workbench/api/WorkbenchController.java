@@ -7,6 +7,7 @@ import kr.moondeuk.api.review.workbench.api.dto.WorkbenchFilesResponse;
 import kr.moondeuk.api.review.workbench.api.dto.WorkbenchRunResponse;
 import kr.moondeuk.api.review.workbench.api.dto.WorkbenchRunStartedResponse;
 import kr.moondeuk.api.review.workbench.application.WorkbenchRunService;
+import kr.moondeuk.api.review.workbench.application.WorkbenchTranscriptService;
 import kr.moondeuk.api.shared.config.DevApi;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -32,6 +33,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class WorkbenchController implements WorkbenchApi {
 
     private final WorkbenchRunService workbenchRunService;
+    private final WorkbenchTranscriptService workbenchTranscriptService;
     private final ContentRepository contentRepository;
 
     @Override
@@ -71,6 +73,15 @@ public class WorkbenchController implements WorkbenchApi {
                                         @RequestParam(required = false) FileType fileType) {
         FileType type = fileType == null ? FileType.MD : fileType;
         return WorkbenchFilesResponse.from(contentRepository.findAllByMemberIdAndFileType(jwt.getSubject(), type));
+    }
+
+    @Override
+    @PostMapping("/files/{fileId}/transcript-markdown")
+    public WorkbenchFilesResponse.FileItem saveTranscriptAsMarkdown(@AuthenticationPrincipal Jwt jwt,
+                                                                   @PathVariable String fileId,
+                                                                   @RequestParam(required = false) String transcribeModelId) {
+        return WorkbenchFilesResponse.FileItem.from(
+                workbenchTranscriptService.saveAsMarkdown(jwt.getSubject(), fileId, transcribeModelId));
     }
 
     @Override

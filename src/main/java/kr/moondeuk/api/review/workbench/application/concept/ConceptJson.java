@@ -19,6 +19,31 @@ public final class ConceptJson {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
+    // 구간별 지식 노드 추출 응답의 노드 하나 — title 이 개념명, 나머지는 definition 으로 합친다(ConceptNode.definition)
+    public record ConceptNode(String title, String summary, List<String> keyMechanisms, List<String> tradeOffs) {
+
+        public ConceptNode {
+            keyMechanisms = List.copyOf(keyMechanisms);
+            tradeOffs = List.copyOf(tradeOffs);
+        }
+
+        // 병합·생성·판정 프롬프트와 UI 가 쓰는 한 줄 정의 — 요약 뒤에 메커니즘·트레이드오프를 이어 붙여 담당 개념 지시가
+        // 어떤 측면을 물어야 하는지까지 전달한다. 비어 있는 부분은 생략
+        public String definition() {
+            List<String> parts = new ArrayList<>();
+            if (!summary.isBlank()) {
+                parts.add(summary.strip());
+            }
+            if (!keyMechanisms.isEmpty()) {
+                parts.add("메커니즘: " + String.join("; ", keyMechanisms));
+            }
+            if (!tradeOffs.isEmpty()) {
+                parts.add("조건·트레이드오프: " + String.join("; ", tradeOffs));
+            }
+            return String.join(" | ", parts);
+        }
+    }
+
     // 전역 병합 응답 묶음 하나 — members 는 입력 후보 번호(1-base)
     public record MergeGroup(String name, String definition, List<Integer> members) {
     }
@@ -79,6 +104,20 @@ public final class ConceptJson {
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    // 지식 노드 추출 응답 — 제목이 빈 노드는 버리고, 문자열이 아닌 배열 항목은 그 항목만 버린다
+    public List<ConceptNode> parseNodes(String json) {
+        JsonNode root = read(json);
+        List<ConceptNode> nodes = new ArrayList<>();
+        for (JsonNode node : array(root, "nodes")) {
+            if (!node.isObject() || text(node, "title").isBlank()) {
+                continue;
+            }
+            nodes.add(new ConceptNode(text(node, "title"), text(node, "summary"), strings(node.get("key_mechanisms")),
+                    strings(node.get("trade_offs"))));
+        }
+        return nodes;
     }
 
     public List<MergeGroup> parseMerge(String json) {
@@ -169,6 +208,18 @@ public final class ConceptJson {
     private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
         return value == null || !value.isTextual() ? "" : value.asText().strip();
+    }
+
+    private static List<String> strings(JsonNode node) {
+        List<String> values = new ArrayList<>();
+        if (node != null && node.isArray()) {
+            for (JsonNode value : node) {
+                if (value.isTextual() && !value.asText().isBlank()) {
+                    values.add(value.asText().strip());
+                }
+            }
+        }
+        return values;
     }
 
     private static List<Integer> integers(JsonNode node) {
