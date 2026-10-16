@@ -19,7 +19,6 @@ import org.springframework.stereotype.Service;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
-import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -27,10 +26,6 @@ import kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext;
 import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunker;
 import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunking;
 import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.ChunkStatus;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.Concept;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.FilterVerdict;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.GeneratedQuiz;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.ChunkText;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.Chunking;
@@ -50,9 +45,6 @@ import lombok.extern.slf4j.Slf4j;
 public class StagedRunService {
 
     static final String TRANSCRIBE_TRACE_KEY = "transcribe";
-    static final String STAGE_CONCEPT = "concept";
-    static final String STAGE_GENERATE = "generate";
-    static final String STAGE_FILTER = "filter";
     // ppt·pptx 는 업로드 시 렌더링 PDF 로 저장되므로 PDF 와 같은 갈래
     private static final Set<FileType> SUPPORTED = EnumSet.of(FileType.PDF, FileType.PPT, FileType.PPTX);
 
@@ -64,9 +56,7 @@ public class StagedRunService {
     private final ContentRepository contentRepository;
     private final TranscribeStage transcribeStage;
     private final SentenceChunker sentenceChunker;
-    private final ConceptStage conceptStage;
-    private final GenerateStage generateStage;
-    private final FilterStage filterStage;
+    private final StagedChunkRunner chunkRunner;
     private final StagedRunRegistry registry;
     private final StagedRunFileStore fileStore;
     private final StagedPromptDefaults promptDefaults;
@@ -78,9 +68,7 @@ public class StagedRunService {
     public StagedRunService(ContentRepository contentRepository,
                             TranscribeStage transcribeStage,
                             SentenceChunker sentenceChunker,
-                            ConceptStage conceptStage,
-                            GenerateStage generateStage,
-                            FilterStage filterStage,
+                            StagedChunkRunner chunkRunner,
                             StagedRunRegistry registry,
                             StagedRunFileStore fileStore,
                             StagedPromptDefaults promptDefaults,
@@ -92,9 +80,7 @@ public class StagedRunService {
         this.contentRepository = contentRepository;
         this.transcribeStage = transcribeStage;
         this.sentenceChunker = sentenceChunker;
-        this.conceptStage = conceptStage;
-        this.generateStage = generateStage;
-        this.filterStage = filterStage;
+        this.chunkRunner = chunkRunner;
         this.registry = registry;
         this.fileStore = fileStore;
         this.promptDefaults = promptDefaults;
@@ -187,50 +173,14 @@ public class StagedRunService {
         }
     }
 
-    // 청크 하나 — 개념 → 생성 → 필터. 어느 단계에서 실패해도 그때까지의 산출물·호출 기록을 남기고 그 청크만 FAILED
+    // 청크 하나 — 개념 → 생성 → 필터(StagedChunkRunner, 슬롯 파이프라인과 공유). 결과가 나오는 대로 레지스트리에 반영
     private void runChunk(String runId, ChunkText chunk, Settings settings) {
         WorkbenchTraceContext.enter(runId, "chunk-" + chunk.index());
-        long start = System.nanoTime();
-        List<LlmCallRecord> calls = new ArrayList<>();
-        String stage = STAGE_CONCEPT;
-        String learningGoal = null;
-        List<Concept> concepts = List.of();
-        List<GeneratedQuiz> generated = List.of();
-        int dropped = 0;
-        List<FilterVerdict> verdicts = List.of();
         try {
-            ConceptStage.Result concept = conceptStage.run(chunk.text(), settings.prompts(),
-                    settings.models().concept(), settings.options().maxConceptsPerChunk(), chunk.index());
-            calls.add(concept.call());
-            learningGoal = concept.learningGoal();
-            concepts = concept.concepts();
-            if (concepts.isEmpty()) {
-                finishChunk(runId, new ChunkOutcome(chunk.index(), ChunkStatus.SKIPPED, null, null, learningGoal,
-                        concepts, generated, dropped, verdicts, calls, elapsed(start)));
-                return;
-            }
-
-            stage = STAGE_GENERATE;
-            GenerateStage.Result generation = generateStage.run(chunk.text(), concepts, settings.prompts(),
-                    settings.models().generate(), settings.options().quizzesPerConcept(), chunk.index());
-            calls.add(generation.call());
-            generated = generation.quizzes();
-            dropped = generation.dropped();
-
-            stage = STAGE_FILTER;
-            FilterStage.Result filter = filterStage.run(chunk.text(), concepts, generated, settings.prompts(),
-                    settings.models().filter(), chunk.index(), settings.options().keepPerConcept());
-            if (filter.call() != null) {
-                calls.add(filter.call());
-            }
-            verdicts = filter.verdicts();
-
-            finishChunk(runId, new ChunkOutcome(chunk.index(), ChunkStatus.COMPLETED, null, null, learningGoal,
-                    concepts, generated, dropped, verdicts, calls, elapsed(start)));
-        } catch (Exception e) {
-            log.warn("단계 파이프라인 청크 실패 [runId={}, chunk={}, stage={}]", runId, chunk.index(), stage, e);
-            finishChunk(runId, new ChunkOutcome(chunk.index(), ChunkStatus.FAILED, stage, describe(e), learningGoal,
-                    concepts, generated, dropped, verdicts, calls, elapsed(start)));
+            ChunkOutcome outcome = chunkRunner.run(chunk.index(), chunk.text(), settings.prompts(), settings.models(),
+                    settings.options().maxConceptsPerChunk(), settings.options().quizzesPerConcept(),
+                    settings.options().keepPerConcept());
+            finishChunk(runId, outcome);
         } finally {
             WorkbenchTraceContext.exit();
         }
@@ -272,7 +222,4 @@ public class StagedRunService {
         return e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
     }
 
-    private static long elapsed(long startNanos) {
-        return (System.nanoTime() - startNanos) / 1_000_000;
-    }
 }

@@ -92,7 +92,8 @@ class StagedRunServiceTest {
         embeddingClient = mock(EmbeddingClient.class);
         registry = new StagedRunRegistry();
         service = new StagedRunService(contentRepository, transcribeStage, new SentenceChunker(embeddingClient),
-                conceptStage, generateStage, filterStage, registry, fileStore, StagedPromptsSupport.realDefaults(),
+                new StagedChunkRunner(conceptStage, generateStage, filterStage), registry, fileStore,
+                StagedPromptsSupport.realDefaults(),
                 new SyncTaskExecutor(), Clock.fixed(NOW, ZoneOffset.UTC), "default-t", "default-g");
         when(contentRepository.findById("pdf-1")).thenReturn(Optional.of(PDF));
         when(contentRepository.findById("md-1")).thenReturn(Optional.of(MD));

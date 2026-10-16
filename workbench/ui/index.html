@@ -16,6 +16,7 @@
     <button type="button" role="tab" data-tab="previews" aria-selected="false">청킹 미리보기</button>
     <button type="button" role="tab" data-tab="workbench" aria-selected="false">퀴즈 생성 테스트</button>
     <button type="button" role="tab" data-tab="sentence" aria-selected="false">문장 청킹 추적</button>
+    <button type="button" role="tab" data-tab="staged" aria-selected="false">단계 파이프라인</button>
   </nav>
   <p class="muted note">탭은 서로 독립입니다 — 로그인·토큰·로그·파일 목록·설정을 공유하지 않으며, 각 탭이 <code>/api/dev/config</code>를 따로 읽습니다.
   이 페이지는 <code>app.dev-api.enabled=true</code>(dev 프로파일)에서만 서빙됩니다.</p>
@@ -523,6 +524,154 @@
   </div>
 </section>
 
+<!-- ========================= 탭 5: 단계 파이프라인 ========================= -->
+<section id="tab-staged" hidden>
+  <p class="muted"><strong>전사(창) → 문장 청킹 → 청크별 개념 추출 → 문항 생성 → LLM 필터</strong>를 단계별로 돌리고 모든 중간 산출물을 봅니다.
+  프롬프트 8종(단계 4개 × 시스템·사용자)·단계별 모델 4종·옵션을 여기서 편집해 보냅니다. <b>전사 캐시가 없어 실행마다 전사 LLM 호출이 일어납니다(실 과금)</b> — pdf·ppt·pptx 만.
+  이 탭의 로그인·토큰·파일 목록은 다른 탭과 독립입니다.</p>
+
+  <!-- LOGIN -->
+  <div class="card">
+    <h2>로그인 <span id="sp-sLogin" class="badge">미완료</span></h2>
+    <div class="row">
+      <div id="sp-gsi"></div>
+      <button id="sp-btnLogout" disabled>로그아웃 (토큰 지우기)</button>
+      <span id="sp-who" class="muted"></span>
+    </div>
+    <p id="sp-loginErr" class="err" hidden></p>
+  </div>
+
+  <!-- FILE + OPTIONS + MODELS -->
+  <div class="card">
+    <h2>파일 · 옵션 · 모델 <span id="sp-sFiles" class="badge">대기</span></h2>
+    <div class="row">
+      <select id="sp-file" class="grow"><option value="">파일 선택 (목록 새로고침 후)</option></select>
+      <button id="sp-btnFiles" disabled>새로고침 (GET /api/dev/workbench/files)</button>
+    </div>
+    <div class="row">
+      <label class="inline">실행 메모 <input id="sp-label" type="text" class="w-24" placeholder="(선택) 결과 파일에 남는 라벨"></label>
+    </div>
+    <h3>전사 창</h3>
+    <div class="row">
+      <label class="inline">창 페이지 수 <input id="sp-pagesPerWindow" type="number" min="1" placeholder="5" class="w-6"></label>
+      <label class="inline">창 겹침(0|1) <input id="sp-overlapPages" type="number" min="0" max="1" placeholder="1" class="w-6"></label>
+      <span class="muted">겹침은 0 또는 1 만 — 전사 프롬프트가 겹친 첫 장만 제외하도록 지시하므로 2 이상은 400</span>
+    </div>
+    <h3>문장 청킹</h3>
+    <div class="row">
+      <label class="inline">임계 백분위 <input id="sp-percentile" type="number" min="0.1" max="100" step="0.5" placeholder="95" class="w-6"></label>
+      <label class="inline">청크 최대(자) <input id="sp-maxChars" type="number" min="1" placeholder="4000" class="w-6"></label>
+      <label class="inline">청크 최소(자) <input id="sp-minChars" type="number" min="1" placeholder="300" class="w-6"></label>
+      <label class="inline">문장 최소(자) <input id="sp-minFragmentChars" type="number" min="1" placeholder="20" class="w-6"></label>
+      <label class="inline">경계 창 <input id="sp-window" type="number" min="1" placeholder="1" class="w-6"></label>
+    </div>
+    <h3>개념 · 문항</h3>
+    <div class="row">
+      <label class="inline">청크당 개념 상한 <input id="sp-maxConceptsPerChunk" type="number" min="1" placeholder="3" class="w-6"></label>
+      <label class="inline">개념당 생성 수 <input id="sp-quizzesPerConcept" type="number" min="1" placeholder="3" class="w-6"></label>
+      <label class="inline">개념당 유지 수 <input id="sp-keepPerConcept" type="number" min="1" placeholder="전부" class="w-6"></label>
+      <span class="muted">유지 수를 적으면 필터 통과 문항을 개념별 점수(score)순으로 상위 M개만 남기고 나머지는 "초과"로 제거(추가 LLM 호출 없음)</span>
+    </div>
+    <h3>단계별 모델 <span class="muted">"(기본: …)" 은 서버 기본 — 전사는 운영 전사 모델, 나머지는 클러스터 생성 모델</span></h3>
+    <div class="row">
+      <label class="inline">전사 <select id="sp-m-transcribe"><option value="">(기본)</option></select></label>
+      <label class="inline">개념 <select id="sp-m-concept"><option value="">(기본)</option></select></label>
+      <label class="inline">생성 <select id="sp-m-generate"><option value="">(기본)</option></select></label>
+      <label class="inline">필터 <select id="sp-m-filter"><option value="">(기본)</option></select></label>
+    </div>
+    <p class="muted">비우면 서버 기본값(자리에 표시). 입력값·모델 선택은 <code>dev.staged.opts</code> 에 기억됩니다.</p>
+  </div>
+
+  <!-- PROMPTS -->
+  <div class="card">
+    <h2>프롬프트 <span id="sp-sPrompts" class="badge">로그인 후 불러옴</span>
+      <button id="sp-btnDefaults" class="small" disabled>다시 불러오기 (GET /api/dev/staged/defaults)</button>
+      <button id="sp-btnResetAll" class="small" disabled>전체 기본값 복원</button></h2>
+    <p class="muted">서버 기본 원문을 그대로 채웁니다. 고친 항목만 요청에 실리고 <code>dev.staged.prompts</code> 에 기억됩니다(비우면 서버 기본).
+    <code>{name}</code> 자리표시자만 치환되며 그 외 중괄호는 보존됩니다. 개념·필터 시스템 프롬프트의 기본값은 JSON 전용 공용 문구이고, 응답 형식은 프롬프트와 무관하게 스키마가 강제합니다.</p>
+
+    <div class="sp-prompt" id="sp-pr-transcribeSystem-box">
+      <div class="head"><b>transcribeSystem</b> <span class="muted">전사 시스템 — 창마다 같은 지시</span> <span id="sp-pr-transcribeSystem-ph" class="muted"></span>
+        <span id="sp-pr-transcribeSystem-state" class="badge">대기</span> <button id="sp-pr-transcribeSystem-reset" class="small" disabled>기본값 복원</button></div>
+      <textarea id="sp-pr-transcribeSystem" rows="10" placeholder="로그인하면 서버 기본값을 불러옵니다"></textarea>
+    </div>
+    <div class="sp-prompt" id="sp-pr-transcribeUser-box">
+      <div class="head"><b>transcribeUser</b> <span class="muted">전사 사용자 — 창(페이지 묶음)마다 PDF 와 함께</span> <span id="sp-pr-transcribeUser-ph" class="muted"></span>
+        <span id="sp-pr-transcribeUser-state" class="badge">대기</span> <button id="sp-pr-transcribeUser-reset" class="small" disabled>기본값 복원</button></div>
+      <textarea id="sp-pr-transcribeUser" rows="8" placeholder="로그인하면 서버 기본값을 불러옵니다"></textarea>
+    </div>
+    <div class="sp-prompt" id="sp-pr-conceptSystem-box">
+      <div class="head"><b>conceptSystem</b> <span class="muted">개념 추출 시스템 — 역할·답변 형식(기본: JSON 전용 공용 문구)</span> <span id="sp-pr-conceptSystem-ph" class="muted"></span>
+        <span id="sp-pr-conceptSystem-state" class="badge">대기</span> <button id="sp-pr-conceptSystem-reset" class="small" disabled>기본값 복원</button></div>
+      <textarea id="sp-pr-conceptSystem" rows="6" placeholder="로그인하면 서버 기본값을 불러옵니다"></textarea>
+    </div>
+    <div class="sp-prompt" id="sp-pr-conceptUser-box">
+      <div class="head"><b>conceptUser</b> <span class="muted">개념 추출 사용자 — 청크 원문에서 학습 목표·개념 목록(JSON)</span> <span id="sp-pr-conceptUser-ph" class="muted"></span>
+        <span id="sp-pr-conceptUser-state" class="badge">대기</span> <button id="sp-pr-conceptUser-reset" class="small" disabled>기본값 복원</button></div>
+      <textarea id="sp-pr-conceptUser" rows="10" placeholder="로그인하면 서버 기본값을 불러옵니다"></textarea>
+    </div>
+    <div class="sp-prompt" id="sp-pr-generateSystem-box">
+      <div class="head"><b>generateSystem</b> <span class="muted">문항 생성 시스템</span> <span id="sp-pr-generateSystem-ph" class="muted"></span>
+        <span id="sp-pr-generateSystem-state" class="badge">대기</span> <button id="sp-pr-generateSystem-reset" class="small" disabled>기본값 복원</button></div>
+      <textarea id="sp-pr-generateSystem" rows="10" placeholder="로그인하면 서버 기본값을 불러옵니다"></textarea>
+    </div>
+    <div class="sp-prompt" id="sp-pr-generateUser-box">
+      <div class="head"><b>generateUser</b> <span class="muted">문항 생성 사용자 — 청크 원문 + 개념 목록 → 개념당 n 문항</span> <span id="sp-pr-generateUser-ph" class="muted"></span>
+        <span id="sp-pr-generateUser-state" class="badge">대기</span> <button id="sp-pr-generateUser-reset" class="small" disabled>기본값 복원</button></div>
+      <textarea id="sp-pr-generateUser" rows="10" placeholder="로그인하면 서버 기본값을 불러옵니다"></textarea>
+    </div>
+    <div class="sp-prompt" id="sp-pr-filterSystem-box">
+      <div class="head"><b>filterSystem</b> <span class="muted">LLM 필터 시스템 — 검수자 역할·답변 형식(기본: JSON 전용 공용 문구)</span> <span id="sp-pr-filterSystem-ph" class="muted"></span>
+        <span id="sp-pr-filterSystem-state" class="badge">대기</span> <button id="sp-pr-filterSystem-reset" class="small" disabled>기본값 복원</button></div>
+      <textarea id="sp-pr-filterSystem" rows="6" placeholder="로그인하면 서버 기본값을 불러옵니다"></textarea>
+    </div>
+    <div class="sp-prompt" id="sp-pr-filterUser-box">
+      <div class="head"><b>filterUser</b> <span class="muted">LLM 필터 사용자 — 원문·개념·번호 붙인 문항 → 문항별 keep/사유(JSON)</span> <span id="sp-pr-filterUser-ph" class="muted"></span>
+        <span id="sp-pr-filterUser-state" class="badge">대기</span> <button id="sp-pr-filterUser-reset" class="small" disabled>기본값 복원</button></div>
+      <textarea id="sp-pr-filterUser" rows="10" placeholder="로그인하면 서버 기본값을 불러옵니다"></textarea>
+    </div>
+  </div>
+
+  <!-- RUN -->
+  <div class="card">
+    <h2>실행 <span id="sp-sRun" class="badge">대기</span></h2>
+    <div class="row">
+      <button id="sp-btnRun" class="primary" disabled>실행 (POST /api/dev/staged/runs)</button>
+      <span class="muted">202 → <code>GET /api/dev/staged/runs/{runId}</code> 를 RUNNING 동안 2초 폴링. 전사·개념·생성·필터 LLM 호출 전부 실 과금</span>
+    </div>
+    <div class="row">
+      <label class="inline">지난 실행 열기 <input id="sp-loadRunId" type="text" class="w-24" placeholder="runId (저장된 JSON 파일명에서 .json 뗀 값)"></label>
+      <button id="sp-btnLoadRun" disabled>불러오기</button>
+    </div>
+    <div id="sp-status" hidden>
+      <p class="muted">runId <code id="sp-runId"></code> · <span id="sp-progress"></span></p>
+    </div>
+    <p id="sp-runErr" class="err" hidden></p>
+  </div>
+
+  <!-- RESULT -->
+  <div class="card" id="sp-result" hidden>
+    <h2>결과 <button id="sp-btnRaw" class="small">원본 JSON 보기</button> <button id="sp-btnDownload" class="small">다운로드</button></h2>
+    <p id="sp-summary" class="muted"></p>
+    <div id="sp-settings"></div>
+
+    <h3>최종 문항 <span class="muted">COMPLETED 청크에서 필터를 통과한 문항 — 청크 순·생성 순</span></h3>
+    <div id="sp-quizzes"></div>
+
+    <h3>단계별 산출물</h3>
+    <details id="sp-transcription"><summary>① 전사</summary><div class="body"></div></details>
+    <details id="sp-chunking"><summary>② 문장 청킹</summary><div class="body"></div></details>
+    <details id="sp-chunks" open><summary>③ 청크별 개념 → 생성 → 필터</summary><div class="body"></div></details>
+    <pre id="sp-raw" class="raw" hidden></pre>
+  </div>
+
+  <!-- LOG -->
+  <div class="card">
+    <h2>요청/응답 로그 <button id="sp-btnClearLog" class="small">비우기</button></h2>
+    <div id="sp-log"><p class="muted">아직 요청 없음</p></div>
+  </div>
+</section>
+
 </main>
 
 <script src="api.js"></script>
@@ -531,13 +680,14 @@
 <script src="previews.js"></script>
 <script src="workbench.js"></script>
 <script src="sentence.js"></script>
+<script src="staged.js"></script>
 <script>
-// 탭 전환기 — 네 <section>의 hidden만 토글하고, 보이게 된 탭에 `dev:tab-shown`을 알린다(GIS 재마운트용). 그 외 공유 없음.
+// 탭 전환기 — 다섯 <section>의 hidden만 토글하고, 보이게 된 탭에 `dev:tab-shown`을 알린다(GIS 재마운트용). 그 외 공유 없음.
 (function () {
   const buttons = document.querySelectorAll("nav.tabs [data-tab]");
   function show(tab) {
     buttons.forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
-    ["e2e", "previews", "workbench", "sentence"].forEach(t => { document.getElementById("tab-" + t).hidden = t !== tab; });
+    ["e2e", "previews", "workbench", "sentence", "staged"].forEach(t => { document.getElementById("tab-" + t).hidden = t !== tab; });
     window.scrollTo(0, 0); // 탭마다 문서 높이가 달라 스크롤 위치가 남으면 화면이 튄다
     document.dispatchEvent(new CustomEvent("dev:tab-shown", { detail: { tab } }));
   }

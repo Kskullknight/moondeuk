@@ -27,7 +27,7 @@
 
   const COLORS = { baseline: "var(--p-baseline)", semantic: "var(--p-semantic)", cluster: "var(--p-cluster)",
     "cluster-concept": "var(--p-cluster-concept)", "semantic-concept": "var(--p-semantic-concept)", "llm-concept": "var(--p-llm-concept)",
-    sentence: "var(--p-sentence)" };
+    sentence: "var(--p-sentence)", staged: "var(--p-staged)" };
   const colorOf = id => COLORS[id] || "var(--p-other)";
   const dot = id => `<span class="dot" style="background:${colorOf(id)}"></span>`;
 
@@ -130,6 +130,7 @@
     importance: { key: "importanceModelId", label: "중요도 모델", type: "model", source: "any", hint: "기본: 생성 모델" },
     concept: { key: "conceptModelId", label: "개념 추출 모델", type: "model", source: "any", hint: "기본: 생성 모델" },
     verify: { key: "verifyModelId", label: "규칙 판정 모델", type: "model", source: "any", hint: "기본: 생성 모델" },
+    filter: { key: "filterModelId", label: "LLM 필터 모델", type: "model", source: "any", hint: "기본: 생성 모델" },
   };
   // 개념 실험 3갈래 공통 옵션 — 서버 ConceptOptions 기본값과 같다(단락·80자·개념당 3문항·구간당 최대 3개념)
   const CONCEPT_COMMON_OPTS = [
@@ -195,6 +196,24 @@
              { key: "minFragmentChars", label: "문장 최소(자)", type: "number", ph: "20", hint: "미만은 이웃 문장에 병합" },
              { key: "window", label: "경계 창", type: "number", ph: "1", hint: "1=인접 쌍, 2+=앞뒤 창 평균(TextTiling)" },
              MODEL_OPTS.transcribe, MODEL_OPTS.generation] },
+    // ---- 단계 파이프라인(2026-10-16) — "단계 파이프라인" 탭과 같은 꼬리를 슬롯으로. 전사는 워크벤치 공통(프롬프트·창 고정), 그 뒤는 전부 슬롯 옵션 ----
+    staged: {
+      desc: "단계 파이프라인 — 문장 임베딩 백분위 청킹 → 청크마다 개념 추출(상한) → 개념당 N문항 생성 → LLM 필터(keep/점수) → 개념당 유지 수만 남김. 개념 전역 병합·규칙 판정 없음, 프롬프트 6종 편집 가능(전사는 공통 전사 사용)",
+      opts: [{ key: "percentile", label: "임계 백분위", type: "number", ph: "95", step: "0.5", hint: "거리 분포의 이 백분위를 넘는 경계만 컷" },
+             { key: "maxChars", label: "청크 최대(자)", type: "number", ph: "4000" },
+             { key: "minChars", label: "청크 최소(자)", type: "number", ph: "300" },
+             { key: "minFragmentChars", label: "문장 최소(자)", type: "number", ph: "20" },
+             { key: "window", label: "경계 창", type: "number", ph: "1", hint: "1=인접 쌍, 2+=앞뒤 창 평균" },
+             { key: "maxConceptsPerChunk", label: "청크당 개념 상한", type: "number", ph: "3" },
+             { key: "quizzesPerConcept", label: "개념당 생성 수", type: "number", ph: "3" },
+             { key: "keepPerConcept", label: "개념당 유지 수", type: "number", ph: "전부", hint: "필터 점수순 상위 M개, 비우면 통과분 전부" },
+             MODEL_OPTS.transcribe, MODEL_OPTS.concept, MODEL_OPTS.generation, MODEL_OPTS.filter,
+             { key: "conceptSystem", label: "개념 시스템 프롬프트", type: "text", hint: "비우면 서버 기본(JSON 전용)" },
+             { key: "conceptUser", label: "개념 사용자 프롬프트", type: "text", hint: "{document} {max}" },
+             { key: "generateSystem", label: "생성 시스템 프롬프트", type: "text", hint: "비우면 운영 v4" },
+             { key: "generateUser", label: "생성 사용자 프롬프트", type: "text", hint: "{document} {concepts} {perConcept}" },
+             { key: "filterSystem", label: "필터 시스템 프롬프트", type: "text", hint: "비우면 서버 기본(JSON 전용)" },
+             { key: "filterUser", label: "필터 사용자 프롬프트", type: "text", hint: "{document} {concepts} {quizzes}" }] },
   };
 
   /* ---------- 파이프라인 팔레트 + 실행 슬롯 ---------- */
@@ -228,6 +247,8 @@
     const attrs = `data-slot="${i}" data-key="${esc(o.key)}" data-type="${o.type}"`;
     if (o.type === "bool") return `<label><span class="k">${esc(o.label)}</span><input type="checkbox" ${attrs} data-def="${o.def}" ${(has ? value : o.def) ? "checked" : ""}></label>`;
     if (o.type === "select") return `<label><span class="k">${esc(o.label)}</span><select ${attrs} data-def="${esc(o.def)}">${o.choices.map(([v, t]) => `<option value="${esc(v)}"${(has ? value : o.def) === v ? " selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+    // text: 긴 프롬프트 — textarea, 비우면 서버 기본. 원문은 "단계 파이프라인" 탭의 defaults 에서 복사해 고친다
+    if (o.type === "text") return `<label class="text"><span class="k">${esc(o.label)}${o.hint ? ` <span class="hint">${esc(o.hint)}</span>` : ""}</span><textarea ${attrs} rows="3" placeholder="(서버 기본)">${has ? esc(value) : ""}</textarea></label>`;
     if (o.type === "model") {
       const choices = modelChoices(o.source);
       const extra = has && !choices.includes(value) ? [value] : [];  // 저장된 값이 목록에서 빠져도 보이게
@@ -259,6 +280,7 @@
       if (type === "bool") { value = el.checked; if (String(value) === el.dataset.def) return; }
       else if (type === "select") { value = el.value; if (value === el.dataset.def) return; }
       else if (type === "model") { value = el.value; if (value === "") return; }
+      else if (type === "text") { value = el.value; if (value.trim() === "") return; }
       else { if (el.value === "") return; value = +el.value; }
       slots[i].options[key] = value;
     });

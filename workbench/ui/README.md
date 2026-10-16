@@ -6,7 +6,8 @@
 ## 목적·범위
 
 - **목적**: 앱이 쓰는 REST 엔드포인트를 같은 오리진에서 단계별로 호출해 계약을 눈으로 확인하고(서버 워크플로우),
-  생성 파이프라인의 실험 API를 파일 단위로 돌려 보고(청킹 미리보기), 여러 청킹 파이프라인을 한 번에 비교한다(퀴즈 생성 테스트).
+  생성 파이프라인의 실험 API를 파일 단위로 돌려 보고(청킹 미리보기), 여러 청킹 파이프라인을 한 번에 비교하고(퀴즈 생성 테스트),
+  문장 청킹을 추적하고(문장 청킹 추적), 전사→청킹→개념→생성→필터를 프롬프트·모델을 바꿔 가며 단계별로 들여다본다(단계 파이프라인).
 - **게이트**: `app.dev-api.enabled=true`(dev 프로파일 기본, 환경변수 `DEV_API_ENABLED`)일 때만 `/api/dev/**` 컨트롤러가 등록된다.
   꺼져 있으면(운영 기본) `/api/dev/config` 는 **404** 이고 `/api/dev/**` 는 무토큰 401·토큰 404 다. 페이지 자체는 게이트와 무관하게 서버가 서빙하지 않는다.
 - **비범위**: 자동화된 UI 테스트는 없다. 통합 테스트(`DevConsolePageIntegrationTest`)는 서버가 페이지를 서빙하지 않는 것만 검증하며, 탭 동작은 수동 체크리스트로 본다.
@@ -28,7 +29,7 @@
 2. **클라이언트 ID 허용 목록** — 같은 클라이언트 ID 가 `app.auth.google.client-ids`(`GOOGLE_WEB_CLIENT_ID`)에 포함돼야 `POST /api/auth/google` 이 401 을 내지 않는다.
    로컬 `docker/.env` 와 dev ECS 값이 같아야 한다.
 3. **S3 버킷 CORS** — 서버 워크플로우 탭 4단계 파일 업로드는 presign URL 로 브라우저가 S3 에 **직접 PUT** 한다. 버킷 CORS 가 위 두 오리진의 `PUT` 을 허용해야 한다.
-4. dev·로컬에서 실제 Bedrock 과금이 발생하는 카드(적층 생성, 워크벤치 실행)는 필요할 때만 누른다.
+4. dev·로컬에서 실제 Bedrock 과금이 발생하는 카드(적층 생성, 워크벤치 실행, 단계 파이프라인 실행)는 필요할 때만 누른다.
 
 ## 탭 설명
 
@@ -80,7 +81,10 @@
    요청 `transcribeModelId`, 기억 키 `dev.workbench.trModel`). 생략 시 서버의 `PDF_TRANSCRIBE_MODEL_ID`. 실제 쓴 모델은 실행 결과 `transcribeModelId` 에 남는다.
    같은 파일·같은 모델은 S3 텍스트 변환 캐시를 재사용한다. 텍스트 변환 LLM 비용은 LangSmith 에서 슬롯과 별도 키 `transcribe` 로 집계돼 상태 줄에 표시된다.
 2. **파이프라인 팔레트 → 실행 슬롯** — 팔레트 카드의 "슬롯에 추가"로 슬롯(최대 4개)을 만들고 슬롯 카드 안에서 옵션을 바꾼다
-   (semantic: target·max·min 자 / cluster: 클러스터당 최소 문항 — 목표 min(개념 수, 예산)을 클러스터 분량 비례로 나누고, 배분은 결과 메타 "문항 배분 [..]"에 표시).
+   (semantic: target·max·min 자 / cluster: 클러스터당 최소 문항 — 목표 min(개념 수, 예산)을 클러스터 분량 비례로 나누고, 배분은 결과 메타 "문항 배분 [..]"에 표시 /
+   **staged**: "단계 파이프라인" 탭과 같은 꼬리(문장 청킹 → 청크별 개념 → 생성 → LLM 필터)를 슬롯으로 — 청킹 5옵션·청크당 개념 상한·개념당 생성/유지 수·모델(개념·생성·**필터** `filterModelId`)·
+   프롬프트 6종(개념·생성·필터 × 시스템·사용자, `type: "text"` textarea, 비우면 서버 기본). 전사는 공통 전사라 전사 프롬프트·창은 못 바꾼다. 결과는 개념 실험과 같은 메타(전역 개념 번호, 구간 = 문장 청크,
+   `removedQuizzes` 의 규칙 `FILTER`/`OVERFLOW`, `verify` 요약)라 "개념 → 조각 → 문항"·제거 패널·잘못 제거 라벨이 그대로 보인다).
    **호출 역할별 모델** — 슬롯 옵션 `summaryModelId`·`generationModelId`·`importanceModelId`(세그먼트 중요도 평가)·`conceptModelId`(개념 추출)·`verifyModelId`(규칙 판정)로
    파이프라인 안의 LLM 호출마다 모델을 따로 고른다(드롭다운 "(기본)" = 공통 조건의 실행 기본 모델, importance·concept 미지정은 생성 모델을 따르며 후보는 생성+요약 목록 합집합). 요약 모델은 semantic 에서만 쓰인다(cluster 는 UI 에서 k 방식이 concepts 고정).
    같은 파이프라인을 다른 옵션으로 여러 번 넣을 수 있고, 서버가 `id#n` 키를 붙인다. 옵션 정의는 `PIPELINE_SPECS`(설정에만 있고 여기 없는 파이프라인은 옵션 없이 추가 가능).
@@ -109,6 +113,48 @@
 distances[], initialCuts[], finalCuts[], oversizedSegments[], sentences:[{index, sourceChunk, page, chars, text, distanceToNext, cut}], chunks:[{index, sentenceStart, sentenceEnd, chars, sourceChunks[], text}]}`.
 토큰은 `localStorage["dev.sentence.tokens"]`.
 
+### 단계 파이프라인 (`staged.js`, 접두사 `sp-`)
+**전사(창) → 문장 청킹 → 청크별 개념 추출 → 문항 생성 → LLM 필터** 를 단계별로 돌리고 모든 중간 산출물을 보는 실험 탭. 운영 생성 경로와 별개인
+`/api/dev/staged` 전용 오케스트레이션(`StagedRunService`)을 쓰며, **프롬프트 8종(단계 4개 × 시스템·사용자)·단계별 모델 4종·옵션을 여기서 편집해 요청에 싣는다**(비운 항목은 서버 기본).
+결과는 서버가 JSON 파일로 저장해 재기동 뒤에도 runId 로 다시 열 수 있다.
+
+| 엔드포인트 | 용도 |
+|-----------|------|
+| `GET /api/dev/staged/defaults` | 프롬프트 8종 원문·자리표시자 목록·옵션 기본값·모델 기본값 — 프롬프트 textarea·옵션 placeholder·"(기본: …)" 표기에 쓴다 |
+| `POST /api/dev/staged/runs` (202) | `{fileId, label?, options?{…}, models?{transcribe,concept,generate,filter}, prompts?{8키}}` → `{runId, status}` |
+| `GET /api/dev/staged/runs/{runId}` | `StagedRunResponse`(설정 echo·전사·청킹·청크 결과·`quizzes`·`summary`) — RUNNING 동안 2초 폴링. 404 없음·403 남의 실행 |
+
+1. **파일 · 옵션 · 모델** — **PDF·PPT·PPTX 만**(`GET /api/dev/workbench/files?fileType=` 형식별 호출 후 합침, md·txt 는 전사가 없어 대상 밖).
+   옵션은 전사 창(`pagesPerWindow` 기본 5, `overlapPages` 기본 1 — 0|1 만, 2 이상·창 이상은 400) / 문장 청킹 5종(문장 청킹 추적 탭과 같은 키·기본값) /
+   `maxConceptsPerChunk`(기본 3)·`quizzesPerConcept`(개념당 생성 수, 기본 3)·`keepPerConcept`(개념당 유지 수 — 비우면 필터 통과분 전부, 적으면 필터가 매긴
+   `score`(0~100) 순으로 상위 M개만 남기고 나머지는 `overflow` 로 제거, 추가 LLM 호출 없음). 비우면 서버 기본(placeholder 에 표시), 요청에는 채운 키만 싣는다.
+   모델 select 4개 — 전사 후보는 `/api/dev/config` 의 `transcribeModels`, 개념·생성·필터는 `generationModels`. 첫 항목 "(기본: …)" 은 `defaults.models` 값.
+   입력값·모델 선택은 `dev.staged.opts` 에 기억.
+2. **프롬프트** — 로그인하면 `defaults.prompts` 로 textarea 8개를 채운다. 편집본은 `dev.staged.prompts` 에 기억돼 새로고침 뒤에도 유지되며(저장본이 있으면 기본값 대신 채움),
+   "기본값 복원"(항목별)·"전체 기본값 복원" 이 서버 기본으로 되돌리고 저장본을 지운다. 기본값과 다른 항목만 요청 `prompts` 에 싣는다(배지 "편집 n개").
+   `{name}` 자리표시자만 치환되고 그 외 중괄호는 보존된다. 개념·필터 시스템 프롬프트의 기본값은 JSON 전용 공용 문구(`cluster-extract-system.st`)이며, 응답 형식은 프롬프트와 무관하게 스키마가 강제한다.
+
+   | 키 | 자리표시자 | 뜻 |
+   |----|-----------|----|
+   | `transcribeSystem` | 없음 | 전사 시스템(창마다 동일) |
+   | `transcribeUser` | `{n}` | 창의 페이지 수 |
+   | `conceptSystem` | 없음 | 개념 추출 시스템(역할·답변 형식) |
+   | `conceptUser` | `{document}` `{max}` | 청크 원문, 청크당 개념 상한 |
+   | `generateSystem` | 없음 | 문항 생성 시스템 |
+   | `generateUser` | `{document}` `{concepts}` `{perConcept}` | 청크 원문, 번호 붙인 개념 목록, 개념당 문항 수 |
+   | `filterSystem` | 없음 | LLM 필터 시스템(검수자 역할·답변 형식) |
+   | `filterUser` | `{document}` `{concepts}` `{quizzes}` | 청크 원문, 개념 목록, 번호 붙인 생성 문항 |
+
+3. **실행** — `POST …/runs` 202 → runId → 폴링. 배지 전이: `전사 중…` → `청킹 중…` → `청크 n/m`(n = 끝난 청크) → `통과 k / 생성 g · N.Ns`, 실패는 `실패: error`.
+   청크 카드의 판정 줄은 ✓ 통과 / ✗ 제거(필터 탈락) / △ 유지 상한 초과(필터는 통과, 점수순에 밀림)로 구분하고 점수 배지를 함께 보인다. 요약의 `removed` 는 둘을 합한 값, `overflow` 는 상한 초과만.
+   400(옵션 범위·md 파일)·403·404 는 메시지를 오류 줄에 보여 준다. 폴링 응답은 로그에 쌓지 않고 마지막 응답만 남긴다. "지난 실행 열기"에 runId 를 넣으면 같은 경로로 연다.
+4. **결과** — 요약 줄(상태·라벨·fileId·모델 4종 / 창 수·빈 창·전사 글자 수·문장·청크·개념·생성·통과·제거·정제 탈락·청크 완료/실패/건너뜀·소요) → 접힌 **실행 설정**(서버가 기본값을 채운 옵션·모델·프롬프트 echo, 편집된 프롬프트는 배지)
+   → **최종 문항**(청크·개념 배지, 보기 4개 중 정답 강조) → 단계별 `details`: ① 전사 창 표(페이지 범위·글자 수·빈 창·ms) + 호출 기록 + 전사본 전문
+   ② 청크 목록(번호·글자 수·문장 범위, 전문은 `details`) ③ 청크별 카드(상태 배지·실패 단계·오류·학습 목표·개념 목록·생성 문항 — 필터 `keep=false` 는 취소선 + 사유, 통과는 ✓ + 사유, 판정 없음 표시 — ·호출 기록 표 kind/model/토큰/ms·청크 원문)
+   → 원본 JSON 보기·다운로드(`staged-<runId>.json`).
+
+주의: **전사 캐시가 없다** — 실행마다 전사 LLM 호출이 창 수만큼 일어나고 개념·생성·필터도 청크마다 호출되므로 **실 과금**이다. 토큰은 `localStorage["dev.staged.tokens"]`.
+
 ## 구조
 
 ```
@@ -121,6 +167,7 @@ src/main/resources/devconsole/
 ├── previews.js     # 청킹 미리보기 탭 (IIFE)
 ├── workbench.js    # 퀴즈 생성 테스트 탭 (IIFE)
 ├── sentence.js     # 문장 청킹 추적 탭 (IIFE)
+├── staged.js       # 단계 파이프라인 탭 (IIFE)
 └── README.md
 ```
 
@@ -140,6 +187,7 @@ src/main/resources/devconsole/
   | 청킹 미리보기 | `dev.previews.tokens` |
   | 퀴즈 생성 테스트 | `dev.workbench.tokens`, `dev.workbench.model`, `dev.workbench.genModel` |
   | 문장 청킹 추적 | `dev.sentence.tokens`, `dev.sentence.opts` |
+  | 단계 파이프라인 | `dev.staged.tokens`, `dev.staged.opts`(옵션·모델), `dev.staged.prompts`(편집한 프롬프트만) |
 
   값은 `{accessToken, refreshToken}` JSON. 구 키(`moondeuk_tokens`, `wb.token`, `wb.model`, `wb.genModel`)는 읽지 않는다.
 
@@ -152,12 +200,12 @@ src/main/resources/devconsole/
 `POST/GET /api/exams`, `GET/DELETE /api/exams/{id}`, `PATCH /api/exams/{id}/answers`, `POST /api/exams/{id}/complete`·`/restart`, `GET /api/exams/{id}/result`
 (+ 만능 콘솔로 임의 경로).
 
-**개발자용 API** (`/api/dev/**`, 10개)
+**개발자용 API** (`/api/dev/**`, 14개)
 
 | 메서드·경로 | 인증 | 쓰는 탭 |
 |-------------|------|---------|
-| `GET /api/dev/config` | 없음 | 세 탭 모두(클라이언트 ID·파이프라인·모델 후보) |
-| `GET /api/dev/workbench/files?fileType=` | Bearer | 청킹 미리보기(형식 선택), 퀴즈 생성 테스트(MD·TXT·PDF·PPT·PPTX 각각 호출) |
+| `GET /api/dev/config` | 없음 | 모든 탭(클라이언트 ID·파이프라인·모델 후보) |
+| `GET /api/dev/workbench/files?fileType=` | Bearer | 청킹 미리보기(형식 선택), 퀴즈 생성 테스트·문장 청킹 추적(MD·TXT·PDF·PPT·PPTX 각각 호출), 단계 파이프라인(PDF·PPT·PPTX) |
 | `POST /api/dev/workbench/runs` | Bearer | 퀴즈 생성 테스트 |
 | `GET /api/dev/workbench/runs/{runId}` | Bearer | 퀴즈 생성 테스트(2초 폴링) |
 | `POST /api/dev/workbench/runs/{runId}/costs` | Bearer | 퀴즈 생성 테스트 |
@@ -167,8 +215,11 @@ src/main/resources/devconsole/
 | `POST /api/dev/previews/pdf-split` | Bearer | 청킹 미리보기 4.7 |
 | `POST /api/dev/previews/token-count` | Bearer | 청킹 미리보기 4.8 |
 | `POST /api/dev/previews/sentence-split` | Bearer | 문장 청킹 추적 |
+| `GET /api/dev/staged/defaults` | Bearer | 단계 파이프라인(프롬프트 원문·자리표시자·옵션·모델 기본값) |
+| `POST /api/dev/staged/runs` | Bearer | 단계 파이프라인(202) |
+| `GET /api/dev/staged/runs/{runId}` | Bearer | 단계 파이프라인(2초 폴링·지난 실행 열기) |
 
-Swagger 는 dev 프로파일에서 그룹 `dev`(`/v3/api-docs/dev`)에 이 10개만, 그룹 `app` 에는 `/api/dev/**` 가 없다.
+Swagger 는 dev 프로파일에서 그룹 `dev`(`/v3/api-docs/dev`)에 이 14개만, 그룹 `app` 에는 `/api/dev/**` 가 없다.
 
 ## 트러블슈팅
 
