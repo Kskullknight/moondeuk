@@ -34,7 +34,14 @@ public record StagedRun(
     public enum StagedStatus { RUNNING, COMPLETED, FAILED }
 
     // 전사 창 하나 — chars 는 받아 적은 글자 수, blank 는 빈 창(전사본에서 제외)
-    public record Window(int pageStart, int pageEnd, int chars, boolean blank, long durationMs) {
+    // returnedPages: 창 호출 응답의 페이지 항목 수(모르면 -1). perPage: 항목 수가 보낸 쪽수보다 적어(모델이 페이지를 건너뜀) 쪽별로
+    // 다시 전사했는지 — 그러면 chars·durationMs 는 쪽별 재전사 결과·합계
+    public record Window(int pageStart, int pageEnd, int chars, boolean blank, long durationMs, int returnedPages,
+                         boolean perPage) {
+
+        public Window(int pageStart, int pageEnd, int chars, boolean blank, long durationMs) {
+            this(pageStart, pageEnd, chars, blank, durationMs, -1, false);
+        }
     }
 
     // 전사 단계 산출물 — text 는 비지 않은 창을 빈 줄로 이어 붙인 전사본 1개
@@ -64,9 +71,18 @@ public record StagedRun(
     public record Settings(StagedOptions options, StagedModels models, StagedPrompts prompts) {
     }
 
-    // 최종 통과 문항 — conceptName 은 conceptIndex 로 찾은 이름(범위 밖이면 null)
+    // 최종 통과 문항 — conceptName 은 conceptIndex 로 찾은 이름(범위 밖이면 null). evidence·pages·evidenceMatched 는 GeneratedQuiz 와 같다
     public record FinalQuiz(int chunkIndex, Integer conceptIndex, String conceptName, String question, String answer,
-                            List<String> choices) {
+                            List<String> choices, String evidence, List<Integer> pages, boolean evidenceMatched) {
+        public FinalQuiz {
+            evidence = evidence == null ? "" : evidence;
+            pages = pages == null ? List.of() : List.copyOf(pages);
+        }
+
+        public FinalQuiz(int chunkIndex, Integer conceptIndex, String conceptName, String question, String answer,
+                         List<String> choices) {
+            this(chunkIndex, conceptIndex, conceptName, question, answer, choices, "", List.of(), false);
+        }
     }
 
     // generated·kept·removed 는 COMPLETED 청크 기준(generated = kept + removed; 실패 청크의 부분 산출물은 제외),
@@ -147,7 +163,7 @@ public record StagedRun(
                         .filter(c -> c.index() == quiz.conceptIndex()).map(ChunkOutcome.Concept::name)
                         .findFirst().orElse(null);
                 result.add(new FinalQuiz(chunk.index(), quiz.conceptIndex(), conceptName, quiz.question(),
-                        quiz.answer(), quiz.choices()));
+                        quiz.answer(), quiz.choices(), quiz.evidence(), quiz.pages(), quiz.evidenceMatched()));
             }
         }
         return List.copyOf(result);

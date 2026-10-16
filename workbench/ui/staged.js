@@ -345,12 +345,35 @@
       `<p class="muted">옵션: ${optLine}</p><p class="muted">모델: ${modelLine}</p>${prompts}</details>`;
   }
 
-  // 문항 1개 — 보기가 있으면 정답 강조, 없으면 정답 줄
+  // 문항 1개 — 보기가 있으면 정답 강조, 없으면 정답 줄. 근거 원문이 있으면 쪽수와 함께 아래에
   function quizHtml(q) {
     const choices = (q.choices || []).length
       ? `<ol>${q.choices.map(c => `<li class="${c === q.answer ? "ans" : ""}">${esc(c)}</li>`).join("")}</ol>`
       : `<div class="ans">정답: ${esc(q.answer)}</div>`;
-    return `<div class="question">${esc(q.question)}</div>${choices}`;
+    return `<div class="question">${esc(q.question)}</div>${choices}${evidenceHtml(q)}`;
+  }
+
+  // 쪽수 [3,4,5,8] → "p.3–5, 8"
+  function pagesText(pages) {
+    const ps = (pages || []).slice().sort((a, b) => a - b);
+    const parts = [];
+    for (let i = 0; i < ps.length; i++) {
+      let j = i;
+      while (j + 1 < ps.length && ps[j + 1] === ps[j] + 1) j++;
+      parts.push(i === j ? String(ps[i]) : `${ps[i]}–${ps[j]}`);
+      i = j;
+    }
+    return parts.length ? "p." + parts.join(", ") : "";
+  }
+
+  // 근거 원문 — 서버가 청크 문장에서 찾은 쪽수(matched), 못 찾으면 청크 전체 쪽수와 "근거 불일치"
+  function evidenceHtml(q) {
+    if (!q.evidence) return "";
+    const pages = pagesText(q.pages);
+    const where = q.evidenceMatched
+      ? (pages ? `<span class="badge">${esc(pages)}</span>` : "")
+      : `<span class="badge wait">근거 불일치</span>${pages ? ` <span class="muted">청크 ${esc(pages)}</span>` : ""}`;
+    return `<div class="sp-evidence">${where} <span class="muted">근거</span> ${esc(q.evidence).replace(/\n/g, "<br>")}</div>`;
   }
 
   function callsTable(calls) {
@@ -363,7 +386,7 @@
   // ① 전사 — 창 표(페이지 범위·글자 수·빈 창·소요) + 호출 기록 + 전사본 전문
   function transcriptionHtml(t) {
     if (!t) return '<p class="muted">전사 전</p>';
-    const rows = t.windows.map((w, i) => `<tr${w.blank ? ' class="muted"' : ""}><td>${i + 1}</td><td>${w.pageStart}–${w.pageEnd}</td><td>${w.chars}</td><td>${w.blank ? "빈 창(제외)" : ""}</td><td>${w.durationMs}</td></tr>`).join("");
+    const rows = t.windows.map((w, i) => `<tr${w.blank ? ' class="muted"' : ""}><td>${i + 1}</td><td>${w.pageStart}–${w.pageEnd}</td><td>${w.chars}</td><td>${[w.blank ? "빈 창(제외)" : "", w.perPage ? `쪽 누락(응답 ${w.returnedPages}쪽) → 쪽별 재전사` : ""].filter(Boolean).join(" · ")}</td><td>${w.durationMs}</td></tr>`).join("");
     return `<p class="muted">창 ${t.windows.length} · 전사본 ${t.chars}자 · ${secs(t.durationMs)}</p>` +
       `<div class="table-wrap"><table><thead><tr><th>#</th><th>페이지</th><th>글자</th><th>비고</th><th>ms</th></tr></thead><tbody>${rows}</tbody></table></div>` +
       `<details class="sp-full"><summary>호출 기록 ${(t.calls || []).length}건</summary>${callsTable(t.calls)}</details>` +

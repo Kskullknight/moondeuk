@@ -27,11 +27,25 @@ public record ChunkOutcome(
     public record Concept(int index, String name, String definition) {
     }
 
-    // 정제를 통과한 생성 문항 — conceptIndex 는 개념 범위 밖이면 null(문항은 버리지 않는다), negative 는 모델 표기
+    // 정제를 통과한 생성 문항 — conceptIndex 는 개념 범위 밖이면 null(문항은 버리지 않는다), negative 는 모델 표기.
+    // evidence 는 모델이 옮긴 근거 원문, pages 는 그 근거가 있는 쪽수(EvidenceLocator — 못 찾으면 청크 전체 쪽수),
+    // evidenceMatched 는 근거를 청크 원문에서 찾았는지. 쪽수 정보가 없는 자료(md·txt)면 pages 는 빈 목록
     public record GeneratedQuiz(String question, String answer, List<String> choices, Integer conceptIndex,
-                                boolean negative) {
+                                boolean negative, String evidence, List<Integer> pages, boolean evidenceMatched) {
         public GeneratedQuiz {
             choices = choices == null ? List.of() : List.copyOf(choices);
+            evidence = evidence == null ? "" : evidence;
+            pages = pages == null ? List.of() : List.copyOf(pages);
+        }
+
+        public GeneratedQuiz(String question, String answer, List<String> choices, Integer conceptIndex,
+                             boolean negative) {
+            this(question, answer, choices, conceptIndex, negative, "", List.of(), false);
+        }
+
+        public GeneratedQuiz located(EvidenceLocator.Location location) {
+            return new GeneratedQuiz(question, answer, choices, conceptIndex, negative, evidence, location.pages(),
+                    location.matched());
         }
     }
 

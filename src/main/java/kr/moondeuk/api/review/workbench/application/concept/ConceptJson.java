@@ -55,8 +55,13 @@ public final class ConceptJson {
     public record Segmentation(String learningGoal, List<SegmentedConcept> concepts) {
     }
 
-    // 담당 개념 생성 응답의 문항 하나 — conceptIndex 가 없거나 정수가 아니면 null. negative 는 부정형 표기(없으면 false)
-    public record ConceptQuiz(Integer conceptIndex, QuizCommand quiz, boolean negative) {
+    // 담당 개념 생성 응답의 문항 하나 — conceptIndex 가 없거나 정수가 아니면 null. negative 는 부정형 표기(없으면 false).
+    // evidence 는 근거 원문(단계 파이프라인 스키마만 받는다, 없으면 빈 문자열)
+    public record ConceptQuiz(Integer conceptIndex, QuizCommand quiz, boolean negative, String evidence) {
+
+        public ConceptQuiz(Integer conceptIndex, QuizCommand quiz, boolean negative) {
+            this(conceptIndex, quiz, negative, "");
+        }
 
         public ConceptQuiz(Integer conceptIndex, QuizCommand quiz) {
             this(conceptIndex, quiz, false);
@@ -164,7 +169,8 @@ public final class ConceptJson {
             JsonNode negativeNode = node.get("negative");
             boolean negative = negativeNode != null && negativeNode.isBoolean() && negativeNode.booleanValue();
             quizzes.add(new ConceptQuiz(conceptIndex,
-                    new QuizCommand(text(node, "question"), text(node, "answer"), choices), negative));
+                    new QuizCommand(text(node, "question"), text(node, "answer"), choices), negative,
+                    text(node, "evidence")));
         }
         return quizzes;
     }

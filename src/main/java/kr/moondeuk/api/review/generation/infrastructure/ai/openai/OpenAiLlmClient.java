@@ -235,11 +235,26 @@ public class OpenAiLlmClient implements LlmClient {
     @Override
     public String transcribeDocument(String modelId, String documentUrl, String systemPrompt, String userPrompt,
                                      int maxOutputTokens) {
+        return transcribe(modelId, documentUrl, systemPrompt, userPrompt, maxOutputTokens,
+                LlmSchemas.TRANSCRIPTION_SCHEMA).text();
+    }
+
+    @Override
+    public LlmResponseParser.TranscribedDocument transcribeDocumentPages(String modelId, String documentUrl,
+                                                                        String systemPrompt, String userPrompt,
+                                                                        int maxOutputTokens) {
+        LlmResponseParser.ParsedTranscription parsed = transcribe(modelId, documentUrl, systemPrompt, userPrompt,
+                maxOutputTokens, LlmSchemas.TRANSCRIPTION_PAGED_SCHEMA);
+        return new LlmResponseParser.TranscribedDocument(parsed.pages(), parsed.pageCount());
+    }
+
+    private LlmResponseParser.ParsedTranscription transcribe(String modelId, String documentUrl, String systemPrompt,
+                                                             String userPrompt, int maxOutputTokens, String schema) {
         String fileName = extractFileName(documentUrl);
         byte[] documentBytes = s3ContentReader.download(documentUrl);
         ObjectNode attachment = inputFile(fileName, QuizSourceSupport.SourceFormat.PDF.mimeType(), documentBytes);
         return call("transcribe", modelId, systemPrompt, userPrompt, List.of(attachment), maxOutputTokens,
-                "transcription", LlmSchemas.TRANSCRIPTION_SCHEMA, null,
+                "transcription", schema, null,
                 (text, finishReason, span) -> {
                     metadata.tag(span, "document_name", fileName);
                     metadata.tag(span, "document_size_bytes", documentBytes.length);
@@ -248,7 +263,7 @@ public class OpenAiLlmClient implements LlmClient {
                                 bareModelId(modelId), maxOutputTokens, fileName);
                     }
                     if (text.isEmpty()) {
-                        return text;
+                        return LlmResponseParser.ParsedTranscription.empty();
                     }
                     LlmResponseParser.ParsedTranscription parsed = parser.parseTranscription(text, finishReason);
                     metadata.tag(span, "transcribe_page_count", parsed.pageCount());
@@ -257,7 +272,7 @@ public class OpenAiLlmClient implements LlmClient {
                     metadata.tag(span, "transcribe_empty_success_count", parsed.emptySuccessCount());
                     metadata.tag(span, "transcribe_invalid_count", parsed.invalidCount());
                     metadata.tag(span, "transcribe_fallback", String.valueOf(parsed.fallback()));
-                    return parsed.text();
+                    return parsed;
                 });
     }
 

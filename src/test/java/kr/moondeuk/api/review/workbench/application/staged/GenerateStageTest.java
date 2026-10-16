@@ -37,7 +37,7 @@ class GenerateStageTest {
     }
 
     private void respond(String json) {
-        llmClient.structuredResponses.put("quizzes_with_concept", new ArrayDeque<>(List.of(json)));
+        llmClient.structuredResponses.put("quizzes_with_evidence", new ArrayDeque<>(List.of(json)));
     }
 
     @Nested
@@ -111,15 +111,15 @@ class GenerateStageTest {
 
             // then
             assertThat(llmClient.structuredPrompts).hasSize(1);
-            assertThat(llmClient.structuredPrompts.get(0)).startsWith("quizzes_with_concept\n").contains(DOCUMENT)
+            assertThat(llmClient.structuredPrompts.get(0)).startsWith("quizzes_with_evidence\n").contains(DOCUMENT)
                     .contains("[1] TCP: 연결형").contains("[2] UDP: 비연결형").contains("정확히 2개")
                     .doesNotContain("{document}").doesNotContain("{concepts}").doesNotContain("{perConcept}");
         }
 
         @Test
         void 출력_토큰_상한은_개념수와_문항수에_비례한다() {
-            // given & when & then — 1024 + 400·perConcept·개념수, 상한 16384
-            assertThat(GenerateStage.outputTokens(3, 2)).isEqualTo(3424);
+            // given & when & then — 1024 + 500·perConcept·개념수(근거 원문 포함), 상한 16384
+            assertThat(GenerateStage.outputTokens(3, 2)).isEqualTo(4024);
             assertThat(GenerateStage.outputTokens(100, 100)).isEqualTo(16384);
         }
     }

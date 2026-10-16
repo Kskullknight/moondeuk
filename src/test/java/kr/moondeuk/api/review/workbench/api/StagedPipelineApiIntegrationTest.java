@@ -110,9 +110,9 @@ class StagedPipelineApiIntegrationTest extends AbstractApiIntegrationTest {
         llmClient.structuredResponses.put("concepts", new ArrayDeque<>(List.of("""
                 {"learningGoal":"목표","concepts":["TCP: 연결형 프로토콜"]}
                 """)));
-        llmClient.structuredResponses.put("quizzes_with_concept", new ArrayDeque<>(List.of("""
+        llmClient.structuredResponses.put("quizzes_with_evidence", new ArrayDeque<>(List.of("""
                 {"quizzes":[
-                  {"conceptIndex":1,"question":"TCP 의 특징은?","answer":"연결형","choices":["연결형","비연결형","무상태","브로드캐스트"],"negative":false},
+                  {"conceptIndex":1,"question":"TCP 의 특징은?","answer":"연결형","choices":["연결형","비연결형","무상태","브로드캐스트"],"negative":false,"evidence":"TCP 는 연결형 프로토콜이다."},
                   {"conceptIndex":1,"question":"TCP 의 다른 특징은?","answer":"신뢰성","choices":["신뢰성","비연결형","무상태","브로드캐스트"],"negative":false}
                 ]}
                 """)));
@@ -141,12 +141,14 @@ class StagedPipelineApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.prompts.filterSystem").value(org.hamcrest.Matchers.containsString("JSON")))
                     .andExpect(jsonPath("$.placeholders.filterSystem.length()").value(0))
                     .andExpect(jsonPath("$.options.pagesPerWindow").value(5))
-                    .andExpect(jsonPath("$.options.overlapPages").value(1))
-                    .andExpect(jsonPath("$.options.chunk.percentile").value(95.0))
-                    .andExpect(jsonPath("$.options.maxConceptsPerChunk").value(3))
+                    .andExpect(jsonPath("$.options.overlapPages").value(0))
+                    .andExpect(jsonPath("$.options.chunk.percentile").value(99.0))
+                    .andExpect(jsonPath("$.options.chunk.maxChars").value(5000))
+                    .andExpect(jsonPath("$.options.chunk.minChars").value(500))
+                    .andExpect(jsonPath("$.options.maxConceptsPerChunk").value(10))
                     .andExpect(jsonPath("$.options.quizzesPerConcept").value(3))
-                    .andExpect(jsonPath("$.options.keepPerConcept").doesNotExist())
-                    .andExpect(jsonPath("$.models.transcribe").value("test.transcribe-model"))
+                    .andExpect(jsonPath("$.options.keepPerConcept").value(1))
+                    .andExpect(jsonPath("$.models.transcribe").value("test.staged-model"))
                     .andExpect(jsonPath("$.models.filter").isNotEmpty());
         }
 
@@ -210,13 +212,19 @@ class StagedPipelineApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.quizzes.length()").value(1))
                     .andExpect(jsonPath("$.quizzes[0].question").value("TCP 의 특징은?"))
                     .andExpect(jsonPath("$.quizzes[0].conceptName").value("TCP"))
+                    // 근거 원문은 그대로, 쪽수는 전사 창 시작 페이지 기준(겹침 창은 첫 장 제외) — 가짜 전사본에 없는 근거라 청크 전체 쪽수
+                    .andExpect(jsonPath("$.quizzes[0].evidence").value("TCP 는 연결형 프로토콜이다."))
+                    .andExpect(jsonPath("$.quizzes[0].evidenceMatched").value(false))
+                    .andExpect(jsonPath("$.quizzes[0].pages[0]").value(1))
+                    .andExpect(jsonPath("$.quizzes[0].pages[1]").value(6))
+                    .andExpect(jsonPath("$.transcription.text").value(org.hamcrest.Matchers.startsWith("<<<PAGE 1>>>")))
                     .andExpect(jsonPath("$.summary.chunks").value(1))
                     .andExpect(jsonPath("$.summary.kept").value(1))
                     .andExpect(jsonPath("$.summary.removed").value(1))
                     .andExpect(jsonPath("$.settings.options.pagesPerWindow").value(5))
                     .andExpect(jsonPath("$.settings.options.chunk.minFragmentChars").value(1))
                     .andExpect(jsonPath("$.settings.options.keepPerConcept").value(1))
-                    .andExpect(jsonPath("$.settings.models.transcribe").value("test.transcribe-model"))
+                    .andExpect(jsonPath("$.settings.models.transcribe").value("test.staged-model"))
                     .andExpect(jsonPath("$.settings.models.generate").value("custom.generate-model"))
                     .andExpect(jsonPath("$.settings.prompts.transcribeUser").value("페이지 {n}장"))
                     .andExpect(jsonPath("$.settings.prompts.conceptUser").value(org.hamcrest.Matchers.containsString("{max}")))

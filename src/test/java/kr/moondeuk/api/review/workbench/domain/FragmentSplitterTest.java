@@ -73,6 +73,18 @@ class FragmentSplitterTest {
     }
 
     @Test
+    void 쪽수가_붙은_구분자는_그_쪽수를_라벨로_쓴다() {
+        List<Fragment> fragments = split(Unit.SENTENCE, 1,
+                "<<<PAGE 12>>>\n12쪽 문장 하나. 12쪽 문장 둘.\n\n<<<PAGE 14>>>\n14쪽 문장.");
+
+        assertThat(fragments).extracting(Fragment::text)
+                .containsExactly("12쪽 문장 하나.", "12쪽 문장 둘.", "14쪽 문장.");
+        assertThat(fragments).extracting(Fragment::pageLabel).containsExactly("p12", "p12", "p14");
+        assertThat(FragmentSplitter.pageNumber("p14")).isEqualTo(14);
+        assertThat(FragmentSplitter.pageNumber(null)).isNull();
+    }
+
+    @Test
     void 문장_단위는_단락을_문장_종결에서_더_자른다() {
         List<Fragment> fragments = split(Unit.SENTENCE, 1,
                 "첫 문장이다. 둘째 문장이다! 셋째 문장인가?\n\n넷째 단락 문장.");

@@ -94,7 +94,7 @@ class StagedRunServiceTest {
         service = new StagedRunService(contentRepository, transcribeStage, new SentenceChunker(embeddingClient),
                 new StagedChunkRunner(conceptStage, generateStage, filterStage), registry, fileStore,
                 StagedPromptsSupport.realDefaults(),
-                new SyncTaskExecutor(), Clock.fixed(NOW, ZoneOffset.UTC), "default-t", "default-g");
+                new SyncTaskExecutor(), Clock.fixed(NOW, ZoneOffset.UTC), "default-m");
         when(contentRepository.findById("pdf-1")).thenReturn(Optional.of(PDF));
         when(contentRepository.findById("md-1")).thenReturn(Optional.of(MD));
         when(contentRepository.findById("pdf-2")).thenReturn(Optional.of(OTHERS));
@@ -168,8 +168,8 @@ class StagedRunServiceTest {
             assertThat(settings.options()).isEqualTo(OPTIONS);
             assertThat(settings.prompts().transcribeUser()).isEqualTo("페이지 {n}장");
             assertThat(settings.prompts().conceptUser()).contains("{document}");
-            assertThat(settings.models()).isEqualTo(new StagedModels("default-t", "default-g", "custom-g", "default-g"));
-            verify(transcribeStage).run(eq(PDF), eq(OPTIONS), eq(settings.prompts()), eq("default-t"));
+            assertThat(settings.models()).isEqualTo(new StagedModels("default-m", "default-m", "custom-g", "default-m"));
+            verify(transcribeStage).run(eq(PDF), eq(OPTIONS), eq(settings.prompts()), eq("default-m"));
             verify(generateStage).run(eq("프로세스 설명 하나.\n프로세스 설명 둘."), anyList(), eq(settings.prompts()),
                     eq("custom-g"), eq(2), eq(1));
         }
@@ -329,7 +329,7 @@ class StagedRunServiceTest {
         void 기본값_조회() {
             // given & when & then
             assertThat(service.defaultOptions()).isEqualTo(StagedOptions.defaults());
-            assertThat(service.defaultModels()).isEqualTo(new StagedModels("default-t", "default-g", "default-g", "default-g"));
+            assertThat(service.defaultModels()).isEqualTo(new StagedModels("default-m", "default-m", "default-m", "default-m"));
             assertThat(service.promptDefaults().defaults().transcribeUser()).contains("{n}");
         }
     }

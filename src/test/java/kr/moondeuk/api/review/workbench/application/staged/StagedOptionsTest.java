@@ -28,11 +28,13 @@ class StagedOptionsTest {
             // then
             assertThat(options).isEqualTo(StagedOptions.defaults());
             assertThat(options.pagesPerWindow()).isEqualTo(5);
-            assertThat(options.overlapPages()).isEqualTo(1);
-            assertThat(options.maxConceptsPerChunk()).isEqualTo(3);
+            assertThat(options.overlapPages()).isEqualTo(0);
+            assertThat(options.maxConceptsPerChunk()).isEqualTo(10);
             assertThat(options.quizzesPerConcept()).isEqualTo(3);
+            assertThat(options.keepPerConcept()).isEqualTo(1);
+            // 문장 청킹은 단계 파이프라인 전용 기본값(백분위 99·5,000자·500자), 문장 최소·경계 창은 문장 파이프라인과 같다
             assertThat(StagedOptions.defaults().chunk())
-                    .isEqualTo(SentenceChunkOptions.of(null, null, null, null, null));
+                    .isEqualTo(SentenceChunkOptions.of(99.0, 5000, 500, null, null));
         }
     }
 
@@ -51,8 +53,9 @@ class StagedOptionsTest {
 
         @Test
         void 유지_문항_수는_비우거나_1_이상이다() {
-            // when & then — null 은 "전부 유지", 0 은 거부
-            assertThat(of(5, 1, null, null).keepPerConcept()).isNull();
+            // when & then — 입구(of)의 null 은 기본값 1, 0 은 거부. 레코드에 직접 null 을 주면 "전부 유지"
+            assertThat(of(5, 1, null, null).keepPerConcept()).isEqualTo(1);
+            assertThat(new StagedOptions(5, 0, null, 3, 3, null).keepPerConcept()).isNull();
             assertThat(StagedOptions.of(null, null, null, null, null, null, null, null, 3, 2).keepPerConcept()).isEqualTo(2);
             assertThatThrownBy(() -> StagedOptions.of(null, null, null, null, null, null, null, null, 3, 0))
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("keepPerConcept");

@@ -77,6 +77,14 @@ public class RoutingLlmClient implements LlmClient {
     }
 
     @Override
+    public LlmResponseParser.TranscribedDocument transcribeDocumentPages(String modelId, String documentUrl,
+                                                                        String systemPrompt, String userPrompt,
+                                                                        int maxOutputTokens) {
+        return byModel(modelId).transcribeDocumentPages(modelId, documentUrl, systemPrompt, userPrompt,
+                maxOutputTokens);
+    }
+
+    @Override
     public String generateFolderTitle(String modelId, String systemPrompt, String userPrompt) {
         return byModel(modelId).generateFolderTitle(modelId, systemPrompt, userPrompt);
     }

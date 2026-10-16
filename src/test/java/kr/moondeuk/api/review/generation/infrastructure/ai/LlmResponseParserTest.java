@@ -225,6 +225,10 @@ class LlmResponseParserTest {
                     .contains("\"SUCCESS\"", "\"UNREADABLE\"", "\"NO_CONTENT\"")
                     .contains("\"additionalProperties\": false")
                     .doesNotContain("maxItems").doesNotContain("minItems");
+            // 워크벤치 전용 — 같은 구조에 page 를 필수로 더한다
+            assertThat(LlmSchemas.TRANSCRIPTION_PAGED_SCHEMA)
+                    .contains("\"page\"", "\"required\": [\"page\", \"state\", \"content\"]")
+                    .doesNotContain("maxItems").doesNotContain("minItems");
         }
 
         @Nested
@@ -288,6 +292,66 @@ class LlmResponseParserTest {
 
                 // then
                 assertThat(result.text()).isEqualTo("<<<PAGE>>>\n본문");
+            }
+
+            @Test
+            void 전사됨_페이지는_응답_위치를_함께_남긴다() {
+                // given — 판독 불가·빈 페이지 항목도 위치를 센다
+                String json = """
+                        {"pages": [
+                          {"state": "SUCCESS", "content": "1쪽"},
+                          {"state": "NO_CONTENT", "content": ""},
+                          {"state": "SUCCESS", "content": "3쪽"}
+                        ]}
+                        """;
+
+                // when
+                LlmResponseParser.ParsedTranscription result = parser.parseTranscription(json, "end_turn");
+
+                // then
+                assertThat(result.pages()).extracting(LlmResponseParser.TranscribedPage::position).containsExactly(1, 3);
+            }
+
+            @Test
+            void 항목에_page_가_있으면_위치_대신_그_번호를_쓴다() {
+                // given — 모델이 빈 2쪽 항목을 아예 빼먹었다
+                String json = """
+                        {"pages": [
+                          {"page": 1, "state": "SUCCESS", "content": "1쪽"},
+                          {"page": 3, "state": "SUCCESS", "content": "3쪽"},
+                          {"page": 4, "state": "SUCCESS", "content": "4쪽"}
+                        ]}
+                        """;
+
+                // when
+                LlmResponseParser.ParsedTranscription result = parser.parseTranscription(json, "end_turn");
+
+                // then — 운영 text 는 그대로(번호 없는 구분자)
+                assertThat(result.pages()).extracting(LlmResponseParser.TranscribedPage::position).containsExactly(1, 3, 4);
+                assertThat(result.text()).isEqualTo("<<<PAGE>>>\n1쪽\n\n<<<PAGE>>>\n3쪽\n\n<<<PAGE>>>\n4쪽");
+            }
+
+            @Test
+            void page_가_빠지거나_증가하지_않으면_응답_위치로_되돌린다() {
+                // given
+                String missing = """
+                        {"pages": [
+                          {"page": 1, "state": "SUCCESS", "content": "가"},
+                          {"state": "SUCCESS", "content": "나"}
+                        ]}
+                        """;
+                String decreasing = """
+                        {"pages": [
+                          {"page": 3, "state": "SUCCESS", "content": "가"},
+                          {"page": 2, "state": "SUCCESS", "content": "나"}
+                        ]}
+                        """;
+
+                // when & then
+                assertThat(parser.parseTranscription(missing, "end_turn").pages())
+                        .extracting(LlmResponseParser.TranscribedPage::position).containsExactly(1, 2);
+                assertThat(parser.parseTranscription(decreasing, "end_turn").pages())
+                        .extracting(LlmResponseParser.TranscribedPage::position).containsExactly(1, 2);
             }
 
             @Test

@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.workbench.domain;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -36,7 +37,8 @@ public final class FragmentSplitter {
     }
 
     static final String PAGE_DELIMITER = "<<<PAGE>>>";
-    private static final Pattern PAGE_SPLIT = Pattern.compile("(?m)^" + Pattern.quote(PAGE_DELIMITER) + "[ \\t]*\\r?\\n?");
+    // 운영 전사본은 번호 없는 <<<PAGE>>>, 워크벤치 단계 파이프라인 전사본은 실제 쪽수를 단 <<<PAGE n>>>
+    private static final Pattern PAGE_SPLIT = Pattern.compile("(?m)^<<<PAGE(?: (\\d+))?>>>[ \\t]*\\r?\\n?");
     private static final Pattern SENTENCE_END = Pattern.compile("(?<=[.!?。])\\s+");
     private static final Pattern HEADER_LINE = Pattern.compile("^#{1,6}(\\s.*)?$");
 
@@ -95,20 +97,44 @@ public final class FragmentSplitter {
         }
     }
 
-    // <<<PAGE>>> 가 없으면 청크 전체가 라벨 없는 한 페이지. 있으면 구분자 뒤 본문마다 p1, p2… (구분자 앞 머리말은 라벨 없이 유지)
+    // 실제 쪽수 구분자 — 단계 파이프라인 전사가 페이지 본문 앞에 붙인다
+    public static String pageMarker(int page) {
+        return "<<<PAGE " + page + ">>>";
+    }
+
+    // 라벨 "p12" → 12, 라벨이 없거나 형식이 다르면 null
+    public static Integer pageNumber(String pageLabel) {
+        if (pageLabel == null || !pageLabel.matches("p\\d+")) {
+            return null;
+        }
+        return Integer.valueOf(pageLabel.substring(1));
+    }
+
+    // 구분자가 없으면 청크 전체가 라벨 없는 한 페이지. 있으면 구분자 뒤 본문마다 라벨 — 번호 붙은 구분자는 그 쪽수(p12), 번호 없는
+    // 구분자는 등장 순서(p1, p2…). 구분자 앞 머리말은 라벨 없이 유지
     private static List<Page> pages(String chunkText) {
-        if (!chunkText.contains(PAGE_DELIMITER)) {
+        Matcher matcher = PAGE_SPLIT.matcher(chunkText);
+        List<Page> pages = new ArrayList<>();
+        int cursor = 0;
+        String label = null;
+        int ordinal = 0;
+        while (matcher.find()) {
+            addPage(pages, label, chunkText.substring(cursor, matcher.start()));
+            ordinal++;
+            label = "p" + (matcher.group(1) == null ? ordinal : Integer.parseInt(matcher.group(1)));
+            cursor = matcher.end();
+        }
+        if (ordinal == 0) {
             return List.of(new Page(null, chunkText));
         }
-        String[] parts = PAGE_SPLIT.split(chunkText, -1);
-        List<Page> pages = new ArrayList<>();
-        for (int i = 0; i < parts.length; i++) {
-            if (parts[i].isBlank()) {
-                continue;
-            }
-            pages.add(new Page(i == 0 ? null : "p" + i, parts[i]));
-        }
+        addPage(pages, label, chunkText.substring(cursor));
         return pages;
+    }
+
+    private static void addPage(List<Page> pages, String label, String text) {
+        if (!text.isBlank()) {
+            pages.add(new Page(label, text));
+        }
     }
 
     // 빈 줄 경계로 단락을 나눈다 — 코드 펜스(```) 안의 빈 줄은 경계가 아니다

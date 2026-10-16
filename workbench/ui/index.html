@@ -554,25 +554,25 @@
     <h3>전사 창</h3>
     <div class="row">
       <label class="inline">창 페이지 수 <input id="sp-pagesPerWindow" type="number" min="1" placeholder="5" class="w-6"></label>
-      <label class="inline">창 겹침(0|1) <input id="sp-overlapPages" type="number" min="0" max="1" placeholder="1" class="w-6"></label>
+      <label class="inline">창 겹침(0|1) <input id="sp-overlapPages" type="number" min="0" max="1" placeholder="0" class="w-6"></label>
       <span class="muted">겹침은 0 또는 1 만 — 전사 프롬프트가 겹친 첫 장만 제외하도록 지시하므로 2 이상은 400</span>
     </div>
     <h3>문장 청킹</h3>
     <div class="row">
-      <label class="inline">임계 백분위 <input id="sp-percentile" type="number" min="0.1" max="100" step="0.5" placeholder="95" class="w-6"></label>
-      <label class="inline">청크 최대(자) <input id="sp-maxChars" type="number" min="1" placeholder="4000" class="w-6"></label>
-      <label class="inline">청크 최소(자) <input id="sp-minChars" type="number" min="1" placeholder="300" class="w-6"></label>
+      <label class="inline">임계 백분위 <input id="sp-percentile" type="number" min="0.1" max="100" step="0.5" placeholder="99" class="w-6"></label>
+      <label class="inline">청크 최대(자) <input id="sp-maxChars" type="number" min="1" placeholder="5000" class="w-6"></label>
+      <label class="inline">청크 최소(자) <input id="sp-minChars" type="number" min="1" placeholder="500" class="w-6"></label>
       <label class="inline">문장 최소(자) <input id="sp-minFragmentChars" type="number" min="1" placeholder="20" class="w-6"></label>
       <label class="inline">경계 창 <input id="sp-window" type="number" min="1" placeholder="1" class="w-6"></label>
     </div>
     <h3>개념 · 문항</h3>
     <div class="row">
-      <label class="inline">청크당 개념 상한 <input id="sp-maxConceptsPerChunk" type="number" min="1" placeholder="3" class="w-6"></label>
+      <label class="inline">청크당 개념 상한 <input id="sp-maxConceptsPerChunk" type="number" min="1" placeholder="10" class="w-6"></label>
       <label class="inline">개념당 생성 수 <input id="sp-quizzesPerConcept" type="number" min="1" placeholder="3" class="w-6"></label>
-      <label class="inline">개념당 유지 수 <input id="sp-keepPerConcept" type="number" min="1" placeholder="전부" class="w-6"></label>
-      <span class="muted">유지 수를 적으면 필터 통과 문항을 개념별 점수(score)순으로 상위 M개만 남기고 나머지는 "초과"로 제거(추가 LLM 호출 없음)</span>
+      <label class="inline">개념당 유지 수 <input id="sp-keepPerConcept" type="number" min="1" placeholder="1" class="w-6"></label>
+      <span class="muted">필터 통과 문항을 개념별 점수(score)순으로 상위 M개만 남기고 나머지는 "초과"로 제거(추가 LLM 호출 없음). 비우면 기본 1 — 전부 남기려면 큰 값을 적는다</span>
     </div>
-    <h3>단계별 모델 <span class="muted">"(기본: …)" 은 서버 기본 — 전사는 운영 전사 모델, 나머지는 클러스터 생성 모델</span></h3>
+    <h3>단계별 모델 <span class="muted">"(기본: …)" 은 서버 기본 — 네 단계 모두 app.workbench.staged.default-model-id(기본 openai:gpt-6-luna)</span></h3>
     <div class="row">
       <label class="inline">전사 <select id="sp-m-transcribe"><option value="">(기본)</option></select></label>
       <label class="inline">개념 <select id="sp-m-concept"><option value="">(기본)</option></select></label>

@@ -211,6 +211,22 @@ public class SdkBedrockLlmClient implements LlmClient {
     @Override
     public String transcribeDocument(String transcribeModelId, String documentUrl, String systemPrompt,
                                      String userPrompt, int maxOutputTokens) {
+        return transcribe(transcribeModelId, documentUrl, systemPrompt, userPrompt, maxOutputTokens,
+                LlmSchemas.TRANSCRIPTION_SCHEMA).text();
+    }
+
+    @Override
+    public LlmResponseParser.TranscribedDocument transcribeDocumentPages(String transcribeModelId, String documentUrl,
+                                                                        String systemPrompt, String userPrompt,
+                                                                        int maxOutputTokens) {
+        LlmResponseParser.ParsedTranscription parsed = transcribe(transcribeModelId, documentUrl, systemPrompt,
+                userPrompt, maxOutputTokens, LlmSchemas.TRANSCRIPTION_PAGED_SCHEMA);
+        return new LlmResponseParser.TranscribedDocument(parsed.pages(), parsed.pageCount());
+    }
+
+    private LlmResponseParser.ParsedTranscription transcribe(String transcribeModelId, String documentUrl,
+                                                             String systemPrompt, String userPrompt,
+                                                             int maxOutputTokens, String schemaJson) {
         Span span = tracer.spanBuilder("chat " + transcribeModelId).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
@@ -243,7 +259,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                     .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
                                             .name("transcription")
                                             .description("PDF 페이지별 전사 상태와 내용")
-                                            .schema(LlmSchemas.TRANSCRIPTION_SCHEMA)))))
+                                            .schema(schemaJson)))))
                             .inferenceConfig(config -> config.maxTokens(maxOutputTokens)));
                 } catch (AwsServiceException e) {
                     log.error("Bedrock 전사 호출 실패 [{} / HTTP {} / model={}]", awsErrorCode(e),
@@ -268,11 +284,11 @@ public class SdkBedrockLlmClient implements LlmClient {
                 span.setAttribute("gen_ai.completion", text);
             }
             if (text.isEmpty()) {
-                return text;
+                return LlmResponseParser.ParsedTranscription.empty();
             }
             LlmResponseParser.ParsedTranscription parsed = parser.parseTranscription(text, response.stopReasonAsString());
             tagTranscription(span, parsed);
-            return parsed.text();
+            return parsed;
         } catch (RuntimeException e) {
             span.recordException(e);
             span.setStatus(StatusCode.ERROR);

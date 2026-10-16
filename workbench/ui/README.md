@@ -125,14 +125,17 @@ distances[], initialCuts[], finalCuts[], oversizedSegments[], sentences:[{index,
 | `GET /api/dev/staged/runs/{runId}` | `StagedRunResponse`(설정 echo·전사·청킹·청크 결과·`quizzes`·`summary`) — RUNNING 동안 2초 폴링. 404 없음·403 남의 실행 |
 
 1. **파일 · 옵션 · 모델** — **PDF·PPT·PPTX 만**(`GET /api/dev/workbench/files?fileType=` 형식별 호출 후 합침, md·txt 는 전사가 없어 대상 밖).
-   옵션은 전사 창(`pagesPerWindow` 기본 5, `overlapPages` 기본 1 — 0|1 만, 2 이상·창 이상은 400) / 문장 청킹 5종(문장 청킹 추적 탭과 같은 키·기본값) /
-   `maxConceptsPerChunk`(기본 3)·`quizzesPerConcept`(개념당 생성 수, 기본 3)·`keepPerConcept`(개념당 유지 수 — 비우면 필터 통과분 전부, 적으면 필터가 매긴
-   `score`(0~100) 순으로 상위 M개만 남기고 나머지는 `overflow` 로 제거, 추가 LLM 호출 없음). 비우면 서버 기본(placeholder 에 표시), 요청에는 채운 키만 싣는다.
-   모델 select 4개 — 전사 후보는 `/api/dev/config` 의 `transcribeModels`, 개념·생성·필터는 `generationModels`. 첫 항목 "(기본: …)" 은 `defaults.models` 값.
+   옵션은 전사 창(`pagesPerWindow` 기본 5, `overlapPages` 기본 0 — 0|1 만, 2 이상·창 이상은 400) / 문장 청킹 5종(문장 청킹 추적 탭과 같은 키, 기본값은
+   백분위 99·청크 최대 5,000자·최소 500자로 이 탭 전용) / `maxConceptsPerChunk`(기본 10)·`quizzesPerConcept`(개념당 생성 수, 기본 3)·`keepPerConcept`(개념당 유지 수,
+   기본 1 — 필터가 매긴 `score`(0~100) 순으로 상위 M개만 남기고 나머지는 `overflow` 로 제거, 추가 LLM 호출 없음. 전부 남기려면 큰 값). 비우면 서버 기본(placeholder 에 표시), 요청에는 채운 키만 싣는다.
+   모델 select 4개 — 전사 후보는 `/api/dev/config` 의 `transcribeModels`, 개념·생성·필터는 `generationModels`. 첫 항목 "(기본: …)" 은 `defaults.models` 값
+   (네 단계 모두 `app.workbench.staged.default-model-id`, 기본 `openai:gpt-6-luna`). 기본값은 2026-10-16 실험 설정(`staged-050c58cd`)을 옮긴 것.
    입력값·모델 선택은 `dev.staged.opts` 에 기억.
 2. **프롬프트** — 로그인하면 `defaults.prompts` 로 textarea 8개를 채운다. 편집본은 `dev.staged.prompts` 에 기억돼 새로고침 뒤에도 유지되며(저장본이 있으면 기본값 대신 채움),
    "기본값 복원"(항목별)·"전체 기본값 복원" 이 서버 기본으로 되돌리고 저장본을 지운다. 기본값과 다른 항목만 요청 `prompts` 에 싣는다(배지 "편집 n개").
-   `{name}` 자리표시자만 치환되고 그 외 중괄호는 보존된다. 개념·필터 시스템 프롬프트의 기본값은 JSON 전용 공용 문구(`cluster-extract-system.st`)이며, 응답 형식은 프롬프트와 무관하게 스키마가 강제한다.
+   `{name}` 자리표시자만 치환되고 그 외 중괄호는 보존된다. 기본값: 개념은 지식 노드 지시문(`staged-concept-system.st`·`staged-concept-user.st`, 노드를
+   "제목: 요약 | 메커니즘: … | 조건·트레이드오프: …" 한 줄로), 생성 시스템은 v5(`quiz-system-v5.st`), 생성 사용자는 `staged-generate-user.st`(근거 원문 `evidence` 지시 포함),
+   필터 사용자는 완화된 규칙표 판정(`staged-filter-user.st`), 필터 시스템은 JSON 전용 공용 문구(`cluster-extract-system.st`). 응답 형식은 프롬프트와 무관하게 스키마가 강제한다.
 
    | 키 | 자리표시자 | 뜻 |
    |----|-----------|----|
@@ -146,10 +149,15 @@ distances[], initialCuts[], finalCuts[], oversizedSegments[], sentences:[{index,
    | `filterUser` | `{document}` `{concepts}` `{quizzes}` | 청크 원문, 개념 목록, 번호 붙인 생성 문항 |
 
 3. **실행** — `POST …/runs` 202 → runId → 폴링. 배지 전이: `전사 중…` → `청킹 중…` → `청크 n/m`(n = 끝난 청크) → `통과 k / 생성 g · N.Ns`, 실패는 `실패: error`.
+   문항마다 생성 모델이 옮긴 근거 원문(`evidence`)을 서버가 청크 문장에서 찾아(`EvidenceLocator` — 공백·문장부호·마크다운 기호를 지우고 비교, 조각의 80% 이상 겹치면 일치)
+   그 문장의 쪽수(`pages`)를 붙인다. 쪽수는 전사 단계가 페이지마다 단 `<<<PAGE n>>>`(n = 창 시작 페이지 + 응답 위치 − 1, 판독 불가 페이지도 위치는 센다)에서 온다.
+   전사 응답의 항목 수가 보낸 쪽수보다 적은 창(모델이 페이지를 통째로 건너뜀 — 그 뒤 쪽수가 당겨진다)은 한 쪽짜리 슬라이스로 쪽마다 다시 전사해 쪽수를 확정한다
+   (전사 창 표 비고 "쪽 누락 → 쪽별 재전사", 그만큼 전사 호출이 늘어난다).
+   못 찾으면 `evidenceMatched=false` — "근거 불일치" 배지와 청크 전체 쪽수를 보인다(근거를 지어냈을 수 있다는 신호).
    청크 카드의 판정 줄은 ✓ 통과 / ✗ 제거(필터 탈락) / △ 유지 상한 초과(필터는 통과, 점수순에 밀림)로 구분하고 점수 배지를 함께 보인다. 요약의 `removed` 는 둘을 합한 값, `overflow` 는 상한 초과만.
    400(옵션 범위·md 파일)·403·404 는 메시지를 오류 줄에 보여 준다. 폴링 응답은 로그에 쌓지 않고 마지막 응답만 남긴다. "지난 실행 열기"에 runId 를 넣으면 같은 경로로 연다.
 4. **결과** — 요약 줄(상태·라벨·fileId·모델 4종 / 창 수·빈 창·전사 글자 수·문장·청크·개념·생성·통과·제거·정제 탈락·청크 완료/실패/건너뜀·소요) → 접힌 **실행 설정**(서버가 기본값을 채운 옵션·모델·프롬프트 echo, 편집된 프롬프트는 배지)
-   → **최종 문항**(청크·개념 배지, 보기 4개 중 정답 강조) → 단계별 `details`: ① 전사 창 표(페이지 범위·글자 수·빈 창·ms) + 호출 기록 + 전사본 전문
+   → **최종 문항**(청크·개념 배지, 보기 4개 중 정답 강조, 아래에 쪽수 배지와 근거 원문) → 단계별 `details`: ① 전사 창 표(페이지 범위·글자 수·빈 창·ms) + 호출 기록 + 전사본 전문
    ② 청크 목록(번호·글자 수·문장 범위, 전문은 `details`) ③ 청크별 카드(상태 배지·실패 단계·오류·학습 목표·개념 목록·생성 문항 — 필터 `keep=false` 는 취소선 + 사유, 통과는 ✓ + 사유, 판정 없음 표시 — ·호출 기록 표 kind/model/토큰/ms·청크 원문)
    → 원본 JSON 보기·다운로드(`staged-<runId>.json`).
 

@@ -21,7 +21,7 @@ class StagedPromptDefaultsTest {
             StagedPrompts prompts = defaults.defaults();
 
             // then — 전사는 운영 템플릿, 개념은 그룹 추출 템플릿, 생성 시스템은 운영 v4, 생성·필터 사용자 프롬프트는 신규 .st
-            assertThat(prompts.transcribeSystem()).contains("전사 도우미");
+            assertThat(prompts.transcribeSystem()).contains("전사 도우미").contains("page 는 첨부한 PDF 안에서").contains("건너뛰지 말고");
             assertThat(prompts.transcribeUser()).contains("{n}");
             assertThat(prompts.conceptUser()).contains("{document}").contains("{max}");
             assertThat(prompts.generateSystem()).isNotBlank();
@@ -74,12 +74,25 @@ class StagedPromptDefaultsTest {
         }
 
         @Test
-        void 개념_필터_시스템_프롬프트_기본값은_같은_JSON_전용_문구다() {
+        void 개념은_지식_노드_지시문_필터_시스템은_JSON_전용_문구다() {
             // given & when
             StagedPrompts prompts = defaults.defaults();
 
-            // then — 둘 다 편집 가능하되 기본값은 공용 JSON 전용 시스템 프롬프트 하나
-            assertThat(prompts.conceptSystem()).isEqualTo(prompts.filterSystem()).contains("JSON");
+            // then — 개념은 이 파이프라인 응답 형식(learningGoal·concepts)에 맞춘 지식 노드 지시문, 필터 시스템은 공용 JSON 전용 문구
+            assertThat(prompts.conceptSystem()).contains("지식 노드").contains("learningGoal").contains("concepts");
+            assertThat(prompts.conceptUser()).contains("{max}").contains("{document}").contains("concepts 를 빈 배열");
+            assertThat(prompts.filterSystem()).contains("JSON");
+        }
+
+        @Test
+        void 생성은_v5_시스템과_근거_원문_지시_필터는_완화된_규칙표다() {
+            // given & when
+            StagedPrompts prompts = defaults.defaults();
+
+            // then
+            assertThat(prompts.generateSystem()).contains("1번 보기에 정답을 쓴다").doesNotContain("\"~것\", \"~함\"");
+            assertThat(prompts.generateUser()).contains("evidence");
+            assertThat(prompts.filterUser()).contains("[규칙표 — ID 와 규칙]").contains("X2.").contains("{quizzes}");
         }
     }
 }

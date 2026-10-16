@@ -32,6 +32,16 @@ public interface LlmClient {
     String transcribeDocument(String modelId, String documentUrl, String systemPrompt, String userPrompt,
                               int maxOutputTokens);
 
+    // 전사(워크벤치 단계 파이프라인) — transcribeDocument 와 같은 호출이되 전사됨 페이지를 응답 위치와 함께 돌려준다. 호출자가 창의
+    // 시작 페이지에 위치를 더해 실제 쪽수를 붙인다. 기본 구현은 전사본을 구분자로 다시 나눠 순서를 위치로 쓴다(빠진 페이지는 모름) —
+    // 벤더 클라이언트는 응답 위치를 그대로 쓰도록 재정의한다. 운영 경로는 transcribeDocument 만 쓴다.
+    default LlmResponseParser.TranscribedDocument transcribeDocumentPages(String modelId, String documentUrl,
+                                                                         String systemPrompt, String userPrompt,
+                                                                         int maxOutputTokens) {
+        return new LlmResponseParser.TranscribedDocument(LlmResponseParser.pagesOf(transcribeDocument(modelId,
+                documentUrl, systemPrompt, userPrompt, maxOutputTokens)), -1);
+    }
+
     // 폴더 제목 생성(DEV-567) — 퀴즈 질문 목록에서 자료 주제 제목 하나를 구조화 출력으로 받는다.
     String generateFolderTitle(String modelId, String systemPrompt, String userPrompt);
 

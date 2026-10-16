@@ -19,6 +19,7 @@ import kr.moondeuk.api.review.workbench.application.staged.StagedModels;
 import kr.moondeuk.api.review.workbench.application.staged.StagedOptions;
 import kr.moondeuk.api.review.workbench.application.staged.StagedPromptDefaults;
 import kr.moondeuk.api.review.workbench.application.staged.StagedPrompts;
+import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
 import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome;
 import lombok.extern.slf4j.Slf4j;
@@ -73,8 +74,9 @@ public class StagedPipeline implements QuizPipeline {
         SentenceChunking chunking = chunker.chunk(chunks, chunkOptions);
         List<CompletableFuture<ChunkOutcome>> futures = new ArrayList<>();
         for (SentenceChunk chunk : chunking.chunks()) {
-            futures.add(CompletableFuture.supplyAsync(() -> chunkRunner.run(chunk.index(), chunk.text(), prompts,
-                    models, maxConcepts, perConcept, keepPerConcept), executor));
+            List<Fragment> sentences = chunking.sentences().subList(chunk.sentenceStart(), chunk.sentenceEnd());
+            futures.add(CompletableFuture.supplyAsync(() -> chunkRunner.run(chunk.index(), chunk.text(), sentences,
+                    prompts, models, maxConcepts, perConcept, keepPerConcept), executor));
         }
         List<ChunkOutcome> outcomes;
         try {

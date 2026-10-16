@@ -25,6 +25,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext;
 import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunker;
 import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunking;
+import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
 import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.ChunkText;
@@ -62,8 +63,8 @@ public class StagedRunService {
     private final StagedPromptDefaults promptDefaults;
     private final TaskExecutor executor;
     private final Clock clock;
-    private final String defaultTranscribeModel;
-    private final String defaultGenerationModel;
+    // 단계 4개 공통 기본 모델 — 2026-10-16 실험 설정(전 단계 gpt-6-luna). 운영 전사·생성 모델 설정과 따로 둔다
+    private final String defaultModel;
 
     public StagedRunService(ContentRepository contentRepository,
                             TranscribeStage transcribeStage,
@@ -74,9 +75,7 @@ public class StagedRunService {
                             StagedPromptDefaults promptDefaults,
                             @Qualifier("virtualTaskExecutor") TaskExecutor executor,
                             Clock clock,
-                            @Value("${app.review.generation.pdf.transcribe.model-id}") String defaultTranscribeModel,
-                            @Value("${app.review.generation.cluster.generation-model-id}")
-                            String defaultGenerationModel) {
+                            @Value("${app.workbench.staged.default-model-id:openai:gpt-6-luna}") String defaultModel) {
         this.contentRepository = contentRepository;
         this.transcribeStage = transcribeStage;
         this.sentenceChunker = sentenceChunker;
@@ -86,8 +85,7 @@ public class StagedRunService {
         this.promptDefaults = promptDefaults;
         this.executor = executor;
         this.clock = clock;
-        this.defaultTranscribeModel = defaultTranscribeModel;
-        this.defaultGenerationModel = defaultGenerationModel;
+        this.defaultModel = defaultModel;
     }
 
     public StagedRun start(String memberId, StartStagedRun command) {
@@ -104,7 +102,7 @@ public class StagedRunService {
         }
         StagedOptions options = command.options() == null ? StagedOptions.defaults() : command.options();
         StagedModels models = (command.models() == null ? new StagedModels(null, null, null, null) : command.models())
-                .resolve(defaultTranscribeModel, defaultGenerationModel);
+                .resolve(defaultModel, defaultModel);
         StagedPrompts prompts = (command.prompts() == null ? new StagedPrompts(null, null, null, null, null, null, null, null)
                 : command.prompts()).withDefaults(promptDefaults.defaults());
 
@@ -141,7 +139,7 @@ public class StagedRunService {
     }
 
     public StagedModels defaultModels() {
-        return new StagedModels(null, null, null, null).resolve(defaultTranscribeModel, defaultGenerationModel);
+        return new StagedModels(null, null, null, null).resolve(defaultModel, defaultModel);
     }
 
     private void orchestrate(String runId, Content content) {
@@ -158,7 +156,9 @@ public class StagedRunService {
 
             List<CompletableFuture<Void>> futures = new ArrayList<>();
             for (ChunkText chunk : chunking.chunks()) {
-                futures.add(CompletableFuture.runAsync(() -> runChunk(runId, chunk, settings), executor));
+                List<Fragment> sentences = sentenceChunking.sentences()
+                        .subList(chunk.sentenceStart(), chunk.sentenceEnd());
+                futures.add(CompletableFuture.runAsync(() -> runChunk(runId, chunk, sentences, settings), executor));
             }
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
 
@@ -174,10 +174,11 @@ public class StagedRunService {
     }
 
     // 청크 하나 — 개념 → 생성 → 필터(StagedChunkRunner, 슬롯 파이프라인과 공유). 결과가 나오는 대로 레지스트리에 반영
-    private void runChunk(String runId, ChunkText chunk, Settings settings) {
+    private void runChunk(String runId, ChunkText chunk, List<Fragment> sentences, Settings settings) {
         WorkbenchTraceContext.enter(runId, "chunk-" + chunk.index());
         try {
-            ChunkOutcome outcome = chunkRunner.run(chunk.index(), chunk.text(), settings.prompts(), settings.models(),
+            ChunkOutcome outcome = chunkRunner.run(chunk.index(), chunk.text(), sentences, settings.prompts(),
+                    settings.models(),
                     settings.options().maxConceptsPerChunk(), settings.options().quizzesPerConcept(),
                     settings.options().keepPerConcept());
             finishChunk(runId, outcome);

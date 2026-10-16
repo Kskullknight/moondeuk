@@ -20,7 +20,7 @@ import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.Concept;
 import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.GeneratedQuiz;
 import lombok.extern.slf4j.Slf4j;
 
-// 청크 원문 + 개념 → 개념당 N문항 구조화 생성(QUIZZES_WITH_CONCEPT_SCHEMA). 시스템 프롬프트는 요청의 generateSystem(기본 운영 v4),
+// 청크 원문 + 개념 → 개념당 N문항 구조화 생성(QUIZZES_WITH_EVIDENCE_SCHEMA — 문항마다 근거 원문 evidence 포함, 쪽수는 호출 측이 찾는다). 시스템 프롬프트는 요청의 generateSystem(기본 운영 v4),
 // 사용자 프롬프트는 generateUser 의 {document}·{concepts}("[n] 이름: 정의" 줄)·{perConcept} 치환. 정제는 운영 sanitize 와 같다
 // (거절 문항·빈 값·보기 4개 아님·정답 1개 아님 → dropped). conceptIndex 가 개념 범위 밖이면 null 로 두되 문항은 남긴다.
 // 응답 JSON 이 깨지면 예외 전파 — 호출 측이 청크 FAILED 로 격리한다.
@@ -29,10 +29,10 @@ import lombok.extern.slf4j.Slf4j;
 public class GenerateStage {
 
     static final String KIND = "generate";
-    static final String SCHEMA_NAME = "quizzes_with_concept";
+    static final String SCHEMA_NAME = "quizzes_with_evidence";
     static final int CHOICE_COUNT = 4;
-    // 문항 하나 ≈ 150 토큰, 개념 × N 문항에 여유. 상한 16k — ConceptQuizGenerator 와 같은 계수
-    static final int OUTPUT_TOKENS_PER_QUIZ = 400;
+    // 문항 하나 ≈ 150 토큰 + 근거 원문 ≈ 100 토큰, 개념 × N 문항에 여유. 상한 16k
+    static final int OUTPUT_TOKENS_PER_QUIZ = 500;
     static final int OUTPUT_TOKENS_BASE = 1024;
     static final int OUTPUT_TOKENS_CAP = 16384;
 
@@ -65,7 +65,7 @@ public class GenerateStage {
         int maxOutput = outputTokens(perConcept, concepts.size());
         long start = System.nanoTime();
         String response = limiter.run(() -> llmClient.completeStructured(modelId, prompts.generateSystem(), userPrompt,
-                SCHEMA_NAME, LlmSchemas.QUIZZES_WITH_CONCEPT_SCHEMA, maxOutput));
+                SCHEMA_NAME, LlmSchemas.QUIZZES_WITH_EVIDENCE_SCHEMA, maxOutput));
         long durationMs = (System.nanoTime() - start) / 1_000_000;
 
         List<GeneratedQuiz> quizzes = new ArrayList<>();
@@ -82,7 +82,7 @@ public class GenerateStage {
                 conceptIndex = null;
             }
             quizzes.add(new GeneratedQuiz(quiz.question(), quiz.answer(), quiz.choices(), conceptIndex,
-                    item.negative()));
+                    item.negative(), item.evidence(), List.of(), false));
         }
         LlmCallRecord call = new LlmCallRecord(KIND, chunkIndex, modelId, TokenEstimator.estimateTokens(userPrompt),
                 TokenEstimator.estimateTokens(response), durationMs);

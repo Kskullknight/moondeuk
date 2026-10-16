@@ -142,6 +142,23 @@ public class FakeLlmClient implements LlmClient {
         return transcripts.getOrDefault(documentUrl, "변환 텍스트 (" + documentUrl + ")");
     }
 
+    // 워크벤치 전사(쪽 단위) — URL 별 등록 결과(응답 항목 수 포함)가 있으면 그것을, 없으면 기본 구현(전사본을 구분자로 나눔, 항목 수 -1)
+    public final java.util.Map<String, kr.moondeuk.api.review.generation.infrastructure.ai.LlmResponseParser.TranscribedDocument>
+            transcribedDocuments = new java.util.concurrent.ConcurrentHashMap<>();
+
+    @Override
+    public kr.moondeuk.api.review.generation.infrastructure.ai.LlmResponseParser.TranscribedDocument transcribeDocumentPages(
+            String modelId, String documentUrl, String systemPrompt, String userPrompt, int maxOutputTokens) {
+        var registered = transcribedDocuments.get(documentUrl);
+        if (registered == null) {
+            return LlmClient.super.transcribeDocumentPages(modelId, documentUrl, systemPrompt, userPrompt,
+                    maxOutputTokens);
+        }
+        transcribedUrls.add(documentUrl);
+        transcribeUserPrompts.add(userPrompt);
+        return registered;
+    }
+
     // 폴더 제목 생성(DEV-567) — 지정한 제목을 돌려주고 호출 모델·프롬프트를 기록한다
     public String folderTitle = "가짜 폴더 제목";
     public String lastFolderTitleModelId;
