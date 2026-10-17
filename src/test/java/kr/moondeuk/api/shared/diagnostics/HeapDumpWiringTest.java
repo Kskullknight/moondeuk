@@ -33,7 +33,8 @@ class HeapDumpWiringTest {
                     "app.s3.bucket=moondeuk-test",
                     "app.diagnostics.heap-histogram.enabled=true",
                     "app.diagnostics.heap-histogram.top-lines=40",
-                    "app.diagnostics.heap-dump.old-gen-thresholds-mb=300,500",
+                    "app.diagnostics.heap-dump.live-set-step-mb=50",
+                    "app.diagnostics.heap-dump.live-set-max-dumps=6",
                     "app.diagnostics.heap-dump.s3-key-prefix=diagnostics/heap-dumps",
                     "app.diagnostics.heap-dump.work-dir=/tmp/heap-dumps-test");
 
@@ -78,9 +79,14 @@ class HeapDumpWiringTest {
         }
 
         @Test
-        void 쉼표_구분_임계치_목록이_List_Long_으로_변환된다() {
+        void live_set_step_과_상한_횟수가_프로퍼티에서_주입된다() {
             runner.withPropertyValues("app.diagnostics.heap-dump.enabled=true", "app.diagnostics.heap-dump.startup-delay=")
-                    .run(ctx -> assertThat(ctx.getBean(HeapDumpTrigger.class).thresholdsMb()).containsExactly(300L, 500L));
+                    .run(ctx -> {
+                        HeapDumpTrigger trigger = ctx.getBean(HeapDumpTrigger.class);
+                        assertThat(trigger.liveSetStepMb()).isEqualTo(50L);
+                        assertThat(trigger.liveSetMaxDumps()).isEqualTo(6);
+                        assertThat(trigger.baselineMb()).isNull();          // 첫 히스토그램 전엔 기준점 없음
+                    });
         }
 
         @Test

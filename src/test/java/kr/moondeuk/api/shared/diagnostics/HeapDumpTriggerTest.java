@@ -30,9 +30,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+/**
+ * live set 증가량 트리거 — 히스토그램이 1시간마다 Full GC 직후 재는 Old Gen 을 입력으로,
+ * "기준점 + step 이상"이 두 번 연속일 때만 덤프하고 기준점을 그 값으로 옮긴다.
+ * 한 번만 넘은 측정(잡 진행 중 피크)은 후보로만 두었다가 다음 측정이 기준 아래면 버린다.
+ */
 class HeapDumpTriggerTest {
 
-    static final List<Long> THRESHOLDS_MB = List.of(300L, 500L);
+    static final long STEP_MB = 50;
+    static final int MAX_DUMPS = 6;
 
     HeapDumpUploader uploader;
     TaskScheduler taskScheduler;
@@ -57,112 +63,171 @@ class HeapDumpTriggerTest {
     }
 
     HeapDumpTrigger trigger(Duration startupDelay) {
-        return new HeapDumpTrigger(uploader, taskScheduler, THRESHOLDS_MB, startupDelay);
+        return new HeapDumpTrigger(uploader, taskScheduler, STEP_MB, MAX_DUMPS, startupDelay);
     }
 
     @Nested
-    class 계단식_임계치_트리거 {
+    class live_set_증가량_트리거 {
 
         @Test
-        void 첫_임계치_미만이면_덤프하지_않는다() {
+        void 첫_측정은_기준점이_되고_덤프하지_않는다() {
             // given
             HeapDumpTrigger trigger = trigger(null);
 
             // when
-            trigger.onOldGenAfterGc(299);
+            trigger.onOldGenAfterGc(68);
 
             // then
             verifyNoInteractions(uploader);
+            assertThat(trigger.baselineMb()).isEqualTo(68);
         }
 
         @Test
-        void 임계치를_하나씩_넘을_때마다_그_임계치_사유로_한_번씩_덤프한다() {
+        void 기준점_더하기_step_미만이면_아무것도_하지_않는다() {
             // given
             HeapDumpTrigger trigger = trigger(null);
+            trigger.onOldGenAfterGc(68);
 
             // when
-            trigger.onOldGenAfterGc(300);   // 경계값: == 첫 임계치
-            trigger.onOldGenAfterGc(350);   // 같은 구간 — 다시 찍지 않는다
-            trigger.onOldGenAfterGc(499);
-            trigger.onOldGenAfterGc(500);   // 경계값: == 둘째 임계치
-            trigger.onOldGenAfterGc(700);   // 임계치 소진 — 더 올라가도 끝
+            trigger.onOldGenAfterGc(117);   // 경계값: 기준점 + step - 1
+            trigger.onOldGenAfterGc(100);
+
+            // then
+            verifyNoInteractions(uploader);
+            assertThat(trigger.baselineMb()).isEqualTo(68);
+        }
+
+        @Test
+        void 기준점_더하기_step_이상이_두_번_연속이면_두_번째에_덤프하고_기준점을_그_값으로_옮긴다() {
+            // given
+            HeapDumpTrigger trigger = trigger(null);
+            trigger.onOldGenAfterGc(68);
+
+            // when
+            trigger.onOldGenAfterGc(118);   // 경계값: == 기준점 + step → 후보, 아직 안 찍는다
+            verifyNoInteractions(uploader);
+            trigger.onOldGenAfterGc(121);   // 연속 확인 → 덤프
+
+            // then
+            verify(uploader).dumpAndUpload("live-set-121mb");
+            verify(uploader, times(1)).dumpAndUpload(anyString());
+            assertThat(trigger.baselineMb()).isEqualTo(121);
+        }
+
+        @Test
+        void 한_번_넘은_뒤_다음_측정이_기준_아래로_돌아오면_후보를_버리고_덤프하지_않는다() {
+            // given — 잡 진행 중 피크가 정각 측정에 한 번 걸린 경우
+            HeapDumpTrigger trigger = trigger(null);
+            trigger.onOldGenAfterGc(68);
+
+            // when
+            trigger.onOldGenAfterGc(450);   // 피크 → 후보
+            trigger.onOldGenAfterGc(85);    // 잡 끝남 → 후보 취소
+            trigger.onOldGenAfterGc(130);   // 다시 한 번 넘음 → 새 후보(이전 후보는 이어지지 않는다)
+
+            // then
+            verifyNoInteractions(uploader);
+            assertThat(trigger.baselineMb()).isEqualTo(68);
+            assertThat(trigger.candidate()).isTrue();
+        }
+
+        @Test
+        void 덤프_뒤에는_새_기준점_더하기_step_부터_다시_센다() {
+            // given
+            HeapDumpTrigger trigger = trigger(null);
+            trigger.onOldGenAfterGc(68);
+            trigger.onOldGenAfterGc(120);
+            trigger.onOldGenAfterGc(121);   // 덤프 1, 기준점 121
+
+            // when
+            trigger.onOldGenAfterGc(170);   // 경계값: 171 미만 → 아무것도 아님
+            trigger.onOldGenAfterGc(171);   // == 121 + 50 → 후보
+            trigger.onOldGenAfterGc(175);   // 연속 확인 → 덤프 2
 
             // then
             InOrder inOrder = inOrder(uploader);
-            inOrder.verify(uploader).dumpAndUpload("old-gen-300mb");
-            inOrder.verify(uploader).dumpAndUpload("old-gen-500mb");
+            inOrder.verify(uploader).dumpAndUpload("live-set-121mb");
+            inOrder.verify(uploader).dumpAndUpload("live-set-175mb");
             verify(uploader, times(2)).dumpAndUpload(anyString());
+            assertThat(trigger.baselineMb()).isEqualTo(175);
         }
 
         @Test
-        void 한_번에_두_단계를_넘으면_한_번만_찍고_둘_다_소진한다() {
+        void 상한_횟수에_닿으면_더_올라가도_덤프하지_않는다() {
             // given
-            HeapDumpTrigger trigger = trigger(null);
+            HeapDumpTrigger trigger = new HeapDumpTrigger(uploader, taskScheduler, STEP_MB, 1, null);
+            trigger.onOldGenAfterGc(68);
+            trigger.onOldGenAfterGc(120);
+            trigger.onOldGenAfterGc(121);   // 덤프 1 = 상한
 
             // when
-            trigger.onOldGenAfterGc(620);   // 300·500 동시 통과
-            trigger.onOldGenAfterGc(640);
+            trigger.onOldGenAfterGc(200);
+            trigger.onOldGenAfterGc(210);
 
             // then
-            verify(uploader, times(1)).dumpAndUpload("old-gen-500mb");   // 가장 높은 임계치 이름으로
             verify(uploader, times(1)).dumpAndUpload(anyString());
         }
 
         @Test
-        void Old_Gen_을_못_읽은_음수는_무시한다() {
+        void 상한이_0이면_기준점만_잡고_덤프하지_않는다() {
             // given
-            HeapDumpTrigger trigger = trigger(null);
+            HeapDumpTrigger trigger = new HeapDumpTrigger(uploader, taskScheduler, STEP_MB, 0, null);
 
             // when
-            trigger.onOldGenAfterGc(-1);
+            trigger.onOldGenAfterGc(68);
+            trigger.onOldGenAfterGc(200);
+            trigger.onOldGenAfterGc(210);
 
             // then
             verifyNoInteractions(uploader);
         }
 
         @Test
-        void 한_단계가_실패해도_예외를_삼키고_그_단계는_재시도하지_않으며_다음_단계는_독립이다() {
+        void Old_Gen_을_못_읽은_음수는_기준점과_후보_상태를_건드리지_않는다() {
             // given
-            when(uploader.dumpAndUpload("old-gen-300mb"))
-                    .thenThrow(new HeapDumpUploader.HeapDumpException("힙 덤프 업로드에 실패했습니다. key=k", new RuntimeException("AccessDenied")));
             HeapDumpTrigger trigger = trigger(null);
 
+            // when
+            trigger.onOldGenAfterGc(-1);    // 기준점이 잡히기 전
+            assertThat(trigger.baselineMb()).isNull();
+            trigger.onOldGenAfterGc(68);
+            trigger.onOldGenAfterGc(120);   // 후보
+            trigger.onOldGenAfterGc(-1);    // 후보 유지
+            trigger.onOldGenAfterGc(122);   // 연속 확인 → 덤프
+
+            // then
+            verify(uploader).dumpAndUpload("live-set-122mb");
+        }
+
+        @Test
+        void 덤프가_실패해도_예외를_삼키고_기준점은_옮겨_같은_단계를_재시도하지_않는다() {
+            // given
+            when(uploader.dumpAndUpload("live-set-121mb"))
+                    .thenThrow(new HeapDumpUploader.HeapDumpException("힙 덤프 업로드에 실패했습니다. key=k", new RuntimeException("AccessDenied")));
+            HeapDumpTrigger trigger = trigger(null);
+            trigger.onOldGenAfterGc(68);
+            trigger.onOldGenAfterGc(120);
+
             // when & then
-            assertThatCode(() -> trigger.onOldGenAfterGc(301)).doesNotThrowAnyException();
-            trigger.onOldGenAfterGc(350);                                   // 300 단계는 다시 시도하지 않는다
-            trigger.onOldGenAfterGc(500);                                   // 500 단계는 그대로 찍힌다
-            verify(uploader, times(1)).dumpAndUpload("old-gen-300mb");
-            verify(uploader, times(1)).dumpAndUpload("old-gen-500mb");
+            assertThatCode(() -> trigger.onOldGenAfterGc(121)).doesNotThrowAnyException();
+            assertThat(trigger.baselineMb()).isEqualTo(121);
+            trigger.onOldGenAfterGc(125);                                   // 121 + 50 미만 → 재시도 없음
+            verify(uploader, times(1)).dumpAndUpload(anyString());
             List<ILoggingEvent> errors = logs.list.stream().filter(e -> e.getLevel() == Level.ERROR).toList();
             assertThat(errors).hasSize(1);
-            assertThat(errors.getFirst().getFormattedMessage()).startsWith("힙 덤프 실패 [reason=old-gen-300mb");
+            assertThat(errors.getFirst().getFormattedMessage()).startsWith("힙 덤프 실패 [reason=live-set-121mb");
             assertThat(errors.getFirst().getThrowableProxy()).isNotNull();
         }
 
         @Test
-        void 임계치_목록은_정렬되고_중복은_하나로_합쳐진다() {
-            // given — env 에 "500,300,300" 처럼 들어와도 300 → 500 순서로 한 번씩
-            HeapDumpTrigger trigger = new HeapDumpTrigger(uploader, taskScheduler, List.of(500L, 300L, 300L), null);
-
-            // when
-            trigger.onOldGenAfterGc(300);
-            trigger.onOldGenAfterGc(300);
-            trigger.onOldGenAfterGc(500);
-
-            // then
-            verify(uploader, times(1)).dumpAndUpload("old-gen-300mb");
-            verify(uploader, times(1)).dumpAndUpload("old-gen-500mb");
-        }
-
-        @Test
-        void 임계치는_비어_있을_수_없고_모두_1MB_이상이어야_한다() {
+        void step_은_1MB_이상_상한은_0_이상이어야_한다() {
             // when & then
-            assertThatThrownBy(() -> new HeapDumpTrigger(uploader, taskScheduler, List.of(), null))
+            assertThatThrownBy(() -> new HeapDumpTrigger(uploader, taskScheduler, 0, MAX_DUMPS, null))
                     .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("old-gen-thresholds-mb");
-            assertThatThrownBy(() -> new HeapDumpTrigger(uploader, taskScheduler, List.of(300L, 0L), null))
+                    .hasMessageContaining("live-set-step-mb");
+            assertThatThrownBy(() -> new HeapDumpTrigger(uploader, taskScheduler, STEP_MB, -1, null))
                     .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("old-gen-thresholds-mb");
+                    .hasMessageContaining("live-set-max-dumps");
         }
     }
 
@@ -203,20 +268,22 @@ class HeapDumpTriggerTest {
         }
 
         @Test
-        void 기동_덤프와_임계치_덤프는_서로_독립이다() {
+        void 기동_덤프는_live_set_횟수_상한에_포함되지_않는다() {
             // given
-            HeapDumpTrigger trigger = trigger(Duration.ofMinutes(1));
+            HeapDumpTrigger trigger = new HeapDumpTrigger(uploader, taskScheduler, STEP_MB, 1, Duration.ofMinutes(1));
             trigger.scheduleStartupDump();
             ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
             verify(taskScheduler).schedule(task.capture(), any(Instant.class));
 
             // when
             task.getValue().run();                           // 기동 덤프 1회
-            trigger.onOldGenAfterGc(301);                    // 이후 임계치 덤프 1회
+            trigger.onOldGenAfterGc(68);
+            trigger.onOldGenAfterGc(120);
+            trigger.onOldGenAfterGc(121);                    // live set 덤프 1회(상한 1)
 
             // then
             verify(uploader).dumpAndUpload("startup");
-            verify(uploader).dumpAndUpload("old-gen-300mb");
+            verify(uploader).dumpAndUpload("live-set-121mb");
         }
     }
 }
