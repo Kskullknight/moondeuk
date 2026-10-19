@@ -17,6 +17,7 @@
     <button type="button" role="tab" data-tab="workbench" aria-selected="false">퀴즈 생성 테스트</button>
     <button type="button" role="tab" data-tab="sentence" aria-selected="false">문장 청킹 추적</button>
     <button type="button" role="tab" data-tab="staged" aria-selected="false">단계 파이프라인</button>
+    <button type="button" role="tab" data-tab="rotation" aria-selected="false">회전 판정</button>
   </nav>
   <p class="muted note">탭은 서로 독립입니다 — 로그인·토큰·로그·파일 목록·설정을 공유하지 않으며, 각 탭이 <code>/api/dev/config</code>를 따로 읽습니다.
   이 페이지는 <code>app.dev-api.enabled=true</code>(dev 프로파일)에서만 서빙됩니다.</p>
@@ -672,6 +673,114 @@
   </div>
 </section>
 
+<!-- ========================= 탭 6: 회전 판정 ========================= -->
+<section id="tab-rotation" hidden>
+  <p class="muted">PDF 쪽을 렌더해 <strong>시계 0·90·180·270° 로 돌린 시험</strong>을 만들고 OpenAI Decisions API(<code>gpt-6-luna</code>)로 방향을 판정합니다.
+  <b>회전 결과만</b> 봅니다(전사·생성 없음). 판정 호출은 실 과금(입력 토큰만) — pdf·ppt·pptx 만. 이 탭의 로그인·토큰·파일 목록은 다른 탭과 독립입니다.</p>
+
+  <!-- LOGIN -->
+  <div class="card">
+    <h2>로그인 <span id="rt-sLogin" class="badge">미완료</span></h2>
+    <div class="row">
+      <div id="rt-gsi"></div>
+      <button id="rt-btnLogout" disabled>로그아웃 (토큰 지우기)</button>
+      <span id="rt-who" class="muted"></span>
+    </div>
+    <p id="rt-loginErr" class="err" hidden></p>
+  </div>
+
+  <!-- FILE + OPTIONS -->
+  <div class="card">
+    <h2>파일 · 옵션 <span id="rt-sFiles" class="badge">대기</span></h2>
+    <div class="row">
+      <select id="rt-file" class="grow"><option value="">파일 선택 (목록 새로고침 후)</option></select>
+      <button id="rt-btnFiles" disabled>새로고침 (GET /api/dev/workbench/files)</button>
+    </div>
+    <div class="row">
+      <label class="inline">실행 메모 <input id="rt-label" type="text" class="w-24" placeholder="(선택) 결과 파일에 남는 라벨"></label>
+    </div>
+    <div class="row">
+      <label class="inline">쪽 <input id="rt-pageFrom" type="number" min="1" placeholder="1" class="w-6"></label>
+      <label class="inline">~ <input id="rt-pageTo" type="number" min="1" placeholder="10" class="w-6"></label>
+      <label class="inline">원본 보정각 <select id="rt-baseRotation"><option value="">(기본 0)</option><option>0</option><option>90</option><option>180</option><option>270</option></select></label>
+      <label class="inline">장변 px <input id="rt-longEdgePx" type="number" min="128" max="2048" placeholder="1024" class="w-6"></label>
+      <label class="inline">detail <select id="rt-detail"><option value="">(기본 high)</option><option>high</option><option>low</option><option>auto</option></select></label>
+      <label class="inline">보정 문턱 <input id="rt-threshold" type="number" min="0" max="1" step="0.05" placeholder="0.7" class="w-6"></label>
+    </div>
+    <div class="row">
+      <label class="inline"><input id="rt-mAbsolute" type="checkbox" checked> 절대 판정 (이미지 1장 → 시계 보정각)</label>
+      <label class="inline"><input id="rt-mCompare" type="checkbox" checked> 4방향 비교 (이미지 4장 A~D → 정방향 칸)</label>
+    </div>
+    <div class="row">
+      <label class="inline">모델 <input id="rt-model" type="text" class="w-16" placeholder="openai:gpt-6-luna"></label>
+      <span id="rt-estimate" class="muted"></span>
+    </div>
+    <p class="muted"><b>원본 보정각</b>: 렌더한 원본(PDF <code>/Rotate</code> 반영, 뷰어에 보이는 그대로)을 시계방향으로 몇 도 돌려야 바로 서는지 — 정답 계산의 기준입니다.
+    정방향 문서는 0, 마법필기노트처럼 파일 전체가 누워 있으면 90 또는 270. 쪽마다 방식별 4회(돌린 각도 4가지 / 정답 칸 위치 4가지) 판정합니다. 한 실행 최대 40쪽.
+    <b>자동 보정</b>은 원본 쪽마다 4방향 비교 1회로 판정해, 고른 칸의 확률이 <b>보정 문턱</b> 이상인 쪽만 돌립니다(원본 보정각·방식은 무시, 보정 PDF 는 <code>/Rotate</code> 만 고친 무손실본).
+    입력값은 <code>dev.rotation.opts</code> 에 기억됩니다.</p>
+  </div>
+
+  <!-- PROMPTS -->
+  <div class="card">
+    <h2>문구 <span id="rt-sPrompts" class="badge">로그인 후 불러옴</span>
+      <button id="rt-btnResetPrompts" class="small" disabled>기본값 복원</button></h2>
+    <p class="muted">입력 문구(이미지 앞 텍스트)와 질문 지시(<code>questions[].instructions</code>)를 방식별로 고칩니다. 선택지 설명은 서버 고정. 고친 항목만 요청에 실리고 <code>dev.rotation.prompts</code> 에 기억됩니다.</p>
+    <div class="rt-prompt"><div class="head"><b>absolutePrompt</b> <span class="muted">절대 판정 — 이미지 앞 문구</span></div><textarea id="rt-pr-absolutePrompt" rows="3"></textarea></div>
+    <div class="rt-prompt"><div class="head"><b>absoluteInstructions</b> <span class="muted">절대 판정 — 질문 지시</span></div><textarea id="rt-pr-absoluteInstructions" rows="3"></textarea></div>
+    <div class="rt-prompt"><div class="head"><b>comparePrompt</b> <span class="muted">4방향 비교 — 이미지 앞 문구 (뒤에 "Image A:" 이미지 … 가 붙음)</span></div><textarea id="rt-pr-comparePrompt" rows="3"></textarea></div>
+    <div class="rt-prompt"><div class="head"><b>compareInstructions</b> <span class="muted">4방향 비교 — 질문 지시</span></div><textarea id="rt-pr-compareInstructions" rows="3"></textarea></div>
+  </div>
+
+  <!-- RUN -->
+  <div class="card">
+    <h2>실행 <span id="rt-sRun" class="badge">대기</span></h2>
+    <div class="row">
+      <button id="rt-btnRun" class="primary" disabled>정답률 측정 실행</button>
+      <button id="rt-btnCorrect" class="primary" disabled>자동 보정 실행 (쪽당 1회)</button>
+      <span class="muted">POST /api/dev/rotation/runs → 202 → <code>GET /api/dev/rotation/runs/{runId}</code> 를 RUNNING 동안 2초 폴링</span>
+    </div>
+    <div class="row">
+      <label class="inline">지난 실행 열기 <input id="rt-loadRunId" type="text" class="w-24" placeholder="runId (rotation-<runId>.json)"></label>
+      <button id="rt-btnLoadRun" disabled>불러오기</button>
+    </div>
+    <div id="rt-status" hidden>
+      <p class="muted">runId <code id="rt-runId"></code> · <span id="rt-progress"></span></p>
+    </div>
+    <p id="rt-runErr" class="err" hidden></p>
+  </div>
+
+  <!-- RESULT -->
+  <div class="card" id="rt-result" hidden>
+    <h2>결과 <button id="rt-btnRaw" class="small">원본 JSON 보기</button> <button id="rt-btnDownload" class="small">다운로드</button></h2>
+    <p id="rt-summary" class="muted"></p>
+    <div id="rt-eval">
+      <div id="rt-methods"></div>
+      <h3>쪽별 판정 <span class="muted">썸네일은 모델이 본 방향(원본에 시험 회전을 입힌 것). 초록 = 정답, 빨강 = 오답, 회색 = unreadable·거절·오류. 숫자는 고른 선택지의 확률</span></h3>
+      <div id="rt-pages" class="table-wrap"></div>
+    </div>
+    <div id="rt-correct" hidden>
+      <p id="rt-correctSummary"></p>
+      <div class="row">
+        <label class="inline"><input id="rt-onlyRotated" type="checkbox"> 돌린 쪽만 보기</label>
+        <button id="rt-btnPdf" class="small">PDF로 비교 (원본 ↔ 보정본)</button>
+      </div>
+      <div id="rt-pdfs" class="rt-pdfs" hidden>
+        <div><div class="muted">원본</div><iframe id="rt-pdfBefore" title="원본 PDF"></iframe></div>
+        <div><div class="muted">보정본 (/Rotate 만 수정)</div><iframe id="rt-pdfAfter" title="보정 PDF"></iframe></div>
+      </div>
+      <div id="rt-compare"></div>
+    </div>
+    <pre id="rt-raw" class="raw" hidden></pre>
+  </div>
+
+  <!-- LOG -->
+  <div class="card">
+    <h2>요청/응답 로그 <button id="rt-btnClearLog" class="small">비우기</button></h2>
+    <div id="rt-log"><p class="muted">아직 요청 없음</p></div>
+  </div>
+</section>
+
 </main>
 
 <script src="api.js"></script>
@@ -681,13 +790,14 @@
 <script src="workbench.js"></script>
 <script src="sentence.js"></script>
 <script src="staged.js"></script>
+<script src="rotation.js"></script>
 <script>
-// 탭 전환기 — 다섯 <section>의 hidden만 토글하고, 보이게 된 탭에 `dev:tab-shown`을 알린다(GIS 재마운트용). 그 외 공유 없음.
+// 탭 전환기 — 여섯 <section>의 hidden만 토글하고, 보이게 된 탭에 `dev:tab-shown`을 알린다(GIS 재마운트용). 그 외 공유 없음.
 (function () {
   const buttons = document.querySelectorAll("nav.tabs [data-tab]");
   function show(tab) {
     buttons.forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
-    ["e2e", "previews", "workbench", "sentence", "staged"].forEach(t => { document.getElementById("tab-" + t).hidden = t !== tab; });
+    ["e2e", "previews", "workbench", "sentence", "staged", "rotation"].forEach(t => { document.getElementById("tab-" + t).hidden = t !== tab; });
     window.scrollTo(0, 0); // 탭마다 문서 높이가 달라 스크롤 위치가 남으면 화면이 튄다
     document.dispatchEvent(new CustomEvent("dev:tab-shown", { detail: { tab } }));
   }

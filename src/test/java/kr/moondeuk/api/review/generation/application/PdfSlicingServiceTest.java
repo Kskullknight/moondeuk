@@ -49,6 +49,89 @@ class PdfSlicingServiceTest {
         assertThat(store.urlOf(result.slices().get(0).s3Key())).contains(result.slices().get(0).s3Key());
     }
 
+    // DEV-629: 자르기 직전에 쪽 방향을 판정해 누운 쪽의 /Rotate 를 고친다 — 슬라이스 PDF 에 고친 값이 실린다
+    @Nested
+    class 쪽_회전_보정 {
+
+        private final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+
+        // 1쪽만 "C"(원본 칸 B 다음 = 시계 90) 0.9, 나머지는 원본 칸(정방향)을 고르는 판정 페이크
+        private PdfSlicingService service(byte[] bytes, FakePdfSliceStore store, boolean enabled, boolean fail) {
+            kr.moondeuk.api.review.generation.infrastructure.ai.DecisionClient client = (model, input, detail, q) -> {
+                int call = calls.incrementAndGet();
+                if (fail) {
+                    throw new IllegalStateException("Decisions 장애");
+                }
+                String choice = call == 1 ? "C" : List.of("A", "B", "C", "D").get(call % 4);
+                return new kr.moondeuk.api.review.generation.infrastructure.ai.DecisionClient.ChoiceDecision(choice,
+                        List.of(new kr.moondeuk.api.review.generation.infrastructure.ai.DecisionClient.Probability(
+                                choice, 0.9)), 0.9, null, 3000, 10);
+            };
+            kr.moondeuk.api.review.generation.application.rotation.PageRotationDetector detector =
+                    new kr.moondeuk.api.review.generation.application.rotation.PageRotationDetector(client,
+                            new kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter(8),
+                            new org.springframework.core.task.SyncTaskExecutor(),
+                            new kr.moondeuk.api.review.generation.application.rotation.PdfRotationProperties(
+                                    enabled, 0.7, null, 128, null),
+                            new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+            return new PdfSlicingService(url -> bytes, store, new FileFanoutLimiter(1), detector,
+                    new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer(),
+                    new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfPageRotator(),
+                    true, 1754, 1169, 0.7f);
+        }
+
+        private List<Integer> rotationsOf(FakePdfSliceStore store, PdfSplitPreviewResult result) throws IOException {
+            List<Integer> rotations = new ArrayList<>();
+            for (var slice : result.slices()) {
+                try (PDDocument document = org.apache.pdfbox.Loader.loadPDF(store.sliceBytes(slice.s3Key()))) {
+                    document.getPages().forEach(page -> rotations.add(page.getRotation()));
+                }
+            }
+            return rotations;
+        }
+
+        @Test
+        void 켜져_있으면_PDF_모든_쪽을_판정하고_누운_쪽만_Rotate_를_고친다() throws IOException {
+            byte[] bytes = pdfBytes("one", "two", "three");
+            FakePdfSliceStore store = new FakePdfSliceStore();
+            Content content = Content.create("c1", "m", "scan.pdf", FileType.PDF, bytes.length, URL);
+
+            PdfSplitPreviewResult result = service(bytes, store, true, false)
+                    .slice("m", content, PdfSliceParams.fixedPages(2, 0));
+
+            assertThat(calls.get()).isEqualTo(3);
+            assertThat(rotationsOf(store, result)).containsExactly(90, 0, 0);
+        }
+
+        @Test
+        void 꺼져_있거나_PPT_면_판정하지_않는다() throws IOException {
+            byte[] bytes = pdfBytes("one", "two");
+            FakePdfSliceStore store = new FakePdfSliceStore();
+
+            PdfSplitPreviewResult off = service(bytes, store, false, false).slice("m",
+                    Content.create("c1", "m", "scan.pdf", FileType.PDF, bytes.length, URL), PdfSliceParams.fixedPages(2, 0));
+            PdfSplitPreviewResult pptx = service(bytes, store, true, false).slice("m",
+                    Content.create("c2", "m", "deck.pptx", FileType.PPTX, bytes.length, URL), PdfSliceParams.fixedPages(2, 0));
+
+            assertThat(calls.get()).isZero();
+            assertThat(rotationsOf(store, off)).containsExactly(0, 0);
+            assertThat(rotationsOf(store, pptx)).containsExactly(0, 0);
+        }
+
+        @Test
+        void 판정이_실패해도_원본_그대로_자른다() throws IOException {
+            byte[] bytes = pdfBytes("one", "two");
+            FakePdfSliceStore store = new FakePdfSliceStore();
+            Content content = Content.create("c1", "m", "scan.pdf", FileType.PDF, bytes.length, URL);
+
+            PdfSplitPreviewResult result = service(bytes, store, true, true)
+                    .slice("m", content, PdfSliceParams.fixedPages(2, 0));
+
+            assertThat(result.slices()).hasSize(1);
+            assertThat(rotationsOf(store, result)).containsExactly(0, 0);
+        }
+    }
+
     // DEV-615: 다운로드→파싱→직렬화→렌더→저장이 전부 파일 팬아웃 리미터 안에서 돈다 — 파일 하나당 수백 MB 를 먹는 구간
     @Nested
     class 파일_팬아웃_상한 {

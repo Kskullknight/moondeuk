@@ -4,23 +4,33 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.UUID;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
+import org.apache.pdfbox.rendering.PDFRenderer;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import lombok.extern.slf4j.Slf4j;
 
 import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.application.dto.PdfSplitPreviewResult;
+import kr.moondeuk.api.review.generation.application.rotation.PageRotation;
+import kr.moondeuk.api.review.generation.application.rotation.PageRotationDetector;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PagePdfSlicer;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfPageRotator;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceArtifact;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceParams;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceRasterizer;
@@ -32,6 +42,10 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSlice
 // 슬라이싱 한 번(다운로드→파싱→창 직렬화→렌더→저장)은 파일 팬아웃 리미터 안에서 돈다(DEV-615) — 원본 byte[] 2벌·
 // PDFBox 디코딩 이미지 캐시(PDDocument 수명)·창 버퍼가 전부 이 구간에 있어 파일 N개 동시면 힙이 N배다(2026-10-09 prod OOM).
 // 전사·v4 슬라이스·프리뷰 호출자 모두 여기서 같은 문턱을 지난다. LLM 호출은 이 구간 밖이라 LLM 리미터와 중첩되지 않는다.
+// 쪽 회전 보정(DEV-629, pdf.rotation.enabled): 자르기 직전에 쪽마다 방향을 판정해 누운 쪽의 /Rotate 를 고친다 — 슬라이스·다운샘플·
+// 전사 모델이 모두 바로 선 쪽을 본다. 리미터 구간을 ① 다운로드 ② 쪽 렌더 ③ 열기·회전·자르기로 나누고, 판정 호출은 ②에서 쪽마다
+// 비동기로 출발시켜 리미터 밖에서 돈다(동시 1 퍼밋을 쥔 채 LLM 응답을 기다리면 다른 잡의 슬라이싱이 멈춘다). 구간 사이는 임시 파일로 잇는다.
+// PPT·PPTX(서버가 렌더한 PDF)는 판정하지 않고, 렌더·판정 실패는 원본 그대로 자른다(fail-open). 원본 S3 객체는 건드리지 않는다.
 @Slf4j
 @Service
 public class PdfSlicingService {
@@ -40,9 +54,16 @@ public class PdfSlicingService {
     private final PdfSliceStore sliceStore;
     private final FileFanoutLimiter fanoutLimiter;
     private final PdfSliceRasterizer rasterizer;
+    // 셋 다 null 이면 회전 보정 없음(테스트 조립)
+    private final PageRotationDetector rotationDetector;
+    private final PageImageRenderer pageRenderer;
+    private final PdfPageRotator rotator;
 
     // 파라미터 이름 s3ContentReader가 BedrockConfig의 프리사인 불요 private reader 빈을 선택한다
+    @Autowired
     public PdfSlicingService(S3ContentReader s3ContentReader, PdfSliceStore sliceStore, FileFanoutLimiter fanoutLimiter,
+                             PageRotationDetector rotationDetector, PageImageRenderer pageRenderer,
+                             PdfPageRotator rotator,
                              @Value("${app.review.split.pdf-downsample.enabled}") boolean downsampleEnabled,
                              @Value("${app.review.split.pdf-downsample.long-edge-px}") int downsampleLongEdgePx,
                              @Value("${app.review.split.pdf-downsample.fallback-long-edge-px}") int downsampleFallbackLongEdgePx,
@@ -53,16 +74,83 @@ public class PdfSlicingService {
         this.rasterizer = downsampleEnabled
                 ? new PdfSliceRasterizer(downsampleLongEdgePx, downsampleFallbackLongEdgePx, downsampleJpegQuality)
                 : null;
+        this.rotationDetector = rotationDetector;
+        this.pageRenderer = pageRenderer;
+        this.rotator = rotator;
+    }
+
+    // 회전 보정 없는 조립 — 단위 테스트용
+    public PdfSlicingService(S3ContentReader s3ContentReader, PdfSliceStore sliceStore, FileFanoutLimiter fanoutLimiter,
+                             boolean downsampleEnabled, int downsampleLongEdgePx, int downsampleFallbackLongEdgePx,
+                             float downsampleJpegQuality) {
+        this(s3ContentReader, sliceStore, fanoutLimiter, null, null, null, downsampleEnabled, downsampleLongEdgePx,
+                downsampleFallbackLongEdgePx, downsampleJpegQuality);
     }
 
     public PdfSplitPreviewResult slice(String memberId, Content content, PdfSliceParams params) {
-        return fanoutLimiter.run(() -> sliceGuarded(memberId, content, params));
+        long downloadStart = System.nanoTime();
+        Path tempFile = fanoutLimiter.run(() -> downloadToTempFile(content.getUrl()));
+        log.debug("PDF 다운로드 [content={}, ms={}]", content.getId(), (System.nanoTime() - downloadStart) / 1_000_000);
+        try {
+            Map<Integer, Integer> rotations = detectRotations(content, tempFile);
+            return fanoutLimiter.run(() -> sliceGuarded(memberId, content, params, tempFile, rotations));
+        } finally {
+            deleteQuietly(tempFile);
+        }
     }
 
-    private PdfSplitPreviewResult sliceGuarded(String memberId, Content content, PdfSliceParams params) {
+    // 누운 쪽 → 시계 보정각. 쪽 렌더는 리미터 안, 판정 호출은 밖 — 쪽을 렌더하는 대로 판정을 출발시켜 렌더와 판정을 겹친다
+    // (스캔본은 렌더가 쪽당 0.4초로 판정보다 길어 판정 시간이 렌더 뒤로 숨는다, 2026-10-19 로컬 실측). 렌더가 끝나면 퍼밋을 놓고
+    // 남은 판정을 기다린다. 꺼져 있거나 PDF 가 아니거나 렌더·판정이 실패하면 빈 맵(원본 그대로).
+    // 열 수 없는 PDF 는 여기서 넘기지 않는다 — 자르기 단계가 기존과 같은 PdfParseException 을 낸다
+    private Map<Integer, Integer> detectRotations(Content content, Path tempFile) {
+        if (rotationDetector == null || !rotationDetector.properties().enabled()
+                || content.getFileType() != FileType.PDF) {
+            return Map.of();
+        }
+        try {
+            long startNanos = System.nanoTime();
+            PageRotationDetector.Settings settings = rotationDetector.defaultSettings();
+            List<CompletableFuture<PageRotation>> pending =
+                    fanoutLimiter.run(() -> renderAndSubmit(tempFile, settings));
+            if (pending.isEmpty()) {
+                return Map.of();
+            }
+            return PageRotationDetector.rotatedPages(rotationDetector.await(content.getId(), pending, startNanos));
+        } catch (PdfParseException e) {
+            return Map.of();
+        } catch (RuntimeException e) {
+            log.warn("쪽 회전 판정 실패, 원본 그대로 자른다 [content={}]", content.getId(), e);
+            return Map.of();
+        }
+    }
+
+    private List<CompletableFuture<PageRotation>> renderAndSubmit(Path tempFile,
+                                                                  PageRotationDetector.Settings settings) {
         long startNanos = System.nanoTime();
-        Path tempFile = downloadToTempFile(content.getUrl());
         try (PDDocument document = load(tempFile)) {
+            int longEdgePx = rotationDetector.properties().longEdgePx();
+            PDFRenderer renderer = pageRenderer.renderer(document);
+            List<CompletableFuture<PageRotation>> pending = new ArrayList<>();
+            for (int page = 1; page <= document.getNumberOfPages(); page++) {
+                pending.add(rotationDetector.submit(pageRenderer.renderPage(renderer, document, page, longEdgePx),
+                        settings));
+            }
+            log.info("쪽 회전 판정용 렌더 [pages={}, ms={}]", pending.size(),
+                    (System.nanoTime() - startNanos) / 1_000_000);
+            return pending;
+        } catch (IOException e) {
+            throw new PdfProcessingException("PDF 문서를 닫는 중 실패했습니다", e);
+        }
+    }
+
+    private PdfSplitPreviewResult sliceGuarded(String memberId, Content content, PdfSliceParams params, Path tempFile,
+                                               Map<Integer, Integer> rotations) {
+        long startNanos = System.nanoTime();
+        try (PDDocument document = load(tempFile)) {
+            if (!rotations.isEmpty()) {
+                rotator.apply(document, rotations);
+            }
             String previewId = UUID.randomUUID().toString();
             List<PdfSliceArtifact> slices = new PagePdfSlicer(sliceStore, rasterizer).slice(document, params, memberId, previewId);
             // 단계 경계 로그(DEV-615) — 전사·생성 로그와 content 로 짝지어 파일별 슬라이싱 소요를 읽는다
@@ -71,8 +159,6 @@ public class PdfSlicingService {
             return new PdfSplitPreviewResult(previewId, slices);
         } catch (IOException e) {
             throw new PdfProcessingException("PDF 문서를 닫는 중 실패했습니다", e);
-        } finally {
-            deleteQuietly(tempFile);
         }
     }
 

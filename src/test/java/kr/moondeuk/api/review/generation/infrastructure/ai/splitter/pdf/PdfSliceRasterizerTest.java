@@ -128,6 +128,47 @@ class PdfSliceRasterizerTest {
     }
 
     @Test
+    void Rotate_90_쪽은_보이는_방향의_세로_쪽으로_다시_그려_비율을_지킨다() throws IOException {
+        // given — 가로 MediaBox(400×200pt)에 /Rotate 90 → 뷰어에는 세로 200×400. 왼쪽 위(PDF 좌표) 사분면만 검게 칠해
+        // 뷰어 기준 오른쪽 위에 검은 칸이 보인다 (DEV-629: 예전엔 세로 렌더를 가로 MediaBox 에 채워 2배로 찌그러뜨렸다)
+        byte[] bytes;
+        try (PDDocument document = new PDDocument()) {
+            PDPage page = new PDPage(new PDRectangle(400, 200));
+            page.setRotation(90);
+            document.addPage(page);
+            try (org.apache.pdfbox.pdmodel.PDPageContentStream content =
+                         new org.apache.pdfbox.pdmodel.PDPageContentStream(document, page)) {
+                content.addRect(0, 100, 200, 100);
+                content.fill();
+            }
+            bytes = PdfFixtures.toBytes(document);
+        }
+
+        // when
+        byte[] result;
+        try (PDDocument source = Loader.loadPDF(bytes)) {
+            result = new PdfSliceRasterizer(400, 400, 0.9f).rasterize(source, 0, 0, Long.MAX_VALUE);
+        }
+
+        // then — 결과 쪽은 /Rotate 없이 세로 200×400pt, 렌더하면 세로 이미지에 검은 칸이 오른쪽 위에만
+        try (PDDocument document = Loader.loadPDF(result)) {
+            PDPage page = document.getPage(0);
+            assertThat(page.getRotation()).isZero();
+            assertThat(page.getMediaBox().getWidth()).isCloseTo(200f, within(0.5f));
+            assertThat(page.getMediaBox().getHeight()).isCloseTo(400f, within(0.5f));
+            java.awt.image.BufferedImage image = new org.apache.pdfbox.rendering.PDFRenderer(document).renderImage(0, 1f);
+            assertThat(image.getHeight()).isGreaterThan(image.getWidth());
+            assertThat(dark(image, 0.75, 0.25)).isTrue();
+            assertThat(dark(image, 0.25, 0.25)).isFalse();
+            assertThat(dark(image, 0.75, 0.75)).isFalse();
+        }
+    }
+
+    private static boolean dark(java.awt.image.BufferedImage image, double fx, double fy) {
+        return (image.getRGB((int) (image.getWidth() * fx), (int) (image.getHeight() * fy)) & 0xff) < 64;
+    }
+
+    @Test
     void 잘못된_설정은_기동_실패한다() {
         assertThatThrownBy(() -> new PdfSliceRasterizer(0, 0, 0.7f)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new PdfSliceRasterizer(1754, 2000, 0.7f)).isInstanceOf(IllegalArgumentException.class);

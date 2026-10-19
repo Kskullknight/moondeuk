@@ -7,7 +7,8 @@
 
 - **목적**: 앱이 쓰는 REST 엔드포인트를 같은 오리진에서 단계별로 호출해 계약을 눈으로 확인하고(서버 워크플로우),
   생성 파이프라인의 실험 API를 파일 단위로 돌려 보고(청킹 미리보기), 여러 청킹 파이프라인을 한 번에 비교하고(퀴즈 생성 테스트),
-  문장 청킹을 추적하고(문장 청킹 추적), 전사→청킹→개념→생성→필터를 프롬프트·모델을 바꿔 가며 단계별로 들여다본다(단계 파이프라인).
+  문장 청킹을 추적하고(문장 청킹 추적), 전사→청킹→개념→생성→필터를 프롬프트·모델을 바꿔 가며 단계별로 들여다보고(단계 파이프라인),
+  회전된 쪽을 OpenAI Decisions API 가 바로 세울 수 있는지 잰다(회전 판정).
 - **게이트**: `app.dev-api.enabled=true`(dev 프로파일 기본, 환경변수 `DEV_API_ENABLED`)일 때만 `/api/dev/**` 컨트롤러가 등록된다.
   꺼져 있으면(운영 기본) `/api/dev/config` 는 **404** 이고 `/api/dev/**` 는 무토큰 401·토큰 404 다. 페이지 자체는 게이트와 무관하게 서버가 서빙하지 않는다.
 - **비범위**: 자동화된 UI 테스트는 없다. 통합 테스트(`DevConsolePageIntegrationTest`)는 서버가 페이지를 서빙하지 않는 것만 검증하며, 탭 동작은 수동 체크리스트로 본다.
@@ -163,6 +164,38 @@ distances[], initialCuts[], finalCuts[], oversizedSegments[], sentences:[{index,
 
 주의: **전사 캐시가 없다** — 실행마다 전사 LLM 호출이 창 수만큼 일어나고 개념·생성·필터도 청크마다 호출되므로 **실 과금**이다. 토큰은 `localStorage["dev.staged.tokens"]`.
 
+### 회전 판정 (`rotation.js`, 접두사 `rt-`)
+
+회전된 스캔·손글씨 PDF(2026-10-02 마법필기노트 `/Rotate 270` 환각)를 전사 전에 자동으로 바로 세울 수 있는지 재는 탭. **회전 결과만** 본다(전사·생성 없음).
+쪽을 장변 px 로 렌더(PDF `/Rotate` 반영)한 뒤 시계 0·90·180·270 으로 돌린 시험을 만들어 OpenAI Decisions API(`POST /v1/decisions`, choice 질문, `gpt-6-luna` 전용 공개 베타)로 판정한다.
+
+| 엔드포인트 | 용도 |
+|---|---|
+| `GET /api/dev/rotation/defaults` | 옵션·입력 문구·질문 지시 기본값, 기본 모델, 쪽 상한(40) |
+| `POST /api/dev/rotation/runs` | 실행 시작(202, runId) |
+| `GET /api/dev/rotation/runs/{runId}` | 2초 폴링·지난 실행 열기 |
+
+1. **파일·옵션** — pdf·ppt·pptx 선택, 쪽 범위(최대 40쪽), **원본 보정각**(렌더한 원본을 시계 몇 도 돌려야 바로 서는지 — 정답 계산 기준, 정방향 문서는 0),
+   장변 px(기본 1024), `detail`(기본 high), 방식(아래 둘), 모델(기본 `app.workbench.rotation.default-model-id` = `openai:gpt-6-luna`). 예상 호출 수·이미지 수를 바로 보여 준다. 입력값은 `dev.rotation.opts`.
+   - **절대 판정**: 이미지 1장 → 시계 보정각 `0/90/180/270/unreadable`. 쪽마다 돌린 각도 4가지로 4회.
+   - **4방향 비교**: `Image A:` 이미지 … `Image D:` 이미지 4장 → 바로 선 칸 `A~D/unreadable`. 쪽마다 정답 칸 위치를 바꿔 4회(칸 j 는 원본을 base + 90·(j − 정답 칸) 돌린 것).
+     격자 1장으로 합치지 않는 이유: high detail 이 큰 격자를 768px 로 줄여 칸 해상도가 떨어진다.
+2. **문구** — 방식별 입력 문구(이미지 앞 텍스트)·질문 지시. 선택지 설명은 서버 고정. 편집본은 `dev.rotation.prompts`.
+3. **실행** — 배지 렌더 중… → 판정 n/m → 완료. 시험 하나의 호출 실패는 그 시험의 오류로만 남고, 렌더 실패(시작 쪽이 문서를 넘음 등)만 실행 FAILED.
+4. **결과** — 방식별 정답률·응답·unreadable·거절·오류·평균 입력 토큰·평균 시간, **혼동표**(정답 행 × 선택 열),
+   **문턱 표**(고른 선택지 확률 / confidence 가 문턱 이상인 것만 자동 회전한다고 볼 때의 커버리지·정답률 — 운영 문턱 근거),
+   쪽별 표(원본 미리보기 + 시험별 썸네일: 모델이 본 방향, 초록 정답·빨강 오답·회색 unreadable/거절/오류, 마우스를 올리면 선택지별 확률).
+   서버 파일 `rotation-<runId>.json`, 원본 JSON 보기(미리보기 생략)·다운로드.
+
+5. **자동 보정**(`자동 보정 실행`, `options.mode = CORRECT`) — 원본 쪽마다 4방향 비교 1회(원본 0° 칸은 `page % 4` 로 돌려 위치 편향을 막음).
+   고른 칸 확률이 **보정 문턱**(기본 0.7) 이상이고 각도가 0 이 아니면 그 쪽의 `/Rotate` 에 더해 보정 PDF 를 만든다(재렌더 없음 — 화질·텍스트 레이어·크기 그대로).
+   결과는 쪽별 **보정 전·후 나란히**(배지: 시계 n° 회전 / 정방향 유지 / 문턱 미달 / 판단 불가, "돌린 쪽만 보기")와 **PDF로 비교**(원본 ↔ 보정본 iframe 두 칸).
+   바이너리는 Bearer 로 fetch 해 blob URL 로 페이지 안에 그린다(다운로드 없음) — `GET /api/dev/rotation/runs/{runId}/pages/{n}`(원본 방향 JPEG), `/original`, `/corrected`.
+   파일은 `rotation-<runId>/p<n>.jpg`·`corrected.pdf`.
+
+주의: 판정 호출은 **실 과금**(입력 토큰만, 출력 무료). 2026-10-16 첫 실측(인쇄 슬라이드 3쪽): 4방향 비교 12/12, 절대 판정 9/12 — 시계 270 이 필요한 3건을 모두 90 으로 답함(90↔270 혼동). 자동 보정은 정방향 파일 3개 28쪽 전부 정방향 유지(확률 0.92~1.0, 쪽당 입력 3,164토큰·0.4~1.7s).
+토큰은 `localStorage["dev.rotation.tokens"]`.
+
 ## 구조
 
 ```
@@ -176,6 +209,7 @@ src/main/resources/devconsole/
 ├── workbench.js    # 퀴즈 생성 테스트 탭 (IIFE)
 ├── sentence.js     # 문장 청킹 추적 탭 (IIFE)
 ├── staged.js       # 단계 파이프라인 탭 (IIFE)
+├── rotation.js     # 회전 판정 탭 (IIFE)
 └── README.md
 ```
 
@@ -196,6 +230,7 @@ src/main/resources/devconsole/
   | 퀴즈 생성 테스트 | `dev.workbench.tokens`, `dev.workbench.model`, `dev.workbench.genModel` |
   | 문장 청킹 추적 | `dev.sentence.tokens`, `dev.sentence.opts` |
   | 단계 파이프라인 | `dev.staged.tokens`, `dev.staged.opts`(옵션·모델), `dev.staged.prompts`(편집한 프롬프트만) |
+  | 회전 판정 | `dev.rotation.tokens`, `dev.rotation.opts`(옵션·방식·모델), `dev.rotation.prompts`(편집한 문구만) |
 
   값은 `{accessToken, refreshToken}` JSON. 구 키(`moondeuk_tokens`, `wb.token`, `wb.model`, `wb.genModel`)는 읽지 않는다.
 
@@ -208,12 +243,12 @@ src/main/resources/devconsole/
 `POST/GET /api/exams`, `GET/DELETE /api/exams/{id}`, `PATCH /api/exams/{id}/answers`, `POST /api/exams/{id}/complete`·`/restart`, `GET /api/exams/{id}/result`
 (+ 만능 콘솔로 임의 경로).
 
-**개발자용 API** (`/api/dev/**`, 14개)
+**개발자용 API** (`/api/dev/**`, 20개)
 
 | 메서드·경로 | 인증 | 쓰는 탭 |
 |-------------|------|---------|
 | `GET /api/dev/config` | 없음 | 모든 탭(클라이언트 ID·파이프라인·모델 후보) |
-| `GET /api/dev/workbench/files?fileType=` | Bearer | 청킹 미리보기(형식 선택), 퀴즈 생성 테스트·문장 청킹 추적(MD·TXT·PDF·PPT·PPTX 각각 호출), 단계 파이프라인(PDF·PPT·PPTX) |
+| `GET /api/dev/workbench/files?fileType=` | Bearer | 청킹 미리보기(형식 선택), 퀴즈 생성 테스트·문장 청킹 추적(MD·TXT·PDF·PPT·PPTX 각각 호출), 단계 파이프라인·회전 판정(PDF·PPT·PPTX) |
 | `POST /api/dev/workbench/runs` | Bearer | 퀴즈 생성 테스트 |
 | `GET /api/dev/workbench/runs/{runId}` | Bearer | 퀴즈 생성 테스트(2초 폴링) |
 | `POST /api/dev/workbench/runs/{runId}/costs` | Bearer | 퀴즈 생성 테스트 |
@@ -226,8 +261,14 @@ src/main/resources/devconsole/
 | `GET /api/dev/staged/defaults` | Bearer | 단계 파이프라인(프롬프트 원문·자리표시자·옵션·모델 기본값) |
 | `POST /api/dev/staged/runs` | Bearer | 단계 파이프라인(202) |
 | `GET /api/dev/staged/runs/{runId}` | Bearer | 단계 파이프라인(2초 폴링·지난 실행 열기) |
+| `GET /api/dev/rotation/defaults` | Bearer | 회전 판정(옵션·문구·모델 기본값) |
+| `POST /api/dev/rotation/runs` | Bearer | 회전 판정(202) |
+| `GET /api/dev/rotation/runs/{runId}` | Bearer | 회전 판정(2초 폴링·지난 실행 열기) |
+| `GET /api/dev/rotation/runs/{runId}/pages/{page}` | Bearer | 회전 판정(쪽 이미지 — 전후 비교·blob) |
+| `GET /api/dev/rotation/runs/{runId}/original` | Bearer | 회전 판정(원본 PDF — PDF 비교 왼쪽) |
+| `GET /api/dev/rotation/runs/{runId}/corrected` | Bearer | 회전 판정(보정 PDF — PDF 비교 오른쪽) |
 
-Swagger 는 dev 프로파일에서 그룹 `dev`(`/v3/api-docs/dev`)에 이 14개만, 그룹 `app` 에는 `/api/dev/**` 가 없다.
+Swagger 는 dev 프로파일에서 그룹 `dev`(`/v3/api-docs/dev`)에 이 20개만, 그룹 `app` 에는 `/api/dev/**` 가 없다.
 
 ## 트러블슈팅
 

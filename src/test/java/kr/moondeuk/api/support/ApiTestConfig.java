@@ -57,6 +57,13 @@ public class ApiTestConfig {
         return new FakeLlmClient();
     }
 
+    // 회전 판정(워크벤치) — 실 OpenAI Decisions 호출 금지. 운영 빈(OpenAiDecisionClient)보다 우선한다
+    @Bean
+    @Primary
+    public FakeDecisionClient fakeDecisionClient() {
+        return new FakeDecisionClient();
+    }
+
     // 적층 실험(DEV-415)의 경계 판정용 임베딩 — 실 Titan 호출 금지, 항상 같은 벡터를 반환해
     // 유사도 1(경계 없음)로 고정한다. 경계 시나리오는 서비스 단위 테스트에서 목으로 다룬다.
     @Bean
