@@ -1,5 +1,12 @@
 package kr.moondeuk.api.member.application;
 
+import kr.moondeuk.api.review.report.domain.FolderReport;
+import kr.moondeuk.api.review.report.domain.FolderReportRepository;
+import kr.moondeuk.api.review.topic.domain.Concept;
+import kr.moondeuk.api.review.topic.domain.ConceptRepository;
+import kr.moondeuk.api.review.topic.domain.KnowledgeType;
+import kr.moondeuk.api.review.topic.domain.Topic;
+import kr.moondeuk.api.review.topic.domain.TopicRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.MemberJpaRepository;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
@@ -38,6 +45,15 @@ class MemberPurgeIntegrationTest extends AbstractApiIntegrationTest {
 
     @Autowired
     JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    TopicRepository topicRepository;
+
+    @Autowired
+    ConceptRepository conceptRepository;
+
+    @Autowired
+    FolderReportRepository folderReportRepository;
 
     /** 탈퇴 후 31일 백데이트 헬퍼 */
     private void backdateDeletedAt(String memberId, int daysAgo) {
@@ -82,6 +98,63 @@ class MemberPurgeIntegrationTest extends AbstractApiIntegrationTest {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM apple_credential WHERE member_id = ?", Integer.class, memberId))
                 .isZero();
+    }
+
+    // DEV-626: 주제·개념·획독 기록은 FK 가 없어 폴더 cascade 로 지워지지 않는다. purge 가 직접 지워야 하며,
+    // 소프트 삭제된 폴더의 행도 포함한다(원문 source_text 가 DB 에 남으면 안 됨).
+    @Test
+    void 회원을_purge하면_주제_개념_획독_기록도_소프트_삭제_폴더_포함_전부_지운다() throws Exception {
+        // given — 탈퇴 회원 A: 활성 폴더 + 소프트 삭제 폴더 / 다른 회원 B: 그대로 남아야 함
+        String tokenA = login("purge-report-a");
+        String tokenB = login("purge-report-b");
+        String memberIdA = subjectOf(tokenA);
+        String memberIdB = subjectOf(tokenB);
+        QuizFolder active = seedFolder(memberIdA);
+        QuizFolder deleted = seedFolder(memberIdA);
+        quizFolderRepository.delete(deleted);
+        QuizFolder other = seedFolder(memberIdB);
+        String topicActive = seedReportRows(active.getId());
+        String topicDeleted = seedReportRows(deleted.getId());
+        String topicOther = seedReportRows(other.getId());
+        mockMvc.perform(delete("/api/members/me")
+                .header("Authorization", "Bearer " + tokenA)).andExpect(status().isNoContent());
+        backdateDeletedAt(memberIdA, 31);
+
+        // when
+        purgeService.purgeMember(memberIdA, Instant.now().minus(Duration.ofDays(30)));
+
+        // then — A 의 두 폴더에 달린 행은 0, B 는 그대로
+        for (String folderId : List.of(active.getId(), deleted.getId())) {
+            assertThat(countBy("topic", "folder_id", folderId)).as("topic " + folderId).isZero();
+            assertThat(countBy("folder_report", "folder_id", folderId)).as("folder_report " + folderId).isZero();
+        }
+        assertThat(countBy("concept", "topic_id", topicActive)).isZero();
+        assertThat(countBy("concept", "topic_id", topicDeleted)).isZero();
+        assertThat(countBy("topic", "folder_id", other.getId())).isEqualTo(1);
+        assertThat(countBy("concept", "topic_id", topicOther)).isEqualTo(1);
+        assertThat(countBy("folder_report", "folder_id", other.getId())).isEqualTo(1);
+    }
+
+    private QuizFolder seedFolder(String memberId) {
+        QuizFolder folder = QuizFolder.create(
+                memberId, SourceType.FILE, "seed-file-1", "리포트 폴더",
+                List.of(new QuizCommand("퀴즈?", "정답",
+                        List.of("정답", "오답1", "오답2", "오답3")))).folder();
+        quizFolderRepository.save(folder);
+        return folder;
+    }
+
+    private String seedReportRows(String folderId) {
+        Topic topic = Topic.create(folderId, "seed-file-1", 0, "주제", "원문", KnowledgeType.FACT, Instant.now());
+        topicRepository.saveAll(List.of(topic));
+        conceptRepository.saveAll(List.of(Concept.create(topic.getId(), "개념", "정의", Instant.now())));
+        folderReportRepository.save(FolderReport.start(folderId, 1, Instant.now()));
+        return topic.getId();
+    }
+
+    private int countBy(String table, String column, String value) {
+        return jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM " + table + " WHERE " + column + " = ?", Integer.class, value);
     }
 
     @Test

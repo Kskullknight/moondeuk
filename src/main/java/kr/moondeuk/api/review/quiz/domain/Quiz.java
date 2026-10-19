@@ -24,11 +24,16 @@ public class Quiz {
     String sourceFileId;
     String sourceName;
     SourceType sourceType;
+    // 리포트 메타(DEV-626, V18): 어느 주제·개념에서 나왔고 근거 문장이 무엇인지. 단계 파이프라인 외 경로와 V18 이전 퀴즈는 null.
+    String topicId;
+    String conceptId;
+    String evidenceSentence;
     Instant createdAt;
     Instant updatedAt;
 
     Quiz(String id, String folderId, String question, List<String> choices, int answerNumber,
          boolean active, String sourceFileId, String sourceName, SourceType sourceType,
+         String topicId, String conceptId, String evidenceSentence,
          Instant createdAt, Instant updatedAt) {
         this.id = id;
         this.folderId = folderId;
@@ -39,6 +44,9 @@ public class Quiz {
         this.sourceFileId = sourceFileId;
         this.sourceName = sourceName;
         this.sourceType = sourceType;
+        this.topicId = topicId;
+        this.conceptId = conceptId;
+        this.evidenceSentence = evidenceSentence;
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
     }
@@ -46,9 +54,11 @@ public class Quiz {
     public static Quiz reconstitute(String id, String folderId, String question, List<String> choices,
                                     int answerNumber, boolean active,
                                     String sourceFileId, String sourceName, SourceType sourceType,
+                                    String topicId, String conceptId, String evidenceSentence,
                                     Instant createdAt, Instant updatedAt) {
         return new Quiz(id, folderId, question, choices, answerNumber, active,
-                sourceFileId, sourceName, sourceType, createdAt, updatedAt);
+                sourceFileId, sourceName, sourceType, topicId, conceptId, evidenceSentence,
+                createdAt, updatedAt);
     }
 
     // 정답 텍스트 — 보기 번호로 해석. 조회 응답은 지금처럼 이 값을 텍스트로 내려준다.

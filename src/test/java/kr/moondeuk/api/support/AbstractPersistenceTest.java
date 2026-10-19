@@ -13,14 +13,18 @@ import kr.moondeuk.api.invite.infrastructure.persistence.JpaInviteCodeRepository
 import kr.moondeuk.api.invite.infrastructure.persistence.JpaInviteRedemptionRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.JpaMemberRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.JpaRefreshTokenRepository;
+import kr.moondeuk.api.push.reminder.repository.ReminderSegmentReaderImpl;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepositoryImpl;
 import kr.moondeuk.api.review.quiz.repository.FolderProgressReaderImpl;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepositoryImpl;
+import kr.moondeuk.api.review.report.repository.FolderReportRepositoryImpl;
 import kr.moondeuk.api.review.reviewcard.repository.QuizReviewAccessReaderImpl;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepositoryImpl;
 import kr.moondeuk.api.review.reviewcard.repository.TodayReviewReaderImpl;
 import kr.moondeuk.api.review.reviewlog.repository.ReviewLogRepositoryImpl;
 import kr.moondeuk.api.review.summary.repository.ReviewSummaryReaderImpl;
+import kr.moondeuk.api.review.topic.repository.ConceptRepositoryImpl;
+import kr.moondeuk.api.review.topic.repository.TopicRepositoryImpl;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
@@ -58,7 +62,11 @@ import org.springframework.context.annotation.Import;
         JpaMemberSubscriptionRepository.class,
         JpaRevenueCatEventRepository.class,
         JpaMemberCreditRepository.class,
-        JpaCreditTransactionRepository.class
+        JpaCreditTransactionRepository.class,
+        ReminderSegmentReaderImpl.class,
+        TopicRepositoryImpl.class,
+        ConceptRepositoryImpl.class,
+        FolderReportRepositoryImpl.class
 })
 public abstract class AbstractPersistenceTest extends AbstractIntegrationTest {
 }

@@ -1,5 +1,8 @@
 package kr.moondeuk.api.member.application;
 
+import kr.moondeuk.api.review.report.domain.FolderReportRepository;
+import kr.moondeuk.api.review.topic.domain.ConceptRepository;
+import kr.moondeuk.api.review.topic.domain.TopicRepository;
 import kr.moondeuk.api.connection.repository.NotionConnectionJpaEntity;
 import kr.moondeuk.api.connection.repository.NotionConnectionJpaRepository;
 import kr.moondeuk.api.connection.repository.NotionPageJpaRepository;
@@ -66,6 +69,9 @@ public class MemberPurgeService {
     private final PushTokenStore pushTokenStore;
     private final PushScheduleStore pushScheduleStore;
     private final ReminderStore reminderStore;
+    private final TopicRepository topicRepository;
+    private final ConceptRepository conceptRepository;
+    private final FolderReportRepository folderReportRepository;
 
     @Transactional(readOnly = true)
     public List<Member> findExpired(Instant threshold) {
@@ -96,6 +102,12 @@ public class MemberPurgeService {
             reviewLogJpaRepository.deleteAllByQuizIdIn(quizIds);
             reviewCardJpaRepository.deleteAllByQuizIdIn(quizIds);
         }
+        // 1.5. 리포트용 주제·개념·획독 기록(DEV-626) — FK 가 없어 폴더 cascade 로 안 지워진다.
+        // 소프트 삭제 폴더 포함(findAllByMemberId). 개념은 주제 ID 가 필요하므로 주제보다 먼저 지운다.
+        List<String> folderIds = folders.stream().map(QuizFolderJpaEntity::getId).toList();
+        conceptRepository.deleteAllByTopicIdIn(topicRepository.findIdsByFolderIdIn(folderIds));
+        topicRepository.deleteAllByFolderIdIn(folderIds);
+        folderReportRepository.deleteAllByFolderIdIn(folderIds);
         quizFolderJpaRepository.deleteAll(folders);
 
         // 2. 노션 연동 (페이지 → 연결 순, disconnect와 동일 순서)

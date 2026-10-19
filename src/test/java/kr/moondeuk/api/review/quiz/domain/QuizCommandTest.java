@@ -69,4 +69,39 @@ class QuizCommandTest {
             assertThat(command.hasValidChoices()).isFalse();
         }
     }
+
+    // DEV-626: 리포트 메타는 withReportMeta 로만 채우고, withSource 가 그 값을 떨어뜨리지 않는다(생성 서비스가 둘 다 거친다).
+    @Nested
+    class 리포트_메타 {
+
+        @Test
+        void 기존_생성자_세_종류는_리포트_메타가_null_이다() {
+            assertThat(new QuizCommand("q", "a").topicId()).isNull();
+            assertThat(new QuizCommand("q", "a", List.of("a", "b")).evidenceSentence()).isNull();
+            QuizCommand sixArgs = new QuizCommand("q", "a", List.of("a", "b"), "file-1", "노트", SourceType.FILE);
+            assertThat(sixArgs.conceptId()).isNull();
+        }
+
+        @Test
+        void withSource_는_리포트_메타를_보존한다() {
+            QuizCommand tagged = new QuizCommand("q", "a", List.of("a", "b"))
+                    .withReportMeta("topic-1", "concept-1", "근거 문장")
+                    .withSource("file-1", "노트.pdf", SourceType.FILE);
+
+            assertThat(tagged.sourceFileId()).isEqualTo("file-1");
+            assertThat(tagged.topicId()).isEqualTo("topic-1");
+            assertThat(tagged.conceptId()).isEqualTo("concept-1");
+            assertThat(tagged.evidenceSentence()).isEqualTo("근거 문장");
+        }
+
+        @Test
+        void withReportMeta_는_출처를_보존하고_개념은_null_일_수_있다() {
+            QuizCommand tagged = new QuizCommand("q", "a", List.of("a", "b"), "file-1", "노트", SourceType.FILE)
+                    .withReportMeta("topic-1", null, "문장");
+
+            assertThat(tagged.sourceName()).isEqualTo("노트");
+            assertThat(tagged.topicId()).isEqualTo("topic-1");
+            assertThat(tagged.conceptId()).isNull();
+        }
+    }
 }

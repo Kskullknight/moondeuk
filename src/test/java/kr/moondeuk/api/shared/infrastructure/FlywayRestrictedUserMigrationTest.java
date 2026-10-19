@@ -353,6 +353,138 @@ class FlywayRestrictedUserMigrationTest extends AbstractIntegrationTest {
         }
     }
 
+    // DEV-626 — V18: 2.0 리포트용 스키마. 신규 테이블 3개 + quiz/review_log nullable 컬럼 5개, FK 없음.
+    // 블루/그린 창에서 구버전이 구 컬럼 목록으로 INSERT 하므로 새 컬럼은 전부 NULL 허용이어야 한다.
+    @Nested
+    class V18_리포트_스키마 {
+
+        @BeforeEach
+        void migrateToV17AndSeed() throws SQLException {
+            restrictedFlyway("17").migrate();
+            try (Connection c = restrictedConnection(); Statement st = c.createStatement()) {
+                st.execute(insertFolder("folder-v18", 0));
+                st.execute(insertQuiz("quiz-v18", "folder-v18"));
+                st.execute("INSERT INTO quiz_choices (quiz_id, choice_order, choice) VALUES ('quiz-v18', 0, 'c0')");
+                st.execute("INSERT INTO review_log (id, quiz_id, grade, overdue_days, reviewed_at)"
+                        + " VALUES ('log-v18', 'quiz-v18', 'GOOD', 2, '2026-10-01 00:00:00')");
+            }
+        }
+
+        @Test
+        void 기존_퀴즈와_복습_로그는_값이_보존되고_새_컬럼은_NULL_이다() throws SQLException {
+            // when
+            restrictedFlyway(null).migrate();
+
+            // then
+            try (Connection c = restrictedConnection()) {
+                assertThat(ids(c, "SELECT CONCAT(quiz_id, ':', question, ':', answer_number, ':', active) FROM quiz"))
+                        .containsExactly("quiz-v18:q:1:1");
+                assertThat(ids(c, "SELECT CONCAT(id, ':', grade, ':', overdue_days) FROM review_log"))
+                        .containsExactly("log-v18:GOOD:2");
+                assertThat(count(c, "SELECT COUNT(*) FROM quiz WHERE topic_id IS NULL AND concept_id IS NULL"
+                        + " AND evidence_sentence IS NULL")).isEqualTo(1);
+                assertThat(count(c, "SELECT COUNT(*) FROM review_log WHERE selected_choice IS NULL AND source IS NULL"))
+                        .isEqualTo(1);
+                assertThat(count(c, "SELECT COUNT(*) FROM quiz_choices")).isEqualTo(1);
+            }
+        }
+
+        @Test
+        void 구버전_컬럼_목록으로_INSERT_UPDATE_가_그대로_성공한다() throws SQLException {
+            // given
+            restrictedFlyway(null).migrate();
+
+            // when & then — 블루/그린 창의 구버전(blue) 쓰기
+            try (Connection c = restrictedConnection(); Statement st = c.createStatement()) {
+                st.execute(insertQuiz("quiz-blue", "folder-v18"));
+                st.execute("INSERT INTO review_log (id, quiz_id, grade, overdue_days, reviewed_at)"
+                        + " VALUES ('log-blue', 'quiz-blue', 'AGAIN', 0, NOW())");
+                st.execute("UPDATE quiz SET question = 'q2', updated_at = NOW() WHERE quiz_id = 'quiz-v18'");
+                assertThat(count(c, "SELECT COUNT(*) FROM quiz")).isEqualTo(2);
+                assertThat(count(c, "SELECT COUNT(*) FROM review_log")).isEqualTo(2);
+            }
+        }
+
+        @Test
+        void 신규_테이블과_추가_컬럼의_타입과_NULL_허용이_ERD_v8_과_같다() throws SQLException {
+            // when
+            restrictedFlyway(null).migrate();
+
+            // then — column_name:column_type:is_nullable (ordinal 순)
+            try (Connection c = restrictedConnection()) {
+                assertThat(columns(c, "topic")).containsExactly(
+                        "topic_id:varchar(36):NO", "folder_id:varchar(36):NO", "file_id:varchar(255):NO",
+                        "seq:int:NO", "title:varchar(100):NO", "source_text:mediumtext:NO",
+                        "knowledge_type:varchar(20):NO", "created_at:timestamp:NO");
+                assertThat(columns(c, "concept")).containsExactly(
+                        "concept_id:varchar(36):NO", "topic_id:varchar(36):NO", "name:varchar(255):NO",
+                        "definition:text:NO", "created_at:timestamp:NO");
+                assertThat(columns(c, "folder_report")).containsExactly(
+                        "report_id:varchar(36):NO", "folder_id:varchar(36):NO", "cycle_no:int:NO",
+                        "period_start:timestamp:NO", "completed_at:timestamp:YES", "read_at:timestamp:YES");
+                assertThat(columns(c, "quiz")).endsWith(
+                        "topic_id:varchar(36):YES", "concept_id:varchar(36):YES", "evidence_sentence:text:YES");
+                assertThat(columns(c, "review_log")).endsWith(
+                        "selected_choice:varchar(2000):YES", "source:varchar(20):YES");
+            }
+        }
+
+        @Test
+        void 인덱스는_구성_컬럼_순서_유일성까지_ERD_v8_과_같다() throws SQLException {
+            // when
+            restrictedFlyway(null).migrate();
+
+            // then — index_name:seq:column:non_unique
+            try (Connection c = restrictedConnection()) {
+                assertThat(indexes(c, "topic")).containsExactly(
+                        "PRIMARY:1:topic_id:0",
+                        "idx_topic_folder_file:1:folder_id:1", "idx_topic_folder_file:2:file_id:1",
+                        "idx_topic_folder_file:3:seq:1");
+                assertThat(indexes(c, "concept")).containsExactly(
+                        "PRIMARY:1:concept_id:0", "idx_concept_topic:1:topic_id:1");
+                assertThat(indexes(c, "folder_report")).containsExactly(
+                        "PRIMARY:1:report_id:0",
+                        "uk_folder_report_cycle:1:folder_id:0", "uk_folder_report_cycle:2:cycle_no:0");
+                assertThat(indexes(c, "quiz")).contains(
+                        "idx_quiz_topic:1:topic_id:1", "idx_quiz_concept:1:concept_id:1");
+            }
+        }
+
+        @Test
+        void folder_report_는_같은_폴더_같은_획독_번호만_거부한다() throws SQLException {
+            // given
+            restrictedFlyway(null).migrate();
+
+            // when & then — 진행 중 획독(completed_at NULL) 포함, 다른 번호·다른 폴더는 허용
+            try (Connection c = restrictedConnection(); Statement st = c.createStatement()) {
+                st.execute(insertReport("r1", "folder-v18", 1, "NULL"));
+                st.execute(insertReport("r2", "folder-v18", 2, "NOW()"));
+                st.execute(insertReport("r3", "folder-other", 1, "NOW()"));
+                org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                                st.execute(insertReport("r4", "folder-v18", 1, "NOW()")))
+                        .isInstanceOf(SQLException.class);
+                assertThat(count(c, "SELECT COUNT(*) FROM folder_report")).isEqualTo(3);
+            }
+        }
+
+        private static String insertReport(String id, String folderId, int cycleNo, String completedAtSql) {
+            return "INSERT INTO folder_report (report_id, folder_id, cycle_no, period_start, completed_at)"
+                    + " VALUES ('" + id + "', '" + folderId + "', " + cycleNo + ", NOW(), " + completedAtSql + ")";
+        }
+
+        private static java.util.List<String> columns(Connection c, String table) throws SQLException {
+            return ids(c, "SELECT CONCAT(column_name, ':', column_type, ':', is_nullable)"
+                    + " FROM information_schema.columns WHERE table_schema = '" + DATABASE + "'"
+                    + " AND table_name = '" + table + "' ORDER BY ordinal_position");
+        }
+
+        private static java.util.List<String> indexes(Connection c, String table) throws SQLException {
+            return ids(c, "SELECT CONCAT(index_name, ':', seq_in_index, ':', column_name, ':', non_unique)"
+                    + " FROM information_schema.statistics WHERE table_schema = '" + DATABASE + "'"
+                    + " AND table_name = '" + table + "' ORDER BY (index_name = 'PRIMARY') DESC, index_name, seq_in_index");
+        }
+    }
+
     private static Flyway restrictedFlyway(String target) {
         var config = Flyway.configure()
                 .dataSource(jdbcUrl(DATABASE), USER, PASSWORD)

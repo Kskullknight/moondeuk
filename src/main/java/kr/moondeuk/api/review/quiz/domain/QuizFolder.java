@@ -92,7 +92,8 @@ public class QuizFolder {
         int answerNumber = choices.indexOf(command.answer());
         return new Quiz(UUID.randomUUID().toString(), folderId,
                 command.question(), choices, answerNumber, true,
-                command.sourceFileId(), command.sourceName(), command.sourceType(), now, now);
+                command.sourceFileId(), command.sourceName(), command.sourceType(),
+                command.topicId(), command.conceptId(), command.evidenceSentence(), now, now);
     }
 
 
