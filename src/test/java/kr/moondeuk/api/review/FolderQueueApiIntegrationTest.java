@@ -65,6 +65,7 @@ class FolderQueueApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.quizzes[0].answer").value("a-질문"))
                     .andExpect(jsonPath("$.quizzes[0].choices").value(contains(quiz.getChoices().toArray())))
                     .andExpect(jsonPath("$.quizzes[0].example").value(false))
+                    .andExpect(jsonPath("$.quizzes[0].sourceFileId").hasJsonPath())   // 회독 순환 큐 그룹핑 키 (DEV-649)
                     .andExpect(jsonPath("$.quizzes[0].sourceName").hasJsonPath())
                     .andExpect(jsonPath("$.quizzes[0].sourceType").hasJsonPath())
                     .andExpect(jsonPath("$.quizzes[0].dueAt").doesNotExist())

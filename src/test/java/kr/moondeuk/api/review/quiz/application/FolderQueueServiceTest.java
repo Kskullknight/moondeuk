@@ -65,6 +65,7 @@ class FolderQueueServiceTest {
                 assertThat(quiz.choices()).containsExactlyElementsOf(saved.getChoices());
                 assertThat(quiz.sourceName()).isEqualTo("공부 노트");
                 assertThat(quiz.sourceType()).isEqualTo(SourceType.NOTION);
+                assertThat(quiz.sourceFileId()).isEqualTo("file-1");   // 회독 순환 큐 파일 그룹핑 키 (DEV-649)
                 assertThat(quiz.example()).isFalse();
             });
         }

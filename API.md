@@ -793,6 +793,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].quizId | string | 퀴즈 ID |
 | quizzes[].question | string | 문제 |
 | quizzes[].answer | string | 정답(보기 중 하나의 텍스트) |
+| quizzes[].sourceFileId | string \| null | 생성 원본 파일 ID — 회독 순환 큐의 파일 그룹핑 키(DEV-649). 출처 미기록 퀴즈면 `null` |
 | quizzes[].sourceName | string \| null | 생성 원본 소스 이름. 출처 미기록 퀴즈면 `null` |
 | quizzes[].sourceType | `SourceType` \| null | 생성 원본 소스 타입. 출처 미기록 퀴즈면 `null` |
 | quizzes[].example | boolean | 예시 폴더의 퀴즈 여부 |
@@ -804,7 +805,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 ```json
 {
   "quizzes": [
-    { "quizId": "quiz-1", "question": "FSRS의 S는?", "answer": "Stability", "sourceName": "운영체제 3장", "sourceType": "NOTION", "example": false, "choices": ["Stability", "Retrievability", "Difficulty", "Interval"] }
+    { "quizId": "quiz-1", "question": "FSRS의 S는?", "answer": "Stability", "sourceFileId": "file-1", "sourceName": "운영체제 3장", "sourceType": "NOTION", "example": false, "choices": ["Stability", "Retrievability", "Difficulty", "Interval"] }
   ]
 }
 ```

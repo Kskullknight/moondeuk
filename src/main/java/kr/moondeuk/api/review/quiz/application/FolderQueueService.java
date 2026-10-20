@@ -38,7 +38,7 @@ public class FolderQueueService {
                 .filter(Quiz::isActive)
                 .sorted(Comparator.comparing(Quiz::getId))
                 .map(quiz -> new FolderQueueQuiz(quiz.getId(), quiz.getQuestion(), quiz.getAnswer(),
-                        quiz.getSourceName(), quiz.getSourceType(), folder.isExample(), quiz.getChoices()))
+                        quiz.getSourceFileId(), quiz.getSourceName(), quiz.getSourceType(), folder.isExample(), quiz.getChoices()))
                 .toList();
     }
 }
