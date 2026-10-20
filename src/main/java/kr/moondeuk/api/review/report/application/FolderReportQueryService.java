@@ -164,7 +164,7 @@ public class FolderReportQueryService {
                         .thenComparing(stat -> Objects.requireNonNullElse(stat.title(), "")))
                 .toList();
 
-        List<FolderReportDetailResponse.WeakConcept> weakConcepts = buildWeakConcepts(folder.getId(), current, topics);
+        List<FolderReportDetailResponse.QuizResult> quizResults = buildQuizResults(folder.getId(), current, topics);
 
         int periodDays = (int) ChronoUnit.DAYS.between(
                 LocalDate.ofInstant(report.getPeriodStart(), USER_ZONE),
@@ -174,44 +174,44 @@ public class FolderReportQueryService {
                 report.getCycleNo(), report.getPeriodStart(), report.getCompletedAt(), report.getReadAt(),
                 ACCESS_FULL, current.totalCount(), current.correctCount(),
                 new FolderReportDetailResponse.Habit(current.solvedDays(), periodDays),
-                topics, weakConcepts,
+                topics, quizResults,
                 previous.map(p -> new FolderReportDetailResponse.PreviousCycle(
                         report.getCycleNo() - 1, p.totalCount(), p.correctCount())).orElse(null));
     }
 
-    private List<FolderReportDetailResponse.WeakConcept> buildWeakConcepts(
+    // 전체 퀴즈 결과 — 주제 상세의 전체/틀린 탭 재료. 주제 막대와 같은 순서(정답률 낮은 주제 먼저),
+    // 정오답은 correct 플래그로 구분해 클라이언트가 필터한다.
+    private List<FolderReportDetailResponse.QuizResult> buildQuizResults(
             String folderId, Aggregation current, List<FolderReportDetailResponse.TopicStat> sortedTopics) {
-        List<SolvedQuizRow> wrong = current.lastByQuiz().values().stream()
-                .filter(row -> !isCorrect(row)).toList();
-        if (wrong.isEmpty()) {
+        List<SolvedQuizRow> solved = List.copyOf(current.lastByQuiz().values());
+        if (solved.isEmpty()) {
             return List.of();
         }
 
         List<String> topicIds = topicRepository.findAllByFolderId(folderId).stream().map(Topic::getId).toList();
         Map<String, Concept> conceptsById = conceptRepository.findAllByTopicIdIn(topicIds).stream()
                 .collect(Collectors.toMap(Concept::getId, Function.identity()));
-        Map<String, List<String>> choices = reader.choicesOf(wrong.stream().map(SolvedQuizRow::quizId).toList());
+        Map<String, List<String>> choices = reader.choicesOf(solved.stream().map(SolvedQuizRow::quizId).toList());
 
-        // 약점 카드는 주제 막대와 같은 순서(정답률 낮은 주제 먼저)로 보여준다.
         Map<String, Integer> topicRank = new LinkedHashMap<>();
         for (int i = 0; i < sortedTopics.size(); i++) {
             topicRank.put(sortedTopics.get(i).topicId() == null ? "" : sortedTopics.get(i).topicId(), i);
         }
-        return wrong.stream()
+        return solved.stream()
                 .sorted(Comparator
                         .comparingInt((SolvedQuizRow row) ->
                                 topicRank.getOrDefault(row.topicId() == null ? "" : row.topicId(), Integer.MAX_VALUE))
                         .thenComparing(SolvedQuizRow::question))
                 .map(row -> {
                     Concept concept = row.conceptId() == null ? null : conceptsById.get(row.conceptId());
-                    return new FolderReportDetailResponse.WeakConcept(
+                    return new FolderReportDetailResponse.QuizResult(
                             row.topicId(),
                             concept == null ? null : concept.getId(),
                             concept == null ? null : concept.getName(),
                             concept == null ? null : concept.getDefinition(),
                             row.quizId(), row.question(),
                             choices.getOrDefault(row.quizId(), List.of()),
-                            row.answerNumber(), row.selectedChoice(), row.evidenceSentence());
+                            row.answerNumber(), row.selectedChoice(), isCorrect(row), row.evidenceSentence());
                 })
                 .toList();
     }

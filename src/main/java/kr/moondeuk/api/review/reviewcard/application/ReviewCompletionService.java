@@ -72,4 +72,23 @@ public class ReviewCompletionService {
         }
         reviewLogRepository.save(ReviewLog.of(quizId, grade, dueBefore, now, selectedChoice, source));
     }
+
+    // 회독 풀이(DEV-640·641 선행): 리포트 "같은 퀴즈로 한 번 더 풀기" 경로.
+    // FSRS·review_card는 건드리지 않고 review_log만 남긴다 — due가 미래여도 허용(재채점
+    // 거부(DEV-253)는 FSRS 오염 방지 장치라 FSRS를 안 쓰는 이 경로엔 해당 없음).
+    // dueAtBefore엔 지금 시각을 넣어 overdueDays=0으로 기록한다(회독 풀이는 연체 개념이 없다).
+    @Transactional
+    public void attempt(String memberId, String quizId, Grade grade,
+                        String selectedChoice, ReviewSource source) {
+        QuizReviewAccess access = accessReader.findByQuizId(quizId)
+                .orElseThrow(() -> new ReviewCardNotFoundException(quizId));     // 404
+        if (!access.ownedBy(memberId)) {
+            throw new ReviewCardAccessDeniedException(quizId);                    // 403
+        }
+        if (!access.available()) {
+            throw new ReviewCardNotActiveException(quizId);                       // 409
+        }
+        Instant now = Instant.now();
+        reviewLogRepository.save(ReviewLog.of(quizId, grade, now, now, selectedChoice, source));
+    }
 }

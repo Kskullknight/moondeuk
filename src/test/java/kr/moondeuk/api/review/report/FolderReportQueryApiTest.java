@@ -75,7 +75,8 @@ class FolderReportQueryApiTest extends AbstractApiIntegrationTest {
                 .andExpect(jsonPath("$.totalCount").value(4))
                 .andExpect(jsonPath("$.correctCount").value(3))
                 .andExpect(jsonPath("$.topics", hasSize(2)))
-                .andExpect(jsonPath("$.weakConcepts", hasSize(1)));
+                .andExpect(jsonPath("$.quizResults", hasSize(4)))
+                .andExpect(jsonPath("$.quizResults[?(@.correct == false)]", hasSize(1)));
     }
 
     @Test
@@ -99,23 +100,26 @@ class FolderReportQueryApiTest extends AbstractApiIntegrationTest {
 
         detail(seed.token, seed.reportId)
                 .andExpect(jsonPath("$.correctCount").value(2))
-                .andExpect(jsonPath("$.weakConcepts", hasSize(2)));
+                .andExpect(jsonPath("$.quizResults[?(@.correct == false)]", hasSize(2)));
     }
 
     @Test
-    void 약점_개념에_질문_선지전문_정답_내가_고른_오답이_포함된다() throws Exception {
+    void 틀린_퀴즈_결과에_선지전문과_내가_고른_오답이_포함된다() throws Exception {
         Seed seed = seedCompletedCycle("sub-report-weak");
         Quiz wrong = seed.quizzes.get(1);
 
+        // 전체 결과(주제 정답률 낮은 순→질문 순)에서 질문2가 오답 — [1]이 그 카드다
         detail(seed.token, seed.reportId)
-                .andExpect(jsonPath("$.weakConcepts[0].topicId").isNotEmpty())
-                .andExpect(jsonPath("$.weakConcepts[0].name").value("개념A2"))
-                .andExpect(jsonPath("$.weakConcepts[0].definition").value("정의A2"))
-                .andExpect(jsonPath("$.weakConcepts[0].question").value(wrong.getQuestion()))
-                .andExpect(jsonPath("$.weakConcepts[0].choices", hasSize(4)))
-                .andExpect(jsonPath("$.weakConcepts[0].answerNumber").value(wrong.getAnswerNumber()))
-                .andExpect(jsonPath("$.weakConcepts[0].selectedChoice").value(wrongChoiceOf(wrong)))
-                .andExpect(jsonPath("$.weakConcepts[0].evidenceSentence").value("근거2"));
+                .andExpect(jsonPath("$.quizResults[1].topicId").isNotEmpty())
+                .andExpect(jsonPath("$.quizResults[1].correct").value(false))
+                .andExpect(jsonPath("$.quizResults[1].name").value("개념A2"))
+                .andExpect(jsonPath("$.quizResults[1].definition").value("정의A2"))
+                .andExpect(jsonPath("$.quizResults[1].question").value(wrong.getQuestion()))
+                .andExpect(jsonPath("$.quizResults[1].choices", hasSize(4)))
+                .andExpect(jsonPath("$.quizResults[1].answerNumber").value(wrong.getAnswerNumber()))
+                .andExpect(jsonPath("$.quizResults[1].selectedChoice").value(wrongChoiceOf(wrong)))
+                .andExpect(jsonPath("$.quizResults[1].evidenceSentence").value("근거2"))
+                .andExpect(jsonPath("$.quizResults[0].correct").value(true));
     }
 
     @Test
@@ -140,7 +144,7 @@ class FolderReportQueryApiTest extends AbstractApiIntegrationTest {
 
         detail(seed.token, seed.reportId)
                 .andExpect(jsonPath("$.correctCount").value(3))
-                .andExpect(jsonPath("$.weakConcepts", hasSize(1)));
+                .andExpect(jsonPath("$.quizResults[?(@.correct == false)]", hasSize(1)));
     }
 
     @Test

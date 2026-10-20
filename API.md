@@ -837,6 +837,24 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 > (삭제 안 된) 모든 퀴즈가 1회 이상 풀렸으면 `folder_report` 가 완료되고 리포트가 열린다.
 > 판정 실패는 채점 응답(204)을 바꾸지 않으며 다음 채점에서 복구된다.
 
+---
+
+#### POST /api/reviews/cards/{quizId}/attempt
+**회독 풀이 기록**(DEV-640) — 리포트의 "같은 퀴즈로 한 번 더 풀기" 등 회독 반복 풀이 경로.
+`complete` 와 달리 **FSRS·복습 주기를 건드리지 않고 `review_log` 만 남기므로 due 가 미래인
+카드도 허용**한다. 기록 후 회독 완료 판정이 이어서 돈다. 요청 본문은 `complete` 와 동일
+(`grade`·`selectedChoice`·`source`).
+- 인증: **필요**
+- 성공 상태코드: **204 No Content**
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 해당 퀴즈 소유자가 아님 |
+| 404 | 퀴즈를 찾을 수 없음 |
+| 409 | 비활성·삭제된 카드 |
+
 응답: body 없음 (204)
 
 주요 에러
@@ -937,7 +955,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | totalCount·correctCount | int | 기간 내 풀린 퀴즈 수·그중 정답 수(마지막 풀이 기준) |
 | habit.solvedDays·habit.periodDays | int | 회독 기간(KST 날짜) 중 이 폴더를 풀었던 날 수 / 기간 전체 일수 — "9일 중 8일을 풀었어요" |
 | topics[] | | 주제별 집계(정답률 낮은 순): `topicId`·`title`·`totalCount`·`correctCount`·`prevTotalCount`·`prevCorrectCount`(직전 회독, 첫 회독은 null). V18 이전 퀴즈(주제 없음)는 `topicId`·`title` null 한 묶음 |
-| weakConcepts[] | | 마지막 풀이가 오답인 퀴즈의 시험지 리뷰 카드 재료 — `topicId`·`conceptId`·`name`·`definition`·`quizId`·`question`·`choices[]`(선지 전문)·`answerNumber`(0-based 정답 번호)·`selectedChoice`(내가 고른 오답, 미전송은 null)·`evidenceSentence`. 주제 막대와 같은 순서 |
+| quizResults[] | | 기간 내 풀린 **전체** 퀴즈의 시험지 리뷰 카드 재료(주제 상세 전체/틀린 탭용) — `topicId`·`conceptId`·`name`·`definition`·`quizId`·`question`·`choices[]`(선지 전문)·`answerNumber`(0-based 정답 번호)·`selectedChoice`(내가 고른 보기, 미전송은 null)·`correct`(마지막 풀이 정답 여부)·`evidenceSentence`. 주제 막대와 같은 순서 |
 | previous | object | 직전 회독 요약 `{ cycleNo, totalCount, correctCount }` — 히어로 델타 계산용. 첫 회독은 null |
 
 응답 예시 (200)
@@ -952,11 +970,11 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
     { "topicId": "t-1", "title": "광합성", "totalCount": 4, "correctCount": 2,
       "prevTotalCount": 4, "prevCorrectCount": 1 }
   ],
-  "weakConcepts": [
+  "quizResults": [
     { "topicId": "t-1", "conceptId": "c-7", "name": "명반응", "definition": "빛에너지를 화학에너지로 바꾸는 단계",
       "quizId": "q-3", "question": "명반응이 일어나는 장소는?",
       "choices": ["틸라코이드 막", "스트로마", "미토콘드리아 내막", "세포질"],
-      "answerNumber": 0, "selectedChoice": "스트로마",
+      "answerNumber": 0, "selectedChoice": "스트로마", "correct": false,
       "evidenceSentence": "명반응은 틸라코이드 막에서 일어난다." }
   ],
   "previous": { "cycleNo": 1, "totalCount": 16, "correctCount": 9 }

@@ -75,4 +75,24 @@ public class ReviewCardController {
         // 요청의 판정이 모든 기록을 보므로 완료를 놓치지 않는다. track 도 실패를 삼킨다.
         folderReportTracker.track(quizId);
     }
+
+    @Operation(summary = "회독 풀이 기록",
+            description = "리포트의 \"같은 퀴즈로 한 번 더 풀기\" 등 회독 풀이를 기록한다(DEV-640). "
+                    + "FSRS·복습 주기는 건드리지 않고 review_log만 남기므로 due가 미래인 카드도 허용한다. "
+                    + "기록 후 회독 완료 판정이 이어서 돈다.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "기록 완료"),
+            @ApiResponse(responseCode = "403", description = "해당 퀴즈 소유자가 아님"),
+            @ApiResponse(responseCode = "404", description = "퀴즈를 찾을 수 없음"),
+            @ApiResponse(responseCode = "409", description = "비활성·삭제된 카드")
+    })
+    @PostMapping("/{quizId}/attempt")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void attempt(@AuthenticationPrincipal Jwt jwt,
+                        @Parameter(description = "퀴즈 ID", required = true) @PathVariable String quizId,
+                        @RequestBody CompleteReviewRequest request) {
+        reviewCompletionService.attempt(jwt.getSubject(), quizId, request.grade(),
+                request.selectedChoice(), request.source());
+        folderReportTracker.track(quizId);
+    }
 }
