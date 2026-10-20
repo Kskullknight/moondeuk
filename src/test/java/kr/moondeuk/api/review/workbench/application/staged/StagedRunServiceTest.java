@@ -118,7 +118,7 @@ class StagedRunServiceTest {
     }
 
     private static ConceptStage.Result concepts(String name) {
-        return new ConceptStage.Result("목표 " + name, List.of(new Concept(1, name, "정의")), CALL);
+        return new ConceptStage.Result("제목 " + name, "목표 " + name, List.of(new Concept(1, name, "정의")), CALL);
     }
 
     private static StartStagedRun command(StagedPrompts prompts, StagedModels models) {
@@ -236,7 +236,7 @@ class StagedRunServiceTest {
         void 개념이_없는_청크는_SKIPPED_이고_생성_필터를_호출하지_않는다() {
             // given
             when(conceptStage.run(anyString(), any(), anyString(), anyInt(), anyInt()))
-                    .thenReturn(new ConceptStage.Result("빈 목표", List.of(), CALL));
+                    .thenReturn(new ConceptStage.Result("", "빈 목표", List.of(), CALL));
 
             // when
             StagedRun run = service.get(MEMBER, service.start(MEMBER, command(null, null)).runId());

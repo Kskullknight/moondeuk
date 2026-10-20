@@ -73,10 +73,22 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.ArgumentMatchers.any;
 import static org.assertj.core.groups.Tuple.tuple;
 
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
+import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration;
+import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration.TopicConcept;
+import kr.moondeuk.api.review.topic.domain.ConceptRepository;
+import kr.moondeuk.api.review.topic.domain.KnowledgeType;
+import kr.moondeuk.api.review.topic.domain.Topic;
+import kr.moondeuk.api.review.topic.domain.TopicRepository;
+
 class QuizGenerationServiceTest {
 
     InMemoryJobRepository jobRepository;
     InMemoryFolderRepository folderRepository;
+    InMemoryTopicRepository topicRepository;
+    InMemoryConceptRepository conceptRepository;
+    // 폴더·주제·개념 저장 호출 순서 — 퀴즈가 주제를 가리키므로 주제·개념이 폴더보다 먼저 저장돼야 한다
+    List<String> saveOrder;
     InMemoryContentRepository contentRepository;
     StubLlmClient llmClient;
     InMemoryNotionImageRepository notionImageRepository;
@@ -99,7 +111,10 @@ class QuizGenerationServiceTest {
     @BeforeEach
     void setUp() {
         jobRepository = new InMemoryJobRepository();
-        folderRepository = new InMemoryFolderRepository();
+        saveOrder = new ArrayList<>();
+        folderRepository = new InMemoryFolderRepository(saveOrder);
+        topicRepository = new InMemoryTopicRepository(saveOrder);
+        conceptRepository = new InMemoryConceptRepository(saveOrder);
         contentRepository = new InMemoryContentRepository();
         llmClient = new StubLlmClient();
         notionImageRepository = new InMemoryNotionImageRepository();
@@ -141,7 +156,8 @@ class QuizGenerationServiceTest {
     QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, LlmConcurrencyLimiter limiter,
                                       PostHogAnalytics analytics, FolderTitleGenerator titleGenerator) {
         return new QuizGenerationService(
-                jobRepository, folderRepository, contentRepository, notionImageRepository, client,
+                jobRepository, folderRepository, topicRepository, conceptRepository, contentRepository,
+                notionImageRepository, client,
                 new ReviewCardService(reviewCardRepository), analytics, billingService,
                 router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, stagedGenerator, meterRegistry,
                 mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace,
@@ -298,11 +314,105 @@ class QuizGenerationServiceTest {
 
         // DEV-627: staged 모드는 형식과 무관하게 단계 생성기 결과를 펼쳐 저장한다
         private StagedGeneration staged(String... questions) {
-            List<GeneratedQuiz> quizzes = java.util.Arrays.stream(questions)
-                    .map(q -> new GeneratedQuiz(q, "답", List.of("답", "오답1", "오답2", "오답3"), 1, false, "", List.of(),
-                            false))
-                    .toList();
-            return new StagedGeneration(List.of(new StagedGeneration.Topic(1, "청크", "목표", List.of(), quizzes)));
+            List<GeneratedQuiz> quizzes = new ArrayList<>();
+            for (int i = 0; i < questions.length; i++) {
+                // 문항은 개념 1·2 를 번갈아 묻는다
+                quizzes.add(new GeneratedQuiz(questions[i], "답", List.of("답", "오답1", "오답2", "오답3"), i % 2 + 1,
+                        false, "", List.of(), false));
+            }
+            return new StagedGeneration(List.of(StagedGeneration.Topic.of(1, "제목", "목표", "<<<PAGE 1>>>\n청크",
+                    List.of(new Concept(1, "프로세스", "실행 중인 프로그램"), new Concept(2, "스레드", "실행 단위")),
+                    quizzes)));
+        }
+
+        @Test
+        void staged_모드는_주제와_개념을_폴더_ID로_저장하고_퀴즈가_그것을_가리킨다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            StagedGeneration generation = staged("문항 1", "문항 2");
+            when(stagedGenerator.generate(any())).thenReturn(generation);
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            StagedGeneration.Topic expected = generation.topics().get(0);
+            // 주제 — 생성기가 미리 정한 ID 그대로, 폴더·파일·순서·제목·원문, 지식 유형은 DEV-630 전까지 FACT 고정
+            assertThat(topicRepository.saved).hasSize(1);
+            Topic topic = topicRepository.saved.get(0);
+            assertThat(topic.getId()).isEqualTo(expected.id());
+            assertThat(topic.getFolderId()).isEqualTo(saved.getFolderId());
+            assertThat(topic.getFileId()).isEqualTo(content.getId());
+            assertThat(topic.getSeq()).isEqualTo(1);
+            assertThat(topic.getTitle()).isEqualTo("제목");
+            assertThat(topic.getSourceText()).isEqualTo("<<<PAGE 1>>>\n청크");
+            assertThat(topic.getKnowledgeType()).isEqualTo(KnowledgeType.FACT);
+            assertThat(topic.getCreatedAt()).isNotNull();
+            // 개념 — 주제 ID 로, 생성기가 정한 ID 그대로
+            assertThat(conceptRepository.saved)
+                    .extracting(c -> c.getId(), c -> c.getTopicId(), c -> c.getName(), c -> c.getDefinition())
+                    .containsExactly(
+                            tuple(expected.concepts().get(0).id(), expected.id(), "프로세스", "실행 중인 프로그램"),
+                            tuple(expected.concepts().get(1).id(), expected.id(), "스레드", "실행 단위"));
+            // 퀴즈 — 주제·개념을 가리키고 근거 문장은 비어 있다(DEV-628)
+            List<Quiz> quizzes = folderRepository.findById(saved.getFolderId()).orElseThrow().getQuizzes();
+            assertThat(quizzes).extracting(Quiz::getTopicId).containsOnly(expected.id());
+            assertThat(quizzes).extracting(Quiz::getConceptId)
+                    .containsExactly(expected.concepts().get(0).id(), expected.concepts().get(1).id());
+            assertThat(quizzes).extracting(Quiz::getEvidenceSentence).containsOnlyNulls();
+            // 주제·개념이 폴더(퀴즈)보다 먼저 저장된다
+            assertThat(saveOrder).containsExactly("topic", "concept", "folder");
+        }
+
+        @Test
+        void staged_모드_파일마다_주제가_그_파일_ID로_저장된다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            Content pdf = contentRepository.save(Content.create("file-2", "member-1", "강의.pdf", FileType.PDF, 9L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/member-1/deck.pdf"));
+            QuizGenerationJob twoFiles = jobRepository.save(QuizGenerationJob.start("member-1", "묶음",
+                    List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
+                            new QuizGenerationJob.JobFile(pdf.getId(), pdf.getName()))));
+            when(stagedGenerator.generate(any())).thenAnswer(call -> staged("문항"));
+
+            generationService.generateAsync(twoFiles.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(twoFiles.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(topicRepository.saved).extracting(Topic::getFileId, Topic::getFolderId)
+                    .containsExactly(tuple(content.getId(), saved.getFolderId()),
+                            tuple(pdf.getId(), saved.getFolderId()));
+        }
+
+        @Test
+        void 다른_경로는_주제를_저장하지_않는다() {
+            router = new GenerationRouter("cluster", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            when(clusterGenerator.generate(any())).thenReturn(List.of(new QuizCommand("질문", "답",
+                    List.of("답", "오답1", "오답2", "오답3"))));
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(topicRepository.saved).isEmpty();
+            assertThat(conceptRepository.saved).isEmpty();
+            assertThat(saveOrder).containsExactly("folder");
+        }
+
+        @Test
+        void 주제_저장이_실패하면_폴더를_만들지_않고_잡이_실패한다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            when(stagedGenerator.generate(any())).thenReturn(staged("문항"));
+            topicRepository.error = new RuntimeException("db down");
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(folderRepository.count()).isZero();
+            assertThat(conceptRepository.saved).isEmpty();
         }
 
         @Test
@@ -1361,6 +1471,15 @@ class QuizGenerationServiceTest {
     static class InMemoryFolderRepository implements QuizFolderRepository {
 
         private final Map<String, QuizFolder> store = new HashMap<>();
+        private final List<String> saveOrder;
+
+        InMemoryFolderRepository(List<String> saveOrder) {
+            this.saveOrder = saveOrder;
+        }
+
+        InMemoryFolderRepository() {
+            this(new ArrayList<>());
+        }
 
         // 지정하면 save가 해당 예외를 던진다 — 폴더 생성 단계의 인프라 실패 재현용
         RuntimeException error;
@@ -1370,6 +1489,7 @@ class QuizGenerationServiceTest {
             if (error != null) {
                 throw error;
             }
+            saveOrder.add("folder");
             store.put(folder.getId(), folder);
             return folder;
         }
@@ -1393,6 +1513,71 @@ class QuizGenerationServiceTest {
 
         int count() {
             return store.size();
+        }
+    }
+
+    static class InMemoryTopicRepository implements TopicRepository {
+
+        final List<Topic> saved = new ArrayList<>();
+        private final List<String> saveOrder;
+        // 지정하면 saveAll 이 해당 예외를 던진다 — 주제 저장 단계의 인프라 실패 재현용
+        RuntimeException error;
+
+        InMemoryTopicRepository(List<String> saveOrder) {
+            this.saveOrder = saveOrder;
+        }
+
+        @Override
+        public List<Topic> saveAll(List<Topic> topics) {
+            if (error != null) {
+                throw error;
+            }
+            saveOrder.add("topic");
+            saved.addAll(topics);
+            return topics;
+        }
+
+        @Override
+        public List<Topic> findAllByFolderId(String folderId) {
+            return saved.stream().filter(topic -> topic.getFolderId().equals(folderId)).toList();
+        }
+
+        @Override
+        public List<String> findIdsByFolderIdIn(List<String> folderIds) {
+            return saved.stream().filter(topic -> folderIds.contains(topic.getFolderId())).map(Topic::getId).toList();
+        }
+
+        @Override
+        public void deleteAllByFolderIdIn(List<String> folderIds) {
+            saved.removeIf(topic -> folderIds.contains(topic.getFolderId()));
+        }
+    }
+
+    static class InMemoryConceptRepository implements ConceptRepository {
+
+        final List<kr.moondeuk.api.review.topic.domain.Concept> saved = new ArrayList<>();
+        private final List<String> saveOrder;
+
+        InMemoryConceptRepository(List<String> saveOrder) {
+            this.saveOrder = saveOrder;
+        }
+
+        @Override
+        public List<kr.moondeuk.api.review.topic.domain.Concept> saveAll(
+                List<kr.moondeuk.api.review.topic.domain.Concept> concepts) {
+            saveOrder.add("concept");
+            saved.addAll(concepts);
+            return concepts;
+        }
+
+        @Override
+        public List<kr.moondeuk.api.review.topic.domain.Concept> findAllByTopicIdIn(List<String> topicIds) {
+            return saved.stream().filter(concept -> topicIds.contains(concept.getTopicId())).toList();
+        }
+
+        @Override
+        public void deleteAllByTopicIdIn(List<String> topicIds) {
+            saved.removeIf(concept -> topicIds.contains(concept.getTopicId()));
         }
     }
 

@@ -42,14 +42,14 @@ class StagedRunFileStoreTest {
                 List.of(new LlmCallRecord("transcribe", 1, "t", 10, 5, 3L), new LlmCallRecord("transcribe", 2, "t", 10, 0, 2L)));
         Chunking chunking = new Chunking(4, 0.5, 90.0, List.of(0.1, 0.6, 0.2), List.of(1),
                 List.of(new ChunkText(1, 20, 0, 2, "청크 하나"), new ChunkText(2, 20, 2, 4, "청크 둘")));
-        ChunkOutcome done = new ChunkOutcome(1, ChunkStatus.COMPLETED, null, null, "목표",
+        ChunkOutcome done = new ChunkOutcome(1, ChunkStatus.COMPLETED, null, null, "제목", "목표",
                 List.of(new Concept(1, "TCP", "연결형")),
                 List.of(new GeneratedQuiz("q1", "a", List.of("a", "b", "c", "d"), 1, false),
                         new GeneratedQuiz("q2", "a", List.of("a", "b", "c", "d"), null, true)), 1,
                 List.of(new FilterVerdict(1, true, "ok", null), new FilterVerdict(2, false, "A5", null)),
                 List.of(new LlmCallRecord("concept", 1, "c", 10, 5, 1L), new LlmCallRecord("generate", 1, "g", 10, 5, 1L),
                         new LlmCallRecord("filter", 1, "f", 10, 5, 1L)), 7L);
-        ChunkOutcome failed = new ChunkOutcome(2, ChunkStatus.FAILED, "generate", "QuizJsonParseException: syntax", "목표2",
+        ChunkOutcome failed = new ChunkOutcome(2, ChunkStatus.FAILED, "generate", "QuizJsonParseException: syntax", "제목2", "목표2",
                 List.of(new Concept(1, "UDP", "비연결형")), List.of(), 0, List.of(),
                 List.of(new LlmCallRecord("concept", 2, "c", 10, 5, 1L)), 4L);
         return StagedRun.start("run-staged-1", "member-9", "file-1", "라벨", settings, Instant.parse("2026-10-15T00:00:00Z"))

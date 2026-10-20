@@ -27,6 +27,11 @@ public class Concept {
         return new Concept(UUID.randomUUID().toString(), topicId, name, definition, now);
     }
 
+    // 생성 파이프라인이 미리 정한 ID 로 만든다(DEV-627) — Topic.createWithId 와 같은 이유
+    public static Concept createWithId(String id, String topicId, String name, String definition, Instant now) {
+        return new Concept(id, topicId, name, definition, now);
+    }
+
     public static Concept reconstitute(String id, String topicId, String name, String definition, Instant createdAt) {
         return new Concept(id, topicId, name, definition, createdAt);
     }

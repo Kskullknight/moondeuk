@@ -49,7 +49,7 @@ class StagedRunTest {
 
     private static ChunkOutcome outcome(int index, ChunkStatus status, List<Concept> concepts,
                                         List<GeneratedQuiz> generated, int dropped, List<FilterVerdict> verdicts) {
-        return new ChunkOutcome(index, status, null, null, "목표", concepts, generated, dropped, verdicts, List.of(), 1L);
+        return new ChunkOutcome(index, status, null, null, "제목", "목표", concepts, generated, dropped, verdicts, List.of(), 1L);
     }
 
     // 청크1 COMPLETED(keep·drop), 청크2 FAILED(문항 1개 — 집계 제외), 청크3 COMPLETED(판정 없음 → keep)
@@ -58,7 +58,7 @@ class StagedRunTest {
                 .withChunk(outcome(1, ChunkStatus.COMPLETED, List.of(new Concept(1, "TCP", "연결형")),
                         List.of(quiz("q1", 1), quiz("q2", 1)), 1,
                         List.of(new FilterVerdict(1, true, "ok", null), new FilterVerdict(2, false, "A5", null))))
-                .withChunk(new ChunkOutcome(2, ChunkStatus.FAILED, "filter", "boom", "목표",
+                .withChunk(new ChunkOutcome(2, ChunkStatus.FAILED, "filter", "boom", "제목", "목표",
                         List.of(new Concept(1, "UDP", "비연결형")), List.of(quiz("q3", 1)), 0, List.of(), List.of(), 1L))
                 .withChunk(outcome(3, ChunkStatus.COMPLETED, List.of(new Concept(1, "IP", "주소")),
                         List.of(quiz("q4", 9)), 2, List.of()));

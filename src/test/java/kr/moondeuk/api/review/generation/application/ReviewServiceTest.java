@@ -544,8 +544,8 @@ class ReviewServiceTest {
         final List<String> firedJobIds = new ArrayList<>();
 
         RecordingGenerationService() {
-            // 14번째 인자(MeterRegistry)는 생성자에서 게이지를 등록하므로 null 이면 안 된다 (quiz.generation.jobs.active)
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null,
+            // 16번째 인자(MeterRegistry)는 생성자에서 게이지를 등록하므로 null 이면 안 된다 (quiz.generation.jobs.active)
+            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                     new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), null, null, null, null, null, null);
         }
 

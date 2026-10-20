@@ -42,6 +42,7 @@ public class StagedChunkRunner {
         long start = System.nanoTime();
         List<LlmCallRecord> calls = new ArrayList<>();
         String stage = STAGE_CONCEPT;
+        String title = null;
         String learningGoal = null;
         List<Concept> concepts = List.of();
         List<GeneratedQuiz> generated = List.of();
@@ -50,10 +51,11 @@ public class StagedChunkRunner {
         try {
             ConceptStage.Result concept = conceptStage.run(text, prompts, models.concept(), maxConcepts, index);
             calls.add(concept.call());
+            title = concept.title();
             learningGoal = concept.learningGoal();
             concepts = concept.concepts();
             if (concepts.isEmpty()) {
-                return new ChunkOutcome(index, ChunkStatus.SKIPPED, null, null, learningGoal, concepts, generated,
+                return new ChunkOutcome(index, ChunkStatus.SKIPPED, null, null, title, learningGoal, concepts, generated,
                         dropped, verdicts, calls, elapsed(start));
             }
 
@@ -73,11 +75,11 @@ public class StagedChunkRunner {
                 calls.add(filter.call());
             }
             verdicts = filter.verdicts();
-            return new ChunkOutcome(index, ChunkStatus.COMPLETED, null, null, learningGoal, concepts, generated,
+            return new ChunkOutcome(index, ChunkStatus.COMPLETED, null, null, title, learningGoal, concepts, generated,
                     dropped, verdicts, calls, elapsed(start));
         } catch (Exception e) {
             log.warn("단계 파이프라인 청크 실패 [chunk={}, stage={}]", index, stage, e);
-            return new ChunkOutcome(index, ChunkStatus.FAILED, stage, describe(e), learningGoal, concepts, generated,
+            return new ChunkOutcome(index, ChunkStatus.FAILED, stage, describe(e), title, learningGoal, concepts, generated,
                     dropped, verdicts, calls, elapsed(start));
         }
     }

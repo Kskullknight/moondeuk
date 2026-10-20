@@ -104,12 +104,15 @@ public class FakeLlmClient implements LlmClient {
     // 구조화 호출의 시스템 프롬프트(호출 순) — 단계 파이프라인이 요청 시스템 프롬프트를 그대로 쓰는지 검증
     public final List<String> structuredSystemPrompts =
             java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    // 구조화 호출의 스키마(호출 순) — 단계 파이프라인이 운영 스키마 대신 전용 스키마를 쓰는지 검증
+    public final List<String> structuredSchemas = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
 
     @Override
     public String completeStructured(String modelId, String systemPrompt, String userPrompt, String schemaName,
                                      String schemaJson, int maxOutputTokens) {
         structuredPrompts.add(schemaName + "\n" + userPrompt);
         structuredSystemPrompts.add(systemPrompt);
+        structuredSchemas.add(schemaJson);
         if (error != null) {
             throw error;
         }

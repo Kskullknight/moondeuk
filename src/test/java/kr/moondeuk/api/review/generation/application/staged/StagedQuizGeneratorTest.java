@@ -102,17 +102,17 @@ class StagedQuizGeneratorTest {
     private static ChunkOutcome completed(int index, int quizzes) {
         List<GeneratedQuiz> generated = IntStream.rangeClosed(1, quizzes).mapToObj(q -> quiz(index + "-" + q))
                 .toList();
-        return new ChunkOutcome(index, ChunkStatus.COMPLETED, null, null, "목표 " + index,
+        return new ChunkOutcome(index, ChunkStatus.COMPLETED, null, null, "제목 " + index, "목표 " + index,
                 List.of(new Concept(1, "개념", "정의")), generated, 0, List.of(), List.of(), 1L);
     }
 
     private static ChunkOutcome skipped(int index) {
-        return new ChunkOutcome(index, ChunkStatus.SKIPPED, null, null, "목표", List.of(), List.of(), 0, List.of(),
+        return new ChunkOutcome(index, ChunkStatus.SKIPPED, null, null, "", "목표", List.of(), List.of(), 0, List.of(),
                 List.of(), 1L);
     }
 
     private static ChunkOutcome failed(int index) {
-        return new ChunkOutcome(index, ChunkStatus.FAILED, "generate", "OpenAiApiException: 429", "목표",
+        return new ChunkOutcome(index, ChunkStatus.FAILED, "generate", "OpenAiApiException: 429", "제목", "목표",
                 List.of(new Concept(1, "개념", "정의")), List.of(), 0, List.of(), List.of(), 1L);
     }
 
@@ -144,8 +144,33 @@ class StagedQuizGeneratorTest {
                 eq(1));
         assertThat(models.getValue())
                 .isEqualTo(new StagedModels(TRANSCRIBE_MODEL, GENERATION_MODEL, GENERATION_MODEL, GENERATION_MODEL));
-        assertThat(generation.topics()).extracting(StagedGeneration.Topic::index).containsExactly(1, 2);
+        assertThat(generation.topics()).extracting(StagedGeneration.Topic::seq).containsExactly(1, 2);
         assertThat(generation.quizzes()).extracting(QuizCommand::question).containsExactly("1-1", "2-1");
+    }
+
+    @Test
+    void 완료_청크가_제목과_쪽_구분자를_되살린_원문을_가진_주제가_된다() {
+        // given — 청크 1 은 3·4쪽에 걸친 문장 둘, 청크 2 는 4쪽 문장 하나
+        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL))).thenReturn(transcription("전사본"));
+        List<Fragment> sentences = List.of(new Fragment(0, 0, "p3", "A."), new Fragment(1, 0, "p4", "B."),
+                new Fragment(2, 0, "p4", "C."));
+        List<SentenceChunk> chunks = List.of(new SentenceChunk(1, 0, 2, 4, List.of(0), "A.\nB."),
+                new SentenceChunk(2, 2, 3, 2, List.of(0), "C."));
+        when(chunker.chunk(anyList(), any())).thenReturn(new SentenceChunking(sentences, new double[0], 0, null,
+                chunks, StagedOptions.defaults().chunk()));
+        runnerReturns(completed(1, 1), completed(2, 1));
+
+        // when
+        StagedGeneration generation = generator().generate(PDF);
+
+        // then
+        assertThat(generation.topics()).extracting(StagedGeneration.Topic::title).containsExactly("제목 1", "제목 2");
+        assertThat(generation.topics()).extracting(StagedGeneration.Topic::sourceText)
+                .containsExactly("<<<PAGE 3>>>\nA.\n<<<PAGE 4>>>\nB.", "<<<PAGE 4>>>\nC.");
+        assertThat(generation.topics().get(0).concepts()).extracting(StagedGeneration.TopicConcept::name)
+                .containsExactly("개념");
+        assertThat(generation.quizzes()).extracting(QuizCommand::topicId)
+                .containsExactly(generation.topics().get(0).id(), generation.topics().get(1).id());
     }
 
     @Test
@@ -234,7 +259,7 @@ class StagedQuizGeneratorTest {
         StagedGeneration generation = generator().generate(PDF);
 
         // then
-        assertThat(generation.topics()).extracting(StagedGeneration.Topic::index).containsExactly(1, 3);
+        assertThat(generation.topics()).extracting(StagedGeneration.Topic::seq).containsExactly(1, 3);
         assertThat(generation.quizzes()).extracting(QuizCommand::question).containsExactly("1-1", "1-2", "3-1");
     }
 

@@ -36,6 +36,12 @@ public class Topic {
         return new Topic(UUID.randomUUID().toString(), folderId, fileId, seq, title, sourceText, knowledgeType, now);
     }
 
+    // 생성 파이프라인이 미리 정한 ID 로 만든다 — 퀴즈가 폴더와 함께 만들어지기 전에 topic_id 를 가리켜야 해서(DEV-627)
+    public static Topic createWithId(String id, String folderId, String fileId, int seq, String title,
+                                     String sourceText, KnowledgeType knowledgeType, Instant now) {
+        return new Topic(id, folderId, fileId, seq, title, sourceText, knowledgeType, now);
+    }
+
     public static Topic reconstitute(String id, String folderId, String fileId, int seq, String title,
                                      String sourceText, KnowledgeType knowledgeType, Instant createdAt) {
         return new Topic(id, folderId, fileId, seq, title, sourceText, knowledgeType, createdAt);

@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
 import kr.moondeuk.api.support.FakeLlmClient;
 import kr.moondeuk.api.support.StagedPromptsSupport;
@@ -57,6 +58,71 @@ class ConceptStageTest {
 
     private void respond(String json) {
         llmClient.structuredResponses.put("concepts", new ArrayDeque<>(List.of(json)));
+    }
+
+    @Nested
+    class 제목 {
+
+        @Test
+        void 청크_제목을_함께_받는다() {
+            // given
+            respond("""
+                    {"title":" TCP 와 UDP ","learningGoal":"G","concepts":["TCP: 연결형"]}
+                    """);
+
+            // when
+            ConceptStage.Result result = stage.run(DOCUMENT, prompts, MODEL, 3, 1);
+
+            // then — 앞뒤 공백은 떼고 저장한다
+            assertThat(result.title()).isEqualTo("TCP 와 UDP");
+        }
+
+        @Test
+        void 제목은_topic_컬럼_길이_100자로_자른다() {
+            // given
+            respond("{\"title\":\"" + "가".repeat(150) + "\",\"learningGoal\":\"G\",\"concepts\":[]}");
+
+            // when
+            ConceptStage.Result result = stage.run(DOCUMENT, prompts, MODEL, 3, 1);
+
+            // then
+            assertThat(result.title()).hasSize(100);
+        }
+
+        @Test
+        void 제목이_없으면_빈_문자열() {
+            // given — 제목 폴백은 저장 단계(StagedGeneration)가 정한다
+            respond("""
+                    {"learningGoal":"G","concepts":["TCP: 연결형"]}
+                    """);
+
+            // when
+            ConceptStage.Result result = stage.run(DOCUMENT, prompts, MODEL, 3, 1);
+
+            // then
+            assertThat(result.title()).isEmpty();
+        }
+
+        @Test
+        void 운영_클러스터_스키마가_아니라_제목이_있는_전용_스키마로_호출한다() {
+            // given
+            respond("""
+                    {"title":"T","learningGoal":"G","concepts":[]}
+                    """);
+
+            // when
+            stage.run(DOCUMENT, prompts, MODEL, 3, 1);
+
+            // then
+            assertThat(llmClient.structuredSchemas).containsExactly(LlmSchemas.STAGED_CONCEPT_SCHEMA);
+            assertThat(LlmSchemas.STAGED_CONCEPT_SCHEMA).contains("\"title\"");
+            assertThat(LlmSchemas.CONCEPT_SCHEMA).doesNotContain("\"title\"");
+        }
+
+        @Test
+        void 기본_시스템_프롬프트가_제목을_요구한다() {
+            assertThat(prompts.conceptSystem()).contains("title");
+        }
     }
 
     @Nested

@@ -81,9 +81,9 @@ class StagedPipelineTest {
     // 청크 1: 개념 2개(TCP·UDP) → 문항 3개(1·2 는 개념 1, 3 은 개념 2) → 2 는 필터 탈락. 청크 2: 개념 1개 → 문항 1개(유지 상한 초과)
     private void stubHappyPath() {
         when(conceptStage.run(anyString(), any(), anyString(), anyInt(), eq(1))).thenReturn(new ConceptStage.Result(
-                "목표1", List.of(new Concept(1, "TCP", "연결형"), new Concept(2, "UDP", "비연결형")), CALL));
+                "제목1", "목표1", List.of(new Concept(1, "TCP", "연결형"), new Concept(2, "UDP", "비연결형")), CALL));
         when(conceptStage.run(anyString(), any(), anyString(), anyInt(), eq(2))).thenReturn(new ConceptStage.Result(
-                "목표2", List.of(new Concept(1, "스레드", "실행 단위")), CALL));
+                "제목2", "목표2", List.of(new Concept(1, "스레드", "실행 단위")), CALL));
         when(generateStage.run(anyString(), anyList(), any(), anyString(), anyInt(), eq(1))).thenReturn(
                 new GenerateStage.Result(List.of(quiz("q1", 1), quiz("q2", 1), quiz("q3", 2)), 1, CALL));
         when(generateStage.run(anyString(), anyList(), any(), anyString(), anyInt(), eq(2))).thenReturn(
@@ -224,7 +224,7 @@ class StagedPipelineTest {
             // given
             stubHappyPath();
             when(conceptStage.run(anyString(), any(), anyString(), anyInt(), eq(2)))
-                    .thenReturn(new ConceptStage.Result("", List.of(), CALL));
+                    .thenReturn(new ConceptStage.Result("", "", List.of(), CALL));
 
             // when
             PipelineResult result = pipeline.run(CHUNKS, context(twoChunks()));

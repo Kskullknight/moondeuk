@@ -66,6 +66,24 @@ public final class LlmSchemas {
             }
             """;
 
+    // 단계 파이프라인 개념 추출 — CONCEPT_SCHEMA 에 청크(주제) 제목을 더한다(DEV-627, topic.title). 운영 클러스터 경로가
+    // CONCEPT_SCHEMA 를 그대로 쓰므로 따로 둔다
+    public static final String STAGED_CONCEPT_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "title": {"type": "string", "description": "이 문서(청크)의 주제를 나타내는 짧은 제목 (30자 이내)"},
+                "learningGoal": {"type": "string", "description": "학습 목표·핵심 주제 요약 (500자 이내)"},
+                "concepts": {
+                  "type": "array",
+                  "items": {"type": "string", "description": "핵심 개념 하나 — '개념명: 한 줄 정의'"}
+                }
+              },
+              "required": ["title", "learningGoal", "concepts"],
+              "additionalProperties": false
+            }
+            """;
+
     // 개념 단위 생성 실험(워크벤치) — 문항마다 담당 개념 번호(conceptIndex, 지시문의 [n] 번호)를 함께 받는다.
     // 운영 QUIZZES_SCHEMA 와 분리해 둔다 — 운영 생성 경로는 건드리지 않는다. 개수 제약 키워드는 Bedrock 이 거부하므로 프롬프트로만.
     public static final String QUIZZES_WITH_CONCEPT_SCHEMA = """

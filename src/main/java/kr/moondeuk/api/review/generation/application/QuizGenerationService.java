@@ -21,6 +21,12 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration;
+import kr.moondeuk.api.review.topic.domain.Concept;
+import kr.moondeuk.api.review.topic.domain.ConceptRepository;
+import kr.moondeuk.api.review.topic.domain.KnowledgeType;
+import kr.moondeuk.api.review.topic.domain.Topic;
+import kr.moondeuk.api.review.topic.domain.TopicRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -57,6 +63,8 @@ public class QuizGenerationService {
 
     private final QuizGenerationJobRepository jobRepository;
     private final QuizFolderRepository folderRepository;
+    private final TopicRepository topicRepository;
+    private final ConceptRepository conceptRepository;
     private final ContentRepository contentRepository;
     private final NotionImageRepository notionImageRepository;
     private final LlmClient llmClient;
@@ -83,6 +91,8 @@ public class QuizGenerationService {
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
+                                 TopicRepository topicRepository,
+                                 ConceptRepository conceptRepository,
                                  ContentRepository contentRepository,
                                  NotionImageRepository notionImageRepository,
                                  LlmClient llmClient,
@@ -103,6 +113,8 @@ public class QuizGenerationService {
                                  GenerationModels models) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
+        this.topicRepository = topicRepository;
+        this.conceptRepository = conceptRepository;
         this.contentRepository = contentRepository;
         this.notionImageRepository = notionImageRepository;
         this.llmClient = llmClient;
@@ -225,6 +237,9 @@ public class QuizGenerationService {
             }
             QuizFolder folder = QuizFolder.create(job.getMemberId(), job.getFolderName(),
                     sources, commands).folder();
+            // 주제·개념을 폴더(퀴즈)보다 먼저 저장한다 — 퀴즈가 topic_id·concept_id 를 가리킨다. 폴더 저장이 실패하면
+            // 읽히지 않는 고아 주제만 남지만, 반대 순서면 없는 주제를 가리키는 퀴즈가 남는다(DEV-627, 트랜잭션 없음은 기존과 같다)
+            saveTopics(folder.getId(), outcomes);
             folderRepository.save(folder);
             reviewCardService.initializeCards(
                     folder.getQuizzes().stream().map(Quiz::getId).toList(), Instant.now());
@@ -251,14 +266,16 @@ public class QuizGenerationService {
 
     // 파일 하나의 처리 결과. 실패도 예외가 아니라 값으로 돌려준다 — Future 안에서 예외가 나면 CompletionException 으로
     // 감싸여 thenApply 콜백(잡 반영)을 건너뛰기 때문에, 부분 실패 정책을 지키려면 여기서 받아 둬야 한다.
-    private record FileOutcome(String fileId, Content content, List<QuizCommand> commands, Exception failure) {
+    // topics 는 단계 경로(STAGED)의 청크=주제 구조 — 다른 경로는 빈 목록(DEV-627)
+    private record FileOutcome(String fileId, Content content, List<QuizCommand> commands,
+                               List<StagedGeneration.Topic> topics, Exception failure) {
 
-        static FileOutcome success(Content content, List<QuizCommand> commands) {
-            return new FileOutcome(content.getId(), content, commands, null);
+        static FileOutcome success(Content content, RouteResult result) {
+            return new FileOutcome(content.getId(), content, result.commands(), result.topics(), null);
         }
 
         static FileOutcome failure(String fileId, Exception failure) {
-            return new FileOutcome(fileId, null, List.of(), failure);
+            return new FileOutcome(fileId, null, List.of(), List.of(), failure);
         }
 
         boolean succeeded() {
@@ -292,11 +309,12 @@ public class QuizGenerationService {
             fileTrace.tagRoute(route.name(), content.getFileType().name());
             log.info("퀴즈 생성 경로 [job={}, file={}, type={}, route={}]", jobId, file.getFileId(),
                     content.getFileType(), route);
-            List<QuizCommand> commands = generateByRoute(route, content).stream()
+            RouteResult generated = generateByRoute(route, content);
+            List<QuizCommand> commands = generated.commands().stream()
                     .map(command -> command.withSource(content.getId(), content.getName(), sourceTypeOf(content)))
                     .toList();
             recordFileDuration(startNanos, "succeeded", routeTag, fileTypeTag);
-            return FileOutcome.success(content, commands);
+            return FileOutcome.success(content, new RouteResult(commands, generated.topics()));
         } catch (Exception e) {
             log.error("파일 퀴즈 생성 실패: job={}, file={}", jobId, file.getFileId(), e);
             fileTrace.tagFailure(QuizGenerationFailureCode.from(e).name());
@@ -352,21 +370,54 @@ public class QuizGenerationService {
     // 라우터가 정한 경로로 파일 하나의 커맨드를 만든다 — 예외는 파일 실패 정책이 받는다 (DEV-422)
     // 세마포어는 LLM 리프 호출에서만 잡는다. 파일 처리 전체를 감싸면 안에서 다시 퍼밋을 잡는 CLUSTER·PDF 경로와
     // 중첩되어 바깥이 퍼밋을 전부 쥔 채 안쪽을 기다리는 데드락이 난다. WHOLE_FILE 은 리프가 이 호출 자체라 여기서 잡는다.
-    private List<QuizCommand> generateByRoute(GenerationRoute route, Content content) {
+    private RouteResult generateByRoute(GenerationRoute route, Content content) {
         return switch (route) {
-            case WHOLE_FILE -> limiter.run(() -> llmClient.generateQuizCommands(models.generation(), quizSource(content), ""));
+            case WHOLE_FILE -> RouteResult.of(limiter.run(() -> llmClient.generateQuizCommands(models.generation(),
+                    quizSource(content), "")));
             case CLUSTER -> {
                 logDroppedNotionImages(content);
-                yield clusterGenerator.generate(content);
+                yield RouteResult.of(clusterGenerator.generate(content));
             }
-            case PDF_SLICES -> pdfGenerator.generate(content);
-            case PDF_TRANSCRIBE -> pdfTranscribeGenerator.generate(content);
-            // 구조 결과(주제·개념)는 2.0 저장(DEV-626) 전이라 여기서 퀴즈로 펼친다
+            case PDF_SLICES -> RouteResult.of(pdfGenerator.generate(content));
+            case PDF_TRANSCRIBE -> RouteResult.of(pdfTranscribeGenerator.generate(content));
+            // 단계 경로만 청크=주제 구조를 함께 돌려준다 — 퀴즈는 주제·개념 ID 를 태깅한 채 펼쳐지고, 구조는 폴더와 함께 저장된다
             case STAGED -> {
                 logDroppedNotionImages(content);
-                yield stagedGenerator.generate(content).quizzes();
+                StagedGeneration generation = stagedGenerator.generate(content);
+                yield new RouteResult(generation.quizzes(), generation.topics());
             }
         };
+    }
+
+    // 경로 하나의 생성 결과 — 커맨드와(단계 경로만) 주제 구조
+    private record RouteResult(List<QuizCommand> commands, List<StagedGeneration.Topic> topics) {
+        static RouteResult of(List<QuizCommand> commands) {
+            return new RouteResult(commands, List.of());
+        }
+    }
+
+    // 단계 경로의 청크=topic, 개념=concept 저장(DEV-626 스키마). ID 는 생성기가 미리 정한 것 — 퀴즈가 이미 그 ID 를 가리킨다.
+    // 지식 유형은 트랙 라우터(DEV-630) 전까지 FACT 고정. 주제가 없는 잡(다른 경로)은 아무것도 쓰지 않는다
+    private void saveTopics(String folderId, List<FileOutcome> outcomes) {
+        Instant now = Instant.now();
+        List<Topic> topics = new ArrayList<>();
+        List<Concept> concepts = new ArrayList<>();
+        for (FileOutcome outcome : outcomes) {
+            for (StagedGeneration.Topic topic : outcome.topics()) {
+                topics.add(Topic.createWithId(topic.id(), folderId, outcome.fileId(), topic.seq(), topic.title(),
+                        topic.sourceText(), KnowledgeType.FACT, now));
+                for (StagedGeneration.TopicConcept concept : topic.concepts()) {
+                    concepts.add(Concept.createWithId(concept.id(), topic.id(), concept.name(), concept.definition(),
+                            now));
+                }
+            }
+        }
+        if (topics.isEmpty()) {
+            return;
+        }
+        topicRepository.saveAll(topics);
+        conceptRepository.saveAll(concepts);
+        log.info("단계 주제 저장 [folder={}, topics={}, concepts={}]", folderId, topics.size(), concepts.size());
     }
 
     // 클러스터·단계 경로는 텍스트만 태우므로 노션에서 이관한 이미지는 버려진다(이미지→텍스트 정규화는 후속 티켓).

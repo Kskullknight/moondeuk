@@ -120,8 +120,10 @@ public class StagedQuizGenerator {
                 log.warn("단계 생성 청크 실패 [content={}, chunk={}, stage={}, error={}]", content.getId(),
                         outcome.index(), outcome.stage(), outcome.error());
             } else {
-                topics.add(new Topic(outcome.index(), chunking.chunks().get(i).text(), outcome.learningGoal(),
-                        outcome.concepts(), outcome.kept()));
+                SentenceChunk chunk = chunking.chunks().get(i);
+                List<Fragment> sentences = chunking.sentences().subList(chunk.sentenceStart(), chunk.sentenceEnd());
+                topics.add(Topic.of(outcome.index(), outcome.title(), outcome.learningGoal(),
+                        StagedGeneration.sourceTextOf(sentences, chunk.text()), outcome.concepts(), outcome.kept()));
             }
         }
         StagedGeneration generation = new StagedGeneration(topics);
