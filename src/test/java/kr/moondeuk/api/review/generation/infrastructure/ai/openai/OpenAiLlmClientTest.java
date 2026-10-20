@@ -140,8 +140,9 @@ class OpenAiLlmClientTest {
     }
 
     @AfterAll
-    static void stopServer() {
+    static void stopServer() throws IOException {
         server.stop(0);
+        OpenAiTestRestClients.closeAll();
     }
 
     @BeforeEach
@@ -168,13 +169,13 @@ class OpenAiLlmClientTest {
         return client("test-key", false, "low", retry);
     }
 
-    // RestClient 는 운영과 같은 OpenAiConfig(JDK HttpClient)로 만든다 — 기본 빌더는 클래스패스의 Apache HttpClient 5 를 골라
+    // RestClient 는 운영과 같은 OpenAiConfig 조립(Apache 풀, 자동 재시도 끔)으로 만든다 — 기본 빌더는 Apache 자동 재시도가 켜져
     // 429 를 스스로 1초 뒤 재요청하므로(HttpRequestRetryExec) GenerationRetry 검증이 가려진다
     private OpenAiLlmClient client(String apiKey, boolean captureContent, String reasoningEffort,
                                    GenerationRetry retry) {
         OpenAiProperties properties = new OpenAiProperties(apiKey, baseUrl, Duration.ofSeconds(5),
-                Duration.ofSeconds(5), 16384, reasoningEffort);
-        return new OpenAiLlmClient(new OpenAiConfig().openAiRestClient(properties), properties,
+                Duration.ofSeconds(5), 16384, reasoningEffort, null);
+        return new OpenAiLlmClient(OpenAiTestRestClients.create(properties), properties,
                 promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, captureContent, LIMITS, retry);
     }
 
@@ -674,12 +675,12 @@ class OpenAiLlmClientTest {
                 .count()).isEqualTo(0);
     }
 
-    // 읽기 타임아웃 0.3초짜리 클라이언트를 느린 스텁 경로(slow-body·slow-headers)에 붙인다 — 운영과 같은 OpenAiConfig(JDK HttpClient)
+    // 읽기 타임아웃 0.3초짜리 클라이언트를 느린 스텁 경로(slow-body·slow-headers)에 붙인다 — 운영과 같은 OpenAiConfig 조립(헤더 대기·본문 읽기 모두 readTimeout)
     private OpenAiLlmClient slowClient(String path, GenerationRetry retry) {
         String slowBase = baseUrl.replace("/v1", "/" + path);
         OpenAiProperties properties = new OpenAiProperties("test-key", slowBase, Duration.ofSeconds(5),
-                Duration.ofMillis(300), 16384, "low");
-        return new OpenAiLlmClient(new OpenAiConfig().openAiRestClient(properties), properties,
+                Duration.ofMillis(300), 16384, "low", null);
+        return new OpenAiLlmClient(OpenAiTestRestClients.create(properties), properties,
                 promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, false, LIMITS, retry);
     }
 

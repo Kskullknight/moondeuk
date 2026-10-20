@@ -65,8 +65,9 @@ class OpenAiDecisionClientTest {
     }
 
     @AfterAll
-    static void stopServer() {
+    static void stopServer() throws IOException {
         server.stop(0);
+        OpenAiTestRestClients.closeAll();
     }
 
     @BeforeEach
@@ -77,8 +78,8 @@ class OpenAiDecisionClientTest {
 
     private static OpenAiDecisionClient client(String apiKey, int maxRetries) {
         OpenAiProperties properties = new OpenAiProperties(apiKey, baseUrl, Duration.ofSeconds(5),
-                Duration.ofSeconds(5), null, null);
-        return new OpenAiDecisionClient(new OpenAiConfig().openAiRestClient(properties), properties,
+                Duration.ofSeconds(5), null, null, null);
+        return new OpenAiDecisionClient(OpenAiTestRestClients.create(properties), properties,
                 new GenerationRetry(maxRetries, Duration.ZERO, new SimpleMeterRegistry()));
     }
 

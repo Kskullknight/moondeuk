@@ -121,8 +121,9 @@ public class GenerationRetry {
         return null;
     }
 
-    // JDK HttpClient 읽기 타임아웃은 java.net.http.HttpTimeoutException(연결 타임아웃은 하위 HttpConnectTimeoutException),
-    // 소켓 계열은 InterruptedIOException 으로 ResourceAccessException 원인 체인에 감싸여 온다
+    // OpenAI 전송(Apache HttpClient, DEV-647)의 읽기·연결 타임아웃은 SocketTimeoutException·ConnectTimeoutException, 풀 대기 초과는
+    // ConnectionRequestTimeoutException — 모두 InterruptedIOException 하위로 ResourceAccessException 원인 체인에 감싸여 온다.
+    // HttpTimeoutException 은 JDK HttpClient 의 읽기 타임아웃(다른 호출 경로 호환용으로 유지)
     private static boolean isOpenAiTimeout(Throwable e) {
         for (Throwable t = e; t != null; t = t.getCause()) {
             if (t instanceof HttpTimeoutException || t instanceof InterruptedIOException) {

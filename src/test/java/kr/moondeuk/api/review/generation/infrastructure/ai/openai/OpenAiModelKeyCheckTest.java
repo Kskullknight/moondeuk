@@ -14,7 +14,7 @@ class OpenAiModelKeyCheckTest {
     private static final String HAIKU = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
 
     private static OpenAiProperties properties(String apiKey) {
-        return new OpenAiProperties(apiKey, null, Duration.ofSeconds(10), Duration.ofMinutes(3), 16384, "low");
+        return new OpenAiProperties(apiKey, null, Duration.ofSeconds(10), Duration.ofMinutes(3), 16384, "low", null);
     }
 
     @Test
