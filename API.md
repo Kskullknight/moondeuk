@@ -15,7 +15,7 @@
   - **Members** (`/api/members/*`) — 온보딩·약관 동의·탈퇴/복구
   - **Connections** (`/api/connections/*`, `/api/content/sources/notion/*`) — 노션 워크스페이스 연동·페이지 조회
   - **Content** (`/api/content/*`) — 노션 페이지·파일을 S3에 저장해 복습 생성에 쓸 **콘텐츠(파일)** 를 만든다
-  - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점, 홈 복습 요약, 반복 모드 연습 큐
+  - **Reviews** (`/api/reviews/*`) — 콘텐츠(파일) 기반 퀴즈(복습) 비동기 생성·조회, 오늘의 복습, FSRS 채점, 홈 복습 요약, 반복 모드 연습 큐, 폴더 큐
   - **Quiz Folders** (`/api/quiz-folders/*`) — 생성된 퀴즈 폴더·퀴즈의 관리(조회·수동 추가·수정·삭제·활성/비활성)
   - **Exam** (`/api/exams/*`) — 폴더(복습 묶음)로 시험 세션을 만들어 풀이·채점
   - **Billing·Credits** (`/api/members/me/entitlement`, `/api/members/me/credits`) — 플랜(무료/구독)과 생성 재화(크레딧 잔액·내역, 구독 쿼터) 조회
@@ -767,6 +767,54 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
   ]
 }
 ```
+
+---
+
+#### GET /api/reviews/folders/{folderId}/queue
+**폴더 큐(DEV-648)** — 폴더 한 곳의 활성 퀴즈 전부를 반환한다. 앱은 응답을 **잠금화면 기본 큐**에 넣는다. 복습 주기(FSRS)·복습 카드(`review_card`)와 무관하며, 카드가 없는 퀴즈도 폴더에 있으면 포함된다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+경로 파라미터
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| folderId | path | string | O | 퀴즈 폴더 ID |
+
+대상·정렬
+- 대상: 요청 회원 소유 폴더의 활성·미삭제 퀴즈. **비활성 폴더는 빈 목록**(200)을 준다.
+- 정렬: 퀴즈 id 오름차순(변경될 수 있음).
+- 상한: 없음 — 폴더 안 퀴즈 수로 자연히 제한된다.
+
+응답 필드: `{ quizzes: [...] }` (`FolderQueueResponse`)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| quizzes[].quizId | string | 퀴즈 ID |
+| quizzes[].question | string | 문제 |
+| quizzes[].answer | string | 정답(보기 중 하나의 텍스트) |
+| quizzes[].sourceName | string \| null | 생성 원본 소스 이름. 출처 미기록 퀴즈면 `null` |
+| quizzes[].sourceType | `SourceType` \| null | 생성 원본 소스 타입. 출처 미기록 퀴즈면 `null` |
+| quizzes[].example | boolean | 예시 폴더의 퀴즈 여부 |
+| quizzes[].choices | string[] | 객관식 보기(저장 순서) |
+
+`today`·`practice` 응답과 달리 **`dueAt`·`gradedCount` 가 없다** — FSRS 를 쓰지 않고 항상 객관식으로 출제하는 큐이기 때문이다.
+
+응답 예시 (200)
+```json
+{
+  "quizzes": [
+    { "quizId": "quiz-1", "question": "FSRS의 S는?", "answer": "Stability", "sourceName": "운영체제 3장", "sourceType": "NOTION", "example": false, "choices": ["Stability", "Retrievability", "Difficulty", "Interval"] }
+  ]
+}
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 남의 폴더 |
+| 404 | 없거나 삭제된 폴더 |
 
 ---
 
