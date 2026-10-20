@@ -23,6 +23,11 @@ public class FolderReportRepositoryImpl implements FolderReportRepository {
     }
 
     @Override
+    public Optional<FolderReport> findById(String reportId) {
+        return jpa.findById(reportId).map(FolderReportJpaEntity::toReport);
+    }
+
+    @Override
     public Optional<FolderReport> findInProgress(String folderId) {
         return jpa.findByFolderIdAndCompletedAtIsNull(folderId).map(FolderReportJpaEntity::toReport);
     }

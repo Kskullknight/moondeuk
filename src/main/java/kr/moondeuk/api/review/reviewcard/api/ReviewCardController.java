@@ -6,6 +6,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import kr.moondeuk.api.push.application.PushRescheduler;
+import kr.moondeuk.api.review.report.application.FolderReportTracker;
 import kr.moondeuk.api.review.reviewcard.api.dto.CompleteReviewRequest;
 import kr.moondeuk.api.review.reviewcard.api.dto.FolderReviewCardsResponse;
 import kr.moondeuk.api.review.reviewcard.application.ReviewCompletionService;
@@ -34,6 +35,7 @@ public class ReviewCardController {
     private final ReviewCompletionService reviewCompletionService;
     private final TodayReviewService todayReviewService;
     private final PushRescheduler pushRescheduler;
+    private final FolderReportTracker folderReportTracker;
 
     @Operation(summary = "폴더별 복습 카드 조회",
             description = "선택한 폴더들에서 FSRS 복습 주기가 도래한(연체 포함) 카드만 due 오름차순으로 반환한다. "
@@ -63,10 +65,14 @@ public class ReviewCardController {
                          @Parameter(description = "복습 카드가 붙은 퀴즈 ID", required = true) @PathVariable String quizId,
                          @RequestBody CompleteReviewRequest request) {
         String memberId = jwt.getSubject();
-        reviewCompletionService.complete(memberId, quizId, request.grade());
+        reviewCompletionService.complete(memberId, quizId, request.grade(),
+                request.selectedChoice(), request.source());
         // 채점 트랜잭션이 커밋돼 커넥션을 반납한 뒤에 예약 갱신을 별도 짧은 트랜잭션으로 돌린다(DEV-609).
         // 채점 안에서 부르면 한 요청이 커넥션 2개를 겹쳐 쥐어 풀 크기만큼 채점이 겹치는 순간 교착했다.
         // reschedule 은 실패를 삼키므로(DEV-528) 예약 갱신이 채점 응답(204)을 바꾸지 않는다.
         pushRescheduler.reschedule(memberId);
+        // 회독 완료 판정(DEV-631)도 같은 이유로 커밋 뒤에 돈다. 동시 채점 중 가장 늦게 커밋한
+        // 요청의 판정이 모든 기록을 보므로 완료를 놓치지 않는다. track 도 실패를 삼킨다.
+        folderReportTracker.track(quizId);
     }
 }

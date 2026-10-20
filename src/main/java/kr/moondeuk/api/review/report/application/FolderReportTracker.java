@@ -1,0 +1,79 @@
+package kr.moondeuk.api.review.report.application;
+
+import kr.moondeuk.api.review.report.domain.FolderReport;
+import kr.moondeuk.api.review.report.domain.FolderReportRepository;
+import kr.moondeuk.api.review.report.repository.FolderReportQueryReader;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.util.List;
+
+// 회독 완료 판정(DEV-631). 채점 커밋 뒤 호출된다(ReviewCardController) — 채점 트랜잭션 안에서
+// 부르면 동시 채점들이 서로의 기록을 못 봐 마지막 퀴즈가 동시에 풀릴 때 완료를 놓친다.
+// 전체를 한 트랜잭션으로 묶지 않는다: 시작 경쟁의 uk 충돌이 묶인 트랜잭션 전체를 롤백시키기 때문.
+// 각 저장은 저장소 기본 트랜잭션으로 돌고, 중복 시작은 uk(folder_id, cycle_no)가 한 행으로 막는다.
+// 실패는 삼킨다(채점 204 불변, DEV-528의 reschedule과 같은 계약) — 놓친 완료는 다음 채점이 복구한다.
+@Service
+public class FolderReportTracker {
+
+    private static final Logger log = LoggerFactory.getLogger(FolderReportTracker.class);
+
+    private final FolderReportRepository folderReportRepository;
+    private final FolderReportQueryReader reader;
+    private final Instant launchAt;
+
+    public FolderReportTracker(FolderReportRepository folderReportRepository,
+                               FolderReportQueryReader reader,
+                               @Value("${app.report.launch-at}") String launchAt) {
+        this.folderReportRepository = folderReportRepository;
+        this.reader = reader;
+        this.launchAt = Instant.parse(launchAt);
+    }
+
+    public void track(String quizId) {
+        try {
+            trackOrThrow(quizId);
+        } catch (RuntimeException e) {
+            log.warn("회독 완료 판정 실패 — 다음 채점에서 재시도된다. quizId={}", quizId, e);
+        }
+    }
+
+    private void trackOrThrow(String quizId) {
+        String folderId = reader.folderIdOfQuiz(quizId);
+        if (folderId == null) {
+            return;
+        }
+        int total = reader.countCurrentQuizzes(folderId);
+        if (total == 0) {
+            return;
+        }
+        FolderReport inProgress = folderReportRepository.findInProgress(folderId)
+                .orElseGet(() -> startNextCycle(folderId));
+        if (inProgress == null) {
+            return;
+        }
+        if (reader.countSolvedSince(folderId, inProgress.getPeriodStart()) >= total) {
+            folderReportRepository.save(inProgress.complete(Instant.now()));
+        }
+    }
+
+    // 회독 시작은 직전 리포트 완료 시각부터, 첫 회독은 기능 출시 시각부터(티켓 정의).
+    private FolderReport startNextCycle(String folderId) {
+        List<FolderReport> history = folderReportRepository.findAllByFolderId(folderId);
+        int nextCycleNo = history.isEmpty() ? 1 : history.get(0).getCycleNo() + 1;
+        Instant periodStart = history.stream()
+                .filter(report -> !report.isInProgress())
+                .findFirst()
+                .map(FolderReport::getCompletedAt)
+                .orElse(launchAt);
+        try {
+            return folderReportRepository.save(FolderReport.start(folderId, nextCycleNo, periodStart));
+        } catch (DataIntegrityViolationException raced) {
+            return folderReportRepository.findInProgress(folderId).orElse(null);
+        }
+    }
+}

@@ -825,11 +825,17 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|---|---|---|
 | quizId | path | string | O | 복습 카드가 붙은 퀴즈 ID(`GET /api/reviews/today` 의 `quizId`) |
 | grade | body | `Grade` | O | 회상 성공도 평가(FSRS Rating) |
+| selectedChoice | body | string | X | 사용자가 고른 보기 **원문**(DEV-631 리포트용). 모르겠어요·미전송은 생략(null) |
+| source | body | `ReviewSource` | X | 풀이가 일어난 곳 — `LOCKSCREEN` 또는 `APP`(DEV-631 리포트용). 미전송은 생략(null) |
 
 요청 예시
 ```json
-{ "grade": "GOOD" }
+{ "grade": "AGAIN", "selectedChoice": "광합성은 미토콘드리아에서 일어난다", "source": "LOCKSCREEN" }
 ```
+
+> 채점이 커밋되면 서버가 **회독 완료 판정**(DEV-631)을 이어서 돈다 — 회독 시작 이후 폴더의
+> (삭제 안 된) 모든 퀴즈가 1회 이상 풀렸으면 `folder_report` 가 완료되고 리포트가 열린다.
+> 판정 실패는 채점 응답(204)을 바꾸지 않으며 다음 채점에서 복구된다.
 
 응답: body 없음 (204)
 
@@ -876,6 +882,93 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
   "streakDays": 12
 }
 ```
+
+---
+
+#### GET /api/reviews/reports
+**회독 완료 리포트 목록**(DEV-631) — 완료된 회독만, 최근 완료 순. `folderId` 를 주면 그 폴더만,
+없으면 회원 전체 폴더. 남의 폴더·없는 폴더·삭제된 폴더는 조용히 걸러져 빈 목록이 된다.
+`readAt` 이 null 이면 아직 안 읽은 리포트(뱃지용)다. `totalCount`·`correctCount` 는 그 회독의
+풀린 퀴즈·정답 수(목록 행 정답률 표기용) — 델타는 클라이언트가 같은 폴더의 연속 회독으로 계산한다.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| folderId | query | string | X | 폴더 ID — 생략 시 회원 전체 폴더 |
+
+응답 예시 (200)
+```json
+{
+  "reports": [
+    {
+      "reportId": "r-2", "folderId": "f-1", "folderName": "생명과학 3단원",
+      "cycleNo": 2, "periodStart": "2026-10-13T00:00:00Z",
+      "completedAt": "2026-10-20T07:00:00Z", "readAt": null,
+      "totalCount": 16, "correctCount": 11
+    }
+  ]
+}
+```
+
+---
+
+#### GET /api/reviews/reports/{reportId}
+**리포트 상세**(DEV-631) — 저장된 payload 없이, 열 때 그 회독 기간의 `review_log`·`quiz`·`topic`·`concept` 를
+집계해 반환한다. 처음 열람하면 `read_at` 이 기록된다(이후 열람은 유지).
+
+집계 규칙: 정답 = `GOOD`·`EASY`(현 클라이언트는 객관식 정답→GOOD·오답→AGAIN 바이너리만 전송),
+퀴즈를 기간 내 여러 번 풀면 **마지막 풀이**가 정답 여부를 정한다. 삭제 표시 퀴즈 포함, 현재 active 여부 무관,
+모의고사 기록 제외(exam 은 `review_log` 를 쓰지 않음). 주제는 **정답률 낮은 순**.
+- 인증: **필요**
+- 성공 상태코드: **200**
+
+| 이름 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| reportId | path | string | O | 리포트 ID(목록의 `reportId`, 푸시 딥링크의 `reportId`) |
+
+응답 필드 (`FolderReportDetailResponse`)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| reportId·folderId·folderName·cycleNo | | 리포트 식별·폴더명·회독 번호 |
+| periodStart·completedAt·readAt | instant | 회독 기간과 최초 열람 시각 |
+| access | string | 접근 수준 — 지금은 전원 `FULL`. 프리미엄 게이트(DEV-634) 도입 시 무료 2회차부터 `TEASER`(상세 마스킹) 추가 예정 |
+| totalCount·correctCount | int | 기간 내 풀린 퀴즈 수·그중 정답 수(마지막 풀이 기준) |
+| habit.solvedDays·habit.periodDays | int | 회독 기간(KST 날짜) 중 이 폴더를 풀었던 날 수 / 기간 전체 일수 — "9일 중 8일을 풀었어요" |
+| topics[] | | 주제별 집계(정답률 낮은 순): `topicId`·`title`·`totalCount`·`correctCount`·`prevTotalCount`·`prevCorrectCount`(직전 회독, 첫 회독은 null). V18 이전 퀴즈(주제 없음)는 `topicId`·`title` null 한 묶음 |
+| weakConcepts[] | | 마지막 풀이가 오답인 퀴즈의 시험지 리뷰 카드 재료 — `topicId`·`conceptId`·`name`·`definition`·`quizId`·`question`·`choices[]`(선지 전문)·`answerNumber`(0-based 정답 번호)·`selectedChoice`(내가 고른 오답, 미전송은 null)·`evidenceSentence`. 주제 막대와 같은 순서 |
+| previous | object | 직전 회독 요약 `{ cycleNo, totalCount, correctCount }` — 히어로 델타 계산용. 첫 회독은 null |
+
+응답 예시 (200)
+```json
+{
+  "reportId": "r-2", "folderId": "f-1", "folderName": "생명과학 3단원", "cycleNo": 2,
+  "periodStart": "2026-10-13T00:00:00Z", "completedAt": "2026-10-20T07:00:00Z", "readAt": null,
+  "access": "FULL",
+  "totalCount": 16, "correctCount": 11,
+  "habit": { "solvedDays": 8, "periodDays": 9 },
+  "topics": [
+    { "topicId": "t-1", "title": "광합성", "totalCount": 4, "correctCount": 2,
+      "prevTotalCount": 4, "prevCorrectCount": 1 }
+  ],
+  "weakConcepts": [
+    { "topicId": "t-1", "conceptId": "c-7", "name": "명반응", "definition": "빛에너지를 화학에너지로 바꾸는 단계",
+      "quizId": "q-3", "question": "명반응이 일어나는 장소는?",
+      "choices": ["틸라코이드 막", "스트로마", "미토콘드리아 내막", "세포질"],
+      "answerNumber": 0, "selectedChoice": "스트로마",
+      "evidenceSentence": "명반응은 틸라코이드 막에서 일어난다." }
+  ],
+  "previous": { "cycleNo": 1, "totalCount": 16, "correctCount": 9 }
+}
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 해당 리포트 소유자가 아님 |
+| 404 | 리포트가 없거나 아직 완료되지 않은 회독 |
 
 ---
 

@@ -45,6 +45,8 @@ import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAccessDeniedExcepti
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAlreadyReviewedException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotActiveException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotFoundException;
+import kr.moondeuk.api.review.report.exception.FolderReportAccessDeniedException;
+import kr.moondeuk.api.review.report.exception.FolderReportNotFoundException;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunAccessDeniedException;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunNotFoundException;
 import org.springframework.http.HttpStatus;
@@ -127,7 +129,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler({ConnectionAccessDeniedException.class, QuizFolderAccessDeniedException.class,
             ContentAccessDeniedException.class, ReviewCardAccessDeniedException.class,
-            WorkbenchRunAccessDeniedException.class})
+            WorkbenchRunAccessDeniedException.class, FolderReportAccessDeniedException.class})
     public ProblemDetail handleForbidden(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
     }
@@ -136,7 +138,7 @@ public class GlobalExceptionHandler {
             QuizGenerationJobNotFoundException.class, QuizFolderNotFoundException.class,
             QuizNotFoundException.class, ContentNotFoundException.class,
             ReviewCardNotFoundException.class, MemberNotFoundException.class,
-            WorkbenchRunNotFoundException.class})
+            WorkbenchRunNotFoundException.class, FolderReportNotFoundException.class})
     public ProblemDetail handleNotFound(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }

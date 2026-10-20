@@ -54,7 +54,7 @@ class ReviewCompletionServiceTest {
         cardRepository.save(ReviewCard.createFor("quiz-1", CREATED));
 
         // when
-        service.complete("member-1", "quiz-1", Grade.GOOD);
+        service.complete("member-1", "quiz-1", Grade.GOOD, null, null);
 
         // then — 카드는 다음 due로 갱신, 로그 1건 기록
         ReviewCard saved = cardRepository.findByQuizId("quiz-1").orElseThrow();
@@ -70,7 +70,7 @@ class ReviewCompletionServiceTest {
     @Test
     void 카드가_없으면_ReviewCardNotFoundException을_던진다() {
         // when & then
-        assertThatThrownBy(() -> service.complete("member-1", "ghost", Grade.GOOD))
+        assertThatThrownBy(() -> service.complete("member-1", "ghost", Grade.GOOD, null, null))
                 .isInstanceOf(ReviewCardNotFoundException.class);
     }
 
@@ -81,7 +81,7 @@ class ReviewCompletionServiceTest {
         cardRepository.save(ReviewCard.createFor("quiz-1", CREATED));
 
         // when & then
-        assertThatThrownBy(() -> service.complete("member-2", "quiz-1", Grade.GOOD))
+        assertThatThrownBy(() -> service.complete("member-2", "quiz-1", Grade.GOOD, null, null))
                 .isInstanceOf(ReviewCardAccessDeniedException.class);
         assertThat(logRepository.saved).isEmpty();
     }
@@ -93,7 +93,7 @@ class ReviewCompletionServiceTest {
         cardRepository.save(ReviewCard.createFor("quiz-1", CREATED));
 
         // when & then
-        assertThatThrownBy(() -> service.complete("member-1", "quiz-1", Grade.GOOD))
+        assertThatThrownBy(() -> service.complete("member-1", "quiz-1", Grade.GOOD, null, null))
                 .isInstanceOf(ReviewCardNotActiveException.class);
         assertThat(logRepository.saved).isEmpty();
     }

@@ -1,0 +1,218 @@
+package kr.moondeuk.api.review.report.application;
+
+import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.report.api.dto.FolderReportDetailResponse;
+import kr.moondeuk.api.review.report.api.dto.FolderReportListResponse;
+import kr.moondeuk.api.review.report.domain.FolderReport;
+import kr.moondeuk.api.review.report.domain.FolderReportRepository;
+import kr.moondeuk.api.review.report.exception.FolderReportAccessDeniedException;
+import kr.moondeuk.api.review.report.exception.FolderReportNotFoundException;
+import kr.moondeuk.api.review.report.repository.FolderReportQueryReader;
+import kr.moondeuk.api.review.report.repository.FolderReportQueryReader.SolvedQuizRow;
+import kr.moondeuk.api.review.topic.domain.Concept;
+import kr.moondeuk.api.review.topic.domain.ConceptRepository;
+import kr.moondeuk.api.review.topic.domain.Topic;
+import kr.moondeuk.api.review.topic.domain.TopicRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+// 리포트 조회(DEV-631). payload를 저장하지 않으므로 열 때마다 기간 내 review_log를 집계한다.
+// 정답 = GOOD·EASY(현 클라이언트는 객관식 정답→GOOD·오답→AGAIN 바이너리만 보낸다),
+// 퀴즈를 기간 내 여러 번 풀면 마지막 풀이가 정답 여부를 정한다.
+@Service
+public class FolderReportQueryService {
+
+    // 습관 지표의 "풀이한 날"은 사용자 체감 날짜 기준 — 서버는 UTC로 저장하므로 KST로 묶는다.
+    private static final ZoneId USER_ZONE = ZoneId.of("Asia/Seoul");
+    private static final String ACCESS_FULL = "FULL";
+
+    private final FolderReportRepository folderReportRepository;
+    private final QuizFolderRepository quizFolderRepository;
+    private final TopicRepository topicRepository;
+    private final ConceptRepository conceptRepository;
+    private final FolderReportQueryReader reader;
+
+    public FolderReportQueryService(FolderReportRepository folderReportRepository,
+                                    QuizFolderRepository quizFolderRepository,
+                                    TopicRepository topicRepository,
+                                    ConceptRepository conceptRepository,
+                                    FolderReportQueryReader reader) {
+        this.folderReportRepository = folderReportRepository;
+        this.quizFolderRepository = quizFolderRepository;
+        this.topicRepository = topicRepository;
+        this.conceptRepository = conceptRepository;
+        this.reader = reader;
+    }
+
+    @Transactional(readOnly = true)
+    public FolderReportListResponse list(String memberId, String folderId) {
+        List<QuizFolder> folders = folderId != null
+                ? quizFolderRepository.findById(folderId)
+                        .filter(folder -> folder.isOwnedBy(memberId)).stream().toList()
+                : quizFolderRepository.findAllByMemberId(memberId);
+
+        List<FolderReportListResponse.Item> items = folders.stream()
+                .flatMap(folder -> folderReportRepository.findAllByFolderId(folder.getId()).stream()
+                        .filter(report -> !report.isInProgress())
+                        .map(report -> {
+                            // 목록 행의 정답률 표기용 — 회독 수가 적어 리포트별 집계 비용은 미미하다.
+                            // 델타는 클라이언트가 같은 폴더의 연속 회독으로 계산한다.
+                            Aggregation counts = aggregate(folder.getId(),
+                                    report.getPeriodStart(), report.getCompletedAt());
+                            return new FolderReportListResponse.Item(report.getId(), folder.getId(),
+                                    folder.getName(), report.getCycleNo(), report.getPeriodStart(),
+                                    report.getCompletedAt(), report.getReadAt(),
+                                    counts.totalCount(), counts.correctCount());
+                        }))
+                .sorted(Comparator.comparing(FolderReportListResponse.Item::completedAt).reversed())
+                .toList();
+        return new FolderReportListResponse(items);
+    }
+
+    @Transactional
+    public FolderReportDetailResponse detail(String memberId, String reportId) {
+        FolderReport report = folderReportRepository.findById(reportId)
+                .orElseThrow(() -> new FolderReportNotFoundException(reportId));
+        QuizFolder folder = quizFolderRepository.findById(report.getFolderId())
+                .orElseThrow(() -> new FolderReportNotFoundException(reportId));
+        if (!folder.isOwnedBy(memberId)) {
+            throw new FolderReportAccessDeniedException(reportId);
+        }
+        if (report.isInProgress()) {
+            throw new FolderReportNotFoundException(reportId);
+        }
+
+        Aggregation current = aggregate(report.getFolderId(), report.getPeriodStart(), report.getCompletedAt());
+        Optional<Aggregation> previous = folderReportRepository.findAllByFolderId(report.getFolderId()).stream()
+                .filter(past -> past.getCycleNo() == report.getCycleNo() - 1 && !past.isInProgress())
+                .findFirst()
+                .map(past -> aggregate(past.getFolderId(), past.getPeriodStart(), past.getCompletedAt()));
+
+        if (report.getReadAt() == null) {
+            folderReportRepository.save(report.markRead(Instant.now()));
+        }
+        return buildResponse(report, folder, current, previous);
+    }
+
+    // --- 집계 ---
+
+    /** 기간 내 퀴즈별 마지막 풀이와 풀이한 날짜 묶음. */
+    private record Aggregation(Map<String, SolvedQuizRow> lastByQuiz, int solvedDays, int cycleNo,
+                               int totalCount, int correctCount, Map<String, int[]> byTopic) {
+    }
+
+    private Aggregation aggregate(String folderId, Instant from, Instant to) {
+        List<SolvedQuizRow> rows = reader.solvedInWindow(folderId, from, to);
+        Map<String, SolvedQuizRow> lastByQuiz = new LinkedHashMap<>();
+        rows.forEach(row -> lastByQuiz.put(row.quizId(), row));
+
+        int solvedDays = (int) rows.stream()
+                .map(row -> LocalDate.ofInstant(row.reviewedAt(), USER_ZONE))
+                .distinct().count();
+
+        // 주제별 [맞춘 수, 전체 수] — topicId null(V18 이전 퀴즈)은 한 묶음으로 둔다.
+        Map<String, int[]> byTopic = new LinkedHashMap<>();
+        int correct = 0;
+        for (SolvedQuizRow row : lastByQuiz.values()) {
+            int[] stat = byTopic.computeIfAbsent(row.topicId() == null ? "" : row.topicId(), k -> new int[2]);
+            stat[1]++;
+            if (isCorrect(row)) {
+                stat[0]++;
+                correct++;
+            }
+        }
+        return new Aggregation(lastByQuiz, solvedDays, 0, lastByQuiz.size(), correct, byTopic);
+    }
+
+    private static boolean isCorrect(SolvedQuizRow row) {
+        return "GOOD".equals(row.grade()) || "EASY".equals(row.grade());
+    }
+
+    // --- 응답 조립 ---
+
+    private FolderReportDetailResponse buildResponse(FolderReport report, QuizFolder folder,
+                                                     Aggregation current, Optional<Aggregation> previous) {
+        Map<String, String> topicTitles = topicRepository.findAllByFolderId(folder.getId()).stream()
+                .collect(Collectors.toMap(Topic::getId, Topic::getTitle));
+
+        List<FolderReportDetailResponse.TopicStat> topics = current.byTopic().entrySet().stream()
+                .map(entry -> {
+                    String topicId = entry.getKey().isEmpty() ? null : entry.getKey();
+                    int[] prev = previous.map(p -> p.byTopic().get(entry.getKey())).orElse(null);
+                    return new FolderReportDetailResponse.TopicStat(topicId,
+                            topicId == null ? null : topicTitles.get(topicId),
+                            entry.getValue()[1], entry.getValue()[0],
+                            prev == null ? null : prev[1], prev == null ? null : prev[0]);
+                })
+                .sorted(Comparator
+                        .comparingDouble((FolderReportDetailResponse.TopicStat stat) ->
+                                stat.totalCount() == 0 ? 1.0 : (double) stat.correctCount() / stat.totalCount())
+                        .thenComparing(stat -> Objects.requireNonNullElse(stat.title(), "")))
+                .toList();
+
+        List<FolderReportDetailResponse.WeakConcept> weakConcepts = buildWeakConcepts(folder.getId(), current, topics);
+
+        int periodDays = (int) ChronoUnit.DAYS.between(
+                LocalDate.ofInstant(report.getPeriodStart(), USER_ZONE),
+                LocalDate.ofInstant(report.getCompletedAt(), USER_ZONE)) + 1;
+
+        return new FolderReportDetailResponse(report.getId(), folder.getId(), folder.getName(),
+                report.getCycleNo(), report.getPeriodStart(), report.getCompletedAt(), report.getReadAt(),
+                ACCESS_FULL, current.totalCount(), current.correctCount(),
+                new FolderReportDetailResponse.Habit(current.solvedDays(), periodDays),
+                topics, weakConcepts,
+                previous.map(p -> new FolderReportDetailResponse.PreviousCycle(
+                        report.getCycleNo() - 1, p.totalCount(), p.correctCount())).orElse(null));
+    }
+
+    private List<FolderReportDetailResponse.WeakConcept> buildWeakConcepts(
+            String folderId, Aggregation current, List<FolderReportDetailResponse.TopicStat> sortedTopics) {
+        List<SolvedQuizRow> wrong = current.lastByQuiz().values().stream()
+                .filter(row -> !isCorrect(row)).toList();
+        if (wrong.isEmpty()) {
+            return List.of();
+        }
+
+        List<String> topicIds = topicRepository.findAllByFolderId(folderId).stream().map(Topic::getId).toList();
+        Map<String, Concept> conceptsById = conceptRepository.findAllByTopicIdIn(topicIds).stream()
+                .collect(Collectors.toMap(Concept::getId, Function.identity()));
+        Map<String, List<String>> choices = reader.choicesOf(wrong.stream().map(SolvedQuizRow::quizId).toList());
+
+        // 약점 카드는 주제 막대와 같은 순서(정답률 낮은 주제 먼저)로 보여준다.
+        Map<String, Integer> topicRank = new LinkedHashMap<>();
+        for (int i = 0; i < sortedTopics.size(); i++) {
+            topicRank.put(sortedTopics.get(i).topicId() == null ? "" : sortedTopics.get(i).topicId(), i);
+        }
+        return wrong.stream()
+                .sorted(Comparator
+                        .comparingInt((SolvedQuizRow row) ->
+                                topicRank.getOrDefault(row.topicId() == null ? "" : row.topicId(), Integer.MAX_VALUE))
+                        .thenComparing(SolvedQuizRow::question))
+                .map(row -> {
+                    Concept concept = row.conceptId() == null ? null : conceptsById.get(row.conceptId());
+                    return new FolderReportDetailResponse.WeakConcept(
+                            row.topicId(),
+                            concept == null ? null : concept.getId(),
+                            concept == null ? null : concept.getName(),
+                            concept == null ? null : concept.getDefinition(),
+                            row.quizId(), row.question(),
+                            choices.getOrDefault(row.quizId(), List.of()),
+                            row.answerNumber(), row.selectedChoice(), row.evidenceSentence());
+                })
+                .toList();
+    }
+}

@@ -8,6 +8,8 @@ public interface FolderReportRepository {
     /** 시작·완료·읽음 모두 같은 행에 반영한다(upsert). */
     FolderReport save(FolderReport report);
 
+    Optional<FolderReport> findById(String reportId);
+
     /** 진행 중 획독(completed_at IS NULL). 폴더당 하나. */
     Optional<FolderReport> findInProgress(String folderId);
 

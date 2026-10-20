@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.reviewcard.application;
 import kr.moondeuk.api.review.reviewlog.domain.Grade;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
 import kr.moondeuk.api.review.reviewlog.domain.ReviewLog;
+import kr.moondeuk.api.review.reviewlog.domain.ReviewSource;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewScheduler;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAccessDeniedException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAlreadyReviewedException;
@@ -43,7 +44,8 @@ public class ReviewCompletionService {
     }
 
     @Transactional
-    public void complete(String memberId, String quizId, Grade grade) {
+    public void complete(String memberId, String quizId, Grade grade,
+                         String selectedChoice, ReviewSource source) {
         QuizReviewAccess access = accessReader.findByQuizId(quizId)
                 .orElseThrow(() -> new ReviewCardNotFoundException(quizId));     // 404
         if (!access.ownedBy(memberId)) {
@@ -68,6 +70,6 @@ public class ReviewCompletionService {
         if (!reviewCardRepository.saveIfDueUnchanged(updated, dueBefore)) {
             throw new ReviewCardAlreadyReviewedException(quizId);                 // 409
         }
-        reviewLogRepository.save(ReviewLog.of(quizId, grade, dueBefore, now));
+        reviewLogRepository.save(ReviewLog.of(quizId, grade, dueBefore, now, selectedChoice, source));
     }
 }
