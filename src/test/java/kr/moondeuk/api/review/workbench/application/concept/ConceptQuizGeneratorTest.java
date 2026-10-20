@@ -20,11 +20,11 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizGenerator.Call;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizGenerator.ConceptQuizResult;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizGenerator.Generation;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.Concept;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.ConceptGroup;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.LinkError;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.Concept;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.ConceptGroup;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.LinkError;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import kr.moondeuk.api.support.ConceptPrompts;
 
 // 담당 개념 생성 — 그룹별 한 호출, conceptIndex 검증(버리지 않고 표시), 개념당 N 초과는 overflow, 정제는 운영 규칙

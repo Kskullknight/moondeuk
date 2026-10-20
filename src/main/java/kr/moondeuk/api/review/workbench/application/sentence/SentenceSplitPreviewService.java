@@ -4,6 +4,8 @@ import java.util.List;
 
 import org.springframework.stereotype.Service;
 
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunker;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunkOptions;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;

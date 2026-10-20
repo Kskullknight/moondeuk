@@ -10,18 +10,18 @@ import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Component;
 
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunkOptions;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunker;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunking;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunking.SentenceChunk;
-import kr.moondeuk.api.review.workbench.application.staged.StagedChunkRunner;
-import kr.moondeuk.api.review.workbench.application.staged.StagedModels;
-import kr.moondeuk.api.review.workbench.application.staged.StagedOptions;
-import kr.moondeuk.api.review.workbench.application.staged.StagedPromptDefaults;
-import kr.moondeuk.api.review.workbench.application.staged.StagedPrompts;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunkOptions;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunker;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunking;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunking.SentenceChunk;
+import kr.moondeuk.api.review.generation.application.staged.StagedChunkRunner;
+import kr.moondeuk.api.review.generation.application.staged.StagedModels;
+import kr.moondeuk.api.review.generation.application.staged.StagedOptions;
+import kr.moondeuk.api.review.generation.application.staged.StagedPromptDefaults;
+import kr.moondeuk.api.review.generation.application.staged.StagedPrompts;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome;
 import lombok.extern.slf4j.Slf4j;
 
 // 워크벤치 슬롯용 단계 파이프라인 — 단계 파이프라인 탭(/api/dev/staged)과 같은 꼬리(문장 청킹 → 청크별 개념 → 생성 → LLM 필터)를
@@ -54,7 +54,7 @@ public class StagedPipeline implements QuizPipeline {
 
     @Override
     public PipelineResult run(List<Chunk> chunks, PipelineContext context) {
-        SentenceChunkOptions chunkOptions = SentenceChunkOptions.from(context);
+        SentenceChunkOptions chunkOptions = context.sentenceChunkOptions();
         int maxConcepts = context.intOption("maxConceptsPerChunk", StagedOptions.DEFAULT_MAX_CONCEPTS_PER_CHUNK);
         int perConcept = context.intOption("quizzesPerConcept", StagedOptions.DEFAULT_QUIZZES_PER_CONCEPT);
         Integer keepPerConcept = context.intOptionOrNull("keepPerConcept");

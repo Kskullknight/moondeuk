@@ -24,17 +24,17 @@ import org.springframework.core.task.SyncTaskExecutor;
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunker;
-import kr.moondeuk.api.review.workbench.application.staged.ConceptStage;
-import kr.moondeuk.api.review.workbench.application.staged.FilterStage;
-import kr.moondeuk.api.review.workbench.application.staged.GenerateStage;
-import kr.moondeuk.api.review.workbench.application.staged.StagedChunkRunner;
-import kr.moondeuk.api.review.workbench.application.staged.StagedPrompts;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunker;
+import kr.moondeuk.api.review.generation.application.staged.ConceptStage;
+import kr.moondeuk.api.review.generation.application.staged.FilterStage;
+import kr.moondeuk.api.review.generation.application.staged.GenerateStage;
+import kr.moondeuk.api.review.generation.application.staged.StagedChunkRunner;
+import kr.moondeuk.api.review.generation.application.staged.StagedPrompts;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult.GeneratedQuiz;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult.Group;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.Concept;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.FilterVerdict;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.FilterVerdict;
 import kr.moondeuk.api.support.StagedPromptsSupport;
 
 // 슬롯용 단계 파이프라인 — 워크벤치 청크를 문장 청킹한 뒤 청크마다 개념 → 생성 → 필터(목)를 돌리고, 개념 실험과 같은
@@ -73,8 +73,8 @@ class StagedPipelineTest {
         return Map.of("percentile", 50, "minFragmentChars", 1, "minChars", 1);
     }
 
-    private static kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.GeneratedQuiz quiz(String q, Integer concept) {
-        return new kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.GeneratedQuiz(q, "정답",
+    private static kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz quiz(String q, Integer concept) {
+        return new kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz(q, "정답",
                 List.of("정답", "오답1", "오답2", "오답3"), concept, false);
     }
 

@@ -12,20 +12,20 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
-import kr.moondeuk.api.review.workbench.application.staged.StagedModels;
-import kr.moondeuk.api.review.workbench.application.staged.StagedOptions;
-import kr.moondeuk.api.review.workbench.application.staged.StagedPrompts;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.ChunkStatus;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.Concept;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.FilterVerdict;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.GeneratedQuiz;
+import kr.moondeuk.api.review.generation.application.staged.StagedModels;
+import kr.moondeuk.api.review.generation.application.staged.StagedOptions;
+import kr.moondeuk.api.review.generation.application.staged.StagedPrompts;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.ChunkStatus;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.FilterVerdict;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.ChunkText;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.Chunking;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.Settings;
-import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.Transcription;
-import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.Window;
+import kr.moondeuk.api.review.generation.domain.staged.StagedTranscription;
+import kr.moondeuk.api.review.generation.domain.staged.StagedTranscription.Window;
 
 // 단계 파이프라인 실행을 API 응답 형태 JSON 으로 저장·복원 — 재기동 후에도 runId 로 지난 실행을 연다. 파일명은 runId 라
 // 경로 문자가 든 runId 는 읽지 않는다.
@@ -37,7 +37,7 @@ class StagedRunFileStoreTest {
     private static StagedRun completedRun() {
         Settings settings = new Settings(StagedOptions.of(5, 1, 90.0, 3000, 200, 10, 2, 2, 2, 2),
                 new StagedModels("t", "c", "g", "f"), new StagedPrompts("ts", "페이지 {n}장", "cs", "cu", "gs", "gu", "fs", "fu"));
-        Transcription transcription = new Transcription(
+        StagedTranscription transcription = new StagedTranscription(
                 List.of(new Window(1, 5, 10, false, 3L), new Window(5, 9, 0, true, 2L)), "전사본", 3, 5L,
                 List.of(new LlmCallRecord("transcribe", 1, "t", 10, 5, 3L), new LlmCallRecord("transcribe", 2, "t", 10, 0, 2L)));
         Chunking chunking = new Chunking(4, 0.5, 90.0, List.of(0.1, 0.6, 0.2), List.of(1),

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.workbench.domain.Violation.Source;
 

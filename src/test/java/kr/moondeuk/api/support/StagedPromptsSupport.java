@@ -2,7 +2,7 @@ package kr.moondeuk.api.support;
 
 import org.springframework.core.io.ClassPathResource;
 
-import kr.moondeuk.api.review.workbench.application.staged.StagedPromptDefaults;
+import kr.moondeuk.api.review.generation.application.staged.StagedPromptDefaults;
 
 // 실제 classpath 템플릿으로 단계 파이프라인 기본 프롬프트를 만드는 테스트 팩토리 (ConceptPrompts 와 같은 방식)
 public final class StagedPromptsSupport {

@@ -26,6 +26,14 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.task.SyncTaskExecutor;
 
+import kr.moondeuk.api.review.generation.application.staged.ConceptStage;
+import kr.moondeuk.api.review.generation.application.staged.GenerateStage;
+import kr.moondeuk.api.review.generation.application.staged.FilterStage;
+import kr.moondeuk.api.review.generation.application.staged.TranscribeStage;
+import kr.moondeuk.api.review.generation.application.staged.StagedChunkRunner;
+import kr.moondeuk.api.review.generation.application.staged.StagedModels;
+import kr.moondeuk.api.review.generation.application.staged.StagedOptions;
+import kr.moondeuk.api.review.generation.application.staged.StagedPrompts;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
@@ -36,20 +44,20 @@ import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.exception.TranscriptionEmptyException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunker;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunker;
 import kr.moondeuk.api.review.workbench.application.staged.StagedRunService.StartStagedRun;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.ChunkStatus;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.Concept;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.FilterVerdict;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.GeneratedQuiz;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.ChunkStatus;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.FilterVerdict;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.FinalQuiz;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.Settings;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.StagedStatus;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.Summary;
-import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.Transcription;
-import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.Window;
+import kr.moondeuk.api.review.generation.domain.staged.StagedTranscription;
+import kr.moondeuk.api.review.generation.domain.staged.StagedTranscription.Window;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunAccessDeniedException;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunNotFoundException;
 import kr.moondeuk.api.review.workbench.infrastructure.StagedRunFileStore;
@@ -100,7 +108,7 @@ class StagedRunServiceTest {
         when(contentRepository.findById("pdf-2")).thenReturn(Optional.of(OTHERS));
         when(contentRepository.findById("missing")).thenReturn(Optional.empty());
         when(embeddingClient.embedAll(anyList())).thenReturn(List.of(X, X, Y, Y));
-        when(transcribeStage.run(any(), any(), any(), anyString())).thenReturn(new Transcription(
+        when(transcribeStage.run(any(), any(), any(), anyString())).thenReturn(new StagedTranscription(
                 List.of(new Window(1, 5, TRANSCRIPT.length(), false, 1L)), TRANSCRIPT, TRANSCRIPT.length(), 1L,
                 List.of(CALL)));
     }

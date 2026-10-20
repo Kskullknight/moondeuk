@@ -11,7 +11,7 @@ import kr.moondeuk.api.content.exception.SourceConversionException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3ObjectReader;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
-import kr.moondeuk.api.content.infrastructure.office.SlidePdfRenderer;
+import kr.moondeuk.api.content.infrastructure.office.OfficePdfRenderer;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -38,7 +38,7 @@ public class FileUploadService {
     private final UploadLimitPolicy uploadLimitPolicy;
     private final S3ObjectReader objectReader;
     private final S3ContentWriter contentWriter;
-    private final SlidePdfRenderer slidePdfRenderer;
+    private final OfficePdfRenderer slidePdfRenderer;
     private final MeterRegistry meterRegistry;
 
     // 클라이언트 직접 업로드용 프리사인드 PUT URL을 발급한다. 이 시점엔 DB에 저장하지 않는다.
@@ -107,7 +107,7 @@ public class FileUploadService {
         String outcome = "success";
         try {
             byte[] original = objectReader.read(originalKey);
-            SlidePdfRenderer.RenderedPdf pdf;
+            OfficePdfRenderer.RenderedPdf pdf;
             try {
                 pdf = slidePdfRenderer.render(fileType, original);
             } catch (SourceConversionException e) {

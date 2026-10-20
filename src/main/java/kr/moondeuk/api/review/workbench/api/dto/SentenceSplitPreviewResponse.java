@@ -4,10 +4,10 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.IntStream;
 
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunkOptions;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunking;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunkOptions;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunking;
 import kr.moondeuk.api.review.workbench.application.sentence.SentenceSplitPreview;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 
 // 문장 청킹 추적 응답 — 문장(원본 청크·페이지·다음 경계 거리·컷 여부) → 거리·임계·컷 → 청크(문장 범위·원본 청크·전문) 순으로
 // 한 경계가 왜 컷이 됐는지 따라갈 수 있게 평탄화한다. distances[i] 는 문장 i|i+1 경계, cut 은 그 경계가 최종 컷인지.

@@ -15,7 +15,7 @@ import kr.moondeuk.api.review.workbench.api.dto.StagedDefaultsResponse;
 import kr.moondeuk.api.review.workbench.api.dto.StagedRunResponse;
 import kr.moondeuk.api.review.workbench.api.dto.StagedRunStartedResponse;
 import kr.moondeuk.api.review.workbench.api.dto.StartStagedRunRequest;
-import kr.moondeuk.api.review.workbench.application.staged.StagedPromptDefaults;
+import kr.moondeuk.api.review.generation.application.staged.StagedPromptDefaults;
 import kr.moondeuk.api.review.workbench.application.staged.StagedRunService;
 import kr.moondeuk.api.shared.config.DevApi;
 

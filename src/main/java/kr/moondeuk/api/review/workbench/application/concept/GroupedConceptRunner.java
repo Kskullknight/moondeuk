@@ -12,7 +12,7 @@ import kr.moondeuk.api.review.workbench.application.concept.ConceptMerger.Merged
 import kr.moondeuk.api.review.workbench.application.concept.ConceptPromptProvider.CandidateConcept;
 import kr.moondeuk.api.review.workbench.application.concept.GroupConceptExtractor.Extraction;
 import kr.moondeuk.api.review.workbench.application.pipeline.PipelineContext;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
 
 // 임베딩 분할 갈래(클러스터링·시멘틱)의 공통 꼬리 — 구간(조각 묶음)이 정해진 뒤 구간별 개념 추출 → 전역 병합 → 담당 개념 생성

@@ -18,6 +18,9 @@ import java.util.Optional;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunker;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunking;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunkOptions;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
@@ -26,7 +29,7 @@ import kr.moondeuk.api.review.generation.application.SplitPreviewService;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
-import kr.moondeuk.api.review.workbench.domain.BoundaryPlan;
+import kr.moondeuk.api.review.generation.domain.sentence.BoundaryPlan;
 
 // 문장 청킹 미리보기 — 파일 형식에 따라 원본 청크를 만들고(md·txt 분할 / pdf·ppt·pptx 텍스트 변환) 청커에 넘긴다. 저장 없음.
 class SentenceSplitPreviewServiceTest {

@@ -18,7 +18,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.ConceptNode;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptPromptProvider.CandidateConcept;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import lombok.extern.slf4j.Slf4j;
 
 // 구간별 개념 추출(클러스터링·시멘틱 갈래) — 구간(조각 묶음)마다 지식 노드 추출 호출(CONCEPT_NODE_SCHEMA)을 병렬로 돌려

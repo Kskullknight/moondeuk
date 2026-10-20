@@ -6,6 +6,8 @@ import java.util.List;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import kr.moondeuk.api.review.generation.application.staged.StagedJson;
+import kr.moondeuk.api.review.generation.application.staged.StagedJson.ConceptQuiz;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.workbench.domain.QuizRule;
@@ -18,6 +20,7 @@ import kr.moondeuk.api.review.workbench.domain.Violation.Source;
 public final class ConceptJson {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final StagedJson stagedJson = new StagedJson();
 
     // 구간별 지식 노드 추출 응답의 노드 하나 — title 이 개념명, 나머지는 definition 으로 합친다(ConceptNode.definition)
     public record ConceptNode(String title, String summary, List<String> keyMechanisms, List<String> tradeOffs) {
@@ -53,19 +56,6 @@ public final class ConceptJson {
     }
 
     public record Segmentation(String learningGoal, List<SegmentedConcept> concepts) {
-    }
-
-    // 담당 개념 생성 응답의 문항 하나 — conceptIndex 가 없거나 정수가 아니면 null. negative 는 부정형 표기(없으면 false).
-    // evidence 는 근거 원문(단계 파이프라인 스키마만 받는다, 없으면 빈 문자열)
-    public record ConceptQuiz(Integer conceptIndex, QuizCommand quiz, boolean negative, String evidence) {
-
-        public ConceptQuiz(Integer conceptIndex, QuizCommand quiz, boolean negative) {
-            this(conceptIndex, quiz, negative, "");
-        }
-
-        public ConceptQuiz(Integer conceptIndex, QuizCommand quiz) {
-            this(conceptIndex, quiz, false);
-        }
     }
 
     // 규칙 판정 응답의 문항 하나 — quiz 는 프롬프트의 [문항 n] 번호(1-base), violations 는 JUDGE 출처 위반
@@ -150,46 +140,14 @@ public final class ConceptJson {
         return new Segmentation(text(root, "learningGoal"), concepts);
     }
 
+    // 단계 파이프라인과 같은 생성 응답 스키마 — 파서는 StagedJson 한 곳에 둔다
     public List<ConceptQuiz> parseQuizzes(String json) {
-        JsonNode root = read(json);
-        List<ConceptQuiz> quizzes = new ArrayList<>();
-        for (JsonNode node : array(root, "quizzes")) {
-            if (!node.isObject()) {
-                continue;
-            }
-            JsonNode choicesNode = node.get("choices");
-            List<String> choices = new ArrayList<>();
-            if (choicesNode != null && choicesNode.isArray()) {
-                for (JsonNode choice : choicesNode) {
-                    choices.add(choice.isTextual() ? choice.asText() : "");
-                }
-            }
-            JsonNode indexNode = node.get("conceptIndex");
-            Integer conceptIndex = indexNode != null && indexNode.isIntegralNumber() ? indexNode.intValue() : null;
-            JsonNode negativeNode = node.get("negative");
-            boolean negative = negativeNode != null && negativeNode.isBoolean() && negativeNode.booleanValue();
-            quizzes.add(new ConceptQuiz(conceptIndex,
-                    new QuizCommand(text(node, "question"), text(node, "answer"), choices), negative,
-                    text(node, "evidence")));
-        }
-        return quizzes;
+        return stagedJson.parseQuizzes(json);
     }
 
-    // "개념명: 한 줄 정의" → [개념명, 정의]. 구분자가 없으면 전체가 개념명, 정의는 빈 문자열
+    // "개념명: 한 줄 정의" → [개념명, 정의] (StagedJson.splitNameDefinition)
     public static String[] splitNameDefinition(String line) {
-        String stripped = line == null ? "" : line.strip();
-        int colon = stripped.indexOf(':');
-        if (colon < 0) {
-            colon = stripped.indexOf('：');
-        }
-        if (colon < 0) {
-            return new String[] {stripped, ""};
-        }
-        if (colon == 0) {
-            // 이름 없이 정의만 온 줄 — 이름이 비어 상위가 버린다
-            return new String[] {"", stripped.substring(1).strip()};
-        }
-        return new String[] {stripped.substring(0, colon).strip(), stripped.substring(colon + 1).strip()};
+        return StagedJson.splitNameDefinition(line);
     }
 
     private JsonNode read(String json) {

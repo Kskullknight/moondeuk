@@ -12,7 +12,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptOptions;
 import kr.moondeuk.api.review.workbench.application.concept.GroupedConceptRunner;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
 import lombok.extern.slf4j.Slf4j;
 

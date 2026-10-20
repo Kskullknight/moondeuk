@@ -1,8 +1,8 @@
 package kr.moondeuk.api.review.workbench.application.concept;
 
 import kr.moondeuk.api.review.workbench.application.pipeline.PipelineContext;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Unit;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Unit;
 
 // 개념 파이프라인 세 갈래의 공통 슬롯 옵션 — 조각 단위·최소 길이·개념당 문항 수·구간당 추출 상한·생성 프롬프트 버전·과생성 배수·판정.
 // 기본값: 단락(사용자 결정 10/14)·80자·개념당 3문항·구간당 최대 3개념·v4(운영 생성 시스템 프롬프트)·2배 과생성·판정 켬.

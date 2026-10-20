@@ -22,8 +22,8 @@ import kr.moondeuk.api.review.workbench.application.concept.ConceptPromptProvide
 import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizGenerator.Call;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizGenerator.ConceptQuizResult;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizGenerator.Generation;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.Concept;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.Concept;
 import kr.moondeuk.api.review.workbench.domain.QuizRuleChecker;
 import kr.moondeuk.api.review.workbench.domain.QuizSelection;
 import kr.moondeuk.api.review.workbench.domain.QuizSelection.Decision;

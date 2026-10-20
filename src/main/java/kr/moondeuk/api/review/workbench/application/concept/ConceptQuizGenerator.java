@@ -20,12 +20,12 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
-import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.ConceptQuiz;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.Concept;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.ConceptGroup;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.LinkError;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.application.staged.StagedJson.ConceptQuiz;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.Concept;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.ConceptGroup;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.LinkError;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import lombok.extern.slf4j.Slf4j;
 
 // 담당 개념 생성 — 그룹(조각 묶음)마다 그 그룹의 개념 목록과 "개념당 정확히 N개" 지시를 붙여 한 번 호출하고, 문항마다

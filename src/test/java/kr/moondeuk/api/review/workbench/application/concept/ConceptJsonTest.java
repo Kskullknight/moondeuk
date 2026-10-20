@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.ConceptNode;
-import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.ConceptQuiz;
+import kr.moondeuk.api.review.generation.application.staged.StagedJson.ConceptQuiz;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.MergeGroup;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.Segmentation;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.Verdict;

@@ -18,7 +18,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptOptions;
 import kr.moondeuk.api.review.workbench.application.concept.GroupedConceptRunner;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
 
 // 갈래 2 — 조각 임베딩의 경계 거리로 순서를 지키는 구간을 만들어 공통 꼬리(runner)에 넘긴다

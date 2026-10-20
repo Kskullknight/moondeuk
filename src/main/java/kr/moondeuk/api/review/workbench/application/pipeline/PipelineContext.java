@@ -4,6 +4,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunkOptions;
+
 // 파이프라인 실행 입력 — chunkEmbeddings는 지연·메모이즈된 공유 임베딩(임베딩을 안 쓰는 baseline은 비용을 안 낸다).
 // summaryModelId·generationModelId는 실행 단위 기본 모델(WorkbenchRunService 가 비면 운영 생성 모델로 채운다 — null 이 아니다, DEV-596). options는 이 슬롯의 오버라이드 —
 // 호출 역할별 모델은 options[summaryModelId|generationModelId|importanceModelId|conceptModelId|verifyModelId]가 실행 단위 값을 덮어쓴다(아래 *Model()).
@@ -41,6 +43,12 @@ public record PipelineContext(
             return Double.parseDouble(text.trim());
         }
         return null;
+    }
+
+    // 문장 청킹 슬롯 옵션(percentile·maxChars·minChars·minFragmentChars·window) — 비면 SentenceChunkOptions 기본값
+    public SentenceChunkOptions sentenceChunkOptions() {
+        return SentenceChunkOptions.of(doubleOptionOrNull("percentile"), intOptionOrNull("maxChars"),
+                intOptionOrNull("minChars"), intOptionOrNull("minFragmentChars"), intOptionOrNull("window"));
     }
 
     // "true"/"false" 문자열도 허용 — 폼 입력이 문자열로 올 수 있다

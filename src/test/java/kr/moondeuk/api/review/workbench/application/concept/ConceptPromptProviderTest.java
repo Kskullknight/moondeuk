@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptPromptProvider.VerifyQuiz;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.Concept;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.Concept;
 import kr.moondeuk.api.support.ConceptPrompts;
 
 // 판정 사용자 프롬프트 — 원문·담당 개념·규칙표·번호 붙인 문항(보기 순서 그대로, 정답, 부정형 표기)이 한 호출에 다 들어간다

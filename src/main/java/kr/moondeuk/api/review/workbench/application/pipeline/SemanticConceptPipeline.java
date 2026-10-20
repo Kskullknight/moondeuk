@@ -12,11 +12,11 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptOptions;
 import kr.moondeuk.api.review.workbench.application.concept.GroupedConceptRunner;
-import kr.moondeuk.api.review.workbench.domain.BoundaryPlan;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.domain.sentence.BoundaryPlan;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
-import kr.moondeuk.api.review.workbench.domain.SegmentBoundaryDetector;
-import kr.moondeuk.api.review.workbench.domain.WindowDistances;
+import kr.moondeuk.api.review.generation.domain.sentence.SegmentBoundaryDetector;
+import kr.moondeuk.api.review.generation.domain.sentence.WindowDistances;
 import lombok.extern.slf4j.Slf4j;
 
 // 갈래 2 — 시멘틱 청킹으로 개념 형성. 조각(기본 단락)을 임베딩해 의미가 변하는 경계에서 끊어 순서를 지키는 구간을 만들고,

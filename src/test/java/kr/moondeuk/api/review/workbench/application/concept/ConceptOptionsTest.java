@@ -9,7 +9,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import kr.moondeuk.api.review.workbench.application.pipeline.PipelineContext;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Unit;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Unit;
 
 // 개념 파이프라인 공통 옵션 — 과생성 배수·판정 켬/끔 추가(기본 2배·켬). 생성 요청 수 = 개념당 문항 × 배수
 class ConceptOptionsTest {

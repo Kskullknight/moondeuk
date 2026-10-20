@@ -11,10 +11,10 @@ import kr.moondeuk.api.review.generation.application.dto.SegmentGeneration;
 import kr.moondeuk.api.review.generation.application.dto.SegmentGeneration.SegmentQuizzes;
 import kr.moondeuk.api.review.generation.application.dto.SegmentSpec;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunkOptions;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunker;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunking;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunking.SentenceChunk;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunkOptions;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunker;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunking;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunking.SentenceChunk;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult.GeneratedQuiz;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult.Group;
@@ -41,7 +41,7 @@ public class SentencePipeline implements QuizPipeline {
 
     @Override
     public PipelineResult run(List<Chunk> chunks, PipelineContext context) {
-        SentenceChunking chunking = chunker.chunk(chunks, SentenceChunkOptions.from(context));
+        SentenceChunking chunking = chunker.chunk(chunks, context.sentenceChunkOptions());
 
         // 세그먼트 = 새 청크. 생성기는 "청크 목록 + [i, i+1) 범위" 로 받아 청크 원문을 그대로 쓴다
         List<Chunk> segmentChunks = chunking.chunks().stream().map(c -> Chunk.of(c.text())).toList();

@@ -32,7 +32,7 @@ public class PlainTextSplitter implements FileSplitter {
         return strategy.split(decode(contentReader.download(content.getUrl())));
     }
 
-    static String decode(byte[] bytes) {
+    public static String decode(byte[] bytes) {
         int offset = hasUtf8Bom(bytes) ? 3 : 0;
         ByteBuffer buffer = ByteBuffer.wrap(bytes, offset, bytes.length - offset);
         try {

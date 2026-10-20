@@ -19,7 +19,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptPromptProvider.CandidateConcept;
 import kr.moondeuk.api.review.workbench.application.concept.GroupConceptExtractor.Extraction;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import kr.moondeuk.api.support.ConceptPrompts;
 
 // 구간별 개념 추출 — 구간마다 지식 노드 추출 호출(CONCEPT_NODE_SCHEMA)을 돌려 병합 전 후보를 구간 순으로 번호 매긴다

@@ -439,7 +439,7 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
 
         @Test
         // 변환이 LibreOffice 서브프로세스라 soffice 없는 로컬(macOS)에서는 스킵 — CI·배포 이미지에는 설치돼 있어 항상 돈다
-        @EnabledIf("kr.moondeuk.api.content.infrastructure.office.SlidePdfRendererTest#sofficeAvailable")
+        @EnabledIf("kr.moondeuk.api.content.infrastructure.office.OfficePdfRendererTest#sofficeAvailable")
         void complete는_pptx를_렌더링_PDF로_저장하고_fileType_PDF와_pdf_URL을_반환한다() throws Exception {
             // given: presign 키에 실제 pptx 바이트를 올려 둔다(실 렌더러 경유)
             String accessToken = login("sub-complete-pptx");

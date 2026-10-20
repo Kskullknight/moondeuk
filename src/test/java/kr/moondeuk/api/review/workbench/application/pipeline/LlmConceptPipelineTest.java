@@ -25,7 +25,7 @@ import kr.moondeuk.api.review.workbench.application.concept.ConceptPromptProvide
 import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizGenerator;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizVerifier;
 import kr.moondeuk.api.review.workbench.application.pipeline.LlmConceptPipeline.Planned;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
 import kr.moondeuk.api.support.ConceptPrompts;
 

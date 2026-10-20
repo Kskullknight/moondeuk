@@ -19,7 +19,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptMerger.Merged;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptPromptProvider.CandidateConcept;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan;
 import kr.moondeuk.api.support.ConceptPrompts;
 
 // 전역 개념 병합 — LLM 묶음 응답을 검증해 최종 ConceptPlan 을 만든다

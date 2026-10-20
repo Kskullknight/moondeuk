@@ -18,7 +18,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.workbench.application.concept.GroupedConceptRunner;
 import kr.moondeuk.api.review.workbench.application.pipeline.ClusterConceptPipeline.KChoice;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
 
 // 갈래 1 — 조각 임베딩을 순서 무관하게 k 묶음으로 모아 공통 꼬리(runner)에 넘긴다

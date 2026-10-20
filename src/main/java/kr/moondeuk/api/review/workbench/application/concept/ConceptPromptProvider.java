@@ -15,8 +15,8 @@ import org.springframework.stereotype.Component;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.workbench.domain.QuizRule;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.Concept;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.Concept;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 
 // 개념 단위 실험(워크벤치) 프롬프트 — 구간별 개념 추출·전역 병합·LLM 개념 분할·담당 개념 생성 지시.
 // 생성 시스템·사용자 프롬프트는 운영 v4(QuizPromptProvider)를 그대로 쓰고 지시문만 덧붙인다 — 다른 파이프라인과 조건 통일.

@@ -4,13 +4,15 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome;
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
-import kr.moondeuk.api.review.workbench.application.staged.StagedModels;
-import kr.moondeuk.api.review.workbench.application.staged.StagedOptions;
-import kr.moondeuk.api.review.workbench.application.staged.StagedPrompts;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.ChunkStatus;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.FilterVerdict;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.GeneratedQuiz;
+import kr.moondeuk.api.review.generation.application.staged.StagedModels;
+import kr.moondeuk.api.review.generation.application.staged.StagedOptions;
+import kr.moondeuk.api.review.generation.application.staged.StagedPrompts;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.ChunkStatus;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.FilterVerdict;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
+import kr.moondeuk.api.review.generation.domain.staged.StagedTranscription;
 
 // 단계 파이프라인 실행 1건 — 불변. 전사 → 청킹 → 청크 결과 순으로 채워지고 전이는 새 인스턴스를 만들어 레지스트리가 원자 교체한다
 // (청크 병렬 실행이 서로의 갱신을 덮지 않게). chunks 는 청크 번호(1-base) 순서를 보존하고 청킹 반영 시 모두 RUNNING 으로 채워진다.
@@ -22,7 +24,7 @@ public record StagedRun(
         String label,
         Settings settings,
         StagedStatus status,
-        Transcription transcription,
+        StagedTranscription transcription,
         Chunking chunking,
         List<ChunkOutcome> chunks,
         Instant createdAt,
@@ -32,26 +34,6 @@ public record StagedRun(
 ) {
 
     public enum StagedStatus { RUNNING, COMPLETED, FAILED }
-
-    // 전사 창 하나 — chars 는 받아 적은 글자 수, blank 는 빈 창(전사본에서 제외)
-    // returnedPages: 창 호출 응답의 페이지 항목 수(모르면 -1). perPage: 항목 수가 보낸 쪽수보다 적어(모델이 페이지를 건너뜀) 쪽별로
-    // 다시 전사했는지 — 그러면 chars·durationMs 는 쪽별 재전사 결과·합계
-    public record Window(int pageStart, int pageEnd, int chars, boolean blank, long durationMs, int returnedPages,
-                         boolean perPage) {
-
-        public Window(int pageStart, int pageEnd, int chars, boolean blank, long durationMs) {
-            this(pageStart, pageEnd, chars, blank, durationMs, -1, false);
-        }
-    }
-
-    // 전사 단계 산출물 — text 는 비지 않은 창을 빈 줄로 이어 붙인 전사본 1개
-    public record Transcription(List<Window> windows, String text, int chars, long durationMs,
-                                List<LlmCallRecord> calls) {
-        public Transcription {
-            windows = windows == null ? List.of() : List.copyOf(windows);
-            calls = calls == null ? List.of() : List.copyOf(calls);
-        }
-    }
 
     // 청크 하나의 원문 — index 1-base, sentenceStart/End 는 문장 범위 [start, end) 0-base
     public record ChunkText(int index, int chars, int sentenceStart, int sentenceEnd, String text) {
@@ -102,7 +84,7 @@ public record StagedRun(
                 now, null, null, null);
     }
 
-    public StagedRun withTranscription(Transcription transcription) {
+    public StagedRun withTranscription(StagedTranscription transcription) {
         return new StagedRun(runId, memberId, fileId, label, settings, status, transcription, chunking, chunks,
                 createdAt, finishedAt, error, persistError);
     }

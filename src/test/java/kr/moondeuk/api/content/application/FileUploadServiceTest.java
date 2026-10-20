@@ -9,7 +9,7 @@ import kr.moondeuk.api.content.exception.FileNotUploadedException;
 import kr.moondeuk.api.content.exception.FileSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.SourceConversionException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
-import kr.moondeuk.api.content.infrastructure.office.SlidePdfRenderer;
+import kr.moondeuk.api.content.infrastructure.office.OfficePdfRenderer;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.support.FakeS3ContentWriter;
 import kr.moondeuk.api.support.FakeS3ObjectReader;
@@ -35,7 +35,7 @@ class FileUploadServiceTest {
     FakeS3UploadUrlIssuer uploadUrlIssuer;
     FakeS3ObjectReader objectReader;
     FakeS3ContentWriter contentWriter;
-    StubSlidePdfRenderer slideRenderer;
+    StubOfficePdfRenderer slideRenderer;
     SimpleMeterRegistry meterRegistry;
     FileUploadService fileUploadService;
 
@@ -47,7 +47,7 @@ class FileUploadServiceTest {
         uploadUrlIssuer.objectPresent = false;
         objectReader = new FakeS3ObjectReader();
         contentWriter = new FakeS3ContentWriter();
-        slideRenderer = new StubSlidePdfRenderer();
+        slideRenderer = new StubOfficePdfRenderer();
         meterRegistry = new SimpleMeterRegistry();
         fileUploadService = new FileUploadService(contentRepository, uploadUrlIssuer,
                 new UploadLimitPolicy(SOURCE_SIZE_LIMIT), objectReader, contentWriter, slideRenderer, meterRegistry);
@@ -274,7 +274,7 @@ class FileUploadServiceTest {
         void pptx는_렌더링_PDF를_저장하고_Content는_그_PDF를_가리킨다() {
             // given
             PresignedUpload issued = presignedPptx();
-            slideRenderer.result = new SlidePdfRenderer.RenderedPdf(new byte[3000], 12);
+            slideRenderer.result = new OfficePdfRenderer.RenderedPdf(new byte[3000], 12);
 
             // when
             Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "강의.pptx");
@@ -300,7 +300,7 @@ class FileUploadServiceTest {
         void 변환_성공_시_소요시간을_타이머로_기록한다() {
             // given — 비동기 전환 여부를 실측으로 정하기 위한 계측(결정 6)
             PresignedUpload issued = presignedPptx();
-            slideRenderer.result = new SlidePdfRenderer.RenderedPdf(new byte[10], 3);
+            slideRenderer.result = new OfficePdfRenderer.RenderedPdf(new byte[10], 3);
 
             // when
             fileUploadService.completeUpload("member-1", issued.contentId(), "강의.pptx");
@@ -329,7 +329,7 @@ class FileUploadServiceTest {
             PresignedUpload issued = fileUploadService.presignUpload("member-1", "old.ppt", "application/vnd.ms-powerpoint", 1024L);
             uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, ORIGINAL.length);
             objectReader.register(uploadUrlIssuer.lastKey, ORIGINAL);
-            slideRenderer.result = new SlidePdfRenderer.RenderedPdf(new byte[10], 1);
+            slideRenderer.result = new OfficePdfRenderer.RenderedPdf(new byte[10], 1);
 
             // when
             Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "old.ppt");
@@ -343,7 +343,7 @@ class FileUploadServiceTest {
         void 렌더링_PDF가_한도와_같으면_저장한다() {
             // given
             PresignedUpload issued = presignedPptx();
-            slideRenderer.result = new SlidePdfRenderer.RenderedPdf(new byte[(int) SOURCE_SIZE_LIMIT], 40);
+            slideRenderer.result = new OfficePdfRenderer.RenderedPdf(new byte[(int) SOURCE_SIZE_LIMIT], 40);
 
             // when
             Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "강의.pptx");
@@ -356,7 +356,7 @@ class FileUploadServiceTest {
         void 렌더링_PDF가_한도를_넘으면_PDF_크기로_거부하고_아무것도_저장하지_않는다() {
             // given
             PresignedUpload issued = presignedPptx();
-            slideRenderer.result = new SlidePdfRenderer.RenderedPdf(new byte[(int) SOURCE_SIZE_LIMIT + 1], 41);
+            slideRenderer.result = new OfficePdfRenderer.RenderedPdf(new byte[(int) SOURCE_SIZE_LIMIT + 1], 41);
 
             // when & then
             assertThatThrownBy(() -> fileUploadService.completeUpload("member-1", issued.contentId(), "강의.pptx"))
@@ -416,14 +416,14 @@ class FileUploadServiceTest {
         }
     }
 
-    // 렌더링은 SlidePdfRendererTest가 검증한다 — 여기서는 결과·실패만 주입한다
-    static class StubSlidePdfRenderer extends SlidePdfRenderer {
+    // 렌더링은 OfficePdfRendererTest가 검증한다 — 여기서는 결과·실패만 주입한다
+    static class StubOfficePdfRenderer extends OfficePdfRenderer {
         FileType lastFileType;
         byte[] lastBytes;
         RenderedPdf result = new RenderedPdf(new byte[1], 1);
         RuntimeException failure;
 
-        StubSlidePdfRenderer() {
+        StubOfficePdfRenderer() {
             super("soffice", 180);
         }
 

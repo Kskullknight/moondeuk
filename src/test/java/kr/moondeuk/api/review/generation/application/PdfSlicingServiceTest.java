@@ -1,6 +1,12 @@
 package kr.moondeuk.api.review.generation.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -15,7 +21,10 @@ import org.junit.jupiter.api.Test;
 
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.exception.SourceConversionException;
+import kr.moondeuk.api.content.infrastructure.office.OfficePdfRenderer;
 import kr.moondeuk.api.review.generation.application.dto.PdfSplitPreviewResult;
+import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfFixtures;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceParams;
 import kr.moondeuk.api.support.FakePdfSliceStore;
@@ -76,7 +85,7 @@ class PdfSlicingServiceTest {
                             new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
             return new PdfSlicingService(url -> bytes, store, new FileFanoutLimiter(1), detector,
                     new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer(),
-                    new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfPageRotator(),
+                    new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfPageRotator(), null,
                     true, 1754, 1169, 0.7f);
         }
 
@@ -185,6 +194,89 @@ class PdfSlicingServiceTest {
             // then
             assertThat(failures).isEmpty();
             assertThat(store.peak.get()).isEqualTo(1);
+        }
+    }
+
+    // DEV-627: 단계 생성 경로는 doc·docx 도 전사한다 — 다운로드한 원본을 LibreOffice 로 렌더한 PDF 를 자른다
+    @Nested
+    class 오피스_문서_렌더 {
+
+        private final byte[] original = "docx 원본".getBytes();
+        private final OfficePdfRenderer renderer = mock(OfficePdfRenderer.class);
+
+        private PdfSlicingService service(FakePdfSliceStore store) {
+            return new PdfSlicingService(url -> original, store, new FileFanoutLimiter(1), null, null, null, renderer,
+                    true, 1754, 1169, 0.7f);
+        }
+
+        @Test
+        void docx_콘텐츠는_렌더한_PDF로_자른다() throws IOException {
+            // given
+            byte[] rendered = pdfBytes("one", "two", "three");
+            when(renderer.render(FileType.DOCX, original)).thenReturn(new OfficePdfRenderer.RenderedPdf(rendered, 3));
+            Content content = Content.create("c1", "m", "notes.docx", FileType.DOCX, original.length, URL);
+
+            // when
+            PdfSplitPreviewResult result = service(new FakePdfSliceStore())
+                    .slice("m", content, PdfSliceParams.fixedPages(5, 0));
+
+            // then
+            assertThat(result.slices()).hasSize(1);
+            assertThat(result.slices().get(0).pageStart()).isEqualTo(1);
+            assertThat(result.slices().get(0).pageEnd()).isEqualTo(3);
+            verify(renderer).render(FileType.DOCX, original);
+        }
+
+        @Test
+        void docx_렌더_실패는_사용자용_문구의_PdfParseException() {
+            // given: soffice 종료 코드·로그 꼬리가 잡의 errorMessage 로 앱에 내려가지 않게 감싼다(원인은 cause 로 남는다)
+            SourceConversionException failure = new SourceConversionException(FileType.DOCX,
+                    "soffice 종료 코드 1: Error: source file could not be loaded", null);
+            when(renderer.render(any(), any())).thenThrow(failure);
+            Content content = Content.create("c1", "m", "broken.docx", FileType.DOCX, original.length, URL);
+
+            // when & then
+            assertThatThrownBy(() -> service(new FakePdfSliceStore()).slice("m", content, PdfSliceParams.fixedPages(5, 0)))
+                    .isInstanceOf(PdfParseException.class)
+                    .hasMessage("문서를 열 수 없습니다 (손상되었거나 암호로 보호된 파일)")
+                    .hasCause(failure);
+        }
+
+        @Test
+        void 준비한_docx는_여러_번_잘라도_한_번만_렌더한다() throws IOException {
+            // given
+            byte[] rendered = pdfBytes("one", "two", "three");
+            when(renderer.render(FileType.DOCX, original)).thenReturn(new OfficePdfRenderer.RenderedPdf(rendered, 3));
+            Content content = Content.create("c1", "m", "notes.docx", FileType.DOCX, original.length, URL);
+            PdfSlicingService service = service(new FakePdfSliceStore());
+
+            // when
+            PdfSplitPreviewResult windows;
+            PdfSplitPreviewResult pages;
+            try (PdfSlicingService.PreparedPdf prepared = service.prepare(content)) {
+                windows = service.slice("m", content, prepared, PdfSliceParams.fixedPages(5, 0));
+                pages = service.slice("m", content, prepared, PdfSliceParams.fixedPages(1, 0));
+            }
+
+            // then
+            assertThat(windows.slices()).hasSize(1);
+            assertThat(pages.slices()).hasSize(3);
+            verify(renderer, org.mockito.Mockito.times(1)).render(any(), any());
+        }
+
+        @Test
+        void pdf_콘텐츠는_렌더러를_부르지_않는다() throws IOException {
+            // given
+            byte[] bytes = pdfBytes("one");
+            PdfSlicingService service = new PdfSlicingService(url -> bytes, new FakePdfSliceStore(),
+                    new FileFanoutLimiter(1), null, null, null, renderer, true, 1754, 1169, 0.7f);
+            Content content = Content.create("c1", "m", "deck.pdf", FileType.PDF, bytes.length, URL);
+
+            // when
+            service.slice("m", content, PdfSliceParams.fixedPages(5, 0));
+
+            // then
+            verifyNoInteractions(renderer);
         }
     }
 }

@@ -22,6 +22,8 @@ import lombok.extern.slf4j.Slf4j;
 
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.exception.SourceConversionException;
+import kr.moondeuk.api.content.infrastructure.office.OfficePdfRenderer;
 import kr.moondeuk.api.review.generation.application.dto.PdfSplitPreviewResult;
 import kr.moondeuk.api.review.generation.application.rotation.PageRotation;
 import kr.moondeuk.api.review.generation.application.rotation.PageRotationDetector;
@@ -46,6 +48,8 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSlice
 // 전사 모델이 모두 바로 선 쪽을 본다. 리미터 구간을 ① 다운로드 ② 쪽 렌더 ③ 열기·회전·자르기로 나누고, 판정 호출은 ②에서 쪽마다
 // 비동기로 출발시켜 리미터 밖에서 돈다(동시 1 퍼밋을 쥔 채 LLM 응답을 기다리면 다른 잡의 슬라이싱이 멈춘다). 구간 사이는 임시 파일로 잇는다.
 // PPT·PPTX(서버가 렌더한 PDF)는 판정하지 않고, 렌더·판정 실패는 원본 그대로 자른다(fail-open). 원본 S3 객체는 건드리지 않는다.
+// DOC·DOCX(단계 생성 경로, DEV-627)는 다운로드 구간에서 LibreOffice 로 PDF 를 렌더해 자른다 — soffice 프로세스(피크 ~700MB)가
+// 파일 팬아웃 상한을 넘어 겹치지 않게 같은 퍼밋 안에서 돈다. 렌더한 PDF 도 회전 판정은 하지 않는다(PPT 와 같음).
 @Slf4j
 @Service
 public class PdfSlicingService {
@@ -58,12 +62,15 @@ public class PdfSlicingService {
     private final PageRotationDetector rotationDetector;
     private final PageImageRenderer pageRenderer;
     private final PdfPageRotator rotator;
+    // null 이면 오피스 문서 렌더 없음(테스트 조립) — DOC·DOCX 가 오면 IllegalStateException
+    private final OfficePdfRenderer officeRenderer;
 
     // 파라미터 이름 s3ContentReader가 BedrockConfig의 프리사인 불요 private reader 빈을 선택한다
     @Autowired
     public PdfSlicingService(S3ContentReader s3ContentReader, PdfSliceStore sliceStore, FileFanoutLimiter fanoutLimiter,
                              PageRotationDetector rotationDetector, PageImageRenderer pageRenderer,
                              PdfPageRotator rotator,
+                             OfficePdfRenderer officeRenderer,
                              @Value("${app.review.split.pdf-downsample.enabled}") boolean downsampleEnabled,
                              @Value("${app.review.split.pdf-downsample.long-edge-px}") int downsampleLongEdgePx,
                              @Value("${app.review.split.pdf-downsample.fallback-long-edge-px}") int downsampleFallbackLongEdgePx,
@@ -77,26 +84,55 @@ public class PdfSlicingService {
         this.rotationDetector = rotationDetector;
         this.pageRenderer = pageRenderer;
         this.rotator = rotator;
+        this.officeRenderer = officeRenderer;
     }
 
     // 회전 보정 없는 조립 — 단위 테스트용
     public PdfSlicingService(S3ContentReader s3ContentReader, PdfSliceStore sliceStore, FileFanoutLimiter fanoutLimiter,
                              boolean downsampleEnabled, int downsampleLongEdgePx, int downsampleFallbackLongEdgePx,
                              float downsampleJpegQuality) {
-        this(s3ContentReader, sliceStore, fanoutLimiter, null, null, null, downsampleEnabled, downsampleLongEdgePx,
+        this(s3ContentReader, sliceStore, fanoutLimiter, null, null, null, null, downsampleEnabled, downsampleLongEdgePx,
                 downsampleFallbackLongEdgePx, downsampleJpegQuality);
     }
 
+    // 내려받은(doc·docx 는 렌더한) PDF 임시 파일과 쪽 회전 판정 결과 — 같은 문서를 여러 단위로 자를 때(단계 전사의 창 + 쪽별 재전사)
+    // 다운로드·렌더·회전 판정을 한 번만 하려고 들고 다닌다. close 가 임시 파일을 지운다
+    public static class PreparedPdf implements AutoCloseable {
+
+        private final Path file;
+        private final Map<Integer, Integer> rotations;
+
+        PreparedPdf(Path file, Map<Integer, Integer> rotations) {
+            this.file = file;
+            this.rotations = rotations;
+        }
+
+        @Override
+        public void close() {
+            deleteQuietly(file);
+        }
+    }
+
     public PdfSplitPreviewResult slice(String memberId, Content content, PdfSliceParams params) {
+        try (PreparedPdf prepared = prepare(content)) {
+            return slice(memberId, content, prepared, params);
+        }
+    }
+
+    public PreparedPdf prepare(Content content) {
         long downloadStart = System.nanoTime();
-        Path tempFile = fanoutLimiter.run(() -> downloadToTempFile(content.getUrl()));
+        Path tempFile = fanoutLimiter.run(() -> downloadToTempFile(content));
         log.debug("PDF 다운로드 [content={}, ms={}]", content.getId(), (System.nanoTime() - downloadStart) / 1_000_000);
         try {
-            Map<Integer, Integer> rotations = detectRotations(content, tempFile);
-            return fanoutLimiter.run(() -> sliceGuarded(memberId, content, params, tempFile, rotations));
-        } finally {
+            return new PreparedPdf(tempFile, detectRotations(content, tempFile));
+        } catch (RuntimeException e) {
             deleteQuietly(tempFile);
+            throw e;
         }
+    }
+
+    public PdfSplitPreviewResult slice(String memberId, Content content, PreparedPdf prepared, PdfSliceParams params) {
+        return fanoutLimiter.run(() -> sliceGuarded(memberId, content, params, prepared.file, prepared.rotations));
     }
 
     // 누운 쪽 → 시계 보정각. 쪽 렌더는 리미터 안, 판정 호출은 밖 — 쪽을 렌더하는 대로 판정을 출발시켜 렌더와 판정을 겹친다
@@ -162,11 +198,11 @@ public class PdfSlicingService {
         }
     }
 
-    private Path downloadToTempFile(String url) {
+    private Path downloadToTempFile(Content content) {
         try {
             Path tempFile = Files.createTempFile("pdf-slice-", ".pdf");
             try {
-                Files.write(tempFile, contentReader.download(url));
+                Files.write(tempFile, pdfBytesOf(content));
                 return tempFile;
             } catch (RuntimeException e) {
                 deleteQuietly(tempFile);
@@ -175,6 +211,29 @@ public class PdfSlicingService {
         } catch (IOException e) {
             throw new UncheckedIOException("PDF 임시 파일 생성에 실패했습니다", e);
         }
+    }
+
+    // PDF·PPT 계열(저장 형식이 이미 PDF)은 원본 그대로, DOC·DOCX 는 렌더한 PDF
+    private byte[] pdfBytesOf(Content content) {
+        byte[] original = contentReader.download(content.getUrl());
+        FileType fileType = content.getFileType();
+        if (fileType != FileType.DOC && fileType != FileType.DOCX) {
+            return original;
+        }
+        if (officeRenderer == null) {
+            throw new IllegalStateException("오피스 문서 렌더러 없이 조립되어 " + fileType + " 를 자를 수 없습니다");
+        }
+        long startNanos = System.nanoTime();
+        OfficePdfRenderer.RenderedPdf rendered;
+        try {
+            rendered = officeRenderer.render(fileType, original);
+        } catch (SourceConversionException e) {
+            // 렌더 사유(soffice 종료 코드·로그 꼬리)는 잡 errorMessage 로 앱에 내려가므로 사용자용 문구로 바꾸고 원인은 cause 로 남긴다
+            throw new PdfParseException("문서를 열 수 없습니다 (손상되었거나 암호로 보호된 파일)", e);
+        }
+        log.info("오피스 문서 PDF 렌더 [content={}, type={}, pages={}, ms={}]", content.getId(), fileType,
+                rendered.pageCount(), (System.nanoTime() - startNanos) / 1_000_000);
+        return rendered.bytes();
     }
 
     // 사용자 비밀번호 PDF만 거부 — 소유자 비밀번호만 걸린 문서는 빈 비밀번호로 열린다(2026-09-10 Converse 실측)

@@ -6,7 +6,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import kr.moondeuk.api.review.workbench.api.dto.SentenceSplitPreviewRequest;
 import kr.moondeuk.api.review.workbench.api.dto.SentenceSplitPreviewResponse;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunkOptions;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunkOptions;
 import kr.moondeuk.api.review.workbench.application.sentence.SentenceSplitPreviewService;
 import kr.moondeuk.api.shared.config.DevApi;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;

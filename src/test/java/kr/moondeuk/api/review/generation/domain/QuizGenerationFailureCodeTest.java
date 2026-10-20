@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
 
+import kr.moondeuk.api.content.domain.FileType;
+import kr.moondeuk.api.content.exception.SourceConversionException;
 import kr.moondeuk.api.review.generation.exception.ConceptExtractionEmptyException;
 import kr.moondeuk.api.review.generation.exception.NotQuizzableSourceException;
 import kr.moondeuk.api.review.generation.exception.OpenAiApiException;
@@ -63,5 +65,17 @@ class QuizGenerationFailureCodeTest {
 
         // then
         assertThat(code).isEqualTo(QuizGenerationFailureCode.TRANSCRIPTION_EMPTY);
+    }
+
+    @Test
+    void 원본_변환_실패는_PDF_PARSE_FAILED로_축약한다() {
+        // given: 단계 경로가 docx 를 PDF 로 렌더하다 실패한 경우 — 파일 교체가 필요한 사유
+        SourceConversionException e = new SourceConversionException(FileType.DOCX, "렌더링 실패", null);
+
+        // when
+        QuizGenerationFailureCode code = QuizGenerationFailureCode.from(e);
+
+        // then
+        assertThat(code).isEqualTo(QuizGenerationFailureCode.PDF_PARSE_FAILED);
     }
 }

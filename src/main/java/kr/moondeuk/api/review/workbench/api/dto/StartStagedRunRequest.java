@@ -1,9 +1,9 @@
 package kr.moondeuk.api.review.workbench.api.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
-import kr.moondeuk.api.review.workbench.application.staged.StagedModels;
-import kr.moondeuk.api.review.workbench.application.staged.StagedOptions;
-import kr.moondeuk.api.review.workbench.application.staged.StagedPrompts;
+import kr.moondeuk.api.review.generation.application.staged.StagedModels;
+import kr.moondeuk.api.review.generation.application.staged.StagedOptions;
+import kr.moondeuk.api.review.generation.application.staged.StagedPrompts;
 import kr.moondeuk.api.review.workbench.application.staged.StagedRunService.StartStagedRun;
 
 // 단계 파이프라인 시작 요청 — options·models·prompts 는 섹션째 생략 가능하고, 섹션 안의 빈 항목도 서버 기본값.

@@ -18,9 +18,9 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptJson.MergeGroup;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptPromptProvider.CandidateConcept;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.Concept;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.ConceptGroup;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.Concept;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.ConceptGroup;
 import lombok.extern.slf4j.Slf4j;
 
 // 전역 개념 병합(클러스터링·시멘틱 갈래) — 구간별로 뽑은 후보를 한 호출(CONCEPT_MERGE_SCHEMA)에 넣어 같은 개념끼리 묶고

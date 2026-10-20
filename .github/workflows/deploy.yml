@@ -137,13 +137,13 @@ jobs:
         with:
           cache-read-only: ${{ github.ref_name != 'develop' }}   # 캐시는 develop만 갱신, 나머지는 읽기만
 
-      # 슬라이드 PDF 변환이 LibreOffice 서브프로세스라 통합 테스트에 soffice가 필요하다.
+      # 오피스(ppt·docx) PDF 변환이 LibreOffice 서브프로세스라 통합 테스트에 soffice가 필요하다.
       # 배포 이미지(Dockerfile.runtime)와 같은 구성 — 폰트까지 맞춰 한글 검증도 실환경과 동일하게 돈다.
-      - name: Install LibreOffice (slide conversion tests)
+      - name: Install LibreOffice (office conversion tests)
         if: steps.decide.outputs.needed == 'true'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libreoffice-impress fonts-noto-cjk
+          sudo apt-get install -y -qq libreoffice-impress libreoffice-writer fonts-noto-cjk
 
       - name: Build & Test
         if: steps.decide.outputs.needed == 'true'

@@ -7,9 +7,9 @@ import kr.moondeuk.api.review.generation.application.dto.SegmentSpec;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.workbench.application.SegmentSummarizer;
 import kr.moondeuk.api.review.workbench.application.SegmentSummarizer.SummaryBatch;
-import kr.moondeuk.api.review.workbench.domain.BoundaryPlan;
+import kr.moondeuk.api.review.generation.domain.sentence.BoundaryPlan;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
-import kr.moondeuk.api.review.workbench.domain.SegmentBoundaryDetector;
+import kr.moondeuk.api.review.generation.domain.sentence.SegmentBoundaryDetector;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 

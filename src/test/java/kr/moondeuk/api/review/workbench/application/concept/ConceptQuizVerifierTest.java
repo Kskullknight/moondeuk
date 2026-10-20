@@ -25,11 +25,11 @@ import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizGenerator
 import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizGenerator.ConceptQuizResult;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizGenerator.Generation;
 import kr.moondeuk.api.review.workbench.application.concept.ConceptQuizVerifier.Verification;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.Concept;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.ConceptGroup;
-import kr.moondeuk.api.review.workbench.domain.ConceptPlan.LinkError;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Unit;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.Concept;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.ConceptGroup;
+import kr.moondeuk.api.review.generation.domain.sentence.ConceptPlan.LinkError;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Unit;
 import kr.moondeuk.api.review.workbench.domain.QuizRule;
 import kr.moondeuk.api.review.workbench.domain.QuizSelection.Decision;
 import kr.moondeuk.api.review.workbench.domain.Violation.Source;

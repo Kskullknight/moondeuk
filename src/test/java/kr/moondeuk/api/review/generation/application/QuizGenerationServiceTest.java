@@ -17,6 +17,10 @@ import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.cluster.ClusterFileQuizGenerator;
+import kr.moondeuk.api.review.generation.application.staged.StagedQuizGenerator;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
+import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration;
+import kr.moondeuk.api.review.generation.exception.ConceptExtractionEmptyException;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
@@ -81,6 +85,7 @@ class QuizGenerationServiceTest {
     ClusterFileQuizGenerator clusterGenerator;
     SlicedPdfQuizGenerator pdfGenerator;
     PdfTranscribeQuizGenerator pdfTranscribeGenerator;
+    StagedQuizGenerator stagedGenerator;
     SimpleMeterRegistry meterRegistry;
     InMemorySpanExporter spanExporter;
     Tracer spanTracer;
@@ -103,6 +108,7 @@ class QuizGenerationServiceTest {
         clusterGenerator = mock(ClusterFileQuizGenerator.class);
         pdfGenerator = mock(SlicedPdfQuizGenerator.class);
         pdfTranscribeGenerator = mock(PdfTranscribeQuizGenerator.class);
+        stagedGenerator = mock(StagedQuizGenerator.class);
         meterRegistry = new SimpleMeterRegistry();
         spanExporter = InMemorySpanExporter.create();
         spanTracer = SdkTracerProvider.builder()
@@ -137,7 +143,7 @@ class QuizGenerationServiceTest {
         return new QuizGenerationService(
                 jobRepository, folderRepository, contentRepository, notionImageRepository, client,
                 new ReviewCardService(reviewCardRepository), analytics, billingService,
-                router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, meterRegistry,
+                router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, stagedGenerator, meterRegistry,
                 mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace,
                 titleGenerator, MODELS);
     }
@@ -282,6 +288,72 @@ class QuizGenerationServiceTest {
             router = new GenerationRouter("cluster", false);
             generationService = serviceWith(new RecordingAnalytics());
             when(clusterGenerator.generate(any())).thenThrow(new EmptyQuizSourceException());
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(saved.getFailureCode()).isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT);
+        }
+
+        // DEV-627: staged 모드는 형식과 무관하게 단계 생성기 결과를 펼쳐 저장한다
+        private StagedGeneration staged(String... questions) {
+            List<GeneratedQuiz> quizzes = java.util.Arrays.stream(questions)
+                    .map(q -> new GeneratedQuiz(q, "답", List.of("답", "오답1", "오답2", "오답3"), 1, false, "", List.of(),
+                            false))
+                    .toList();
+            return new StagedGeneration(List.of(new StagedGeneration.Topic(1, "청크", "목표", List.of(), quizzes)));
+        }
+
+        @Test
+        void staged_모드는_단계_생성기로_만들고_출처를_태깅한다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            when(stagedGenerator.generate(any())).thenReturn(staged("단계 문항 1", "단계 문항 2"));
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            List<Quiz> quizzes = folderRepository.findById(saved.getFolderId()).orElseThrow().getQuizzes();
+            assertThat(quizzes).extracting(Quiz::getQuestion).containsExactly("단계 문항 1", "단계 문항 2");
+            assertThat(quizzes).extracting(Quiz::getSourceFileId).containsOnly(content.getId());
+            verifyNoInteractions(clusterGenerator, pdfGenerator, pdfTranscribeGenerator);
+            Timer fileTimer = meterRegistry.find("quiz.generation.file").tag("route", "STAGED").timer();
+            assertThat(fileTimer).isNotNull();
+        }
+
+        @Test
+        void staged_모드_파일_하나_실패는_다른_파일을_막지_않는다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            Content pdf = contentRepository.save(Content.create("file-2", "member-1", "강의.pdf", FileType.PDF, 9L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/member-1/deck.pdf"));
+            QuizGenerationJob twoFiles = jobRepository.save(QuizGenerationJob.start("member-1", "묶음",
+                    List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
+                            new QuizGenerationJob.JobFile(pdf.getId(), pdf.getName()))));
+            when(stagedGenerator.generate(any())).thenAnswer(call -> {
+                if (((Content) call.getArgument(0)).getId().equals("file-2")) {
+                    throw new ConceptExtractionEmptyException();
+                }
+                return staged("노트 문항");
+            });
+
+            generationService.generateAsync(twoFiles.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(twoFiles.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.failedFileDetails()).extracting(QuizGenerationJob.FailedFile::failureCode)
+                    .containsExactly(QuizGenerationFailureCode.CONCEPT_EXTRACTION_EMPTY);
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getQuizzes())
+                    .extracting(Quiz::getQuestion).containsExactly("노트 문항");
+        }
+
+        @Test
+        void staged_모드_전부_실패하면_사유_코드가_그대로_내려간다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            when(stagedGenerator.generate(any())).thenThrow(new EmptyQuizSourceException());
 
             generationService.generateAsync(job.getId());
 

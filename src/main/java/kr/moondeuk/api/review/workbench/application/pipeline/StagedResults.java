@@ -7,18 +7,18 @@ import java.util.List;
 import java.util.Map;
 
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunking;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunking.SentenceChunk;
-import kr.moondeuk.api.review.workbench.application.staged.StagedModels;
-import kr.moondeuk.api.review.workbench.application.staged.StagedPrompts;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunking;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunking.SentenceChunk;
+import kr.moondeuk.api.review.generation.application.staged.StagedModels;
+import kr.moondeuk.api.review.generation.application.staged.StagedPrompts;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult.GeneratedQuiz;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult.Group;
 import kr.moondeuk.api.review.workbench.domain.Provenance;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.ChunkStatus;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.Concept;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome.FilterVerdict;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.ChunkStatus;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.FilterVerdict;
 
 // 슬롯 단계 파이프라인의 결과 조립 — 청크별 ChunkOutcome 을 개념 실험(ConceptResults)과 같은 PipelineResult·meta 계약으로 펼친다:
 // 개념 번호는 청크를 가로질러 전역 1-base, "구간"(conceptGroups)은 문장 청크 하나, "조각"(fragments)도 문장 청크 하나(조각 = 구간).

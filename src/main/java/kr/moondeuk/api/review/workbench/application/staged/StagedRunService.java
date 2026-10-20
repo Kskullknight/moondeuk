@@ -16,6 +16,12 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Service;
 
+import kr.moondeuk.api.review.generation.application.staged.TranscribeStage;
+import kr.moondeuk.api.review.generation.application.staged.StagedChunkRunner;
+import kr.moondeuk.api.review.generation.application.staged.StagedModels;
+import kr.moondeuk.api.review.generation.application.staged.StagedOptions;
+import kr.moondeuk.api.review.generation.application.staged.StagedPromptDefaults;
+import kr.moondeuk.api.review.generation.application.staged.StagedPrompts;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
@@ -23,15 +29,15 @@ import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.workbench.application.WorkbenchTraceContext;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunker;
-import kr.moondeuk.api.review.workbench.application.sentence.SentenceChunking;
-import kr.moondeuk.api.review.workbench.domain.FragmentSplitter.Fragment;
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunker;
+import kr.moondeuk.api.review.generation.application.sentence.SentenceChunking;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.ChunkText;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.Chunking;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.Settings;
-import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.Transcription;
+import kr.moondeuk.api.review.generation.domain.staged.StagedTranscription;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunAccessDeniedException;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunNotFoundException;
 import kr.moondeuk.api.review.workbench.infrastructure.StagedRunFileStore;
@@ -145,7 +151,7 @@ public class StagedRunService {
     private void orchestrate(String runId, Content content) {
         Settings settings = registry.find(runId).orElseThrow().settings();
         try {
-            Transcription transcription = traced(runId, TRANSCRIBE_TRACE_KEY, () -> transcribeStage.run(content,
+            StagedTranscription transcription = traced(runId, TRANSCRIBE_TRACE_KEY, () -> transcribeStage.run(content,
                     settings.options(), settings.prompts(), settings.models().transcribe()));
             registry.update(runId, run -> run.withTranscription(transcription));
 

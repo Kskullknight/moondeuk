@@ -44,6 +44,16 @@ class GenerationRouterTest {
     }
 
     @Test
+    void staged_모드는_모든_확장자를_STAGED로_보낸다() {
+        for (boolean transcribe : new boolean[] {true, false}) {
+            GenerationRouter router = new GenerationRouter("staged", transcribe);
+            for (FileType type : FileType.values()) {
+                assertThat(router.route(of(type))).isEqualTo(GenerationRoute.STAGED);
+            }
+        }
+    }
+
+    @Test
     void 모르는_모드는_기동_시점에_실패한다() {
         assertThatThrownBy(() -> new GenerationRouter("stacked", true)).isInstanceOf(IllegalArgumentException.class);
     }

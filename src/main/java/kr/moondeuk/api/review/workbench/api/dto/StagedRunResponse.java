@@ -3,7 +3,8 @@ package kr.moondeuk.api.review.workbench.api.dto;
 import java.time.Instant;
 import java.util.List;
 
-import kr.moondeuk.api.review.workbench.domain.staged.ChunkOutcome;
+import kr.moondeuk.api.review.generation.domain.staged.StagedTranscription;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun;
 import kr.moondeuk.api.review.workbench.domain.staged.StagedRun.StagedStatus;
 
@@ -16,7 +17,7 @@ public record StagedRunResponse(
         String label,
         StagedRun.Settings settings,
         String status,
-        StagedRun.Transcription transcription,
+        StagedTranscription transcription,
         StagedRun.Chunking chunking,
         List<ChunkOutcome> chunks,
         List<StagedRun.FinalQuiz> quizzes,

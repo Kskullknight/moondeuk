@@ -5,6 +5,7 @@ import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
 import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.application.cluster.ClusterFileQuizGenerator;
+import kr.moondeuk.api.review.generation.application.staged.StagedQuizGenerator;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.InvalidQuizChoicesException;
 import kr.moondeuk.api.content.repository.ContentRepository;
@@ -72,6 +73,7 @@ public class QuizGenerationService {
     private final ClusterFileQuizGenerator clusterGenerator;
     private final SlicedPdfQuizGenerator pdfGenerator;
     private final PdfTranscribeQuizGenerator pdfTranscribeGenerator;
+    private final StagedQuizGenerator stagedGenerator;
     private final MeterRegistry meterRegistry;
     private final PushRescheduler pushRescheduler;
     private final TaskExecutor executor;
@@ -91,6 +93,7 @@ public class QuizGenerationService {
                                  ClusterFileQuizGenerator clusterGenerator,
                                  SlicedPdfQuizGenerator pdfGenerator,
                                  PdfTranscribeQuizGenerator pdfTranscribeGenerator,
+                                 StagedQuizGenerator stagedGenerator,
                                  MeterRegistry meterRegistry,
                                  PushRescheduler pushRescheduler,
                                  @Qualifier("virtualTaskExecutor") TaskExecutor executor,
@@ -110,6 +113,7 @@ public class QuizGenerationService {
         this.clusterGenerator = clusterGenerator;
         this.pdfGenerator = pdfGenerator;
         this.pdfTranscribeGenerator = pdfTranscribeGenerator;
+        this.stagedGenerator = stagedGenerator;
         this.meterRegistry = meterRegistry;
         this.pushRescheduler = pushRescheduler;
         this.executor = executor;
@@ -357,10 +361,15 @@ public class QuizGenerationService {
             }
             case PDF_SLICES -> pdfGenerator.generate(content);
             case PDF_TRANSCRIBE -> pdfTranscribeGenerator.generate(content);
+            // 구조 결과(주제·개념)는 2.0 저장(DEV-626) 전이라 여기서 퀴즈로 펼친다
+            case STAGED -> {
+                logDroppedNotionImages(content);
+                yield stagedGenerator.generate(content).quizzes();
+            }
         };
     }
 
-    // 클러스터 경로는 텍스트만 태우므로 노션에서 이관한 이미지는 버려진다(이미지→텍스트 정규화는 후속 티켓).
+    // 클러스터·단계 경로는 텍스트만 태우므로 노션에서 이관한 이미지는 버려진다(이미지→텍스트 정규화는 후속 티켓).
     // 몇 장이 빠졌는지 남겨 "노션 문서인데 문항이 부실하다"는 제보를 추적할 수 있게 한다 (DEV-422)
     private void logDroppedNotionImages(Content content) {
         if (!content.isFromNotion()) {
