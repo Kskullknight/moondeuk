@@ -96,7 +96,12 @@ class StagedQuizGeneratorTest {
     }
 
     private static GeneratedQuiz quiz(String question) {
-        return new GeneratedQuiz(question, "가", List.of("가", "나", "다", "라"), 1, false, "", List.of(), false);
+        return quiz(question, true);
+    }
+
+    private static GeneratedQuiz quiz(String question, boolean evidenceMatched) {
+        return new GeneratedQuiz(question, "가", List.of("가", "나", "다", "라"), 1, false, "근거", List.of(),
+                evidenceMatched);
     }
 
     private static ChunkOutcome completed(int index, int quizzes) {
@@ -280,6 +285,19 @@ class StagedQuizGeneratorTest {
         when(transcribeStage.run(any(), any(), any(), anyString())).thenReturn(transcription("본문."));
         when(chunker.chunk(anyList(), any())).thenReturn(chunking(2));
         runnerReturns(skipped(1), failed(2));
+
+        // when & then
+        assertThatThrownBy(() -> generator().generate(PDF)).isInstanceOf(NoValidQuizException.class);
+    }
+
+    @Test
+    void 근거를_못_찾은_문항만_남으면_NoValidQuizException() {
+        // given: 완료 청크지만 문항 전부 evidenceMatched=false — 저장할 문항이 없다(DEV-628)
+        when(transcribeStage.run(any(), any(), any(), anyString())).thenReturn(transcription("본문."));
+        when(chunker.chunk(anyList(), any())).thenReturn(chunking(1));
+        runnerReturns(new ChunkOutcome(1, ChunkStatus.COMPLETED, null, null, "제목", "목표",
+                List.of(new Concept(1, "개념", "정의")), List.of(quiz("1-1", false), quiz("1-2", false)), 0, List.of(),
+                List.of(), 1L));
 
         // when & then
         assertThatThrownBy(() -> generator().generate(PDF)).isInstanceOf(NoValidQuizException.class);

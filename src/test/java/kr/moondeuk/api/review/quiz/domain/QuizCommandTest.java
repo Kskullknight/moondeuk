@@ -78,6 +78,7 @@ class QuizCommandTest {
         void 기존_생성자_세_종류는_리포트_메타가_null_이다() {
             assertThat(new QuizCommand("q", "a").topicId()).isNull();
             assertThat(new QuizCommand("q", "a", List.of("a", "b")).evidenceSentence()).isNull();
+            assertThat(new QuizCommand("q", "a", List.of("a", "b")).evidencePages()).isNull();
             QuizCommand sixArgs = new QuizCommand("q", "a", List.of("a", "b"), "file-1", "노트", SourceType.FILE);
             assertThat(sixArgs.conceptId()).isNull();
         }
@@ -85,19 +86,20 @@ class QuizCommandTest {
         @Test
         void withSource_는_리포트_메타를_보존한다() {
             QuizCommand tagged = new QuizCommand("q", "a", List.of("a", "b"))
-                    .withReportMeta("topic-1", "concept-1", "근거 문장")
+                    .withReportMeta("topic-1", "concept-1", "근거 문장", List.of(3, 4))
                     .withSource("file-1", "노트.pdf", SourceType.FILE);
 
             assertThat(tagged.sourceFileId()).isEqualTo("file-1");
             assertThat(tagged.topicId()).isEqualTo("topic-1");
             assertThat(tagged.conceptId()).isEqualTo("concept-1");
             assertThat(tagged.evidenceSentence()).isEqualTo("근거 문장");
+            assertThat(tagged.evidencePages()).containsExactly(3, 4);
         }
 
         @Test
         void withReportMeta_는_출처를_보존하고_개념은_null_일_수_있다() {
             QuizCommand tagged = new QuizCommand("q", "a", List.of("a", "b"), "file-1", "노트", SourceType.FILE)
-                    .withReportMeta("topic-1", null, "문장");
+                    .withReportMeta("topic-1", null, "문장", List.of());
 
             assertThat(tagged.sourceName()).isEqualTo("노트");
             assertThat(tagged.topicId()).isEqualTo("topic-1");

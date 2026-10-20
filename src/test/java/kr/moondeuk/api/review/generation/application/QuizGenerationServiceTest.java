@@ -318,7 +318,7 @@ class QuizGenerationServiceTest {
             for (int i = 0; i < questions.length; i++) {
                 // 문항은 개념 1·2 를 번갈아 묻는다
                 quizzes.add(new GeneratedQuiz(questions[i], "답", List.of("답", "오답1", "오답2", "오답3"), i % 2 + 1,
-                        false, "", List.of(), false));
+                        false, "근거", List.of(1), true));
             }
             return new StagedGeneration(List.of(StagedGeneration.Topic.of(1, "제목", "목표", "<<<PAGE 1>>>\n청크",
                     List.of(new Concept(1, "프로세스", "실행 중인 프로그램"), new Concept(2, "스레드", "실행 단위")),
@@ -354,12 +354,13 @@ class QuizGenerationServiceTest {
                     .containsExactly(
                             tuple(expected.concepts().get(0).id(), expected.id(), "프로세스", "실행 중인 프로그램"),
                             tuple(expected.concepts().get(1).id(), expected.id(), "스레드", "실행 단위"));
-            // 퀴즈 — 주제·개념을 가리키고 근거 문장은 비어 있다(DEV-628)
+            // 퀴즈 — 주제·개념을 가리키고 근거 문장·쪽수를 가진다(DEV-628)
             List<Quiz> quizzes = folderRepository.findById(saved.getFolderId()).orElseThrow().getQuizzes();
             assertThat(quizzes).extracting(Quiz::getTopicId).containsOnly(expected.id());
             assertThat(quizzes).extracting(Quiz::getConceptId)
                     .containsExactly(expected.concepts().get(0).id(), expected.concepts().get(1).id());
-            assertThat(quizzes).extracting(Quiz::getEvidenceSentence).containsOnlyNulls();
+            assertThat(quizzes).extracting(Quiz::getEvidenceSentence).containsOnly("근거");
+            assertThat(quizzes).extracting(Quiz::getEvidencePages).containsOnly(List.of(1));
             // 주제·개념이 폴더(퀴즈)보다 먼저 저장된다
             assertThat(saveOrder).containsExactly("topic", "concept", "folder");
         }

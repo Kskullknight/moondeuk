@@ -290,7 +290,7 @@ class FolderReportQueryApiTest extends AbstractApiIntegrationTest {
     private QuizCommand quizCommand(int n) {
         return new QuizCommand("질문" + n, "정답" + n,
                 List.of("정답" + n, "오답" + n + "-1", "오답" + n + "-2", "오답" + n + "-3"),
-                "file-1", "소스", SourceType.FILE, null, null, "근거" + n);
+                "file-1", "소스", SourceType.FILE, null, null, "근거" + n, null);
     }
 
     private Concept concept(Topic topic, Quiz quiz, String name, String definition) {

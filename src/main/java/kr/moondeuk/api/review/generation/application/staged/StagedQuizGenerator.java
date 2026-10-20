@@ -128,8 +128,8 @@ public class StagedQuizGenerator {
         }
         StagedGeneration generation = new StagedGeneration(topics);
         int quizzes = generation.quizzes().size();
-        log.info("단계 생성 완료 [content={}, chunks={}, completed={}, skipped={}, failed={}, quizzes={}]",
-                content.getId(), outcomes.size(), topics.size(), skipped, failed, quizzes);
+        log.info("단계 생성 완료 [content={}, chunks={}, completed={}, skipped={}, failed={}, quizzes={}, unmatched={}]",
+                content.getId(), outcomes.size(), topics.size(), skipped, failed, quizzes, generation.unmatched());
         if (skipped == outcomes.size()) {
             throw new ConceptExtractionEmptyException();
         }

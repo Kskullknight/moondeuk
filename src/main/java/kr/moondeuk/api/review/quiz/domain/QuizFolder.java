@@ -93,7 +93,8 @@ public class QuizFolder {
         return new Quiz(UUID.randomUUID().toString(), folderId,
                 command.question(), choices, answerNumber, true,
                 command.sourceFileId(), command.sourceName(), command.sourceType(),
-                command.topicId(), command.conceptId(), command.evidenceSentence(), now, now);
+                command.topicId(), command.conceptId(), command.evidenceSentence(), command.evidencePages(),
+                now, now);
     }
 
 

@@ -77,15 +77,48 @@ class StagedGenerationTest {
         }
 
         @Test
-        void 근거_문장은_저장하지_않는다() {
-            // given — 근거 저장은 DEV-628 범위
-            Topic topic = topic(1, "제목", "목표", List.of(quiz("q1", 1)));
+        void 근거_문장과_쪽수를_싣는다() {
+            // given — DEV-628: 모델이 옮긴 근거와 EvidenceLocator 가 낸 쪽수가 그대로 저장 커맨드로 간다
+            GeneratedQuiz quiz = new GeneratedQuiz("q1", "가", List.of("가", "나", "다", "라"), 1, false,
+                    "프로세스는 실행 중인 프로그램이다.", List.of(3, 4), true);
+            Topic topic = topic(1, "제목", "목표", List.of(quiz));
 
             // when
             List<QuizCommand> quizzes = new StagedGeneration(List.of(topic)).quizzes();
 
             // then
-            assertThat(quizzes.get(0).evidenceSentence()).isNull();
+            assertThat(quizzes.get(0).evidenceSentence()).isEqualTo("프로세스는 실행 중인 프로그램이다.");
+            assertThat(quizzes.get(0).evidencePages()).containsExactly(3, 4);
+        }
+
+        @Test
+        void 쪽_정보가_없는_자료는_쪽수가_빈_목록이다() {
+            // given — md·txt 는 쪽 라벨이 없어 EvidenceLocator 가 찾아도 pages 는 빈 목록
+            GeneratedQuiz quiz = new GeneratedQuiz("q1", "가", List.of("가", "나", "다", "라"), 1, false, "근거",
+                    List.of(), true);
+
+            // when
+            List<QuizCommand> quizzes = new StagedGeneration(List.of(topic(1, "제목", "목표", List.of(quiz)))).quizzes();
+
+            // then — null(리포트 메타 없음)과 빈 목록(단계 경로지만 쪽 없음)을 구분한다
+            assertThat(quizzes.get(0).evidenceSentence()).isEqualTo("근거");
+            assertThat(quizzes.get(0).evidencePages()).isEmpty();
+        }
+
+        @Test
+        void 근거를_원문에서_못_찾은_문항은_저장하지_않는다() {
+            // given — evidenceMatched=false 는 모델이 근거를 지어냈을 수 있다는 신호(사용자 결정 2026-10-20)
+            GeneratedQuiz matched = new GeneratedQuiz("찾음", "가", List.of("가", "나", "다", "라"), 1, false, "근거",
+                    List.of(3), true);
+            GeneratedQuiz unmatched = new GeneratedQuiz("못 찾음", "가", List.of("가", "나", "다", "라"), 1, false,
+                    "지어낸 근거", List.of(3, 4, 5), false);
+            StagedGeneration generation = new StagedGeneration(List.of(
+                    topic(1, "제목", "목표", List.of(matched, unmatched)),
+                    topic(2, "제목", "목표", List.of(unmatched))));
+
+            // when / then
+            assertThat(generation.quizzes()).extracting(QuizCommand::question).containsExactly("찾음");
+            assertThat(generation.unmatched()).isEqualTo(2);
         }
     }
 

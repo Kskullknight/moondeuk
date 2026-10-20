@@ -2,6 +2,7 @@ package kr.moondeuk.api.review.quiz.repository;
 
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -71,6 +72,11 @@ public class QuizJpaEntity {
     @Column(name = "evidence_sentence", columnDefinition = "TEXT")
     String evidenceSentence;
 
+    // 근거 쪽수(DEV-628, V19) — 오름차순 쪽수를 쉼표로 이은 문자열("3,4"). 빈 목록은 "" 로 저장해 NULL(메타 없음)과 구분한다
+    @Convert(converter = EvidencePagesConverter.class)
+    @Column(name = "evidence_pages", length = 1000)
+    List<Integer> evidencePages;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
 
@@ -82,7 +88,7 @@ public class QuizJpaEntity {
 
     QuizJpaEntity(String id, String question, List<String> choices, int answerNumber,
                   boolean active, String sourceFileId, String sourceName, SourceType sourceType,
-                  String topicId, String conceptId, String evidenceSentence,
+                  String topicId, String conceptId, String evidenceSentence, List<Integer> evidencePages,
                   Instant createdAt, Instant updatedAt) {
         this.id = id;
         this.question = question;
@@ -96,6 +102,7 @@ public class QuizJpaEntity {
         this.topicId = topicId;
         this.conceptId = conceptId;
         this.evidenceSentence = evidenceSentence;
+        this.evidencePages = evidencePages;
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
     }
@@ -103,14 +110,14 @@ public class QuizJpaEntity {
     static QuizJpaEntity from(Quiz quiz) {
         return new QuizJpaEntity(quiz.getId(), quiz.getQuestion(), quiz.getChoices(), quiz.getAnswerNumber(),
                 quiz.isActive(), quiz.getSourceFileId(), quiz.getSourceName(), quiz.getSourceType(),
-                quiz.getTopicId(), quiz.getConceptId(), quiz.getEvidenceSentence(),
+                quiz.getTopicId(), quiz.getConceptId(), quiz.getEvidenceSentence(), quiz.getEvidencePages(),
                 quiz.getCreatedAt(), quiz.getUpdatedAt());
     }
 
     // folderId는 FK를 소유한 폴더 엔티티가 넘겨준다
     Quiz toQuiz(String folderId) {
         return Quiz.reconstitute(id, folderId, question, choices, answerNumber, active,
-                sourceFileId, sourceName, sourceType, topicId, conceptId, evidenceSentence,
+                sourceFileId, sourceName, sourceType, topicId, conceptId, evidenceSentence, evidencePages,
                 createdAt, updatedAt);
     }
 

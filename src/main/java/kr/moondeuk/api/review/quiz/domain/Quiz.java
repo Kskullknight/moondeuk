@@ -24,16 +24,18 @@ public class Quiz {
     String sourceFileId;
     String sourceName;
     SourceType sourceType;
-    // 리포트 메타(DEV-626, V18): 어느 주제·개념에서 나왔고 근거 문장이 무엇인지. 단계 파이프라인 외 경로와 V18 이전 퀴즈는 null.
+    // 리포트 메타(DEV-626·628, V18·V19): 어느 주제·개념에서 나왔고 근거 문장·쪽수가 무엇인지. 단계 파이프라인 외 경로와
+    // 도입 전 퀴즈는 null. evidencePages 는 오름차순 쪽수 — 빈 목록은 단계 경로지만 쪽 정보가 없는 자료(md·txt).
     String topicId;
     String conceptId;
     String evidenceSentence;
+    List<Integer> evidencePages;
     Instant createdAt;
     Instant updatedAt;
 
     Quiz(String id, String folderId, String question, List<String> choices, int answerNumber,
          boolean active, String sourceFileId, String sourceName, SourceType sourceType,
-         String topicId, String conceptId, String evidenceSentence,
+         String topicId, String conceptId, String evidenceSentence, List<Integer> evidencePages,
          Instant createdAt, Instant updatedAt) {
         this.id = id;
         this.folderId = folderId;
@@ -47,6 +49,7 @@ public class Quiz {
         this.topicId = topicId;
         this.conceptId = conceptId;
         this.evidenceSentence = evidenceSentence;
+        this.evidencePages = evidencePages == null ? null : List.copyOf(evidencePages);
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
     }
@@ -55,9 +58,9 @@ public class Quiz {
                                     int answerNumber, boolean active,
                                     String sourceFileId, String sourceName, SourceType sourceType,
                                     String topicId, String conceptId, String evidenceSentence,
-                                    Instant createdAt, Instant updatedAt) {
+                                    List<Integer> evidencePages, Instant createdAt, Instant updatedAt) {
         return new Quiz(id, folderId, question, choices, answerNumber, active,
-                sourceFileId, sourceName, sourceType, topicId, conceptId, evidenceSentence,
+                sourceFileId, sourceName, sourceType, topicId, conceptId, evidenceSentence, evidencePages,
                 createdAt, updatedAt);
     }
 

@@ -407,8 +407,8 @@ class FlywayRestrictedUserMigrationTest extends AbstractIntegrationTest {
 
         @Test
         void 신규_테이블과_추가_컬럼의_타입과_NULL_허용이_ERD_v8_과_같다() throws SQLException {
-            // when
-            restrictedFlyway(null).migrate();
+            // when — V19(DEV-628)가 quiz 끝에 컬럼을 더 붙이므로 V18 시점 형태를 본다
+            restrictedFlyway("18").migrate();
 
             // then — column_name:column_type:is_nullable (ordinal 순)
             try (Connection c = restrictedConnection()) {
@@ -482,6 +482,56 @@ class FlywayRestrictedUserMigrationTest extends AbstractIntegrationTest {
             return ids(c, "SELECT CONCAT(index_name, ':', seq_in_index, ':', column_name, ':', non_unique)"
                     + " FROM information_schema.statistics WHERE table_schema = '" + DATABASE + "'"
                     + " AND table_name = '" + table + "' ORDER BY (index_name = 'PRIMARY') DESC, index_name, seq_in_index");
+        }
+    }
+
+    @Nested
+    class V19_근거_쪽수 {
+
+        @BeforeEach
+        void migrateToV18AndSeed() throws SQLException {
+            restrictedFlyway("18").migrate();
+            try (Connection c = restrictedConnection(); Statement st = c.createStatement()) {
+                st.execute(insertFolder("folder-v19", 0));
+                st.execute(insertQuiz("quiz-v19", "folder-v19"));
+                st.execute("UPDATE quiz SET topic_id = 't1', evidence_sentence = '근거' WHERE quiz_id = 'quiz-v19'");
+            }
+        }
+
+        @Test
+        void 기존_퀴즈는_값이_보존되고_evidence_pages_는_NULL_이다() throws SQLException {
+            // when
+            restrictedFlyway(null).migrate();
+
+            // then
+            try (Connection c = restrictedConnection()) {
+                assertThat(ids(c, "SELECT CONCAT(quiz_id, ':', topic_id, ':', evidence_sentence, ':',"
+                        + " IFNULL(evidence_pages, 'NULL')) FROM quiz")).containsExactly("quiz-v19:t1:근거:NULL");
+            }
+        }
+
+        @Test
+        void 구버전_컬럼_목록으로_INSERT_가_그대로_성공한다() throws SQLException {
+            // given
+            restrictedFlyway(null).migrate();
+
+            // when & then — 블루/그린 창의 구버전(blue) 쓰기
+            try (Connection c = restrictedConnection(); Statement st = c.createStatement()) {
+                st.execute(insertQuiz("quiz-blue", "folder-v19"));
+                assertThat(count(c, "SELECT COUNT(*) FROM quiz WHERE evidence_pages IS NULL")).isEqualTo(2);
+            }
+        }
+
+        @Test
+        void evidence_pages_는_quiz_마지막_컬럼이고_varchar_1000_NULL_허용이다() throws SQLException {
+            // when
+            restrictedFlyway(null).migrate();
+
+            // then
+            try (Connection c = restrictedConnection()) {
+                assertThat(V18_리포트_스키마.columns(c, "quiz")).endsWith(
+                        "evidence_sentence:text:YES", "evidence_pages:varchar(1000):YES");
+            }
         }
     }
 
