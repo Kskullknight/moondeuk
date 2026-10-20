@@ -94,5 +94,25 @@ class StagedPromptDefaultsTest {
             assertThat(prompts.generateUser()).contains("evidence");
             assertThat(prompts.filterUser()).contains("[규칙표 — ID 와 규칙]").contains("X2.").contains("{quizzes}");
         }
+
+        @Test
+        void 비유_구간은_개념_추출이_실제_개념으로_적고_생성과_필터가_비유_용어_문항을_막는다() {
+            // given & when — DEV-654: 요리사 모형처럼 비유로 설명된 구간이 비유 그대로 개념·문항이 되지 않게 세 프롬프트가 함께 막는다
+            StagedPrompts prompts = defaults.defaults();
+
+            // then — 개념 단계는 비유가 설명하는 실제 개념을 노드로, 모르면 노드 생략
+            assertThat(prompts.conceptSystem())
+                    .contains("비유가 설명하는 실제 개념을 노드로")
+                    .contains("비유 속 사물(요리사·주문서·손님·테이블 등)은 쓰지 않습니다")
+                    .contains("실제 개념을 문서에서 알 수 없으면 그 부분은 노드로 만들지 않습니다");
+            // 생성은 담당 개념이 비유 용어라도 실제 개념 용어로 묻는다
+            assertThat(prompts.generateSystem()).contains("담당 개념의 이름이나 정의가 비유 용어")
+                    .contains("실제 개념의 용어로 묻는다");
+            // 필터 Q4 는 비유 용어 문항을 자료에 있어도 위반으로 보고, 담당 개념이 비유로 적혀 있어도 적용한다
+            assertThat(prompts.filterUser())
+                    .contains("Q4. 질문·정답·보기가 비유 속 사물")
+                    .contains("비유 용어로 묻는 문항은 자료에 그대로 적혀 있어도 위반")
+                    .contains("Q4 는 담당 개념이 비유 용어로 적혀 있더라도 적용합니다");
+        }
     }
 }
