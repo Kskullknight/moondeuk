@@ -121,6 +121,7 @@ class ClusterGenerationApiIntegrationTest extends AbstractApiIntegrationTest {
                 + "\n\n## 셋째\n\n" + "정리 ".repeat(300)).getBytes(StandardCharsets.UTF_8));
         Content content = contentRepository.save(
                 Content.create("md-cluster-1", memberId, "notes.md", FileType.MD, 1L, url));
+        contentRepository.updateLlmInputTokens(content.getId(), 1_000); // 업로드 때 저장되는 토큰(DEV-645)
 
         // when
         startAndFinish(accessToken, content.getId());
@@ -149,6 +150,7 @@ class ClusterGenerationApiIntegrationTest extends AbstractApiIntegrationTest {
         }
         Content content = contentRepository.save(
                 Content.create("pdf-transcribe-1", memberId, "deck.pdf", FileType.PDF, 1L, url));
+        contentRepository.updateLlmInputTokens(content.getId(), 1_000); // 업로드 때 저장되는 토큰(DEV-645)
 
         // when — 최초 생성
         startAndFinish(accessToken, content.getId());

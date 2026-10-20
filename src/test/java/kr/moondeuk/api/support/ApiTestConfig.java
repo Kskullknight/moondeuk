@@ -77,13 +77,13 @@ public class ApiTestConfig {
     // (운영에선 primary가 없어 주입 지점의 파라미터 이름 s3ContentReader로 BedrockConfig 빈이 선택된다).
     @Bean
     @Primary
-    public FakeS3ContentReader fakeS3ContentReader() {
-        return new FakeS3ContentReader();
+    public FakeS3ContentReader fakeS3ContentReader(FakeS3ContentWriter fakeS3ContentWriter) {
+        return new FakeS3ContentReader(fakeS3ContentWriter);
     }
 
     @Bean
     @Primary
-    public S3ContentWriter fakeS3ContentWriter() {
+    public FakeS3ContentWriter fakeS3ContentWriter() {
         return new FakeS3ContentWriter();
     }
 

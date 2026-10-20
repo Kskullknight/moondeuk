@@ -37,10 +37,10 @@ public class QuizGenerationController {
             description = "폴더 단위로 퀴즈 생성 작업을 비동기로 시작하고, 폴더당 작업 ID를 즉시 반환한다.")
     @ApiResponses({
             @ApiResponse(responseCode = "202", description = "작업 접수됨 — 폴더별 jobId 반환", useReturnTypeSchema = true),
-            @ApiResponse(responseCode = "400", description = "잘못된 요청(folders 누락·fileIds 비어 있음 등) / LLM 입력 토큰 상한 초과(code=LLM_INPUT_TOKEN_EXCEEDED, fileId·limit·actual 포함) / 콘텐츠 파일을 읽을 수 없음(code=SOURCE_PARSE_FAILED, fileId·fileName 포함)"),
-            @ApiResponse(responseCode = "403", description = "콘텐츠 소유자가 아님"),
+            @ApiResponse(responseCode = "400", description = "잘못된 요청(folders 누락·fileIds 비어 있음 등)"),
+            @ApiResponse(responseCode = "403", description = "콘텐츠 소유자가 아님 / 크레딧 부족(code=INSUFFICIENT_CREDIT)"),
             @ApiResponse(responseCode = "404", description = "콘텐츠를 찾을 수 없음"),
-            @ApiResponse(responseCode = "502", description = "토큰 계산 provider 호출 실패(code=TOKEN_COUNT_FAILED)")
+            @ApiResponse(responseCode = "409", description = "토큰이 저장되지 않은 파일 — 다시 업로드 필요(code=LLM_INPUT_TOKENS_MISSING, fileId·fileName 포함)")
     })
     @PostMapping
     @ResponseStatus(HttpStatus.ACCEPTED)

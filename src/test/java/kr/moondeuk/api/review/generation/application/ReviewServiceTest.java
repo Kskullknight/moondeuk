@@ -9,9 +9,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.FairUseExceededException;
-import kr.moondeuk.api.review.generation.exception.LlmDocumentSizeLimitExceededException;
-import kr.moondeuk.api.review.generation.exception.SourceParseException;
-import kr.moondeuk.api.review.generation.exception.TokenCountException;
+import kr.moondeuk.api.review.generation.exception.LlmInputTokensMissingException;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.dto.FolderPlan;
 import kr.moondeuk.api.review.generation.application.dto.StartedJob;
@@ -38,10 +36,6 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.when;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -53,7 +47,6 @@ class ReviewServiceTest {
     InMemoryJobRepository jobRepository;
     RecordingGenerationService generationService;
     GenerationBillingService billingService;
-    private LlmInputTokenPolicy tokenPolicy;
     CreditPricing pricing;
     QuizGenerationServiceTest.RecordingAnalytics analytics;
     SimpleMeterRegistry meterRegistry;
@@ -69,23 +62,29 @@ class ReviewServiceTest {
         jobRepository = new InMemoryJobRepository();
         generationService = new RecordingGenerationService();
         billingService = mock(GenerationBillingService.class);
-        tokenPolicy = mock(LlmInputTokenPolicy.class);
-        // 운영 기본값 — 1크레딧 = 1만 토큰. measure 스텁 기본값(0)은 최소 1크레딧으로 환산된다.
+        // 운영 기본값 — 1크레딧 = 1만 토큰. fixture 기본 토큰(1천)은 최소 1크레딧으로 환산된다.
         pricing = new CreditPricing(10_000);
         analytics = new QuizGenerationServiceTest.RecordingAnalytics();
         meterRegistry = new SimpleMeterRegistry();
         // 고정 클럭 — UTC 2026-09-27T20:00 = KST 2026-09-28 05:00. 사진 임시 이름의 KST 날짜 경계를 같이 검증한다.
         fixedClock = java.time.Clock.fixed(java.time.Instant.parse("2026-09-27T20:00:00Z"), java.time.ZoneOffset.UTC);
-        reviewService = serviceWith(new GenerationRouter("v4", false), 50, fixedClock);
+        reviewService = serviceWith(50, fixedClock);
 
-        file1 = contentRepository.save(Content.create("file-1", "member-1", "1주차", FileType.MD, 10L, "https://s3/1.md"));
-        file2 = contentRepository.save(Content.create("file-2", "member-1", "2주차", FileType.PDF, 20L, "https://s3/2.pdf"));
+        file1 = contentRepository.save(stored("file-1", "member-1", "1주차", FileType.MD, 10L, "https://s3/1.md", 1_000));
+        file2 = contentRepository.save(stored("file-2", "member-1", "2주차", FileType.PDF, 20L, "https://s3/2.pdf", 1_000));
     }
 
-    ReviewService serviceWith(GenerationRouter router, int dailyFileLimit, java.time.Clock clock) {
+    ReviewService serviceWith(int dailyFileLimit, java.time.Clock clock) {
         return new ReviewService(contentRepository, jobRepository, generationService,
-                new FolderNamingPolicy(255, "제목 없음"), billingService, tokenPolicy, pricing,
-                new FairUsePolicy(jobRepository, clock, dailyFileLimit), router, analytics, meterRegistry, clock);
+                new FolderNamingPolicy(255, "제목 없음"), billingService, pricing,
+                new FairUsePolicy(jobRepository, clock, dailyFileLimit), analytics, meterRegistry, clock);
+    }
+
+    // 업로드(complete·노션 가져오기) 때 토큰이 재어 저장된 파일(DEV-645) — 생성 요청은 이 값으로만 과금한다.
+    static Content stored(String id, String memberId, String name, FileType fileType, long fileSize, String url,
+                          int llmInputTokens) {
+        return Content.reconstitute(id, memberId, name, fileType, fileSize, url,
+                java.time.Instant.parse("2026-10-20T00:00:00Z"), null, llmInputTokens);
     }
 
     @Nested
@@ -139,7 +138,7 @@ class ReviewServiceTest {
         void 파일명_유래_이름은_확장자를_제거한다() {
             // given
             Content pdf = contentRepository.save(
-                    Content.create("file-3", "member-1", "note.pdf", FileType.PDF, 30L, "https://s3/3.pdf"));
+                    stored("file-3", "member-1", "note.pdf", FileType.PDF, 30L, "https://s3/3.pdf", 1_000));
 
             // when
             List<StartedJob> started = reviewService.startGeneration(
@@ -153,7 +152,7 @@ class ReviewServiceTest {
         void 여러_파일이어도_첫_이름의_확장자를_제거하고_외_N개를_붙인다() {
             // given
             Content pdf = contentRepository.save(
-                    Content.create("file-3", "member-1", "note.pdf", FileType.PDF, 30L, "https://s3/3.pdf"));
+                    stored("file-3", "member-1", "note.pdf", FileType.PDF, 30L, "https://s3/3.pdf", 1_000));
 
             // when
             List<StartedJob> started = reviewService.startGeneration(
@@ -166,8 +165,9 @@ class ReviewServiceTest {
         @Test
         void 노션_유래_이름은_확장자를_제거하지_않는다() {
             // given
-            Content notion = contentRepository.save(Content.createFromNotion(
-                    "file-4", "member-1", "회의록.pdf", FileType.MD, 40L, "https://s3/4.md", "notion-page-1"));
+            Content notion = contentRepository.save(Content.reconstitute(
+                    "file-4", "member-1", "회의록.pdf", FileType.MD, 40L, "https://s3/4.md",
+                    java.time.Instant.parse("2026-10-20T00:00:00Z"), "notion-page-1", 1_000));
 
             // when
             List<StartedJob> started = reviewService.startGeneration(
@@ -272,7 +272,7 @@ class ReviewServiceTest {
 
         @Test
         void 과금은_저장될_잡의_ID와_크레딧_합으로_잡별로_청구된다() {
-            // when — 2폴더(2파일 + 1파일), 측정 스텁 기본값(0토큰)은 파일당 최소 1크레딧
+            // when — 2폴더(2파일 + 1파일), fixture 기본 토큰(1천)은 파일당 최소 1크레딧
             List<StartedJob> started = reviewService.startGeneration("member-1", List.of(
                     new FolderPlan(null, List.of(file1.getId(), file2.getId())),
                     new FolderPlan(null, List.of(file1.getId()))));
@@ -284,15 +284,18 @@ class ReviewServiceTest {
         }
 
         // 2026-10 개편 — 파일당 1크레딧이 아니라 ⌈토큰÷1만⌉크레딧을 합산 차감한다.
+        // DEV-645 — 토큰은 업로드 때 저장된 값을 쓴다(생성 요청에선 재지 않는다) — 앱이 안내한 크레딧과 같아야 한다.
         @Test
-        void 과금은_파일별_토큰에_비례한_크레딧_합이다() {
-            // given — 파일1은 5천 토큰(1크레딧), 파일2는 2만 토큰(2크레딧)
-            when(tokenPolicy.measure(argThat(c -> c != null && c.getId().equals(file1.getId())))).thenReturn(5_000);
-            when(tokenPolicy.measure(argThat(c -> c != null && c.getId().equals(file2.getId())))).thenReturn(20_000);
+        void 과금은_업로드_때_저장된_파일별_토큰에_비례한_크레딧_합이다() {
+            // given — 5천 토큰(1크레딧), 2만 토큰(2크레딧)이 저장된 파일
+            Content small = contentRepository.save(
+                    stored("file-3", "member-1", "3주차", FileType.MD, 30L, "https://s3/3.md", 5_000));
+            Content large = contentRepository.save(
+                    stored("file-4", "member-1", "4주차", FileType.PDF, 40L, "https://s3/4.pdf", 20_000));
 
             // when
             List<StartedJob> started = reviewService.startGeneration("member-1",
-                    List.of(new FolderPlan(null, List.of(file1.getId(), file2.getId()))));
+                    List.of(new FolderPlan(null, List.of(small.getId(), large.getId()))));
 
             // then — 잡 청구는 1+2=3크레딧, 파일별 차감량은 잡 파일에 스냅샷된다(정산 환불이 이 값을 쓴다)
             assertThat(chargedJobs()).containsExactly(new JobCharge(started.get(0).jobId(), 3));
@@ -331,62 +334,42 @@ class ReviewServiceTest {
             verify(billingService, never()).cancelCharge(eq("member-1"), eq(charged.get(0).jobId()), anyInt());
             assertThat(jobRepository.count()).isEqualTo(1); // 커밋된 잡은 남아 복구 대상이 된다
         }
-
-        @Test
-        void cluster_모드에서도_모든_파일의_토큰을_재고_바이트_가드는_WHOLE_FILE_파일에만_건다() {
-            ReviewService clusterMode = serviceWith(new GenerationRouter("cluster", false), 50, fixedClock);
-            Content docx = contentRepository.save(Content.create("file-3", "member-1", "3주차", FileType.DOCX, 30L,
-                    "https://s3/3.docx"));
-
-            clusterMode.startGeneration("member-1",
-                    List.of(new FolderPlan(null, List.of(file1.getId(), file2.getId(), docx.getId()))));
-
-            verify(tokenPolicy).measure(file1);   // md → CLUSTER 지만 토큰 측정은 그대로
-            verify(tokenPolicy).measure(file2);   // pdf → PDF_SLICES 지만 토큰 측정은 그대로
-            verify(tokenPolicy).measure(docx);    // docx → WHOLE_FILE
-            verify(tokenPolicy).checkDocumentBytes(docx);          // 바이트 가드는 WHOLE_FILE 파일에만
-            verify(tokenPolicy, never()).checkDocumentBytes(file1);
-        }
     }
 
+    // DEV-645 — 토큰은 업로드(complete·노션 가져오기) 때 재어 저장된다. 생성 시점에 없으면 과금할 수 없으므로
+    // 재측정하지 않고 요청 전체를 거부한다(배포 전 파일은 재업로드 필요).
     @Nested
-    class 입력_토큰_측정 {
+    class 저장된_토큰_누락 {
 
         @Test
-        void 파일마다_한_번씩_요청_순서대로_측정한다() {
-            // when
-            reviewService.startGeneration("member-1",
-                    List.of(new FolderPlan(null, List.of(file1.getId(), file2.getId()))));
+        void 토큰이_저장되지_않은_파일이_하나라도_있으면_과금도_잡도_없이_요청_전체를_거부한다() {
+            // given — 배포 전에 올라와 토큰이 없는 파일
+            Content unmeasured = contentRepository.save(
+                    Content.create("file-3", "member-1", "옛 노트", FileType.PDF, 30L, "https://s3/3.pdf"));
 
-            // then
-            ArgumentCaptor<Content> measured = ArgumentCaptor.forClass(Content.class);
-            verify(tokenPolicy, times(2)).measure(measured.capture());
-            assertThat(measured.getAllValues()).extracting(Content::getId)
-                    .containsExactly(file1.getId(), file2.getId());
-        }
-
-        @Test
-        void 같은_파일이_여러_폴더에_있어도_측정은_한_번이다() {
-            // when
-            reviewService.startGeneration("member-1", List.of(
-                    new FolderPlan("A", List.of(file1.getId())),
-                    new FolderPlan("B", List.of(file1.getId()))));
-
-            // then
-            verify(tokenPolicy, times(1)).measure(any(Content.class));
+            // when & then
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId(), unmeasured.getId())))))
+                    .isInstanceOfSatisfying(LlmInputTokensMissingException.class, e -> {
+                        assertThat(e.fileId()).isEqualTo("file-3");
+                        assertThat(e.fileName()).isEqualTo("옛 노트");
+                    });
+            verify(billingService, never()).charge(anyString(), anyList());
+            assertThat(jobRepository.count()).isZero();
+            assertThat(generationService.firedJobIds).isEmpty();
         }
     }
 
-    // 2026-10 개편 — 토큰 상한 철폐 후 유일한 생성량 가드. 측정(외부 CountTokens 호출)보다 먼저 검사한다.
+    // 2026-10 개편 — 토큰 상한 철폐 후 유일한 생성량 가드.
     @Nested
     class 일일_공정사용 {
 
         @Test
         void 한도를_넘으면_측정_전에_과금도_잡도_없이_요청_전체를_거부한다() {
             // given — 한도 2인 정책에 3파일 요청
-            ReviewService limited = serviceWith(new GenerationRouter("v4", false), 2, fixedClock);
+            ReviewService limited = serviceWith(2, fixedClock);
             Content file3 = contentRepository.save(
-                    Content.create("file-3", "member-1", "3주차", FileType.MD, 30L, "https://s3/3.md"));
+                    stored("file-3", "member-1", "3주차", FileType.MD, 30L, "https://s3/3.md", 1_000));
 
             // when & then
             assertThatThrownBy(() -> limited.startGeneration("member-1",
@@ -396,8 +379,6 @@ class ReviewServiceTest {
                         assertThat(e.used()).isZero();
                         assertThat(e.requested()).isEqualTo(3);
                     });
-            // 남용 요청이 외부 호출 비용을 만들지 않는다 — 측정 호출 전에 거절된다
-            verify(tokenPolicy, never()).measure(any(Content.class));
             verify(billingService, never()).charge(anyString(), anyList());
             assertThat(jobRepository.count()).isZero();
             assertThat(generationService.firedJobIds).isEmpty();
@@ -406,7 +387,7 @@ class ReviewServiceTest {
         @Test
         void 금일_사용분과_합쳐_한도를_넘으면_거부한다() {
             // given — 한도 3, 오늘 이미 2파일 잡을 시작했다
-            ReviewService limited = serviceWith(new GenerationRouter("v4", false), 3, fixedClock);
+            ReviewService limited = serviceWith(3, fixedClock);
             limited.startGeneration("member-1",
                     List.of(new FolderPlan(null, List.of(file1.getId(), file2.getId()))));
 
@@ -423,9 +404,9 @@ class ReviewServiceTest {
         @Test
         void 한도_이내면_통과한다() {
             // given — 한도 3에 딱 맞는 3파일 요청
-            ReviewService limited = serviceWith(new GenerationRouter("v4", false), 3, fixedClock);
+            ReviewService limited = serviceWith(3, fixedClock);
             Content file3 = contentRepository.save(
-                    Content.create("file-3", "member-1", "3주차", FileType.MD, 30L, "https://s3/3.md"));
+                    stored("file-3", "member-1", "3주차", FileType.MD, 30L, "https://s3/3.md", 1_000));
 
             // when
             List<StartedJob> started = limited.startGeneration("member-1",
@@ -449,39 +430,17 @@ class ReviewServiceTest {
         }
 
         @Test
-        void 문서_바이트_초과_거절은_source_size_exceeded_사유로_남는다() {
-            doThrow(new LlmDocumentSizeLimitExceededException(file1.getId(), 5_000_000L, 4_500_000L))
-                    .when(tokenPolicy).checkDocumentBytes(any());
+        void 저장된_토큰_누락_거절은_llm_input_tokens_missing_사유로_남는다() {
+            // given
+            Content unmeasured = contentRepository.save(
+                    Content.create("file-3", "member-1", "옛 노트", FileType.PDF, 30L, "https://s3/3.pdf"));
 
+            // when & then
             assertThatThrownBy(() -> reviewService.startGeneration("member-1",
-                    List.of(new FolderPlan(null, List.of(file1.getId())))))
-                    .isInstanceOf(LlmDocumentSizeLimitExceededException.class);
+                    List.of(new FolderPlan(null, List.of(unmeasured.getId())))))
+                    .isInstanceOf(LlmInputTokensMissingException.class);
 
-            assertRejectionRecorded("source_size_exceeded");
-        }
-
-        @Test
-        void 파일_해석_실패_거절은_source_parse_failed_사유로_남는다() {
-            doThrow(new SourceParseException(file1.getId(), "1주차", new RuntimeException("깨진 파일")))
-                    .when(tokenPolicy).measure(any());
-
-            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
-                    List.of(new FolderPlan(null, List.of(file1.getId())))))
-                    .isInstanceOf(SourceParseException.class);
-
-            assertRejectionRecorded("source_parse_failed");
-        }
-
-        @Test
-        void 토큰_계산_실패_거절은_token_count_failed_사유로_남는다() {
-            doThrow(new TokenCountException(TokenCountException.FailureType.PROVIDER_FAILURE, "provider 실패"))
-                    .when(tokenPolicy).measure(any());
-
-            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
-                    List.of(new FolderPlan(null, List.of(file1.getId())))))
-                    .isInstanceOf(TokenCountException.class);
-
-            assertRejectionRecorded("token_count_failed");
+            assertRejectionRecorded("llm_input_tokens_missing");
         }
 
         @Test

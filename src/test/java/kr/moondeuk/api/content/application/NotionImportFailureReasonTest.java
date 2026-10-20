@@ -11,6 +11,8 @@ import kr.moondeuk.api.content.exception.EmptyNotionPageException;
 import kr.moondeuk.api.content.exception.NotionImageRelocationException;
 import kr.moondeuk.api.content.exception.NotionPageSizeLimitExceededException;
 import kr.moondeuk.api.content.exception.S3UploadException;
+import kr.moondeuk.api.review.generation.exception.SourceParseException;
+import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -162,6 +164,35 @@ class NotionImportFailureReasonTest {
 
             // then
             assertThat(reason).isEqualTo("storage_failed");
+        }
+    }
+
+    // DEV-645 — 가져오기 때 토큰을 잰다. 실패는 API 응답 code 와 같은 이름으로 남긴다.
+    @Nested
+    class 토큰_측정_예외 {
+
+        @Test
+        void 토큰_계산_실패는_token_count_failed다() {
+            // given
+            RuntimeException e = new TokenCountException(TokenCountException.FailureType.PROVIDER_FAILURE, "실패");
+
+            // when
+            String reason = NotionImportFailureReason.of(e);
+
+            // then
+            assertThat(reason).isEqualTo("token_count_failed");
+        }
+
+        @Test
+        void 문서_해석_실패는_source_parse_failed다() {
+            // given
+            RuntimeException e = new SourceParseException("file-1", "노트", new RuntimeException("깨짐"));
+
+            // when
+            String reason = NotionImportFailureReason.of(e);
+
+            // then
+            assertThat(reason).isEqualTo("source_parse_failed");
         }
     }
 

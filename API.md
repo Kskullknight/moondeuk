@@ -463,10 +463,11 @@
 | name | string | 콘텐츠 이름(노션 페이지 제목 또는 원본 파일명) |
 | fileType | `FileType` | 파일 형식 (`MD` / `PDF`) |
 | url | string | S3 저장 URL |
+| credits | number | 이 파일로 퀴즈를 만들 때 차감되는 크레딧(DEV-645) — 업로드 때 잰 LLM 입력 토큰 ⌈토큰÷1만⌉, 최소 1. `POST /api/reviews` 는 같은 값으로 차감한다(프리미엄은 무차감). 크레딧 확인 모달은 선택한 파일들의 `credits` 합계로 안내한다 |
 
 응답 예시 (201)
 ```json
-{ "fileId": "file-1", "name": "루트 페이지", "fileType": "MD", "url": "https://.../file-1.md" }
+{ "fileId": "file-1", "name": "루트 페이지", "fileType": "MD", "url": "https://.../file-1.md", "credits": 1 }
 ```
 
 주요 에러
@@ -476,11 +477,13 @@
 | 400 | 노션 페이지에 학습할 콘텐츠가 없음(본문 블록이 비어 있음) — `code=NOTION_PAGE_EMPTY`, `detail` "…콘텐츠가 없습니다". 사용자가 다른 페이지를 골라야 하며 재시도로는 해결되지 않음 |
 | 400 | 페이지 마크다운이 크기 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함. 기존 콘텐츠는 보존됨 |
 | 400 | 연결이 접근하지 못한 블록이 남음 — `code=NOTION_PAGE_INCOMPLETE`, `inaccessibleUrls`(최대 10)·`unresolvedCount` 포함. 사용자가 노션에서 해당 페이지를 연결에 추가해야 하며 재시도로는 해결되지 않음 |
+| 400 | 토큰 측정 중 문서를 읽을 수 없음 — `code=SOURCE_PARSE_FAILED`, `fileId`·`fileName` 포함 |
 | 403 | 남의 연동 접근 |
 | 404 | 연동 또는 노션 페이지를 찾을 수 없음 |
 | 409 | 연동이 폐기됨 |
 | 502 | 노션 API 호출 실패 / 이미지 이관 실패 — 후자는 `code=NOTION_IMAGE_RELOCATION_FAILED`, `reason`(`download_failed`·`upload_failed`·`timeout`)·`imageOrder` 포함 |
 | 502 | 페이지 마크다운을 S3에 저장하지 못함 — `code=STORAGE_FAILED`. 재시도 가능(키가 결정적이라 재시도가 덮어씀) |
+| 502 | 토큰 계산 provider 호출 실패 — `code=TOKEN_COUNT_FAILED`(`failureType=PROVIDER_FAILURE`). 재시도 안내. 콘텐츠는 토큰 없이 남아 그대로는 생성할 수 없고(409), 다시 가져오면 해소된다 |
 
 ---
 
@@ -550,7 +553,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 응답 예시 (201)
 ```json
-{ "fileId": "content-1", "name": "lecture.pdf", "fileType": "PDF", "url": "https://.../content-1.pdf" }
+{ "fileId": "content-1", "name": "lecture.pdf", "fileType": "PDF", "url": "https://.../content-1.pdf", "credits": 3 }
 ```
 
 주요 에러
@@ -561,11 +564,15 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 400 | 실제 업로드된 크기가 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함 |
 | 400 | ppt·pptx를 읽을 수 없음(손상·암호화·확장자와 다른 형식·슬라이드 없음, DEV-475) — `code=SOURCE_CONVERSION_FAILED`, `fileName` 포함. 파일을 교체해 다시 올린다 |
 | 400 | ppt·pptx 변환 PDF가 한도 초과 — `code=SOURCE_SIZE_EXCEEDED`, `actual`은 변환된 PDF 바이트(원본이 아님) |
+| 400 | 토큰 측정 중 문서를 읽을 수 없음(손상·암호화 PDF, 잘못된 인코딩 텍스트 등) — `code=SOURCE_PARSE_FAILED`, `fileId`·`fileName` 포함. 파일을 교체해 다시 올린다 |
 | 502 | 원본 읽기 또는 변환 PDF 저장 실패 — `code=STORAGE_FAILED` |
+| 502 | 토큰 계산 provider 호출 실패 — `code=TOKEN_COUNT_FAILED`(`failureType=PROVIDER_FAILURE`). 파일 문제가 아니므로 재시도 안내 |
+
+> **토큰 측정(DEV-645)**: 저장한 파일(ppt·pptx는 변환 PDF)의 LLM 입력 토큰을 이 시점에 재어 저장하고 `credits` 로 응답한다. 측정에 실패하면 업로드도 실패한다 — 토큰이 없는 파일은 퀴즈 생성에서 과금할 수 없기 때문이다. 측정 때문에 응답이 수 초 느려질 수 있다.
 
 > 0바이트·한도 초과로 거부된 S3 객체는 서버가 **즉시 삭제**한다(고아 객체 방지). 단 ppt·pptx의 변환 실패·변환 PDF 초과 시에는 **원본 객체를 남긴다**.
 
-> **ppt·pptx 변환(DEV-475)**: 업로드 완료 시점에 서버가 슬라이드를 한 장씩 그려 **페이지당 이미지 한 장인 PDF**로 저장한다(장변 1280px, JPEG). 응답의 `fileType`은 `PDF`, `url`은 `.pdf` 객체이며 `name`은 원본 파일명(예: `강의.pptx`)을 유지한다. 이후 퀴즈 생성·토큰 계산은 일반 PDF와 같다(페이지당 이미지 토큰 과금, 입력 상한 100K 기준 약 60장). 변환은 동기라 슬라이드 수에 비례해 응답이 느려진다(47장 ≈ 3초).
+> **ppt·pptx 변환(DEV-475)**: 업로드 완료 시점에 서버가 슬라이드를 한 장씩 그려 **페이지당 이미지 한 장인 PDF**로 저장한다(장변 1280px, JPEG). 응답의 `fileType`은 `PDF`, `url`은 `.pdf` 객체이며 `name`은 원본 파일명(예: `강의.pptx`)을 유지한다. 이후 퀴즈 생성·토큰 계산은 일반 PDF와 같다(페이지당 이미지 토큰 과금). 변환은 동기라 슬라이드 수에 비례해 응답이 느려진다(47장 ≈ 3초).
 
 `FileType` 값 — 지원 파일 형식
 
@@ -586,7 +593,9 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 #### POST /api/reviews
 업로드된 콘텐츠(파일)들을 **폴더 단위로 묶어** 퀴즈 생성 잡을 시작한다. **폴더당 잡 1개**를 만들고 즉시 반환한다(비동기). 한 폴더에 여러 파일을 묶을 수 있다.
 
-> **생성 경로(DEV-422)**: 서버 설정 `app.review.generation.pipeline` 이 `cluster` 면 md·txt 는 청킹→임베딩→클러스터별 생성, pdf·pptx 는 페이지 슬라이스별 생성으로 문서당 최대 **20문항**을 만든다(doc·docx 는 통째 생성). `v4` 면 모든 파일이 통째 1회 생성(최대 20문항). 응답·잡 상태·실패 코드 계약은 두 경로가 같다. 문서 전체 입력 토큰 상한(`LLM_INPUT_TOKEN_EXCEEDED`)과 파싱 검사는 두 경로 모두 시작 시점에 동일하게 적용된다. 통째 경로(V4)는 추가로 문서 4.5MB 바이트 상한(`SOURCE_SIZE_EXCEEDED`)을 받는다. cluster 모드의 pdf·pptx 는 5페이지 창(1페이지 겹침)으로 텍스트 변환(기본 Nova Lite)한 텍스트로 클러스터 생성한다. 텍스트 변환 결과는 캐시된다.
+> **생성 경로(DEV-422)**: 서버 설정 `app.review.generation.pipeline` 이 `cluster` 면 md·txt 는 청킹→임베딩→클러스터별 생성, pdf·pptx 는 페이지 슬라이스별 생성으로 문서당 최대 **20문항**을 만든다(doc·docx 는 통째 생성). `v4` 면 모든 파일이 통째 1회 생성(최대 20문항). 응답·잡 상태·실패 코드 계약은 두 경로가 같다. cluster 모드의 pdf·pptx 는 5페이지 창(1페이지 겹침)으로 텍스트 변환(기본 Nova Lite)한 텍스트로 클러스터 생성한다. 텍스트 변환 결과는 캐시된다.
+
+> **과금(DEV-645)**: 파일별 크레딧은 업로드(complete·노션 가져오기) 때 재어 저장된 토큰으로 정해진다 — 업로드 응답의 `credits` 와 같다. 이 요청에서는 토큰을 다시 재지 않는다. 같은 파일을 여러 폴더에 넣으면 폴더마다 차감된다.
 
 - 인증: **필요**
 - 성공 상태코드: **202 Accepted**
@@ -644,13 +653,10 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 상태 | 상황 |
 |---|---|
 | 400 | `folders` 누락 / 폴더의 `fileIds` 가 비어 있음 |
-| 400 | 콘텐츠의 LLM 입력 토큰 상한 초과(DEV-447) — `code=LLM_INPUT_TOKEN_EXCEEDED`, `fileId`·`limit`·`actual` 포함. 해당 파일만 빼고 재요청 가능 |
-| 400 | 통째 생성(V4) 경로 문서가 LLM 문서당 한도 초과(DEV-422) — `code=SOURCE_SIZE_EXCEEDED`, `limit`·`actual` 포함. Bedrock Converse 문서당 한도(4.5MB)라 업로드 한도(30MB)와 별개이며, 분할 경로(`cluster` 모드의 md·txt·pdf·pptx)에는 적용되지 않는다 |
-| 400 | 콘텐츠 파일을 읽을 수 없음(손상·비밀번호로 보호된 PDF — 소유자 비밀번호만 걸린 파일은 허용, 손상 doc·docx, 잘못된 인코딩 텍스트 — DEV-475) — `code=SOURCE_PARSE_FAILED`, `fileId`·`fileName` 포함. 잡 생성·과금 전 거부. 해당 파일을 교체하거나 빼고 재요청 |
 | 403 | 콘텐츠 소유자가 아님 |
-| 403 | 크레딧 부족 — `code=INSUFFICIENT_CREDIT`, `balance`(차감 가능한 합계)·`requested` 포함. 구독 크레딧 + 유효기간 없는 크레딧의 **합계**가 요청 파일 수보다 적을 때만 발생(§3.8) |
+| 403 | 크레딧 부족 — `code=INSUFFICIENT_CREDIT`, `balance`(차감 가능한 합계)·`requested` 포함. 구독 크레딧 + 유효기간 없는 크레딧의 **합계**가 요청 파일들의 `credits` 합보다 적을 때만 발생(§3.8) |
 | 404 | 콘텐츠를 찾을 수 없음 |
-| 502 | 토큰 계산 provider 호출 실패 — `code=TOKEN_COUNT_FAILED`(`failureType=PROVIDER_FAILURE`). 파일 문제가 아니므로 재시도 안내 |
+| 409 | 토큰이 저장되지 않은 파일(DEV-645 배포 전 업로드, 또는 노션 가져오기 중 토큰 측정 실패) — `code=LLM_INPUT_TOKENS_MISSING`, `fileId`·`fileName` 포함. 잡 생성·과금 전 거부. 해당 파일을 다시 업로드(노션은 다시 가져오기)하도록 안내 |
 
 ---
 

@@ -6,6 +6,9 @@ import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import kr.moondeuk.api.content.infrastructure.notion.RemoteImageDownloader;
 import kr.moondeuk.api.support.AbstractApiIntegrationTest;
 import kr.moondeuk.api.support.FakeRemoteImageDownloader;
+import kr.moondeuk.api.support.FakeS3ContentReader;
+import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfFixtures;
 import kr.moondeuk.api.content.infrastructure.S3.S3ObjectReader;
 import kr.moondeuk.api.support.FakeS3ContentWriter;
 import kr.moondeuk.api.support.FakeS3ObjectReader;
@@ -43,6 +46,13 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
     @Autowired
     S3ObjectReader objectReader;
 
+    // 업로드 때 토큰 측정(DEV-645)이 저장된 객체를 URL로 다시 읽는다
+    @Autowired
+    FakeS3ContentReader contentReader;
+
+    @Autowired
+    ContentRepository contentRepository;
+
     FakeS3UploadUrlIssuer fakeIssuer;
     FakeS3ContentWriter fakeWriter;
     FakeRemoteImageDownloader fakeDownloader;
@@ -70,19 +80,24 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
     class 노션_페이지_업로드 {
 
         @Test
-        void 노션_페이지를_업로드하면_201과_fileId를_반환한다() throws Exception {
+        void 노션_페이지를_업로드하면_201과_fileId_토큰_비례_크레딧을_반환한다() throws Exception {
             // given
             String accessToken = login("sub-notion-upload");
             String connectionId = connect(accessToken);
 
             // when & then
-            mockMvc.perform(post("/api/content/notion")
+            MvcResult result = mockMvc.perform(post("/api/content/notion")
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"connectionId\":\"" + connectionId + "\",\"notionPageId\":\"root-1\"}"))
                     .andExpect(status().isCreated())
                     .andExpect(jsonPath("$.fileId").isNotEmpty())
-                    .andExpect(jsonPath("$.fileType").value("MD"));
+                    .andExpect(jsonPath("$.fileType").value("MD"))
+                    .andExpect(jsonPath("$.credits").value(1))
+                    .andReturn();
+            // 생성 요청이 과금에 쓰는 토큰이 저장돼 있다(DEV-645)
+            String fileId = JsonPath.read(result.getResponse().getContentAsString(), "$.fileId");
+            assertThat(contentRepository.findById(fileId).orElseThrow().getLlmInputTokens()).isPositive();
         }
 
         @Test
@@ -405,10 +420,11 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
-        void complete는_업로드된_객체가_있으면_201과_콘텐츠를_반환한다() throws Exception {
-            // given
+        void complete는_업로드된_객체가_있으면_201과_콘텐츠_토큰_비례_크레딧을_반환한다() throws Exception {
+            // given — S3 에 실제 PDF 가 올라와 있다(업로드 때 토큰 측정이 이 객체를 읽는다)
             String accessToken = login("sub-complete");
             String contentId = JsonPath.read(presign(accessToken, "doc.pdf", "application/pdf"), "$.contentId");
+            uploadedObject(pdfBytes());
 
             // when & then
             mockMvc.perform(post("/api/content/files/" + contentId + "/complete")
@@ -419,7 +435,41 @@ class ContentApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.fileId").value(contentId))
                     .andExpect(jsonPath("$.name").value("doc.pdf"))
                     .andExpect(jsonPath("$.fileType").value("PDF"))
-                    .andExpect(jsonPath("$.url").isNotEmpty());
+                    .andExpect(jsonPath("$.url").isNotEmpty())
+                    .andExpect(jsonPath("$.credits").value(1));
+            // 생성 요청이 과금에 쓰는 토큰이 저장돼 있다
+            assertThat(contentRepository.findById(contentId).orElseThrow().getLlmInputTokens()).isPositive();
+        }
+
+        @Test
+        void complete는_읽을_수_없는_파일이면_400과_SOURCE_PARSE_FAILED_파일_정보를_반환한다() throws Exception {
+            // given — 토큰 계산기(local)가 strict UTF-8로 해석하는 텍스트 문서에 잘못된 바이트를 심는다
+            String accessToken = login("sub-complete-parse");
+            String contentId = JsonPath.read(presign(accessToken, "깨진.md", "text/markdown"), "$.contentId");
+            uploadedObject(new byte[]{(byte) 0xFF, (byte) 0xFE, (byte) 0xC3, 0x28});
+
+            // when & then
+            mockMvc.perform(post("/api/content/files/" + contentId + "/complete")
+                            .header("Authorization", "Bearer " + accessToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"fileName\":\"깨진.md\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("SOURCE_PARSE_FAILED"))
+                    .andExpect(jsonPath("$.fileId").value(contentId))
+                    .andExpect(jsonPath("$.fileName").value("깨진.md"));
+        }
+
+        // presign 키에 클라이언트가 올린 객체 — complete 가 headObject 로 확인하고 측정이 URL 로 읽는다
+        private void uploadedObject(byte[] bytes) {
+            contentReader.register("https://test-bucket.s3.us-east-1.amazonaws.com/" + fakeIssuer.lastKey, bytes);
+        }
+
+        private static byte[] pdfBytes() throws java.io.IOException {
+            try (org.apache.pdfbox.pdmodel.PDDocument document = PdfFixtures.documentWithPages("one", "two");
+                 java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+                document.save(out);
+                return out.toByteArray();
+            }
         }
 
         @Test

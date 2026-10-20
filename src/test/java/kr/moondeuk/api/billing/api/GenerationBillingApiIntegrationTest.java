@@ -224,6 +224,7 @@ class GenerationBillingApiIntegrationTest extends AbstractApiIntegrationTest {
             s3ContentReader.register(url, bytes);
             Content content = contentRepository.save(Content.create(
                     UUID.randomUUID().toString(), memberId, "노트 " + i, FileType.MD, bytes.length, url));
+            contentRepository.updateLlmInputTokens(content.getId(), 1_000); // 업로드 때 저장되는 토큰(DEV-645)
             return content.getId();
         }).toList();
     }

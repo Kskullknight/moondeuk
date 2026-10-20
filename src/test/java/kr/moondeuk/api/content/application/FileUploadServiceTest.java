@@ -1,6 +1,7 @@
 package kr.moondeuk.api.content.application;
 
 import kr.moondeuk.api.content.application.dto.PresignedUpload;
+import kr.moondeuk.api.content.application.dto.UploadedContent;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.domain.UploadLimitPolicy;
@@ -11,6 +12,9 @@ import kr.moondeuk.api.content.exception.SourceConversionException;
 import kr.moondeuk.api.content.exception.UnsupportedFileTypeException;
 import kr.moondeuk.api.content.infrastructure.office.OfficePdfRenderer;
 import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.credit.application.CreditPricing;
+import kr.moondeuk.api.review.generation.application.LlmInputTokenPolicy;
+import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import kr.moondeuk.api.support.FakeS3ContentWriter;
 import kr.moondeuk.api.support.FakeS3ObjectReader;
 import kr.moondeuk.api.support.FakeS3UploadUrlIssuer;
@@ -26,6 +30,12 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class FileUploadServiceTest {
 
@@ -37,6 +47,7 @@ class FileUploadServiceTest {
     FakeS3ContentWriter contentWriter;
     StubOfficePdfRenderer slideRenderer;
     SimpleMeterRegistry meterRegistry;
+    LlmInputTokenPolicy tokenPolicy;
     FileUploadService fileUploadService;
 
     @BeforeEach
@@ -49,8 +60,11 @@ class FileUploadServiceTest {
         contentWriter = new FakeS3ContentWriter();
         slideRenderer = new StubOfficePdfRenderer();
         meterRegistry = new SimpleMeterRegistry();
+        tokenPolicy = mock(LlmInputTokenPolicy.class);
+        // 운영 기본값 — 1크레딧 = 1만 토큰
         fileUploadService = new FileUploadService(contentRepository, uploadUrlIssuer,
-                new UploadLimitPolicy(SOURCE_SIZE_LIMIT), objectReader, contentWriter, slideRenderer, meterRegistry);
+                new UploadLimitPolicy(SOURCE_SIZE_LIMIT), objectReader, contentWriter, slideRenderer, meterRegistry,
+                tokenPolicy, new CreditPricing(10_000));
     }
 
     @Nested
@@ -135,7 +149,7 @@ class FileUploadServiceTest {
             uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, 4096L);
 
             // when
-            Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "doc.pdf");
+            Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "doc.pdf").content();
 
             // then
             assertThat(content.getId()).isEqualTo(issued.contentId());
@@ -221,7 +235,7 @@ class FileUploadServiceTest {
             uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, SOURCE_SIZE_LIMIT);
 
             // when
-            Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "doc.pdf");
+            Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "doc.pdf").content();
 
             // then
             assertThat(content.getFileSize()).isEqualTo(SOURCE_SIZE_LIMIT);
@@ -257,6 +271,72 @@ class FileUploadServiceTest {
         }
     }
 
+    // DEV-645 — 토큰은 업로드 때 재어 파일에 저장하고 응답에 크레딧으로 안내한다. 생성 요청은 이 값으로만 과금한다.
+    @Nested
+    class 업로드_토큰_측정 {
+
+        private PresignedUpload presignedPdf() {
+            PresignedUpload issued = fileUploadService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
+            uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, 4096L);
+            return issued;
+        }
+
+        @Test
+        void complete는_저장한_파일의_토큰을_재고_토큰_비례_크레딧을_돌려준다() {
+            // given — 2만5천 토큰 → ⌈2.5⌉ = 3크레딧
+            PresignedUpload issued = presignedPdf();
+            when(tokenPolicy.measure(any())).thenReturn(25_000);
+
+            // when
+            UploadedContent uploaded = fileUploadService.completeUpload("member-1", issued.contentId(), "doc.pdf");
+
+            // then
+            verify(tokenPolicy).measure(argThat(c -> c != null && c.getId().equals(issued.contentId())));
+            assertThat(uploaded.credits()).isEqualTo(3);
+        }
+
+        @Test
+        void 측정이_실패하면_업로드를_실패시킨다() {
+            // given — provider 장애(fail-closed: 토큰 없는 파일은 생성 요청에서 과금할 수 없다)
+            PresignedUpload issued = presignedPdf();
+            when(tokenPolicy.measure(any())).thenThrow(
+                    new TokenCountException(TokenCountException.FailureType.PROVIDER_FAILURE, "provider 실패"));
+
+            // when & then
+            assertThatThrownBy(() -> fileUploadService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
+                    .isInstanceOf(TokenCountException.class);
+        }
+
+        @Test
+        void 크기_초과로_거부된_업로드는_측정하지_않는다() {
+            // given
+            PresignedUpload issued = fileUploadService.presignUpload("member-1", "doc.pdf", "application/pdf", 1024L);
+            uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, SOURCE_SIZE_LIMIT + 1);
+
+            // when & then
+            assertThatThrownBy(() -> fileUploadService.completeUpload("member-1", issued.contentId(), "doc.pdf"))
+                    .isInstanceOf(FileSizeLimitExceededException.class);
+            verify(tokenPolicy, never()).measure(any());
+        }
+
+        @Test
+        void 슬라이드는_렌더링한_PDF를_잰다() {
+            // given
+            PresignedUpload issued = fileUploadService.presignUpload("member-1", "강의.pptx",
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation", 1024L);
+            uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, 4L);
+            objectReader.register(uploadUrlIssuer.lastKey, new byte[]{1, 2, 3, 4});
+            slideRenderer.result = new OfficePdfRenderer.RenderedPdf(new byte[3000], 12);
+
+            // when
+            fileUploadService.completeUpload("member-1", issued.contentId(), "강의.pptx");
+
+            // then
+            verify(tokenPolicy).measure(argThat(c -> c != null
+                    && c.getFileType() == FileType.PDF && c.getUrl().endsWith(".pdf")));
+        }
+    }
+
     @Nested
     class 슬라이드_업로드_완료 {
 
@@ -277,7 +357,7 @@ class FileUploadServiceTest {
             slideRenderer.result = new OfficePdfRenderer.RenderedPdf(new byte[3000], 12);
 
             // when
-            Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "강의.pptx");
+            Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "강의.pptx").content();
 
             // then: 원본 바이트를 렌더러에 넘겼고, PDF 키(.pdf)에 application/pdf로 올렸다
             assertThat(slideRenderer.lastFileType).isEqualTo(FileType.PPTX);
@@ -332,7 +412,7 @@ class FileUploadServiceTest {
             slideRenderer.result = new OfficePdfRenderer.RenderedPdf(new byte[10], 1);
 
             // when
-            Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "old.ppt");
+            Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "old.ppt").content();
 
             // then
             assertThat(slideRenderer.lastFileType).isEqualTo(FileType.PPT);
@@ -346,7 +426,7 @@ class FileUploadServiceTest {
             slideRenderer.result = new OfficePdfRenderer.RenderedPdf(new byte[(int) SOURCE_SIZE_LIMIT], 40);
 
             // when
-            Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "강의.pptx");
+            Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "강의.pptx").content();
 
             // then
             assertThat(content.getFileSize()).isEqualTo(SOURCE_SIZE_LIMIT);
@@ -406,7 +486,7 @@ class FileUploadServiceTest {
             uploadUrlIssuer.markUploaded(uploadUrlIssuer.lastKey, 4096L);
 
             // when
-            Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "doc.pdf");
+            Content content = fileUploadService.completeUpload("member-1", issued.contentId(), "doc.pdf").content();
 
             // then
             assertThat(content.getFileType()).isEqualTo(FileType.PDF);

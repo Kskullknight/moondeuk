@@ -32,6 +32,10 @@ import kr.moondeuk.api.content.infrastructure.notion.NotionImageRelocator;
 import kr.moondeuk.api.content.infrastructure.notion.RemoteImageDownloader;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.content.repository.NotionImageRepository;
+import kr.moondeuk.api.content.application.dto.UploadedContent;
+import kr.moondeuk.api.credit.application.CreditPricing;
+import kr.moondeuk.api.review.generation.application.LlmInputTokenPolicy;
+import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import kr.moondeuk.api.shared.analytics.PostHogProperties;
 import org.junit.jupiter.api.BeforeEach;
@@ -68,6 +72,7 @@ class NotionUploadServiceTest {
     RecordingAnalytics analytics;
     InMemoryNotionImageRepository notionImageRepository;
     FakeImageDownloader imageDownloader;
+    LlmInputTokenPolicy tokenPolicy;
 
     NotionConnection connection;
 
@@ -85,8 +90,11 @@ class NotionUploadServiceTest {
         NotionImageRelocator relocator = new NotionImageRelocator(imageDownloader, new PassThroughFitter(),
                 s3ContentWriter, new ImageDeliveryLimits(8000, 3_932_160L, 20));
         NotionUploadRecorder recorder = new NotionUploadRecorder(contentRepository, notionImageRepository);
+        tokenPolicy = org.mockito.Mockito.mock(LlmInputTokenPolicy.class);
+        // 운영 기본값 — 1크레딧 = 1만 토큰
         notionUploadService = new NotionUploadService(contentRepository, s3ContentWriter, notionPageContentReader,
-                analytics, new UploadLimitPolicy(SOURCE_SIZE_LIMIT), relocator, recorder);
+                analytics, new UploadLimitPolicy(SOURCE_SIZE_LIMIT), relocator, recorder,
+                tokenPolicy, new CreditPricing(10_000));
 
         connection = connectionRepository.save(
                 NotionConnection.connect("member-1", "ws-1", "워크스페이스", "bot-1", "token-1"));
@@ -103,7 +111,7 @@ class NotionUploadServiceTest {
             notionApiClient.markdown = "# 공부 노트\n\n내용";
 
             // when
-            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
 
             // then
             assertThat(content.getMemberId()).isEqualTo("member-1");
@@ -150,10 +158,10 @@ class NotionUploadServiceTest {
         void 같은_노션_페이지를_다시_업로드하면_기존_file을_재사용하고_새_레코드를_만들지_않는다() {
             // given
             notionApiClient.markdown = "# v1";
-            Content first = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content first = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
 
             // when
-            Content second = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content second = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
 
             // then
             assertThat(second.getId()).isEqualTo(first.getId());
@@ -185,7 +193,7 @@ class NotionUploadServiceTest {
             notionApiClient.markdown = "# v2 훨씬 더 길어진 최신 내용";
 
             // when
-            Content updated = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content updated = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
 
             // then
             assertThat(updated.getFileSize())
@@ -196,11 +204,11 @@ class NotionUploadServiceTest {
         void 동시_중복_요청으로_유니크_제약에_걸리면_기존_file을_반환해_멱등하게_응답한다() {
             // given — 승자가 이미 저장했지만 패자의 첫 조회는 커밋 전이라 빈 결과를 보는 레이스
             notionApiClient.markdown = "# v1";
-            Content winner = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content winner = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
             contentRepository.simulateRaceOnce = true;
 
             // when
-            Content result = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content result = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
 
             // then
             assertThat(result.getId()).isEqualTo(winner.getId());
@@ -211,12 +219,12 @@ class NotionUploadServiceTest {
         void 재업로드해도_name과_createdAt은_최초_값을_유지한다() {
             // given
             notionApiClient.markdown = "# v1";
-            Content first = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content first = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
             pageRepository.replaceAllForConnection(connection.getId(), List.of(
                     NotionPage.of(connection.getId(), "page-1", "바뀐 제목")));
 
             // when
-            Content second = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content second = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
 
             // then
             assertThat(second.getName()).isEqualTo("공부 노트");
@@ -254,7 +262,7 @@ class NotionUploadServiceTest {
             notionApiClient.markdown = "# 내용";
 
             // when
-            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "ghost");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "ghost").content();
 
             // then - 제목은 폴백 조회 결과를 쓴다
             assertThat(content.getName()).isEqualTo("온보딩 노트");
@@ -368,7 +376,7 @@ class NotionUploadServiceTest {
         void 빈_페이지로_재업로드하면_기존_S3_객체와_file_레코드가_보존된다() {
             // given
             notionApiClient.markdown = "# v1";
-            Content first = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content first = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
             long firstSize = first.getFileSize();
             notionApiClient.markdown = "";
 
@@ -403,7 +411,7 @@ class NotionUploadServiceTest {
             notionApiClient.markdown = "a".repeat((int) SOURCE_SIZE_LIMIT);
 
             // when
-            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
 
             // then
             assertThat(content.getFileSize()).isEqualTo(SOURCE_SIZE_LIMIT);
@@ -413,7 +421,7 @@ class NotionUploadServiceTest {
         void 한도를_넘는_페이지로_재업로드하면_기존_S3_객체와_file_레코드가_보존된다() {
             // given
             notionApiClient.markdown = "# v1";
-            Content first = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content first = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
             long firstSize = first.getFileSize();
             notionApiClient.markdown = "a".repeat((int) SOURCE_SIZE_LIMIT + 1);
 
@@ -439,6 +447,43 @@ class NotionUploadServiceTest {
         }
     }
 
+    // DEV-645 — 토큰은 가져오기 때 재어 파일에 저장하고 크레딧으로 안내한다. 이미지 토큰을 세려면 notion_image 행이
+    // 있어야 하므로 기록(record) 뒤에 잰다. 생성 요청은 이 값으로만 과금한다.
+    @Nested
+    class 노션_토큰_측정 {
+
+        @Test
+        void 가져오면_기록한_콘텐츠의_토큰을_재고_토큰_비례_크레딧을_돌려준다() {
+            // given — 1만5천 토큰 → ⌈1.5⌉ = 2크레딧
+            notionApiClient.markdown = "# 공부 노트\n\n내용";
+            org.mockito.Mockito.when(tokenPolicy.measure(org.mockito.ArgumentMatchers.any())).thenReturn(15_000);
+
+            // when
+            UploadedContent uploaded = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+
+            // then
+            org.mockito.Mockito.verify(tokenPolicy).measure(org.mockito.ArgumentMatchers.argThat(
+                    c -> c != null && c.getId().equals(uploaded.content().getId())
+                            && contentRepository.findById(c.getId()).isPresent()));
+            assertThat(uploaded.credits()).isEqualTo(2);
+            assertThat(analytics.events).containsExactly("notion_import_completed");
+        }
+
+        @Test
+        void 측정이_실패하면_가져오기를_실패시키고_실패_사유를_남긴다() {
+            // given
+            notionApiClient.markdown = "# 공부 노트\n\n내용";
+            org.mockito.Mockito.when(tokenPolicy.measure(org.mockito.ArgumentMatchers.any())).thenThrow(
+                    new TokenCountException(TokenCountException.FailureType.PROVIDER_FAILURE, "provider 실패"));
+
+            // when & then
+            assertThatThrownBy(() -> notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1"))
+                    .isInstanceOf(TokenCountException.class);
+            assertThat(analytics.events).containsExactly("notion_import_failed");
+            assertThat(analytics.lastReason).isEqualTo("token_count_failed");
+        }
+    }
+
     @Nested
     class 노션_이미지_이관 {
 
@@ -457,7 +502,7 @@ class NotionUploadServiceTest {
             notionApiClient.markdown = "![](" + notionUrl("a.png") + ")\n![](" + notionUrl("b.png") + ")";
 
             // when
-            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
 
             // then — 본문에는 만료될 노션 URL이 남지 않는다
             assertThat(s3ContentWriter.lastContent).doesNotContain("prod-files-secure");
@@ -479,7 +524,7 @@ class NotionUploadServiceTest {
             imageDownloader.serve(notionUrl("pic"), JPEG_BYTES);
 
             // when
-            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
 
             // then
             assertThat(s3ContentWriter.deletedKeys).containsExactly("member/member-1/notion-image/page-1/0.png");
@@ -500,7 +545,7 @@ class NotionUploadServiceTest {
             notionApiClient.markdown = "![](" + notionUrl("c.png") + ")\n![](" + notionUrl("a.png") + ")";
 
             // when
-            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
 
             // then
             assertThat(s3ContentWriter.deletedKeys).containsExactly("member/member-1/notion-image/page-1/2.png");
@@ -517,7 +562,7 @@ class NotionUploadServiceTest {
             notionApiClient.markdown = "![](" + notionUrl("a.png") + ")\n![](" + notionUrl("b.png") + ")";
 
             // when
-            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
 
             // then
             assertThat(s3ContentWriter.deletedKeys).isEmpty();
@@ -558,7 +603,7 @@ class NotionUploadServiceTest {
             notionApiClient.markdown = "![외부](https://example.com/photo.png)";
 
             // when
-            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1");
+            Content content = notionUploadService.uploadNotionPage("member-1", connection.getId(), "page-1").content();
 
             // then
             assertThat(s3ContentWriter.lastContent).contains("https://example.com/photo.png");

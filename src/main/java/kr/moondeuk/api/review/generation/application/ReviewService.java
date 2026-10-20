@@ -14,9 +14,7 @@ import kr.moondeuk.api.review.generation.domain.FolderNameOrigin;
 import kr.moondeuk.api.review.generation.domain.FolderNamingPolicy;
 import kr.moondeuk.api.review.generation.domain.GenerationSource;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
-import kr.moondeuk.api.review.generation.exception.SourceParseException;
-import kr.moondeuk.api.review.generation.exception.TokenCountException;
-import kr.moondeuk.api.content.exception.SourceSizeLimitExceededException;
+import kr.moondeuk.api.review.generation.exception.LlmInputTokensMissingException;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.generation.exception.QuizGenerationJobNotFoundException;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
@@ -45,10 +43,8 @@ public class ReviewService {
     private final QuizGenerationService generationService;
     private final FolderNamingPolicy namingPolicy;
     private final GenerationBillingService generationBillingService;
-    private final LlmInputTokenPolicy tokenPolicy;
     private final CreditPricing pricing;
     private final FairUsePolicy fairUsePolicy;
-    private final GenerationRouter router;
     private final PostHogAnalytics analytics;
     private final MeterRegistry meterRegistry;
     private final Clock clock;
@@ -80,28 +76,19 @@ public class ReviewService {
         }
 
         // 일일 공정사용 가드(2026-10 개편) — 토큰 상한 철폐 후 유일한 생성량 가드(무료·프리미엄 공통).
-        // 측정(CountTokens 호출)보다 먼저 검사해 남용 요청이 외부 호출 비용을 만들지 않게 한다.
         // 검사·기록이 원자적이지 않아 동시 요청이 한도를 수 파일 넘길 수 있다 — 남용 방어선이라 수용한다.
         fairUsePolicy.check(memberId, folders.stream().mapToInt(f -> f.fileIds().size()).sum());
 
-        // LLM 입력 토큰 측정(2026-10 개편: 상한 거절 → 토큰 비례 과금) — 소유권 검증 후에 재서 남의 파일 정보가
-        // 새지 않는다. 같은 파일이 여러 폴더에 있어도 한 번만 센다 — contents 는 fileId 로 묶인 Map 이다.
+        // 토큰 비례 과금(2026-10 개편) — 토큰은 업로드(complete·노션 가져오기) 때 재어 저장된 값만 쓴다(DEV-645).
+        // 앱이 업로드 응답으로 안내한 크레딧과 차감이 같아야 하므로 여기서 다시 재지 않는다. 저장값이 없으면
+        // (배포 전 파일) 과금할 수 없어 요청 전체를 거부한다. 같은 파일이 여러 폴더에 있어도 한 번만 환산한다.
         Map<String, Integer> creditsByFile = new LinkedHashMap<>();
-        try {
-            contents.values().forEach(content -> {
-                // 문서 바이트 상한(4.5MB)은 통째(WHOLE_FILE) 경로에만 건다 — Bedrock Converse 문서당 한도라는
-                // 기술 제약이라 과금 개편과 무관하게 유지한다(DEV-422).
-                if (router.route(content) == GenerationRoute.WHOLE_FILE) {
-                    tokenPolicy.checkDocumentBytes(content);
-                }
-                creditsByFile.put(content.getId(), pricing.creditsFor(tokenPolicy.measure(content)));
-            });
-        } catch (SourceSizeLimitExceededException e) {
-            throw recordRejection(memberId, "source_size_exceeded", e);
-        } catch (SourceParseException e) {
-            throw recordRejection(memberId, "source_parse_failed", e);
-        } catch (TokenCountException e) {
-            throw recordRejection(memberId, "token_count_failed", e);
+        for (Content content : contents.values()) {
+            if (content.getLlmInputTokens() == null) {
+                throw recordRejection(memberId, "llm_input_tokens_missing",
+                        new LlmInputTokensMissingException(content.getId(), content.getName()));
+            }
+            creditsByFile.put(content.getId(), pricing.creditsFor(content.getLlmInputTokens()));
         }
 
         // 잡 객체를 먼저 만들어 잡 ID를 확보한다(아직 저장 전) — 과금 원장이 잡 ID를 키로 버킷별 차감 행을 남기고,
@@ -142,7 +129,7 @@ public class ReviewService {
         return started;
     }
 
-    // 요청 시점 거절(400·502)은 잡이 없어 잡 실패 계측(QuizGenerationService)을 타지 않는다 — 여기서 같은
+    // 요청 시점 거절(409 등)은 잡이 없어 잡 실패 계측(QuizGenerationService)을 타지 않는다 — 여기서 같은
     // PostHog 이벤트·실패 카운터에 남겨 "시도했다가 튕긴 사용자"가 관측에서 증발하지 않게 한다 (거절 자체는 정상
     // 동작이라 ERROR 가 아닌 WARN — Sentry 로 승격되지 않고 Loki 에만 남는다). reason 은 API 응답 code 의 소문자.
     private <T extends RuntimeException> T recordRejection(String memberId, String reason, T e) {
