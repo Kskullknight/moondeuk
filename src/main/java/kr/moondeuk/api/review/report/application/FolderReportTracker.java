@@ -57,7 +57,11 @@ public class FolderReportTracker {
             return;
         }
         if (reader.countSolvedSince(folderId, inProgress.getPeriodStart()) >= total) {
-            folderReportRepository.save(inProgress.complete(Instant.now()));
+            // 초 단위 절삭 — review_log.reviewed_at(timestamp, 소수초 없음)과 정밀도를 맞춘다.
+            // 안 맞추면 방금 저장한 메모리 periodStart(마이크로초)가 DB 행보다 미래가 돼
+            // 완료 직후 같은 초의 풀이가 다음 회독 판정에서 빠진다.
+            folderReportRepository.save(inProgress.complete(
+                    Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)));
         }
     }
 

@@ -59,10 +59,11 @@ class FolderReportConcurrencyTest extends AbstractConcurrencyIntegrationTest {
         List<Throwable> failures = runConcurrently(2, () -> {
             String quizId = quizIds.get(next.getAndIncrement());
             try {
-                statuses.add(mockMvc.perform(post("/api/reviews/cards/" + quizId + "/complete")
+                // 회독 풀이(attempt) 동시 채점 — 완료 판정은 attempt 기록만 센다(DEV-649)
+                statuses.add(mockMvc.perform(post("/api/reviews/cards/" + quizId + "/attempt")
                                 .header("Authorization", "Bearer " + token)
                                 .contentType(MediaType.APPLICATION_JSON)
-                                .content("{\"grade\":\"GOOD\"}"))
+                                .content("{\"grade\":\"GOOD\",\"source\":\"APP\"}"))
                         .andReturn().getResponse().getStatus());
             } catch (Exception e) {
                 throw new IllegalStateException(e);

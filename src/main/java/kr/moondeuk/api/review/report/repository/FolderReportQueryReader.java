@@ -45,36 +45,49 @@ public class FolderReportQueryReader {
         return count.intValue();
     }
 
-    /** 완료 판정 분자 — 회독 시작 이후 1회 이상 풀린(삭제 안 된) 퀴즈 수. */
+    /** 완료 판정 분자 — 회독 시작 이후 회독 풀이로 1회 이상 풀린(삭제 안 된) 퀴즈 수.
+     *  source IS NOT NULL = 회독 풀이(attempt) 기록(DEV-649) — FSRS 시절 구채점(complete)은
+     *  source 없이 저장돼 제외된다. 섞으면 랩 밖 기록이 조기 완료·정오 오염을 일으킨다. */
     public int countSolvedSince(String folderId, Instant periodStart) {
         Number count = (Number) entityManager
                 .createNativeQuery("SELECT COUNT(DISTINCT rl.quiz_id) FROM review_log rl "
                         + "JOIN quiz q ON q.quiz_id = rl.quiz_id "
-                        + "WHERE q.folder_id = :folderId AND q.is_deleted = 0 AND rl.reviewed_at >= :from")
+                        // 시작 경계는 exclusive — periodStart = 직전 completedAt 이라 같은 시각 행은 직전 회독 몫
+                        + "WHERE q.folder_id = :folderId AND q.is_deleted = 0 "
+                        + "AND rl.source IS NOT NULL AND rl.reviewed_at > :from")
                 .setParameter("folderId", folderId)
-                .setParameter("from", Timestamp.from(periodStart))
+                .setParameter("from", utcWallClock(periodStart))
                 .getSingleResult();
         return count.intValue();
     }
 
-    /** 기간 내 풀이 전부(시간 오름차순) — 서비스가 퀴즈별 마지막 풀이만 남겨 집계한다. */
+    /** 기간 내 회독 풀이 전부(시간 오름차순) — 서비스가 퀴즈별 마지막 풀이만 남겨 집계한다.
+     *  구채점(source IS NULL) 제외는 countSolvedSince 와 같은 기준(DEV-649). */
     public List<SolvedQuizRow> solvedInWindow(String folderId, Instant from, Instant to) {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager
                 .createNativeQuery("SELECT rl.quiz_id, q.topic_id, q.concept_id, q.question, "
                         + "q.answer_number, q.evidence_sentence, rl.grade, rl.selected_choice, rl.reviewed_at "
                         + "FROM review_log rl JOIN quiz q ON q.quiz_id = rl.quiz_id "
-                        + "WHERE q.folder_id = :folderId AND rl.reviewed_at >= :from AND rl.reviewed_at <= :to "
+                        + "WHERE q.folder_id = :folderId AND rl.source IS NOT NULL "
+                        + "AND rl.reviewed_at > :from AND rl.reviewed_at <= :to "
                         + "ORDER BY rl.reviewed_at, rl.id")
                 .setParameter("folderId", folderId)
-                .setParameter("from", Timestamp.from(from))
-                .setParameter("to", Timestamp.from(to))
+                .setParameter("from", utcWallClock(from))
+                .setParameter("to", utcWallClock(to))
                 .getResultList();
         return rows.stream().map(row -> new SolvedQuizRow(
                         (String) row[0], (String) row[1], (String) row[2], (String) row[3],
                         ((Number) row[4]).intValue(), (String) row[5], (String) row[6],
                         (String) row[7], toInstant(row[8])))
                 .toList();
+    }
+
+    // 파라미터도 UTC 벽시계로 바인딩한다 — Timestamp.from(Instant)은 JVM 기본 타임존으로
+    // 직렬화돼 KST 환경(로컬 테스트)에서 +9h 쉬프트된 비교가 된다. 저장값이 UTC 벽시계이므로
+    // LocalDateTime(UTC)으로 맞춘다.
+    private static java.time.LocalDateTime utcWallClock(Instant instant) {
+        return java.time.LocalDateTime.ofInstant(instant, java.time.ZoneOffset.UTC);
     }
 
     // Hibernate 6 네이티브 쿼리는 timestamp 컬럼을 UTC 벽시계(LocalDateTime)로 돌려준다.

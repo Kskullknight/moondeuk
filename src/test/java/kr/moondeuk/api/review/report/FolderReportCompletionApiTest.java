@@ -146,11 +146,12 @@ class FolderReportCompletionApiTest extends AbstractApiIntegrationTest {
         return folder;
     }
 
+    // 회독 풀이(attempt)로 채점 — 구채점(complete)은 완료 판정에 세지 않는다(DEV-649)
     private void grade(String token, String quizId) throws Exception {
-        mockMvc.perform(post("/api/reviews/cards/" + quizId + "/complete")
+        mockMvc.perform(post("/api/reviews/cards/" + quizId + "/attempt")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"grade\":\"GOOD\"}"))
+                        .content("{\"grade\":\"GOOD\",\"source\":\"APP\"}"))
                 .andExpect(status().isNoContent());
     }
 }

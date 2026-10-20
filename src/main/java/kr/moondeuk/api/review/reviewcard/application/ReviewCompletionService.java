@@ -70,7 +70,7 @@ public class ReviewCompletionService {
         if (!reviewCardRepository.saveIfDueUnchanged(updated, dueBefore)) {
             throw new ReviewCardAlreadyReviewedException(quizId);                 // 409
         }
-        reviewLogRepository.save(ReviewLog.of(quizId, grade, dueBefore, now, selectedChoice, source));
+        reviewLogRepository.save(ReviewLog.of(quizId, grade, dueBefore, logInstant(now), selectedChoice, source));
     }
 
     // 회독 풀이(DEV-640·641 선행): 리포트 "같은 퀴즈로 한 번 더 풀기" 경로.
@@ -88,7 +88,13 @@ public class ReviewCompletionService {
         if (!access.available()) {
             throw new ReviewCardNotActiveException(quizId);                       // 409
         }
-        Instant now = Instant.now();
+        Instant now = logInstant(Instant.now());
         reviewLogRepository.save(ReviewLog.of(quizId, grade, now, now, selectedChoice, source));
+    }
+
+    // review_log.reviewed_at 은 timestamp(소수초 없음)라 MySQL 이 소수초를 반올림한다 —
+    // 올림된 행이 회독 윈도 끝(초 절삭 completedAt)보다 미래가 되지 않게 기록 시각을 초 단위로 내림.
+    private static Instant logInstant(Instant now) {
+        return now.truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
     }
 }
