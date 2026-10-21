@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
+import kr.moondeuk.api.review.topic.domain.KnowledgeType;
 import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter;
 import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
@@ -25,9 +26,10 @@ public record StagedGeneration(List<Topic> topics) {
         topics = List.copyOf(topics);
     }
 
-    // seq 는 1-base 청크 번호(문서 안 순서, 실패·건너뜀 청크 자리는 비어 있을 수 있다), sourceText 는 저장할 청크 원문
+    // seq 는 1-base 청크 번호(문서 안 순서, 실패·건너뜀 청크 자리는 비어 있을 수 있다), sourceText 는 저장할 청크 원문.
+    // knowledgeType 은 route 단계가 고른 지식 유형(DEV-630) — 라우터 off 라 없으면 FACT(topic.knowledge_type NOT NULL, 기존 저장값)
     public record Topic(String id, int seq, String title, String sourceText, List<TopicConcept> concepts,
-                        List<GeneratedQuiz> quizzes) {
+                        List<GeneratedQuiz> quizzes, KnowledgeType knowledgeType) {
         public Topic {
             concepts = List.copyOf(concepts);
             quizzes = List.copyOf(quizzes);
@@ -36,12 +38,17 @@ public record StagedGeneration(List<Topic> topics) {
         // 제목이 비면 학습 목표, 그것도 비면 "주제 n" — topic.title 은 NOT NULL
         public static Topic of(int seq, String title, String learningGoal, String sourceText, List<Concept> concepts,
                                List<GeneratedQuiz> quizzes) {
+            return of(seq, title, learningGoal, sourceText, concepts, quizzes, null);
+        }
+
+        public static Topic of(int seq, String title, String learningGoal, String sourceText, List<Concept> concepts,
+                               List<GeneratedQuiz> quizzes, KnowledgeType knowledgeType) {
             List<TopicConcept> topicConcepts = concepts.stream()
                     .map(concept -> new TopicConcept(UUID.randomUUID().toString(), concept.index(),
                             truncate(concept.name(), MAX_CONCEPT_NAME_CHARS), concept.definition()))
                     .toList();
             return new Topic(UUID.randomUUID().toString(), seq, titleOf(seq, title, learningGoal), sourceText,
-                    topicConcepts, quizzes);
+                    topicConcepts, quizzes, knowledgeType == null ? KnowledgeType.FACT : knowledgeType);
         }
 
         // 문항의 conceptIndex(청크 안 1-base 번호) → 개념 ID, 범위 밖·번호 없음은 null

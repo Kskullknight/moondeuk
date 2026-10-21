@@ -18,7 +18,7 @@ import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
 import kr.moondeuk.api.support.FakeLlmClient;
 import kr.moondeuk.api.support.StagedPromptsSupport;
 
-// 청크별 개념 추출 — CONCEPT_SCHEMA 구조화 호출 응답의 "이름: 정의" 문자열을 나눠 번호를 붙이고 상한까지 절삭한다.
+// 청크별 개념 추출 — CONCEPT_SCHEMA 구조화 호출 응답의 "이름: 정의" 문자열을 나눠 번호를 붙인다. 상한은 기본 없음 — 주면(워크벤치 실험) 그만큼 절삭한다.
 class ConceptStageTest {
 
     private static final String MODEL = "test.generation-model";
@@ -148,7 +148,24 @@ class ConceptStageTest {
         }
 
         @Test
-        void 상한을_넘는_개념은_절삭하고_이름_없는_항목은_버린다() {
+        void 상한이_없으면_응답의_개념을_모두_쓴다() {
+            // given — 운영 경로는 청크당 개념 상한이 없다: 12개를 받으면 12개 그대로
+            StringBuilder concepts = new StringBuilder();
+            for (int i = 1; i <= 12; i++) {
+                concepts.append(i == 1 ? "" : ",").append("\"C").append(i).append(": d\"");
+            }
+            respond("{\"learningGoal\":\"G\",\"concepts\":[" + concepts + "]}");
+
+            // when
+            ConceptStage.Result result = stage.run(DOCUMENT, prompts, MODEL, null, 1);
+
+            // then
+            assertThat(result.concepts()).hasSize(12);
+            assertThat(result.concepts().get(11).name()).isEqualTo("C12");
+        }
+
+        @Test
+        void 상한을_주면_넘는_개념은_절삭하고_이름_없는_항목은_버린다() {
             // given — 4개 중 ": 정의만" 1개, 상한 2
             respond("""
                     {"learningGoal":"G","concepts":["A: a",": 정의만","B: b","C: c"]}
@@ -188,19 +205,34 @@ class ConceptStageTest {
     class 프롬프트 {
 
         @Test
-        void 프롬프트에_원문과_상한이_치환된다() {
+        void 프롬프트에_원문이_치환되고_개수_상한_문구가_없다() {
             // given
             respond("""
                     {"learningGoal":"G","concepts":[]}
                     """);
 
-            // when
+            // when — 실험용 상한(2)을 줘도 모델에는 개수를 말하지 않는다: 절삭은 응답을 받은 뒤 한다
             stage.run(DOCUMENT, prompts, MODEL, 2, 1);
 
-            // then — 스키마 이름 concepts, 원문·"최대 2개"
+            // then — 스키마 이름 concepts, 원문 치환, "최대 N개" 없음
             assertThat(llmClient.structuredPrompts).hasSize(1);
             assertThat(llmClient.structuredPrompts.get(0)).startsWith("concepts\n").contains(DOCUMENT)
-                    .contains("최대 2개").doesNotContain("{document}").doesNotContain("{max}");
+                    .doesNotContain("최대").doesNotContain("{document}").doesNotContain("{max}");
+        }
+
+        @Test
+        void 출력_상한은_개념_수_무제한과_reasoning_토큰_여유를_둔다() {
+            // given — 개념 수 상한이 없고 OpenAI reasoning 토큰도 출력 상한에 들어간다: 2048 이면 빽빽한 청크에서 JSON 이 잘린다
+            respond("""
+                    {"learningGoal":"G","concepts":[]}
+                    """);
+
+            // when
+            stage.run(DOCUMENT, prompts, MODEL, null, 1);
+
+            // then
+            assertThat(llmClient.structuredMaxOutputTokens).singleElement().satisfies(max ->
+                    assertThat(max).isGreaterThanOrEqualTo(8192));
         }
     }
 }

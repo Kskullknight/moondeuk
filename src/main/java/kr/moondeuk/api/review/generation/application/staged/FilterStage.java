@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Component;
@@ -56,13 +57,21 @@ public class FilterStage {
 
     public Result run(String document, List<Concept> concepts, List<GeneratedQuiz> quizzes, StagedPrompts prompts,
                       String modelId, int chunkIndex, Integer keepPerConcept) {
+        return run(document, concepts, quizzes, prompts, modelId, chunkIndex, keepPerConcept, Set.of(), Map.of());
+    }
+
+    // excludedRules·ruleOverrides 는 트랙별 규칙표 조정(DEV-630, FilterRules) — 비어 있으면 요청 필터 프롬프트 그대로
+    public Result run(String document, List<Concept> concepts, List<GeneratedQuiz> quizzes, StagedPrompts prompts,
+                      String modelId, int chunkIndex, Integer keepPerConcept, Set<String> excludedRules,
+                      Map<String, String> ruleOverrides) {
         if (quizzes.isEmpty()) {
             return new Result(List.of(), null);
         }
         String conceptLines = concepts.stream()
                 .map(c -> "[%d] %s: %s".formatted(c.index(), c.name(), c.definition()))
                 .collect(Collectors.joining("\n"));
-        String userPrompt = PromptText.render(prompts.filterUser(), Map.of(
+        String template = FilterRules.apply(prompts.filterUser(), excludedRules, ruleOverrides);
+        String userPrompt = PromptText.render(template, Map.of(
                 "document", document, "concepts", conceptLines, "quizzes", quizBlock(quizzes)));
         int maxOutput = Math.min(OUTPUT_TOKENS_CAP, OUTPUT_TOKENS_BASE + OUTPUT_TOKENS_PER_QUIZ * quizzes.size());
         long start = System.nanoTime();

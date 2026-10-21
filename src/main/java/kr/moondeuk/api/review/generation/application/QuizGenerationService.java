@@ -24,7 +24,6 @@ import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration;
 import kr.moondeuk.api.review.topic.domain.Concept;
 import kr.moondeuk.api.review.topic.domain.ConceptRepository;
-import kr.moondeuk.api.review.topic.domain.KnowledgeType;
 import kr.moondeuk.api.review.topic.domain.Topic;
 import kr.moondeuk.api.review.topic.domain.TopicRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
@@ -405,7 +404,7 @@ public class QuizGenerationService {
         for (FileOutcome outcome : outcomes) {
             for (StagedGeneration.Topic topic : outcome.topics()) {
                 topics.add(Topic.createWithId(topic.id(), folderId, outcome.fileId(), topic.seq(), topic.title(),
-                        topic.sourceText(), KnowledgeType.FACT, now));
+                        topic.sourceText(), topic.knowledgeType(), now));
                 for (StagedGeneration.TopicConcept concept : topic.concepts()) {
                     concepts.add(Concept.createWithId(concept.id(), topic.id(), concept.name(), concept.definition(),
                             now));

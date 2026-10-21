@@ -2,7 +2,13 @@ package kr.moondeuk.api.review.generation.application.staged;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
@@ -13,34 +19,73 @@ import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.FilterVerdict;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
 import kr.moondeuk.api.review.generation.domain.staged.EvidenceLocator;
+import kr.moondeuk.api.review.topic.domain.KnowledgeType;
 import lombok.extern.slf4j.Slf4j;
 
 // 청크 하나의 개념 → 생성 → 필터 — 단계 파이프라인 실행(StagedRunService)과 워크벤치 슬롯(StagedPipeline)이 같은 꼬리를 쓴다.
 // 생성 직후 문항마다 근거 원문(evidence)을 청크 문장에서 찾아 쪽수를 붙인다(EvidenceLocator, LLM 호출 없음).
+// 생성·필터는 개념 GENERATE_BATCH_CONCEPTS 개 묶음마다 병렬로 돈다(runBatches).
 // 어느 단계에서 실패해도 그때까지의 산출물·호출 기록을 남기고 그 청크만 FAILED(stage·error). 개념 0개는 SKIPPED(생성·필터 호출 없음).
+// routing 이 있으면 맨 앞에 route(지식 유형 분류, DEV-630)를 돌려 그 트랙 묶음으로 개념·생성 프롬프트와 필터 규칙표를 바꾼다.
+// route 는 실패해도 PROCESS(현행 프롬프트)로 폴백하므로 청크를 실패시키지 않는다. routing 이 null 이면 현행 그대로.
 @Slf4j
 @Component
 public class StagedChunkRunner {
 
+    static final String STAGE_ROUTE = "route";
     static final String STAGE_CONCEPT = "concept";
     static final String STAGE_GENERATE = "generate";
     static final String STAGE_FILTER = "filter";
+    public static final int GENERATE_BATCH_CONCEPTS = 10;
 
     private final ConceptStage conceptStage;
     private final GenerateStage generateStage;
     private final FilterStage filterStage;
+    private final RouteStage routeStage;
+    private final Executor executor;
 
-    public StagedChunkRunner(ConceptStage conceptStage, GenerateStage generateStage, FilterStage filterStage) {
+    // 테스트용 — 묶음을 호출 스레드에서 차례로 돈다
+    public StagedChunkRunner(ConceptStage conceptStage, GenerateStage generateStage, FilterStage filterStage,
+                             RouteStage routeStage) {
+        this(conceptStage, generateStage, filterStage, routeStage, Runnable::run);
+    }
+
+    @Autowired
+    public StagedChunkRunner(ConceptStage conceptStage, GenerateStage generateStage, FilterStage filterStage,
+                             RouteStage routeStage, @Qualifier("virtualTaskExecutor") Executor executor) {
         this.conceptStage = conceptStage;
         this.generateStage = generateStage;
         this.filterStage = filterStage;
+        this.routeStage = routeStage;
+        this.executor = executor;
     }
 
     // models.transcribe 는 쓰지 않는다. keepPerConcept 가 null 이면 필터 통과분 전부 유지. sentences 는 이 청크를 이룬 문장(쪽수 라벨 포함)
     public ChunkOutcome run(int index, String text, List<Fragment> sentences, StagedPrompts prompts,
-                            StagedModels models, int maxConcepts, int quizzesPerConcept, Integer keepPerConcept) {
+                            StagedModels models, Integer maxConcepts, int quizzesPerConcept, Integer keepPerConcept) {
+        return run(index, text, sentences, prompts, models, maxConcepts, quizzesPerConcept, keepPerConcept, null);
+    }
+
+    public ChunkOutcome run(int index, String text, List<Fragment> sentences, StagedPrompts prompts,
+                            StagedModels models, Integer maxConcepts, int quizzesPerConcept, Integer keepPerConcept,
+                            TrackRouting routing) {
         long start = System.nanoTime();
         List<LlmCallRecord> calls = new ArrayList<>();
+        KnowledgeType knowledgeType = null;
+        String routeReason = null;
+        Set<String> excludedRules = Set.of();
+        Map<String, String> ruleOverrides = Map.of();
+        if (routing != null) {
+            RouteStage.Result route = routeStage.run(text, routing.routeSystem(), routing.routeUser(), models.route(),
+                    index);
+            calls.addAll(route.calls());
+            knowledgeType = route.knowledgeType();
+            routeReason = route.reason();
+            KnowledgeTrackPrompts track = routing.tracks().apply(knowledgeType);
+            prompts = track.applyTo(prompts);
+            excludedRules = track.excludedFilterRules();
+            ruleOverrides = track.filterRuleOverrides();
+        }
         String stage = STAGE_CONCEPT;
         String title = null;
         String learningGoal = null;
@@ -56,32 +101,113 @@ public class StagedChunkRunner {
             concepts = concept.concepts();
             if (concepts.isEmpty()) {
                 return new ChunkOutcome(index, ChunkStatus.SKIPPED, null, null, title, learningGoal, concepts, generated,
-                        dropped, verdicts, calls, elapsed(start));
+                        dropped, verdicts, calls, elapsed(start), knowledgeType, routeReason);
             }
 
             stage = STAGE_GENERATE;
-            GenerateStage.Result generation = generateStage.run(text, concepts, prompts, models.generate(),
+            List<BatchResult> batches = runBatches(text, sentences, concepts, prompts, models, quizzesPerConcept,
+                    keepPerConcept, excludedRules, ruleOverrides, index);
+            List<GeneratedQuiz> allGenerated = new ArrayList<>();
+            List<FilterVerdict> allVerdicts = new ArrayList<>();
+            BatchFailure failure = null;
+            for (BatchResult batch : batches) {
+                calls.addAll(batch.calls());
+                allGenerated.addAll(batch.generated());
+                dropped += batch.dropped();
+                if (batch.failure() != null) {
+                    failure = failure == null ? batch.failure() : failure;
+                    continue;
+                }
+                for (FilterVerdict verdict : batch.verdicts()) {
+                    allVerdicts.add(renumber(verdict, allGenerated.size() - batch.generated().size()));
+                }
+            }
+            generated = List.copyOf(allGenerated);
+            if (failure != null) {
+                stage = failure.stage();
+                throw failure.cause();
+            }
+            // 개념 번호는 묶음끼리 겹치지 않아 묶음별 유지 상한이 곧 청크 상한이지만, 번호 없는(null) 문항은 묶음마다 따로 세였다 —
+            // 합친 판정에 상한을 한 번 더 건다(실제 개념 묶음은 이미 상한 안이라 그대로)
+            verdicts = List.copyOf(FilterStage.applyKeepCap(allVerdicts, generated, keepPerConcept));
+            return new ChunkOutcome(index, ChunkStatus.COMPLETED, null, null, title, learningGoal, concepts, generated,
+                    dropped, verdicts, calls, elapsed(start), knowledgeType, routeReason);
+        } catch (Exception e) {
+            log.warn("단계 파이프라인 청크 실패 [chunk={}, stage={}]", index, stage, e);
+            return new ChunkOutcome(index, ChunkStatus.FAILED, stage, describe(e), title, learningGoal, concepts, generated,
+                    dropped, verdicts, calls, elapsed(start), knowledgeType, routeReason);
+        }
+    }
+
+    // 개념을 GENERATE_BATCH_CONCEPTS 개씩 나눠 묶음마다 생성 → 필터를 병렬로 돈다. 한 번에 84문항(개념 28 × 3)을 요청한 생성 호출이
+    // 빈 배열로 끝났다(2026-10-21 실측, 42문항까지는 정상). 묶음 안에서는 개념 번호를 1 부터 다시 매겨 프롬프트에 넣고, 돌아온 문항의
+    // conceptIndex 는 청크 전체 번호로 되돌린다. 퍼밋은 각 단계가 호출마다 잡는다(묶음이 쥐지 않음). 실패는 묶음마다 담아 돌려준다
+    private List<BatchResult> runBatches(String text, List<Fragment> sentences, List<Concept> concepts,
+                                         StagedPrompts prompts, StagedModels models, int quizzesPerConcept,
+                                         Integer keepPerConcept, Set<String> excludedRules,
+                                         Map<String, String> ruleOverrides, int index) {
+        List<CompletableFuture<BatchResult>> futures = new ArrayList<>();
+        for (int from = 0; from < concepts.size(); from += GENERATE_BATCH_CONCEPTS) {
+            int offset = from;
+            List<Concept> slice = concepts.subList(from, Math.min(concepts.size(), from + GENERATE_BATCH_CONCEPTS));
+            futures.add(CompletableFuture.supplyAsync(() -> runBatch(text, sentences, slice, offset, prompts, models,
+                    quizzesPerConcept, keepPerConcept, excludedRules, ruleOverrides, index), executor));
+        }
+        return futures.stream().map(CompletableFuture::join).toList();
+    }
+
+    private BatchResult runBatch(String text, List<Fragment> sentences, List<Concept> slice, int offset,
+                                 StagedPrompts prompts, StagedModels models, int quizzesPerConcept,
+                                 Integer keepPerConcept, Set<String> excludedRules, Map<String, String> ruleOverrides,
+                                 int index) {
+        List<Concept> local = new ArrayList<>(slice.size());
+        for (int i = 0; i < slice.size(); i++) {
+            local.add(new Concept(i + 1, slice.get(i).name(), slice.get(i).definition()));
+        }
+        List<LlmCallRecord> calls = new ArrayList<>();
+        List<GeneratedQuiz> localQuizzes = List.of();
+        int dropped = 0;
+        String stage = STAGE_GENERATE;
+        try {
+            GenerateStage.Result generation = generateStage.run(text, local, prompts, models.generate(),
                     quizzesPerConcept, index);
             calls.add(generation.call());
-            generated = generation.quizzes().stream()
+            localQuizzes = generation.quizzes().stream()
                     .map(quiz -> quiz.located(EvidenceLocator.locate(quiz.evidence(), sentences)))
                     .toList();
             dropped = generation.dropped();
 
             stage = STAGE_FILTER;
-            FilterStage.Result filter = filterStage.run(text, concepts, generated, prompts, models.filter(), index,
-                    keepPerConcept);
+            FilterStage.Result filter = filterStage.run(text, local, localQuizzes, prompts, models.filter(), index,
+                    keepPerConcept, excludedRules, ruleOverrides);
             if (filter.call() != null) {
                 calls.add(filter.call());
             }
-            verdicts = filter.verdicts();
-            return new ChunkOutcome(index, ChunkStatus.COMPLETED, null, null, title, learningGoal, concepts, generated,
-                    dropped, verdicts, calls, elapsed(start));
+            return new BatchResult(globalize(localQuizzes, offset), dropped, filter.verdicts(), calls, null);
         } catch (Exception e) {
-            log.warn("단계 파이프라인 청크 실패 [chunk={}, stage={}]", index, stage, e);
-            return new ChunkOutcome(index, ChunkStatus.FAILED, stage, describe(e), title, learningGoal, concepts, generated,
-                    dropped, verdicts, calls, elapsed(start));
+            return new BatchResult(globalize(localQuizzes, offset), dropped, List.of(), calls,
+                    new BatchFailure(stage, e));
         }
+    }
+
+    private static List<GeneratedQuiz> globalize(List<GeneratedQuiz> quizzes, int offset) {
+        return quizzes.stream()
+                .map(q -> new GeneratedQuiz(q.question(), q.answer(), q.choices(),
+                        q.conceptIndex() == null ? null : q.conceptIndex() + offset, q.negative(), q.evidence(),
+                        q.pages(), q.evidenceMatched()))
+                .toList();
+    }
+
+    private static FilterVerdict renumber(FilterVerdict verdict, int quizOffset) {
+        return new FilterVerdict(verdict.quiz() + quizOffset, verdict.keep(), verdict.reason(), verdict.score(),
+                verdict.overflow(), verdict.unmatched());
+    }
+
+    private record BatchFailure(String stage, Exception cause) {
+    }
+
+    private record BatchResult(List<GeneratedQuiz> generated, int dropped, List<FilterVerdict> verdicts,
+                               List<LlmCallRecord> calls, BatchFailure failure) {
     }
 
     static String describe(Throwable e) {

@@ -26,10 +26,13 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.task.SyncTaskExecutor;
 
+import kr.moondeuk.api.support.TrackPromptsSupport;
+import kr.moondeuk.api.review.topic.domain.KnowledgeType;
 import kr.moondeuk.api.review.generation.application.staged.ConceptStage;
 import kr.moondeuk.api.review.generation.application.staged.GenerateStage;
 import kr.moondeuk.api.review.generation.application.staged.FilterStage;
 import kr.moondeuk.api.review.generation.application.staged.TranscribeStage;
+import kr.moondeuk.api.review.generation.application.staged.RouteStage;
 import kr.moondeuk.api.review.generation.application.staged.StagedChunkRunner;
 import kr.moondeuk.api.review.generation.application.staged.StagedModels;
 import kr.moondeuk.api.review.generation.application.staged.StagedOptions;
@@ -88,6 +91,7 @@ class StagedRunServiceTest {
     private EmbeddingClient embeddingClient;
     private StagedRunRegistry registry;
     private StagedRunService service;
+    private RouteStage routeStage;
 
     @BeforeEach
     void setUp() {
@@ -96,12 +100,13 @@ class StagedRunServiceTest {
         conceptStage = mock(ConceptStage.class);
         generateStage = mock(GenerateStage.class);
         filterStage = mock(FilterStage.class);
+        routeStage = mock(RouteStage.class);
         fileStore = mock(StagedRunFileStore.class);
         embeddingClient = mock(EmbeddingClient.class);
         registry = new StagedRunRegistry();
         service = new StagedRunService(contentRepository, transcribeStage, new SentenceChunker(embeddingClient),
-                new StagedChunkRunner(conceptStage, generateStage, filterStage), registry, fileStore,
-                StagedPromptsSupport.realDefaults(),
+                new StagedChunkRunner(conceptStage, generateStage, filterStage, routeStage), registry, fileStore,
+                StagedPromptsSupport.realDefaults(), TrackPromptsSupport.realDefaults(),
                 new SyncTaskExecutor(), Clock.fixed(NOW, ZoneOffset.UTC), "default-m");
         when(contentRepository.findById("pdf-1")).thenReturn(Optional.of(PDF));
         when(contentRepository.findById("md-1")).thenReturn(Optional.of(MD));
@@ -127,13 +132,13 @@ class StagedRunServiceTest {
 
     // 청크 1: 개념 TCP, 생성 q1·q2(dropped 1), 필터 q1 keep·q2 drop / 청크 2: 개념 UDP, 생성 q3, 필터 keep
     private void stubHappyPath() {
-        when(conceptStage.run(anyString(), any(), anyString(), anyInt(), anyInt()))
+        when(conceptStage.run(anyString(), any(), anyString(), any(), anyInt()))
                 .thenAnswer(inv -> concepts(inv.getArgument(4, Integer.class) == 1 ? "TCP" : "UDP"));
         when(generateStage.run(anyString(), anyList(), any(), anyString(), anyInt(), anyInt()))
                 .thenAnswer(inv -> inv.getArgument(5, Integer.class) == 1
                         ? new GenerateStage.Result(List.of(quiz("q1"), quiz("q2")), 1, CALL)
                         : new GenerateStage.Result(List.of(quiz("q3")), 0, CALL));
-        when(filterStage.run(anyString(), anyList(), anyList(), any(), anyString(), anyInt(), any()))
+        when(filterStage.run(anyString(), anyList(), anyList(), any(), anyString(), anyInt(), any(), any(), any()))
                 .thenAnswer(inv -> inv.getArgument(5, Integer.class) == 1
                         ? new FilterStage.Result(List.of(new FilterVerdict(1, true, "ok", null),
                                 new FilterVerdict(2, false, "A5", null)), CALL)
@@ -142,6 +147,38 @@ class StagedRunServiceTest {
 
     @Nested
     class 정상_흐름 {
+
+        @Test
+        void router_옵션을_켜면_청크_결과에_트랙과_사유가_실린다() {
+            // given
+            stubHappyPath();
+            when(routeStage.run(anyString(), anyString(), anyString(), anyString(), anyInt()))
+                    .thenReturn(new RouteStage.Result(KnowledgeType.RULE, "규정 위주", false, List.of(CALL)));
+
+            // when
+            StagedRun started = service.start(MEMBER, new StartStagedRun("pdf-1", "라벨", OPTIONS, null, null, true));
+            StagedRun run = service.get(MEMBER, started.runId());
+
+            // then
+            assertThat(run.settings().router()).isTrue();
+            assertThat(run.chunks()).extracting(ChunkOutcome::knowledgeType).containsOnly(KnowledgeType.RULE);
+            assertThat(run.chunks()).extracting(ChunkOutcome::routeReason).containsOnly("규정 위주");
+        }
+
+        @Test
+        void router_옵션을_생략하면_route를_부르지_않는다() {
+            // given
+            stubHappyPath();
+
+            // when
+            StagedRun started = service.start(MEMBER, command(null, null));
+            StagedRun run = service.get(MEMBER, started.runId());
+
+            // then
+            verifyNoInteractions(routeStage);
+            assertThat(run.settings().router()).isFalse();
+            assertThat(run.chunks()).extracting(ChunkOutcome::knowledgeType).containsOnlyNulls();
+        }
 
         @Test
         void 시작은_RUNNING_run_을_돌려주고_동기_실행기에선_완료까지_간다() {
@@ -176,7 +213,8 @@ class StagedRunServiceTest {
             assertThat(settings.options()).isEqualTo(OPTIONS);
             assertThat(settings.prompts().transcribeUser()).isEqualTo("페이지 {n}장");
             assertThat(settings.prompts().conceptUser()).contains("{document}");
-            assertThat(settings.models()).isEqualTo(new StagedModels("default-m", "default-m", "custom-g", "default-m"));
+            assertThat(settings.models()).isEqualTo(new StagedModels("default-m", "default-m", "custom-g", "default-m",
+                    "default-m"));
             verify(transcribeStage).run(eq(PDF), eq(OPTIONS), eq(settings.prompts()), eq("default-m"));
             verify(generateStage).run(eq("프로세스 설명 하나.\n프로세스 설명 둘."), anyList(), eq(settings.prompts()),
                     eq("custom-g"), eq(2), eq(1));
@@ -188,7 +226,7 @@ class StagedRunServiceTest {
             stubHappyPath();
             AtomicReference<StagedRun> snapshot = new AtomicReference<>();
             AtomicReference<String> traceKey = new AtomicReference<>();
-            when(filterStage.run(anyString(), anyList(), anyList(), any(), anyString(), eq(2), any())).thenAnswer(inv -> {
+            when(filterStage.run(anyString(), anyList(), anyList(), any(), anyString(), eq(2), any(), any(), any())).thenAnswer(inv -> {
                 snapshot.set(registry.find(WorkbenchTraceContext.runId()).orElseThrow());
                 traceKey.set(WorkbenchTraceContext.pipeline());
                 return new FilterStage.Result(List.of(new FilterVerdict(1, true, "ok", null)), CALL);
@@ -235,7 +273,7 @@ class StagedRunServiceTest {
         @Test
         void 개념이_없는_청크는_SKIPPED_이고_생성_필터를_호출하지_않는다() {
             // given
-            when(conceptStage.run(anyString(), any(), anyString(), anyInt(), anyInt()))
+            when(conceptStage.run(anyString(), any(), anyString(), any(), anyInt()))
                     .thenReturn(new ConceptStage.Result("", "빈 목표", List.of(), CALL));
 
             // when
@@ -337,7 +375,8 @@ class StagedRunServiceTest {
         void 기본값_조회() {
             // given & when & then
             assertThat(service.defaultOptions()).isEqualTo(StagedOptions.defaults());
-            assertThat(service.defaultModels()).isEqualTo(new StagedModels("default-m", "default-m", "default-m", "default-m"));
+            assertThat(service.defaultModels()).isEqualTo(new StagedModels("default-m", "default-m", "default-m", "default-m",
+                    "default-m"));
             assertThat(service.promptDefaults().defaults().transcribeUser()).contains("{n}");
         }
     }

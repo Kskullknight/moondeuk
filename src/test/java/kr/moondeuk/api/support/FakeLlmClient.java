@@ -100,6 +100,11 @@ public class FakeLlmClient implements LlmClient {
     // 구조화 JSON 호출(워크벤치 개념 실험) — 스키마 이름별 등록 응답, 없으면 빈 객체. 호출 순서·프롬프트를 기록한다
     public final java.util.Map<String, java.util.Deque<String>> structuredResponses =
             new java.util.concurrent.ConcurrentHashMap<>();
+    public final List<Integer> structuredMaxOutputTokens =
+            java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    // 스키마 이름별 예외 큐 — 비어 있지 않으면 응답 대신 하나씩 꺼내 던진다(DEV-630 route 재시도 검증)
+    public final java.util.Map<String, java.util.Deque<RuntimeException>> structuredErrors =
+            new java.util.concurrent.ConcurrentHashMap<>();
     public final List<String> structuredPrompts = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
     // 구조화 호출의 시스템 프롬프트(호출 순) — 단계 파이프라인이 요청 시스템 프롬프트를 그대로 쓰는지 검증
     public final List<String> structuredSystemPrompts =
@@ -113,8 +118,13 @@ public class FakeLlmClient implements LlmClient {
         structuredPrompts.add(schemaName + "\n" + userPrompt);
         structuredSystemPrompts.add(systemPrompt);
         structuredSchemas.add(schemaJson);
+        structuredMaxOutputTokens.add(maxOutputTokens);
         if (error != null) {
             throw error;
+        }
+        java.util.Deque<RuntimeException> errors = structuredErrors.get(schemaName);
+        if (errors != null && !errors.isEmpty()) {
+            throw errors.pollFirst();
         }
         java.util.Deque<String> queue = structuredResponses.get(schemaName);
         if (queue == null || queue.isEmpty()) {

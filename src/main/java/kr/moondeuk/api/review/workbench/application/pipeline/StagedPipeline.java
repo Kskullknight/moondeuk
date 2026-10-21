@@ -55,11 +55,11 @@ public class StagedPipeline implements QuizPipeline {
     @Override
     public PipelineResult run(List<Chunk> chunks, PipelineContext context) {
         SentenceChunkOptions chunkOptions = context.sentenceChunkOptions();
-        int maxConcepts = context.intOption("maxConceptsPerChunk", StagedOptions.DEFAULT_MAX_CONCEPTS_PER_CHUNK);
+        Integer maxConcepts = context.intOptionOrNull("maxConceptsPerChunk");
         int perConcept = context.intOption("quizzesPerConcept", StagedOptions.DEFAULT_QUIZZES_PER_CONCEPT);
         Integer keepPerConcept = context.intOptionOrNull("keepPerConcept");
-        if (maxConcepts < 1 || perConcept < 1 || (keepPerConcept != null && keepPerConcept < 1)) {
-            throw new IllegalArgumentException("maxConceptsPerChunk·quizzesPerConcept 는 1 이상, keepPerConcept 는 비우거나 1 이상: "
+        if ((maxConcepts != null && maxConcepts < 1) || perConcept < 1 || (keepPerConcept != null && keepPerConcept < 1)) {
+            throw new IllegalArgumentException("quizzesPerConcept 는 1 이상, maxConceptsPerChunk·keepPerConcept 는 비우거나 1 이상: "
                     + maxConcepts + ", " + perConcept + ", " + keepPerConcept);
         }
         StagedPrompts prompts = new StagedPrompts(null, null,

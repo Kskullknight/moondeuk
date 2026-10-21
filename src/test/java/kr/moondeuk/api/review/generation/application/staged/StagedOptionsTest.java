@@ -29,7 +29,7 @@ class StagedOptionsTest {
             assertThat(options).isEqualTo(StagedOptions.defaults());
             assertThat(options.pagesPerWindow()).isEqualTo(5);
             assertThat(options.overlapPages()).isEqualTo(0);
-            assertThat(options.maxConceptsPerChunk()).isEqualTo(10);
+            assertThat(options.maxConceptsPerChunk()).isNull();
             assertThat(options.quizzesPerConcept()).isEqualTo(3);
             assertThat(options.keepPerConcept()).isEqualTo(1);
             // 문장 청킹은 단계 파이프라인 전용 기본값(백분위 99·5,000자·500자), 문장 최소·경계 창은 문장 파이프라인과 같다
@@ -62,7 +62,15 @@ class StagedOptionsTest {
         }
 
         @Test
+        void 개념_상한_기본값은_없음() {
+            // when & then — 운영 경로는 청크당 개념 상한을 두지 않는다. 주면 그 값
+            assertThat(StagedOptions.defaults().maxConceptsPerChunk()).isNull();
+            assertThat(of(5, 0, 4, null).maxConceptsPerChunk()).isEqualTo(4);
+        }
+
+        @Test
         void 창_개념_문항_하한은_1() {
+            // 개념 상한은 주면 1 이상
             // when & then
             assertThatThrownBy(() -> of(0, 0, null, null))
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("pagesPerWindow");
@@ -85,7 +93,7 @@ class StagedOptionsTest {
             StagedModels resolved = models.resolve("T", "G");
 
             // then — 전사는 전사 기본, 나머지 셋은 생성 기본. 값은 strip
-            assertThat(resolved).isEqualTo(new StagedModels("m1", "G", "G", "m4"));
+            assertThat(resolved).isEqualTo(new StagedModels("m1", "G", "G", "m4", "G"));
         }
     }
 }

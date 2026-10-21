@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.application.staged.StagedModels;
 import kr.moondeuk.api.review.generation.application.staged.StagedOptions;
@@ -62,6 +64,28 @@ class StagedRunFileStoreTest {
 
     @Nested
     class 저장_복원 {
+
+        @Test
+        void 지식_유형_필드가_없는_옛_실행_파일도_복원한다() throws Exception {
+            // given — DEV-630 이전 형식: settings.router·models.route·chunks[].knowledgeType·routeReason 이 없다
+            StagedRunFileStore store = new StagedRunFileStore(tempDir.toString());
+            Path saved = store.save(completedRun());
+            ObjectMapper mapper = new ObjectMapper();
+            ObjectNode root = (ObjectNode) mapper.readTree(Files.readString(saved));
+            ((ObjectNode) root.get("settings")).remove("router");
+            ((ObjectNode) root.get("settings").get("models")).remove("route");
+            root.get("chunks").forEach(chunk -> ((ObjectNode) chunk).remove(List.of("knowledgeType", "routeReason")));
+            Files.writeString(saved, mapper.writeValueAsString(root));
+
+            // when
+            StagedRun loaded = store.load("run-staged-1").orElseThrow();
+
+            // then
+            assertThat(loaded.settings().router()).isFalse();
+            assertThat(loaded.settings().models().route()).isNull();
+            assertThat(loaded.chunks()).extracting(ChunkOutcome::knowledgeType).containsOnlyNulls();
+            assertThat(loaded.chunks()).hasSize(2);
+        }
 
         @Test
         void 완료_실행을_staged_접두사_파일로_저장하고_같은_내용으로_되읽는다() throws Exception {

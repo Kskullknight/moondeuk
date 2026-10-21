@@ -4,10 +4,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
+import kr.moondeuk.api.review.topic.domain.KnowledgeType;
 
 // 청크 하나의 단계 결과 — 개념 → 생성 → 필터 순으로 채워진다. 실패하면 stage(실패 단계)·error 를 남기고 그때까지의 산출물은 유지한다
 // (어디까지 갔는지 들여다보는 게 실험 목적). index 는 1-base 청크 번호, verdicts 의 quiz 는 generated 의 1-base 위치.
 // title 은 개념 단계가 지은 청크 제목(topic.title, DEV-627) — 응답에 없으면 빈 문자열, 개념 단계 전이면 null.
+// knowledgeType·routeReason 은 route 단계가 고른 지식 유형과 사유(DEV-630) — 라우터 off 면 둘 다 null, 폴백이면 PROCESS 와 폴백 사유.
 public record ChunkOutcome(
         int index,
         ChunkStatus status,
@@ -20,8 +22,18 @@ public record ChunkOutcome(
         int dropped,
         List<FilterVerdict> verdicts,
         List<LlmCallRecord> calls,
-        long durationMs
+        long durationMs,
+        KnowledgeType knowledgeType,
+        String routeReason
 ) {
+
+    // 라우터 off — 지식 유형·분류 사유 없음
+    public ChunkOutcome(int index, ChunkStatus status, String stage, String error, String title, String learningGoal,
+                        List<Concept> concepts, List<GeneratedQuiz> generated, int dropped, List<FilterVerdict> verdicts,
+                        List<LlmCallRecord> calls, long durationMs) {
+        this(index, status, stage, error, title, learningGoal, concepts, generated, dropped, verdicts, calls, durationMs,
+                null, null);
+    }
 
     public enum ChunkStatus { RUNNING, COMPLETED, FAILED, SKIPPED }
 

@@ -20,6 +20,8 @@ import kr.moondeuk.api.review.generation.application.staged.TranscribeStage;
 import kr.moondeuk.api.review.generation.application.staged.StagedChunkRunner;
 import kr.moondeuk.api.review.generation.application.staged.StagedModels;
 import kr.moondeuk.api.review.generation.application.staged.StagedOptions;
+import kr.moondeuk.api.review.generation.application.staged.TrackPromptDefaults;
+import kr.moondeuk.api.review.generation.application.staged.TrackRouting;
 import kr.moondeuk.api.review.generation.application.staged.StagedPromptDefaults;
 import kr.moondeuk.api.review.generation.application.staged.StagedPrompts;
 import kr.moondeuk.api.content.domain.Content;
@@ -56,8 +58,14 @@ public class StagedRunService {
     private static final Set<FileType> SUPPORTED = EnumSet.of(FileType.PDF, FileType.PPT, FileType.PPTX);
 
     // 시작 요청 — options·models·prompts 는 null 이면 기본값
+    // router 가 null 이면 끔(DEV-630)
     public record StartStagedRun(String fileId, String label, StagedOptions options, StagedModels models,
-                                 StagedPrompts prompts) {
+                                 StagedPrompts prompts, Boolean router) {
+
+        public StartStagedRun(String fileId, String label, StagedOptions options, StagedModels models,
+                              StagedPrompts prompts) {
+            this(fileId, label, options, models, prompts, null);
+        }
     }
 
     private final ContentRepository contentRepository;
@@ -67,6 +75,7 @@ public class StagedRunService {
     private final StagedRunRegistry registry;
     private final StagedRunFileStore fileStore;
     private final StagedPromptDefaults promptDefaults;
+    private final TrackRouting routing;
     private final TaskExecutor executor;
     private final Clock clock;
     // 단계 4개 공통 기본 모델 — 2026-10-16 실험 설정(전 단계 gpt-6-luna). 운영 전사·생성 모델 설정과 따로 둔다
@@ -79,6 +88,7 @@ public class StagedRunService {
                             StagedRunRegistry registry,
                             StagedRunFileStore fileStore,
                             StagedPromptDefaults promptDefaults,
+                            TrackPromptDefaults trackPromptDefaults,
                             @Qualifier("virtualTaskExecutor") TaskExecutor executor,
                             Clock clock,
                             @Value("${app.workbench.staged.default-model-id:openai:gpt-6-luna}") String defaultModel) {
@@ -89,6 +99,7 @@ public class StagedRunService {
         this.registry = registry;
         this.fileStore = fileStore;
         this.promptDefaults = promptDefaults;
+        this.routing = TrackRouting.from(trackPromptDefaults);
         this.executor = executor;
         this.clock = clock;
         this.defaultModel = defaultModel;
@@ -113,7 +124,7 @@ public class StagedRunService {
                 : command.prompts()).withDefaults(promptDefaults.defaults());
 
         StagedRun run = StagedRun.start(UUID.randomUUID().toString(), memberId, fileId, command.label(),
-                new Settings(options, models, prompts), clock.instant());
+                new Settings(options, models, prompts, Boolean.TRUE.equals(command.router())), clock.instant());
         registry.put(run);
         log.info("단계 파이프라인 시작 [runId={}, file={}, window={}/{}, models={}]", run.runId(), fileId,
                 options.pagesPerWindow(), options.overlapPages(), models);
@@ -186,7 +197,7 @@ public class StagedRunService {
             ChunkOutcome outcome = chunkRunner.run(chunk.index(), chunk.text(), sentences, settings.prompts(),
                     settings.models(),
                     settings.options().maxConceptsPerChunk(), settings.options().quizzesPerConcept(),
-                    settings.options().keepPerConcept());
+                    settings.options().keepPerConcept(), settings.router() ? routing : null);
             finishChunk(runId, outcome);
         } finally {
             WorkbenchTraceContext.exit();

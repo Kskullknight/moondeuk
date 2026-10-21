@@ -1,5 +1,7 @@
 package kr.moondeuk.api.review.generation.application.staged;
 
+import static org.mockito.ArgumentMatchers.isNotNull;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -45,6 +47,9 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import kr.moondeuk.api.support.FakeS3ContentReader;
+import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration.Topic;
+import kr.moondeuk.api.review.topic.domain.KnowledgeType;
+import kr.moondeuk.api.support.TrackPromptsSupport;
 import kr.moondeuk.api.support.StagedPromptsSupport;
 
 class StagedQuizGeneratorTest {
@@ -72,8 +77,13 @@ class StagedQuizGeneratorTest {
     }
 
     private StagedQuizGenerator generator(SentenceChunker sentenceChunker) {
-        return new StagedQuizGenerator(transcribeStage, sentenceChunker, runner, StagedPromptsSupport.realDefaults(),
-                contentReader, new GenerationModels(GENERATION_MODEL, "openai:title"), TRANSCRIBE_MODEL,
+        return generator(sentenceChunker, false);
+    }
+
+    private StagedQuizGenerator generator(SentenceChunker sentenceChunker, boolean routerEnabled) {
+        return new StagedQuizGenerator(new StagedSourceText(transcribeStage, contentReader), sentenceChunker, runner,
+                StagedPromptsSupport.realDefaults(), TrackPromptsSupport.realDefaults(),
+                new GenerationModels(GENERATION_MODEL, "openai:title"), TRANSCRIBE_MODEL, routerEnabled,
                 new SyncTaskExecutor());
     }
 
@@ -124,7 +134,8 @@ class StagedQuizGeneratorTest {
 
     private void runnerReturns(ChunkOutcome... outcomes) {
         for (ChunkOutcome outcome : outcomes) {
-            when(runner.run(eq(outcome.index()), anyString(), anyList(), any(), any(), anyInt(), anyInt(), any()))
+            when(runner.run(eq(outcome.index()), anyString(), anyList(), any(), any(), any(), anyInt(), any(),
+                    any()))
                     .thenReturn(outcome);
         }
     }
@@ -146,12 +157,27 @@ class StagedQuizGeneratorTest {
         assertThat(chunks.getValue()).extracting(Chunk::getText)
                 .containsExactly("<<<PAGE 1>>>\n프로세스는 실행 중인 프로그램이다.");
         ArgumentCaptor<StagedModels> models = ArgumentCaptor.captor();
-        verify(runner, times(2)).run(anyInt(), anyString(), anyList(), any(), models.capture(), eq(10), eq(3),
-                eq(1));
+        verify(runner, times(2)).run(anyInt(), anyString(), anyList(), any(), models.capture(), isNull(), eq(3),
+                eq(1), isNull());
         assertThat(models.getValue())
-                .isEqualTo(new StagedModels(TRANSCRIBE_MODEL, GENERATION_MODEL, GENERATION_MODEL, GENERATION_MODEL));
+                .isEqualTo(new StagedModels(TRANSCRIBE_MODEL, GENERATION_MODEL, GENERATION_MODEL, GENERATION_MODEL,
+                        GENERATION_MODEL));
         assertThat(generation.topics()).extracting(StagedGeneration.Topic::seq).containsExactly(1, 2);
         assertThat(generation.quizzes()).extracting(QuizCommand::question).containsExactly("1-1", "2-1");
+    }
+
+    @Test
+    void 운영_경로는_개념_상한_없이_추출한다() {
+        // given — 청크당 개념 수는 모델이 문서를 보고 정한다(상한 null)
+        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL))).thenReturn(transcription("전사본"));
+        when(chunker.chunk(anyList(), any())).thenReturn(chunking(1));
+        runnerReturns(completed(1, 1));
+
+        // when
+        generator().generate(PDF);
+
+        // then
+        verify(runner).run(eq(1), anyString(), anyList(), any(), any(), isNull(), anyInt(), any(), any());
     }
 
     @Test
@@ -321,6 +347,43 @@ class StagedQuizGeneratorTest {
 
         // when & then
         assertThatThrownBy(() -> generator().generate(PDF)).isInstanceOf(NoValidQuizException.class);
+    }
+
+    @Test
+    void 라우터가_꺼져_있으면_라우팅_없이_돌리고_FACT로_싣는다() {
+        // given
+        contentReader.register(MD_URL, "프로세스는 실행 중인 프로그램이다.".getBytes(StandardCharsets.UTF_8));
+        when(chunker.chunk(anyList(), any())).thenReturn(chunking(1));
+        runnerReturns(completed(1, 1));
+
+        // when
+        StagedGeneration generation = generator().generate(MD);
+
+        // then
+        verify(runner).run(eq(1), anyString(), anyList(), any(), any(), any(), anyInt(), any(), isNull());
+        assertThat(generation.topics()).extracting(Topic::knowledgeType).containsExactly(KnowledgeType.FACT);
+    }
+
+    @Test
+    void 라우터가_켜져_있으면_청크별_트랙을_싣는다() {
+        // given — 청크 2개가 각각 FACT·RULE 로 분류됐다
+        contentReader.register(MD_URL, "프로세스는 실행 중인 프로그램이다.".getBytes(StandardCharsets.UTF_8));
+        when(chunker.chunk(anyList(), any())).thenReturn(chunking(2));
+        runnerReturns(withType(completed(1, 1), KnowledgeType.FACT), withType(completed(2, 1), KnowledgeType.RULE));
+
+        // when
+        StagedGeneration generation = generator(chunker, true).generate(MD);
+
+        // then — 라우팅 설정을 넘기고, 주제는 청크 순서대로 그 트랙을 갖는다
+        verify(runner, times(2)).run(anyInt(), anyString(), anyList(), any(), any(), any(), anyInt(), any(),
+                isNotNull());
+        assertThat(generation.topics()).extracting(Topic::knowledgeType)
+                .containsExactly(KnowledgeType.FACT, KnowledgeType.RULE);
+    }
+
+    private static ChunkOutcome withType(ChunkOutcome o, KnowledgeType type) {
+        return new ChunkOutcome(o.index(), o.status(), o.stage(), o.error(), o.title(), o.learningGoal(), o.concepts(),
+                o.generated(), o.dropped(), o.verdicts(), o.calls(), o.durationMs(), type, "사유");
     }
 
     @Test

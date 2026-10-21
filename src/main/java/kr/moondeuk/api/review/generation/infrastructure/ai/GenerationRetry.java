@@ -121,6 +121,11 @@ public class GenerationRetry {
         return null;
     }
 
+    // 벤더 공통 타임아웃 판정 — 여기서는 재시도하지 않지만, 출력이 짧은 단계(route, DEV-630)가 스스로 다시 부를지 정할 때 쓴다
+    public static boolean isTimeout(Throwable e) {
+        return BedrockTransientErrors.isTimeout(e) || isOpenAiTimeout(e);
+    }
+
     // OpenAI 전송(Apache HttpClient, DEV-647)의 읽기·연결 타임아웃은 SocketTimeoutException·ConnectTimeoutException, 풀 대기 초과는
     // ConnectionRequestTimeoutException — 모두 InterruptedIOException 하위로 ResourceAccessException 원인 체인에 감싸여 온다.
     // HttpTimeoutException 은 JDK HttpClient 의 읽기 타임아웃(다른 호출 경로 호환용으로 유지)

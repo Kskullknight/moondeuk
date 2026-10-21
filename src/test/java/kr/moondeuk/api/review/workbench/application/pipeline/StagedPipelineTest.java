@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.workbench.application.pipeline;
 
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
@@ -7,6 +8,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -28,6 +30,7 @@ import kr.moondeuk.api.review.generation.application.sentence.SentenceChunker;
 import kr.moondeuk.api.review.generation.application.staged.ConceptStage;
 import kr.moondeuk.api.review.generation.application.staged.FilterStage;
 import kr.moondeuk.api.review.generation.application.staged.GenerateStage;
+import kr.moondeuk.api.review.generation.application.staged.RouteStage;
 import kr.moondeuk.api.review.generation.application.staged.StagedChunkRunner;
 import kr.moondeuk.api.review.generation.application.staged.StagedPrompts;
 import kr.moondeuk.api.review.workbench.domain.PipelineResult;
@@ -52,12 +55,14 @@ class StagedPipelineTest {
     private final ConceptStage conceptStage = mock(ConceptStage.class);
     private final GenerateStage generateStage = mock(GenerateStage.class);
     private final FilterStage filterStage = mock(FilterStage.class);
+    private final RouteStage routeStage = mock(RouteStage.class);
     private StagedPipeline pipeline;
 
     @BeforeEach
     void setUp() {
         pipeline = new StagedPipeline(new SentenceChunker(embeddingClient),
-                new StagedChunkRunner(conceptStage, generateStage, filterStage), StagedPromptsSupport.realDefaults(),
+                new StagedChunkRunner(conceptStage, generateStage, filterStage, routeStage),
+                StagedPromptsSupport.realDefaults(),
                 new SyncTaskExecutor());
         when(embeddingClient.embedAll(anyList())).thenReturn(List.of(X, X, Y, Y));
     }
@@ -81,24 +86,36 @@ class StagedPipelineTest {
     // 청크 1: 개념 2개(TCP·UDP) → 문항 3개(1·2 는 개념 1, 3 은 개념 2) → 2 는 필터 탈락.
     // 청크 2: 개념 1개 → 문항 2개(4 는 유지 상한 초과, 5 는 근거 미매칭)
     private void stubHappyPath() {
-        when(conceptStage.run(anyString(), any(), anyString(), anyInt(), eq(1))).thenReturn(new ConceptStage.Result(
+        when(conceptStage.run(anyString(), any(), anyString(), any(), eq(1))).thenReturn(new ConceptStage.Result(
                 "제목1", "목표1", List.of(new Concept(1, "TCP", "연결형"), new Concept(2, "UDP", "비연결형")), CALL));
-        when(conceptStage.run(anyString(), any(), anyString(), anyInt(), eq(2))).thenReturn(new ConceptStage.Result(
+        when(conceptStage.run(anyString(), any(), anyString(), any(), eq(2))).thenReturn(new ConceptStage.Result(
                 "제목2", "목표2", List.of(new Concept(1, "스레드", "실행 단위")), CALL));
         when(generateStage.run(anyString(), anyList(), any(), anyString(), anyInt(), eq(1))).thenReturn(
                 new GenerateStage.Result(List.of(quiz("q1", 1), quiz("q2", 1), quiz("q3", 2)), 1, CALL));
         when(generateStage.run(anyString(), anyList(), any(), anyString(), anyInt(), eq(2))).thenReturn(
                 new GenerateStage.Result(List.of(quiz("q4", 1), quiz("q5", 1)), 0, CALL));
-        when(filterStage.run(anyString(), anyList(), anyList(), any(), anyString(), eq(1), any())).thenReturn(
+        when(filterStage.run(anyString(), anyList(), anyList(), any(), anyString(), eq(1), any(), any(), any())).thenReturn(
                 new FilterStage.Result(List.of(new FilterVerdict(1, true, "ok", 90), new FilterVerdict(2, false, "A5", 10),
                         new FilterVerdict(3, true, "ok", 80)), CALL));
-        when(filterStage.run(anyString(), anyList(), anyList(), any(), anyString(), eq(2), any())).thenReturn(
+        when(filterStage.run(anyString(), anyList(), anyList(), any(), anyString(), eq(2), any(), any(), any())).thenReturn(
                 new FilterStage.Result(List.of(new FilterVerdict(1, true, "ok", 70).asOverflow(),
                         new FilterVerdict(2, true, "ok", 60).asUnmatched()), CALL));
     }
 
     @Nested
     class 결과_조립 {
+
+        @Test
+        void 슬롯_파이프라인은_route를_부르지_않는다() {
+            // given
+            stubHappyPath();
+
+            // when
+            pipeline.run(CHUNKS, context(twoChunks()));
+
+            // then — 트랙 실험은 staged 탭에서만(DEV-630), 슬롯은 현행 그대로
+            verifyNoInteractions(routeStage);
+        }
 
         @Test
         void 청크마다_개념_생성_필터를_돌려_통과_문항을_전역_개념_번호와_출처로_낸다() {
@@ -199,17 +216,31 @@ class StagedPipelineTest {
             assertThat(prompts.getValue().filterSystem()).isEqualTo("SYS-F");
             assertThat(prompts.getValue().generateUser()).contains("{perConcept}");
             verify(generateStage).run(anyString(), anyList(), any(), eq("g"), eq(2), eq(1));
-            verify(filterStage).run(anyString(), anyList(), anyList(), any(), eq("f-model"), eq(1), eq(1));
+            verify(filterStage).run(anyString(), anyList(), anyList(), any(), eq("f-model"), eq(1), eq(1), any(), any());
             @SuppressWarnings("unchecked")
             List<String> edited = (List<String>) pipeline.run(CHUNKS, context(options)).meta().get("editedPrompts");
             assertThat(edited).containsExactly("conceptUser", "filterSystem");
         }
 
         @Test
+        void 개념_상한을_비우면_상한_없이_실행한다() {
+            // given — 슬롯 옵션에 maxConceptsPerChunk 가 없다
+            stubHappyPath();
+
+            // when
+            PipelineResult result = pipeline.run(CHUNKS, context(Map.of("percentile", 50, "minFragmentChars", 1,
+                    "minChars", 1)));
+
+            // then
+            verify(conceptStage).run(anyString(), any(), anyString(), isNull(), eq(1));
+            assertThat(result.meta()).containsEntry("maxConceptsPerChunk", null);
+        }
+
+        @Test
         void 청크_하나의_실패는_그_청크만_비우고_chunkErrors_에_남긴다() {
             // given — 청크 2 의 개념 추출이 터진다
             stubHappyPath();
-            when(conceptStage.run(anyString(), any(), anyString(), anyInt(), eq(2)))
+            when(conceptStage.run(anyString(), any(), anyString(), any(), eq(2)))
                     .thenThrow(new IllegalStateException("boom"));
 
             // when
@@ -229,7 +260,7 @@ class StagedPipelineTest {
         void 개념_없는_청크는_생성_필터를_건너뛴다() {
             // given
             stubHappyPath();
-            when(conceptStage.run(anyString(), any(), anyString(), anyInt(), eq(2)))
+            when(conceptStage.run(anyString(), any(), anyString(), any(), eq(2)))
                     .thenReturn(new ConceptStage.Result("", "", List.of(), CALL));
 
             // when

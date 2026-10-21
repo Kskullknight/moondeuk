@@ -23,7 +23,7 @@ class StagedPromptDefaultsTest {
             // then — 전사는 운영 템플릿, 개념은 그룹 추출 템플릿, 생성 시스템은 운영 v4, 생성·필터 사용자 프롬프트는 신규 .st
             assertThat(prompts.transcribeSystem()).contains("전사 도우미").contains("page 는 첨부한 PDF 안에서").contains("건너뛰지 말고");
             assertThat(prompts.transcribeUser()).contains("{n}");
-            assertThat(prompts.conceptUser()).contains("{document}").contains("{max}");
+            assertThat(prompts.conceptUser()).contains("{document}").doesNotContain("{max}");
             assertThat(prompts.generateSystem()).isNotBlank();
             assertThat(prompts.generateUser()).contains("{document}").contains("{concepts}").contains("{perConcept}");
             assertThat(prompts.filterUser()).contains("{document}").contains("{concepts}").contains("{quizzes}")
@@ -80,7 +80,7 @@ class StagedPromptDefaultsTest {
 
             // then — 개념은 이 파이프라인 응답 형식(learningGoal·concepts)에 맞춘 지식 노드 지시문, 필터 시스템은 공용 JSON 전용 문구
             assertThat(prompts.conceptSystem()).contains("지식 노드").contains("learningGoal").contains("concepts");
-            assertThat(prompts.conceptUser()).contains("{max}").contains("{document}").contains("concepts 를 빈 배열");
+            assertThat(prompts.conceptUser()).contains("{document}").contains("concepts 를 빈 배열");
             assertThat(prompts.filterSystem()).contains("JSON");
         }
 

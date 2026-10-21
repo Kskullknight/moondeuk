@@ -35,7 +35,7 @@ final class StagedResults {
     }
 
     static PipelineResult build(SentenceChunking chunking, List<ChunkOutcome> outcomes, StagedPrompts prompts,
-                                StagedPrompts defaults, StagedModels models, int maxConcepts, int quizzesPerConcept,
+                                StagedPrompts defaults, StagedModels models, Integer maxConcepts, int quizzesPerConcept,
                                 Integer keepPerConcept) {
         Map<Integer, SentenceChunk> chunkByIndex = new HashMap<>();
         for (SentenceChunk chunk : chunking.chunks()) {

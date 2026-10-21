@@ -145,7 +145,7 @@ class StagedPipelineApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.options.chunk.percentile").value(99.0))
                     .andExpect(jsonPath("$.options.chunk.maxChars").value(5000))
                     .andExpect(jsonPath("$.options.chunk.minChars").value(500))
-                    .andExpect(jsonPath("$.options.maxConceptsPerChunk").value(10))
+                    .andExpect(jsonPath("$.options.maxConceptsPerChunk").value(org.hamcrest.Matchers.nullValue()))
                     .andExpect(jsonPath("$.options.quizzesPerConcept").value(3))
                     .andExpect(jsonPath("$.options.keepPerConcept").value(1))
                     .andExpect(jsonPath("$.models.transcribe").value("test.staged-model"))
@@ -231,7 +231,7 @@ class StagedPipelineApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.settings.models.transcribe").value("test.staged-model"))
                     .andExpect(jsonPath("$.settings.models.generate").value("custom.generate-model"))
                     .andExpect(jsonPath("$.settings.prompts.transcribeUser").value("페이지 {n}장"))
-                    .andExpect(jsonPath("$.settings.prompts.conceptUser").value(org.hamcrest.Matchers.containsString("{max}")))
+                    .andExpect(jsonPath("$.settings.prompts.conceptUser").value(org.hamcrest.Matchers.containsString("{document}")))
                     .andExpect(jsonPath("$.createdAt").isNotEmpty())
                     .andExpect(jsonPath("$.finishedAt").isNotEmpty());
             assertThat(llmClient.transcribeUserPrompts).containsExactly("페이지 5장", "페이지 4장");

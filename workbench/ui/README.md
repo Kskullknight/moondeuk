@@ -129,7 +129,7 @@ distances[], initialCuts[], finalCuts[], oversizedSegments[], sentences:[{index,
 
 1. **파일 · 옵션 · 모델** — **PDF·PPT·PPTX 만**(`GET /api/dev/workbench/files?fileType=` 형식별 호출 후 합침, md·txt 는 전사가 없어 대상 밖).
    옵션은 전사 창(`pagesPerWindow` 기본 5, `overlapPages` 기본 0 — 0|1 만, 2 이상·창 이상은 400) / 문장 청킹 5종(문장 청킹 추적 탭과 같은 키, 기본값은
-   백분위 99·청크 최대 5,000자·최소 500자로 이 탭 전용) / `maxConceptsPerChunk`(기본 10)·`quizzesPerConcept`(개념당 생성 수, 기본 3)·`keepPerConcept`(개념당 유지 수,
+   백분위 99·청크 최대 5,000자·최소 500자로 이 탭 전용) / `maxConceptsPerChunk`(기본 없음 — 비우면 상한 없이 모델이 정한 개수 그대로, 주면 응답을 그만큼 절삭)·`quizzesPerConcept`(개념당 생성 수, 기본 3)·`keepPerConcept`(개념당 유지 수,
    기본 1 — 필터가 매긴 `score`(0~100) 순으로 상위 M개만 남기고 나머지는 `overflow` 로 제거, 추가 LLM 호출 없음. 전부 남기려면 큰 값). 비우면 서버 기본(placeholder 에 표시), 요청에는 채운 키만 싣는다.
    모델 select 4개 — 전사 후보는 `/api/dev/config` 의 `transcribeModels`, 개념·생성·필터는 `generationModels`. 첫 항목 "(기본: …)" 은 `defaults.models` 값
    (네 단계 모두 `app.workbench.staged.default-model-id`, 기본 `openai:gpt-6-luna`). 기본값은 2026-10-16 실험 설정(`staged-050c58cd`)을 옮긴 것.
@@ -145,7 +145,7 @@ distances[], initialCuts[], finalCuts[], oversizedSegments[], sentences:[{index,
    | `transcribeSystem` | 없음 | 전사 시스템(창마다 동일) |
    | `transcribeUser` | `{n}` | 창의 페이지 수 |
    | `conceptSystem` | 없음 | 개념 추출 시스템(역할·답변 형식) |
-   | `conceptUser` | `{document}` `{max}` | 청크 원문, 청크당 개념 상한 |
+   | `conceptUser` | `{document}` | 청크 원문 |
    | `generateSystem` | 없음 | 문항 생성 시스템 |
    | `generateUser` | `{document}` `{concepts}` `{perConcept}` | 청크 원문, 번호 붙인 개념 목록, 개념당 문항 수 |
    | `filterSystem` | 없음 | LLM 필터 시스템(검수자 역할·답변 형식) |
@@ -165,6 +165,18 @@ distances[], initialCuts[], finalCuts[], oversizedSegments[], sentences:[{index,
    → 원본 JSON 보기·다운로드(`staged-<runId>.json`).
 
 주의: **전사 캐시가 없다** — 실행마다 전사 LLM 호출이 창 수만큼 일어나고 개념·생성·필터도 청크마다 호출되므로 **실 과금**이다. 토큰은 `localStorage["dev.staged.tokens"]`.
+
+### 트랙 비교 (`trackcompare.js`, 접두사 `tc-`)
+
+트랙 라우터(DEV-630) 검증용. 파일 하나를 운영 단계 기본값(옵션·서버 프롬프트·운영 모델)으로 전사·문장 청킹한 뒤, 청크마다 **라우터 off(현행 프롬프트)** 와
+**라우터 on(분류된 트랙 프롬프트)** 으로 개념 추출 → 생성 → 필터를 돌려 한 행에 나란히 보여 준다.
+
+- API: `POST /api/dev/track-compare/runs` `{fileId, label?, noCache?}` → 202 `{runId}` · `GET /runs/{runId}`(2초 폴링) · `GET /runs`(본인 최신순 50개).
+- 한 행 = 청크: 원문(접기) | 트랙 칩 + 분류 사유(폴백이면 점선 칩·"폴백" 배지) | off 개념·유지 문항 | on 개념·유지 문항. "필터 탈락·초과 문항도 보기"로 버려진 문항과 사유를 함께 본다.
+- 요약 바: 트랙별 청크 수(칩을 누르면 그 트랙 청크만), 폴백 수, 유지 문항 수 off → on.
+- 전사·청킹 캐시: `<app.workbench.output-dir>/track-cache/<fileId>-<key>.json`. key 는 전사 모델·창·겹침·전사 프롬프트·청킹 옵션의 해시라 같은 파일을 다시 돌리면 재전사·재임베딩이 없다("캐시" 배지). "캐시 무시"는 다시 만들어 덮어쓴다.
+- 결과 파일: `<app.workbench.output-dir>/track-compare-<runId>.json`(재기동 후에도 "지난 실행"에서 연다).
+- 비용: 청크당 개념·생성·필터를 두 번 + 분류 1콜(재시도 최대 2회) — 단계 파이프라인 실행의 약 2배.
 
 ### 회전 판정 (`rotation.js`, 접두사 `rt-`)
 

@@ -84,6 +84,20 @@ public final class LlmSchemas {
             }
             """;
 
+    // 단계 파이프라인 청크 지식 유형 분류(DEV-630) — knowledgeType 은 KnowledgeType 상수 5종 enum 으로 묶어 범위 밖 값을 막는다.
+    public static final String STAGED_ROUTE_SCHEMA = """
+            {
+              "type": "object",
+              "properties": {
+                "knowledgeType": {"type": "string", "enum": ["FACT", "PROCESS", "RULE", "QUANTITATIVE", "SCENARIO"],
+                                  "description": "이 문서 조각의 지식 유형"},
+                "reason": {"type": "string", "description": "그 유형을 고른 근거 한 문장"}
+              },
+              "required": ["knowledgeType", "reason"],
+              "additionalProperties": false
+            }
+            """;
+
     // 개념 단위 생성 실험(워크벤치) — 문항마다 담당 개념 번호(conceptIndex, 지시문의 [n] 번호)를 함께 받는다.
     // 운영 QUIZZES_SCHEMA 와 분리해 둔다 — 운영 생성 경로는 건드리지 않는다. 개수 제약 키워드는 Bedrock 이 거부하므로 프롬프트로만.
     public static final String QUIZZES_WITH_CONCEPT_SCHEMA = """

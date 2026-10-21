@@ -298,3 +298,32 @@ th { color: var(--muted); font-weight: 500; font-size: 12px; }
 #tab-rotation .rt-big img { max-width: 100%; max-height: 100%; }
 #tab-rotation .rt-pdfs { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin: 8px 0; }
 #tab-rotation .rt-pdfs iframe { width: 100%; height: 80vh; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+
+/* 트랙 비교 탭 (DEV-630) — 트랙 5색, 청크 행 4열(원문 | 트랙 | off | on), 좁은 화면은 한 열 */
+#tab-track { --t-fact: #6ea8fe; --t-process: #f0a35e; --t-rule: #b48cff; --t-quant: #5ed3c8; --t-scenario: #ff8fa3; }
+#tab-track .tc-track { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid currentColor; }
+#tab-track .t-FACT { color: var(--t-fact); } #tab-track .t-PROCESS { color: var(--t-process); } #tab-track .t-RULE { color: var(--t-rule); }
+#tab-track .t-QUANTITATIVE { color: var(--t-quant); } #tab-track .t-SCENARIO { color: var(--t-scenario); }
+#tab-track .tc-track.fallback { border-style: dashed; }
+#tab-track .badge.RUNNING { color: var(--warn); border-color: var(--warn); }
+#tab-track .badge.COMPLETED { color: var(--ok); border-color: var(--ok); }
+#tab-track .badge.FAILED { color: var(--bad); border-color: var(--bad); }
+#tab-track .tc-summary { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+#tab-track .tc-filter { background: transparent; border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; color: var(--text); }
+#tab-track .tc-filter.on { background: #0f1115; border-color: var(--text); }
+#tab-track .tc-head, #tab-track .tc-row { display: grid; grid-template-columns: 1.1fr .8fr 1.5fr 1.5fr; gap: 10px; }
+#tab-track .tc-head { position: sticky; top: 56px; background: var(--panel); padding: 6px 0; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); z-index: 1; }
+#tab-track .tc-row { padding: 10px 0; border-bottom: 1px solid var(--line); }
+#tab-track .tc-cell { min-width: 0; }
+#tab-track .tc-label { font-size: 12px; color: var(--muted); margin: 4px 0; }
+#tab-track .tc-reason { font-size: 12px; color: var(--muted); margin-top: 6px; }
+#tab-track .tc-text { white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 320px; overflow: auto; }
+#tab-track ol.tc-concepts, #tab-track ol.tc-quizzes { margin: 0; padding-left: 18px; }
+#tab-track ol.tc-concepts li { margin-bottom: 4px; }
+#tab-track ol.tc-concepts .sec { font-size: 12px; color: var(--muted); }
+#tab-track ol.tc-quizzes li { margin-bottom: 8px; }
+#tab-track ol.tc-quizzes li.dropped { opacity: .55; }
+#tab-track ol.tc-quizzes .a { font-size: 12px; color: var(--muted); }
+#tab-track .tc-why { font-size: 12px; color: var(--bad); }
+#tab-track .tc-hist tr.sel td { background: #0f1115; }
+@media (max-width: 900px) { #tab-track .tc-head { display: none; } #tab-track .tc-row { grid-template-columns: 1fr; } }

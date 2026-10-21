@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.tuple;
 
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -56,6 +58,22 @@ class FilterStageTest {
 
             // then
             assertThat(llmClient.structuredSystemPrompts).containsExactly("SYS-F");
+        }
+
+        @Test
+        void 트랙_조정을_적용한_사용자_프롬프트를_보낸다() {
+            // given — 계산 트랙처럼 Q1 제외·Q4 교체(DEV-630)
+            respond("""
+                    {"verdicts":[]}
+                    """);
+
+            // when
+            stage.run(DOCUMENT, CONCEPTS, quizzes(1), prompts, MODEL, 1, null, Set.of("Q1"),
+                    Map.of("Q4", "Q4. 바꾼 규칙"));
+
+            // then
+            assertThat(llmClient.structuredPrompts).singleElement().asString()
+                    .doesNotContain("\nQ1. ").contains("\nQ4. 바꾼 규칙\n");
         }
     }
 

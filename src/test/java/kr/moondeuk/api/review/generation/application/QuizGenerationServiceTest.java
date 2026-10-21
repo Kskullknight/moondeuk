@@ -326,6 +326,21 @@ class QuizGenerationServiceTest {
         }
 
         @Test
+        void staged_저장_시_토픽의_지식_유형을_저장한다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            StagedGeneration.Topic base = staged("문항 1").topics().get(0);
+            StagedGeneration.Topic rule = StagedGeneration.Topic.of(1, base.title(), "목표", base.sourceText(),
+                    List.of(new Concept(1, "프로세스", "실행 중인 프로그램")), base.quizzes(), KnowledgeType.RULE);
+            when(stagedGenerator.generate(any())).thenReturn(new StagedGeneration(List.of(rule)));
+
+            generationService.generateAsync(job.getId());
+
+            assertThat(topicRepository.saved).singleElement()
+                    .satisfies(topic -> assertThat(topic.getKnowledgeType()).isEqualTo(KnowledgeType.RULE));
+        }
+
+        @Test
         void staged_모드는_주제와_개념을_폴더_ID로_저장하고_퀴즈가_그것을_가리킨다() {
             router = new GenerationRouter("staged", true);
             generationService = serviceWith(new RecordingAnalytics());
@@ -337,7 +352,7 @@ class QuizGenerationServiceTest {
             QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
             assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
             StagedGeneration.Topic expected = generation.topics().get(0);
-            // 주제 — 생성기가 미리 정한 ID 그대로, 폴더·파일·순서·제목·원문, 지식 유형은 DEV-630 전까지 FACT 고정
+            // 주제 — 생성기가 미리 정한 ID 그대로, 폴더·파일·순서·제목·원문, 지식 유형은 생성기가 정하지 않으면 FACT
             assertThat(topicRepository.saved).hasSize(1);
             Topic topic = topicRepository.saved.get(0);
             assertThat(topic.getId()).isEqualTo(expected.id());

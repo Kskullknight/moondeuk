@@ -1,6 +1,5 @@
 package kr.moondeuk.api.review.generation.application.staged;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -11,7 +10,6 @@ import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Component;
 
 import kr.moondeuk.api.content.domain.Content;
-import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.application.GenerationModels;
 import kr.moondeuk.api.review.generation.application.sentence.SentenceChunker;
 import kr.moondeuk.api.review.generation.application.sentence.SentenceChunking;
@@ -23,8 +21,6 @@ import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration;
 import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration.Topic;
 import kr.moondeuk.api.review.generation.exception.ConceptExtractionEmptyException;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
-import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
-import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.PlainTextSplitter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import lombok.extern.slf4j.Slf4j;
@@ -38,36 +34,37 @@ import lombok.extern.slf4j.Slf4j;
 @Component
 public class StagedQuizGenerator {
 
-    private final TranscribeStage transcribeStage;
+    private final StagedSourceText sourceText;
     private final SentenceChunker sentenceChunker;
     private final StagedChunkRunner chunkRunner;
     private final StagedPrompts prompts;
-    private final S3ContentReader contentReader;
     private final StagedModels models;
     private final TaskExecutor executor;
+    // 트랙 라우터(DEV-630) — 꺼져 있으면 null 을 넘겨 청크 러너가 현행 프롬프트 그대로 돈다
+    private final TrackRouting routing;
 
-    // 파라미터 이름 s3ContentReader가 BedrockConfig의 프리사인 불요 private reader 빈을 선택한다
-    public StagedQuizGenerator(TranscribeStage transcribeStage,
+    public StagedQuizGenerator(StagedSourceText sourceText,
                                SentenceChunker sentenceChunker,
                                StagedChunkRunner chunkRunner,
                                StagedPromptDefaults promptDefaults,
-                               S3ContentReader s3ContentReader,
+                               TrackPromptDefaults trackPromptDefaults,
                                GenerationModels generationModels,
                                @Value("${app.review.generation.pdf.transcribe.model-id}") String transcribeModelId,
+                               @Value("${app.review.generation.staged.router.enabled:false}") boolean routerEnabled,
                                @Qualifier("virtualTaskExecutor") TaskExecutor executor) {
-        this.transcribeStage = transcribeStage;
+        this.sourceText = sourceText;
         this.sentenceChunker = sentenceChunker;
         this.chunkRunner = chunkRunner;
         this.prompts = promptDefaults.defaults();
-        this.contentReader = s3ContentReader;
         // 새 모델 프로퍼티를 두지 않는다 — 전사는 운영 전사 모델, 개념·생성·필터는 운영 생성 모델(DEV-596 역할별 해석)
         this.models = new StagedModels(null, null, null, null).resolve(transcribeModelId, generationModels.generation());
         this.executor = executor;
+        this.routing = routerEnabled ? TrackRouting.from(trackPromptDefaults) : null;
     }
 
     public StagedGeneration generate(Content content) {
         StagedOptions options = StagedOptions.defaults();
-        String text = sourceText(content, options);
+        String text = sourceText.read(content, options, prompts, models.transcribe());
         if (text.isBlank()) {
             throw new EmptyQuizSourceException();
         }
@@ -78,19 +75,10 @@ public class StagedQuizGenerator {
             List<Fragment> sentences = chunking.sentences().subList(chunk.sentenceStart(), chunk.sentenceEnd());
             futures.add(CompletableFuture.supplyAsync(() -> chunkRunner.run(chunk.index(), chunk.text(), sentences,
                     prompts, models, options.maxConceptsPerChunk(), options.quizzesPerConcept(),
-                    options.keepPerConcept()), executor));
+                    options.keepPerConcept(), routing), executor));
         }
         List<ChunkOutcome> outcomes = futures.stream().map(CompletableFuture::join).toList();
         return assemble(content, chunking, outcomes);
-    }
-
-    private String sourceText(Content content, StagedOptions options) {
-        FileType fileType = content.getFileType();
-        return switch (fileType) {
-            case PDF, PPT, PPTX, DOC, DOCX -> transcribeStage.run(content, options, prompts, models.transcribe()).text();
-            case MD -> new String(contentReader.download(content.getUrl()), StandardCharsets.UTF_8);
-            case TXT -> PlainTextSplitter.decode(contentReader.download(content.getUrl()));
-        };
     }
 
     // 문장이 하나도 안 나오는 원문(기호뿐 등)은 빈 자료와 같다 — 청커는 IllegalStateException 으로 알린다
@@ -125,7 +113,8 @@ public class StagedQuizGenerator {
                 SentenceChunk chunk = chunking.chunks().get(i);
                 List<Fragment> sentences = chunking.sentences().subList(chunk.sentenceStart(), chunk.sentenceEnd());
                 topics.add(Topic.of(outcome.index(), outcome.title(), outcome.learningGoal(),
-                        StagedGeneration.sourceTextOf(sentences, chunk.text()), outcome.concepts(), outcome.kept()));
+                        StagedGeneration.sourceTextOf(sentences, chunk.text()), outcome.concepts(), outcome.kept(),
+                        outcome.knowledgeType()));
             }
         }
         StagedGeneration generation = new StagedGeneration(topics);

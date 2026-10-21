@@ -49,8 +49,14 @@ public record StagedRun(
         }
     }
 
-    // 실행 조건 — 기본값이 채워진 옵션·모델·프롬프트 6종(결과 파일만으로 재현 가능하게)
-    public record Settings(StagedOptions options, StagedModels models, StagedPrompts prompts) {
+    // 실행 조건 — 기본값이 채워진 옵션·모델·프롬프트 6종(결과 파일만으로 재현 가능하게). router 는 트랙 라우터 사용 여부(DEV-630) —
+    // 켜면 route 프롬프트·트랙 묶음은 서버 기본값이고, 요청의 개념·생성 사용자·필터 프롬프트 편집값은 트랙 묶음이 덮어쓴다.
+    // 필드가 없는 옛 실행 파일은 false 로 읽힌다
+    public record Settings(StagedOptions options, StagedModels models, StagedPrompts prompts, boolean router) {
+
+        public Settings(StagedOptions options, StagedModels models, StagedPrompts prompts) {
+            this(options, models, prompts, false);
+        }
     }
 
     // 최종 통과 문항 — conceptName 은 conceptIndex 로 찾은 이름(범위 밖이면 null). evidence·pages·evidenceMatched 는 GeneratedQuiz 와 같다

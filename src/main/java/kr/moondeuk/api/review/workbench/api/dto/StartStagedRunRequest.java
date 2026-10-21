@@ -15,7 +15,9 @@ public record StartStagedRunRequest(
         String label,
         Options options,
         Models models,
-        Prompts prompts
+        Prompts prompts,
+        @Schema(description = "트랙 라우터(DEV-630) — 청크마다 지식 유형을 분류해 트랙별 프롬프트로 돌린다(기본 false)")
+        Boolean router
 ) {
 
     @Schema(description = "전사 창·문장 청킹·개념·문항 옵션 — null 은 기본값")
@@ -27,7 +29,7 @@ public record StartStagedRunRequest(
             @Schema(description = "청크 최소 글자(기본 300)") Integer minChars,
             @Schema(description = "이보다 짧은 문장은 이웃에 병합(기본 20)") Integer minFragmentChars,
             @Schema(description = "경계 거리 창(기본 1)") Integer window,
-            @Schema(description = "청크당 개념 상한(기본 3, ≥1)") Integer maxConceptsPerChunk,
+            @Schema(description = "청크당 개념 상한(비우면 없음 — 운영 기본, ≥1)") Integer maxConceptsPerChunk,
             @Schema(description = "개념당 생성 문항 수(기본 3, ≥1)") Integer quizzesPerConcept,
             @Schema(description = "개념당 유지 문항 수(비우면 필터 통과분 전부, 지정하면 점수순 상위 M개, ≥1)") Integer keepPerConcept
     ) {
@@ -38,9 +40,10 @@ public record StartStagedRunRequest(
     }
 
     @Schema(description = "단계별 모델 ID — null·공백은 서버 기본(전사: 운영 전사 모델, 나머지: 클러스터 생성 모델)")
-    public record Models(String transcribe, String concept, String generate, String filter) {
+    public record Models(String transcribe, String concept, String generate, String filter,
+                         @Schema(description = "분류(route) 모델 — 비우면 개념 모델") String route) {
         StagedModels toModels() {
-            return new StagedModels(transcribe, concept, generate, filter);
+            return new StagedModels(transcribe, concept, generate, filter, route);
         }
     }
 
@@ -58,6 +61,6 @@ public record StartStagedRunRequest(
         return new StartStagedRun(fileId, label,
                 options == null ? null : options.toOptions(),
                 models == null ? null : models.toModels(),
-                prompts == null ? null : prompts.toPrompts());
+                prompts == null ? null : prompts.toPrompts(), router);
     }
 }

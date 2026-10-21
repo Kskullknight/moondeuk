@@ -7,6 +7,7 @@ import java.util.List;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import kr.moondeuk.api.review.topic.domain.KnowledgeType;
 import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
@@ -108,6 +109,21 @@ class StagedGenerationTest {
 
     @Nested
     class 주제 {
+
+        @Test
+        void 지식_유형이_없으면_FACT로_둔다() {
+            Topic topic = Topic.of(1, "제목", "목표", "청크", List.of(PROCESS), List.of(), null);
+
+            assertThat(topic.knowledgeType()).isEqualTo(KnowledgeType.FACT);
+            assertThat(topic(1, "제목", "목표", List.of()).knowledgeType()).isEqualTo(KnowledgeType.FACT);
+        }
+
+        @Test
+        void 지식_유형을_그대로_싣는다() {
+            Topic topic = Topic.of(1, "제목", "목표", "청크", List.of(PROCESS), List.of(), KnowledgeType.RULE);
+
+            assertThat(topic.knowledgeType()).isEqualTo(KnowledgeType.RULE);
+        }
 
         @Test
         void 주제와_개념은_서로_다른_ID를_미리_받는다() {
