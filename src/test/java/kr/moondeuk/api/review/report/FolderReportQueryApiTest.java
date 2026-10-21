@@ -158,6 +158,53 @@ class FolderReportQueryApiTest extends AbstractApiIntegrationTest {
     }
 
     @Test
+    void 습관_날짜별_풀이수는_기간_모든날짜를_KST로_채운다() throws Exception {
+        Seed seed = seedCompletedCycle("sub-report-days-kst");
+        // 10-07T16:00Z = KST 10-08 01:00 — UTC 날짜가 아니라 KST 날짜로 묶여야 한다
+        saveLog(seed.quizzes.get(0).getId(), Grade.GOOD, Instant.parse("2026-10-07T16:00:00Z"), null);
+
+        detail(seed.token, seed.reportId)
+                .andExpect(jsonPath("$.habit.days", hasSize(9)))
+                .andExpect(jsonPath("$.habit.days[0].date").value("2026-10-05"))
+                .andExpect(jsonPath("$.habit.days[8].date").value("2026-10-13"))
+                .andExpect(jsonPath("$.habit.days[2].solvedCount").value(1))
+                .andExpect(jsonPath("$.habit.days[3].solvedCount").value(2));
+    }
+
+    @Test
+    void 습관_안푼날은_0으로_포함된다() throws Exception {
+        Seed seed = seedCompletedCycle("sub-report-days-zero");
+
+        detail(seed.token, seed.reportId)
+                .andExpect(jsonPath("$.habit.days[0].solvedCount").value(0))
+                .andExpect(jsonPath("$.habit.days[4].solvedCount").value(0))
+                .andExpect(jsonPath("$.habit.days[8].solvedCount").value(0));
+    }
+
+    @Test
+    void 습관_같은날_여러번_풀면_풀이수에_모두_센다() throws Exception {
+        Seed seed = seedCompletedCycle("sub-report-days-repeat");
+        saveLog(seed.quizzes.get(0).getId(), Grade.AGAIN, Instant.parse("2026-10-06T03:00:00Z"),
+                wrongChoiceOf(seed.quizzes.get(0)));
+
+        // 10-06: q1·q2 + q1 재풀이 = 3
+        detail(seed.token, seed.reportId)
+                .andExpect(jsonPath("$.habit.days[1].date").value("2026-10-06"))
+                .andExpect(jsonPath("$.habit.days[1].solvedCount").value(3));
+    }
+
+    @Test
+    void 습관_회독풀이_기록만_센다() throws Exception {
+        Seed seed = seedCompletedCycle("sub-report-days-cycle-only");
+        reviewLogRepository.save(ReviewLog.reconstitute(UUID.randomUUID().toString(),
+                seed.quizzes.get(0).getId(), Grade.GOOD, 0, Instant.parse("2026-10-09T01:00:00Z"), null, null));
+
+        detail(seed.token, seed.reportId)
+                .andExpect(jsonPath("$.habit.days[4].date").value("2026-10-09"))
+                .andExpect(jsonPath("$.habit.days[4].solvedCount").value(0));
+    }
+
+    @Test
     void 첫_회독이면_이전_회독_수치가_null이다() throws Exception {
         Seed seed = seedCompletedCycle("sub-report-first");
 

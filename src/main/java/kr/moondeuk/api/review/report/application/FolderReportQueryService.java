@@ -111,8 +111,12 @@ public class FolderReportQueryService {
     // --- 집계 ---
 
     /** 기간 내 퀴즈별 마지막 풀이와 풀이한 날짜 묶음. */
-    private record Aggregation(Map<String, SolvedQuizRow> lastByQuiz, int solvedDays, int cycleNo,
+    private record Aggregation(Map<String, SolvedQuizRow> lastByQuiz, Map<LocalDate, Long> solvedByDay,
                                int totalCount, int correctCount, Map<String, int[]> byTopic) {
+
+        int solvedDays() {
+            return solvedByDay.size();
+        }
     }
 
     private Aggregation aggregate(String folderId, Instant from, Instant to) {
@@ -120,9 +124,9 @@ public class FolderReportQueryService {
         Map<String, SolvedQuizRow> lastByQuiz = new LinkedHashMap<>();
         rows.forEach(row -> lastByQuiz.put(row.quizId(), row));
 
-        int solvedDays = (int) rows.stream()
-                .map(row -> LocalDate.ofInstant(row.reviewedAt(), USER_ZONE))
-                .distinct().count();
+        Map<LocalDate, Long> solvedByDay = rows.stream()
+                .collect(Collectors.groupingBy(row -> LocalDate.ofInstant(row.reviewedAt(), USER_ZONE),
+                        Collectors.counting()));
 
         // 주제별 [맞춘 수, 전체 수] — topicId null(V18 이전 퀴즈)은 한 묶음으로 둔다.
         Map<String, int[]> byTopic = new LinkedHashMap<>();
@@ -135,7 +139,7 @@ public class FolderReportQueryService {
                 correct++;
             }
         }
-        return new Aggregation(lastByQuiz, solvedDays, 0, lastByQuiz.size(), correct, byTopic);
+        return new Aggregation(lastByQuiz, solvedByDay, lastByQuiz.size(), correct, byTopic);
     }
 
     private static boolean isCorrect(SolvedQuizRow row) {
@@ -166,14 +170,18 @@ public class FolderReportQueryService {
 
         List<FolderReportDetailResponse.QuizResult> quizResults = buildQuizResults(folder.getId(), current, topics);
 
+        LocalDate firstDay = LocalDate.ofInstant(report.getPeriodStart(), USER_ZONE);
         int periodDays = (int) ChronoUnit.DAYS.between(
-                LocalDate.ofInstant(report.getPeriodStart(), USER_ZONE),
-                LocalDate.ofInstant(report.getCompletedAt(), USER_ZONE)) + 1;
+                firstDay, LocalDate.ofInstant(report.getCompletedAt(), USER_ZONE)) + 1;
+        List<FolderReportDetailResponse.Day> days = firstDay.datesUntil(firstDay.plusDays(periodDays))
+                .map(date -> new FolderReportDetailResponse.Day(date,
+                        current.solvedByDay().getOrDefault(date, 0L).intValue()))
+                .toList();
 
         return new FolderReportDetailResponse(report.getId(), folder.getId(), folder.getName(),
                 report.getCycleNo(), report.getPeriodStart(), report.getCompletedAt(), report.getReadAt(),
                 ACCESS_FULL, current.totalCount(), current.correctCount(),
-                new FolderReportDetailResponse.Habit(current.solvedDays(), periodDays),
+                new FolderReportDetailResponse.Habit(current.solvedDays(), periodDays, days),
                 topics, quizResults,
                 previous.map(p -> new FolderReportDetailResponse.PreviousCycle(
                         report.getCycleNo() - 1, p.totalCount(), p.correctCount())).orElse(null));

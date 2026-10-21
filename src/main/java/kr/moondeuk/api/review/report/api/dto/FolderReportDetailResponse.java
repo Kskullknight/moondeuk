@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.report.api.dto;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 
 // 리포트 상세(DEV-631) — 저장된 payload 없이 열 때 기간 내 풀이를 집계한 결과.
@@ -24,8 +25,13 @@ public record FolderReportDetailResponse(
         List<QuizResult> quizResults,
         PreviousCycle previous) {
 
-    @Schema(description = "습관 지표 — 회독 기간(KST 날짜) 중 이 폴더를 풀었던 날 수")
-    public record Habit(int solvedDays, int periodDays) {
+    @Schema(description = "습관 지표 — 회독 기간(KST 날짜) 중 이 폴더를 풀었던 날 수."
+            + " days는 기간의 모든 날짜(안 푼 날은 0)와 그날의 회독 풀이 수")
+    public record Habit(int solvedDays, int periodDays, List<Day> days) {
+    }
+
+    @Schema(description = "회독 기간 하루 — date는 KST 날짜(yyyy-MM-dd), solvedCount는 그날 회독 풀이 수(재풀이 포함)")
+    public record Day(LocalDate date, int solvedCount) {
     }
 
     @Schema(description = "주제별 정답률(정답률 낮은 순). prev*는 직전 회독 수치, 첫 회독은 null")
