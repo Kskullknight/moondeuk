@@ -52,16 +52,28 @@ public record ChunkOutcome(
     }
 
     // 필터 판정 — quiz 는 generated 의 1-base 위치, 응답에 없던 문항은 keep=true·"판정 누락"(fail-open). score 는 모델 점수(0~100,
-    // 없으면 null). overflow 는 필터는 통과했지만 개념당 유지 상한(keepPerConcept)에 밀려 제거된 문항 — keep=false, reason 은 모델 사유 유지
-    public record FilterVerdict(int quiz, boolean keep, String reason, Integer score, boolean overflow) {
+    // 없으면 null). keep=false 의 사유는 셋 중 하나: 모델 탈락(overflow·unmatched 둘 다 false), overflow(필터는 통과했지만 개념당
+    // 유지 상한 keepPerConcept 에 밀림), unmatched(필터는 통과했지만 근거를 청크 원문에서 못 찾아 채택 전에 제외 — DEV-652).
+    // overflow·unmatched 는 reason 에 모델 사유를 그대로 둔다
+    public record FilterVerdict(int quiz, boolean keep, String reason, Integer score, boolean overflow,
+                                boolean unmatched) {
 
         public FilterVerdict(int quiz, boolean keep, String reason, Integer score) {
-            this(quiz, keep, reason, score, false);
+            this(quiz, keep, reason, score, false, false);
+        }
+
+        public FilterVerdict(int quiz, boolean keep, String reason, Integer score, boolean overflow) {
+            this(quiz, keep, reason, score, overflow, false);
         }
 
         // 상한에 밀린 판정 — 점수·사유는 그대로, keep 만 내린다
         public FilterVerdict asOverflow() {
-            return new FilterVerdict(quiz, false, reason, score, true);
+            return new FilterVerdict(quiz, false, reason, score, true, false);
+        }
+
+        // 근거 미매칭으로 채택 전에 제외된 판정 — 점수·사유는 그대로, keep 만 내린다
+        public FilterVerdict asUnmatched() {
+            return new FilterVerdict(quiz, false, reason, score, false, true);
         }
     }
 
@@ -92,5 +104,13 @@ public record ChunkOutcome(
             }
         }
         return List.copyOf(kept);
+    }
+
+    // 근거 미매칭으로 채택 전에 제외된 문항 수 — COMPLETED 청크만(계측용). 그 외 상태는 0
+    public int unmatched() {
+        if (status != ChunkStatus.COMPLETED) {
+            return 0;
+        }
+        return (int) verdicts.stream().filter(FilterVerdict::unmatched).count();
     }
 }

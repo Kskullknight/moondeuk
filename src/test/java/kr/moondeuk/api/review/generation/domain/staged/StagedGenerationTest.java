@@ -104,22 +104,6 @@ class StagedGenerationTest {
             assertThat(quizzes.get(0).evidenceSentence()).isEqualTo("근거");
             assertThat(quizzes.get(0).evidencePages()).isEmpty();
         }
-
-        @Test
-        void 근거를_원문에서_못_찾은_문항은_저장하지_않는다() {
-            // given — evidenceMatched=false 는 모델이 근거를 지어냈을 수 있다는 신호(사용자 결정 2026-10-20)
-            GeneratedQuiz matched = new GeneratedQuiz("찾음", "가", List.of("가", "나", "다", "라"), 1, false, "근거",
-                    List.of(3), true);
-            GeneratedQuiz unmatched = new GeneratedQuiz("못 찾음", "가", List.of("가", "나", "다", "라"), 1, false,
-                    "지어낸 근거", List.of(3, 4, 5), false);
-            StagedGeneration generation = new StagedGeneration(List.of(
-                    topic(1, "제목", "목표", List.of(matched, unmatched)),
-                    topic(2, "제목", "목표", List.of(unmatched))));
-
-            // when / then
-            assertThat(generation.quizzes()).extracting(QuizCommand::question).containsExactly("찾음");
-            assertThat(generation.unmatched()).isEqualTo(2);
-        }
     }
 
     @Nested

@@ -62,22 +62,15 @@ public record StagedGeneration(List<Topic> topics) {
     }
 
     // 운영 저장 형태로 펼친다 — 청크 순 → 청크 안 문항 순. 근거를 청크 원문에서 못 찾은 문항(evidenceMatched=false, 모델이 근거를
-    // 지어냈을 수 있다는 신호)은 저장하지 않는다(DEV-628, 사용자 결정 2026-10-20). 근거 문장은 모델이 옮긴 원문, 쪽수는
-    // EvidenceLocator 가 낸 목록(쪽 정보 없는 자료는 빈 목록)
+    // 지어냈을 수 있다는 신호)은 필터 단계가 채택 전에 이미 뺐다(DEV-628 결정 2026-10-20 → DEV-652 에서 제외 시점 이동).
+    // 근거 문장은 모델이 옮긴 원문, 쪽수는 EvidenceLocator 가 낸 목록(쪽 정보 없는 자료는 빈 목록)
     public List<QuizCommand> quizzes() {
         return topics.stream()
                 .flatMap(topic -> topic.quizzes().stream()
-                        .filter(GeneratedQuiz::evidenceMatched)
                         .map(quiz -> new QuizCommand(quiz.question(), quiz.answer(), quiz.choices())
                                 .withReportMeta(topic.id(), topic.conceptIdOf(quiz.conceptIndex()), quiz.evidence(),
                                         quiz.pages())))
                 .toList();
-    }
-
-    // 근거를 청크 원문에서 못 찾아 저장하지 않는 문항 수(계측용)
-    public int unmatched() {
-        return (int) topics.stream().flatMap(topic -> topic.quizzes().stream())
-                .filter(quiz -> !quiz.evidenceMatched()).count();
     }
 
     // 저장할 청크 원문 — 전사본 청크는 문장 라벨(p3…)이 바뀔 때마다 <<<PAGE n>>> 를 다시 넣는다. 청킹이 구분자를 떼어 라벨로만

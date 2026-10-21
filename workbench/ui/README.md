@@ -118,6 +118,8 @@ distances[], initialCuts[], finalCuts[], oversizedSegments[], sentences:[{index,
 **전사(창) → 문장 청킹 → 청크별 개념 추출 → 문항 생성 → LLM 필터** 를 단계별로 돌리고 모든 중간 산출물을 보는 실험 탭. 운영 생성 경로와 별개인
 `/api/dev/staged` 전용 오케스트레이션(`StagedRunService`)을 쓰며, **프롬프트 8종(단계 4개 × 시스템·사용자)·단계별 모델 4종·옵션을 여기서 편집해 요청에 싣는다**(비운 항목은 서버 기본).
 결과는 서버가 JSON 파일로 저장해 재기동 뒤에도 runId 로 다시 열 수 있다.
+파일 카드에 업로드 줄이 있다 — `POST /api/content/files/presign` → S3 직접 PUT → `/files/{contentId}/complete` (서버 워크플로우 탭 소스 준비와 같은 흐름, pdf·ppt·pptx 만).
+올리면 목록을 새로고침하고 그 파일을 선택한다. 버킷 CORS 가 이 오리진의 PUT 을 허용해야 한다.
 
 | 엔드포인트 | 용도 |
 |-----------|------|

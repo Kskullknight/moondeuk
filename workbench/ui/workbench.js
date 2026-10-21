@@ -148,7 +148,7 @@
     Q1: "질문 55자 이내", Q2: "긍정문 단답형·보기 의존 문구 금지", Q3: "질문에 정답 노출 없음", Q4: "비유·지어낸 이름·출력값 자체를 물음",
     Q5: "정답·조건이 자료로 뒷받침", Q6: "담당 개념과 무관", A1: "정답 45자 이내", A2: "정답·보기가 절·문장",
     A3: "보기 종류가 달라 정답 드러남", A4: "오답이 학습에 의미 없음", A5: "정답이 될 수 있는 오답 있음", A6: "같은 뜻 보기·모두 정답",
-    A7: "정답만 유독 길지 않음", X1: "사실상 같은 문제", X2: "다른 문항 질문이 정답 진술", N1: "부정형 규칙", OVERFLOW: "개념당 유지 수 초과",
+    A7: "정답만 유독 길지 않음", X1: "사실상 같은 문제", X2: "다른 문항 질문이 정답 진술", N1: "부정형 규칙", OVERFLOW: "개념당 유지 수 초과", EVIDENCE: "근거를 원문에서 못 찾음(채택 전 제외)",
   };
   const PIPELINE_SPECS = {
     baseline: {
@@ -641,7 +641,7 @@
       ["정답 중복 묶음 · 초과", id => { const mt = metaOfId(id); return isConceptMeta(mt) ? `${(mt.answerDuplicates || []).length} · ${(mt.overflowQuizzes || []).length}` : "–"; }],
       ["부정형 (개념당 2+)", id => { const mt = metaOfId(id); return isConceptMeta(mt) ? `${(mt.negativeQuizzes || []).length}${(mt.negativeOverConcepts || []).length ? ` <span class="err">(개념 ${esc(mt.negativeOverConcepts.join(","))} 초과)</span>` : ""}` : "–"; }],
       // 과생성·판정 — meta.verify 가 있는 슬롯만. 판정을 끈 슬롯은 생성 수만
-      ["생성 → 유지 (규칙 / 초과 제거)", id => { const v = metaOfId(id).verify; if (!v) return "–"; return v.enabled ? `${v.generated} → <b>${v.kept}</b> (${v.removedByRule} / ${v.removedByOverflow})` : `${v.generated} <span class="muted">판정 끔</span>`; }],
+      ["생성 → 유지 (규칙 / 초과 제거)", id => { const v = metaOfId(id).verify; if (!v) return "–"; return v.enabled ? `${v.generated} → <b>${v.kept}</b> (${v.removedByRule} / ${v.removedByOverflow}${v.removedByEvidence ? ` / 근거 ${v.removedByEvidence}` : ""})` : `${v.generated} <span class="muted">판정 끔</span>`; }],
       ["위반 규칙 상위 (문항 수)", id => { const v = metaOfId(id).verify; if (!v || !v.enabled) return "–"; const top = Object.entries(v.ruleCounts || {}).sort((a, b) => b[1] - a[1]).slice(0, 3); return top.length ? top.map(([k, n]) => `<span class="badge err rule">${esc(k)}×${n}</span>`).join(" ") + ` <span class="hint">위반 건수 코드 ${v.codeViolations} · 판정 ${v.judgeViolations}</span>` : '<span class="muted">위반 없음</span>'; }],
       ["잘못 제거 (사람)", id => { const v = metaOfId(id).verify; if (!v || !v.enabled) return "–"; const g = gradeSummary(r, id); return `${g.wrongRemoval} / ${v.removedByRule}${v.removedByRule ? ` <span class="hint">(${(g.wrongRemoval / v.removedByRule * 100).toFixed(0)}%)</span>` : ""}`; }],
       ["LLM 호출", id => callSummary(r.pipelines[id].steps)],
@@ -699,7 +699,7 @@
         (q.overflow ? '<span class="badge wait" title="규칙은 통과했으나 개념당 유지 수 초과">초과</span>' : "") +
         (q.linkError ? `<span class="badge err" title="${esc(q.linkError)}">연결 오류</span>` : "");
       // 초과로만 제거된 문항은 판정 오탐이 아니라 "잘못 제거" 라벨을 받지 않는다(지표 분모가 규칙 제거 수)
-      const labelable = (q.violations || []).some(v => v.rule !== "OVERFLOW");
+      const labelable = (q.violations || []).some(v => v.rule !== "OVERFLOW" && v.rule !== "EVIDENCE");
       return `<div class="quiz removed${on ? " wrong-removal" : ""}"><div class="question">${esc(q.question)}<span class="badge" title="생성 순서">생성 #${q.index + 1}</span>${badges}` +
         (labelable ? `<span class="grade"><button class="wrong${on ? " on" : ""}" data-grade="${esc(id)}" data-idx="r${k}" data-verdict="WRONG_REMOVAL" title="사람이 보기에 제거할 이유가 없는 문항">잘못 제거</button></span>` : "") + `</div>` +
         `<ol>${(q.choices || []).map(ch => `<li class="${ch === q.answer ? "ans" : ""}">${esc(ch)}</li>`).join("")}</ol>` +
@@ -717,7 +717,7 @@
       const sections = [...byRule.entries()].sort((a, b) => b[1].length - a[1].length)
         .map(([rule, items]) => `<details class="rule-group"><summary><span class="badge err rule">${esc(rule)}</span> ${items.length}문항${RULE_TEXT[rule] ? ` <span class="hint">${esc(RULE_TEXT[rule])}</span>` : ""}</summary>${items.map(([q, k]) => removedQuizHtml(id, q, k)).join("")}</details>`).join("");
       const errors = (v.calls || []).filter(c => c.error);
-      return `<details class="removed-panel"><summary><b>제거 문항 ${removed.length}</b> <span class="hint">규칙 ${v.removedByRule} · 초과 ${v.removedByOverflow} · 판정 모델 ${esc(v.model || "")}${errors.length ? ` · <span class="err">판정 실패·부분 응답 ${errors.length}건(해당 문항은 판정 없이 유지)</span>` : ""}</span></summary>${sections}${errors.length ? `<div class="muted top-gap">판정 실패: ${errors.map(c => `호출 ${c.call}(구간 ${c.group}) ${esc(c.error)}`).join(" · ")}</div>` : ""}</details>`;
+      return `<details class="removed-panel"><summary><b>제거 문항 ${removed.length}</b> <span class="hint">규칙 ${v.removedByRule} · 초과 ${v.removedByOverflow}${v.removedByEvidence ? ` · 근거 ${v.removedByEvidence}` : ""} · 판정 모델 ${esc(v.model || "")}${errors.length ? ` · <span class="err">판정 실패·부분 응답 ${errors.length}건(해당 문항은 판정 없이 유지)</span>` : ""}</span></summary>${sections}${errors.length ? `<div class="muted top-gap">판정 실패: ${errors.map(c => `호출 ${c.call}(구간 ${c.group}) ${esc(c.error)}`).join(" · ")}</div>` : ""}</details>`;
     };
     const quizzesOf = id => `<details${isConceptMeta(metaOfId(id)) ? "" : " open"}><summary><b>${quizzesOfId(id).length}문항</b>${isConceptMeta(metaOfId(id)) ? ' <span class="hint">(개념별 보기는 아래 "개념 → 조각 → 문항")</span>' : ""}</summary>` +
       quizzesOfId(id).map((q, i) => quizHtml(id, q, i, true)).join("") + "</details>";

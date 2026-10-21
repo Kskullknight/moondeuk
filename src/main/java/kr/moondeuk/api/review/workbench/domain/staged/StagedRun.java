@@ -69,9 +69,9 @@ public record StagedRun(
 
     // generated·kept·removed 는 COMPLETED 청크 기준(generated = kept + removed; 실패 청크의 부분 산출물은 제외),
     // dropped 는 모든 청크의 정제 탈락 수 합
-    // removed 는 필터 탈락 + 상한 초과(overflow) 합, overflow 는 그중 상한 초과만
+    // removed 는 필터 탈락 + 상한 초과(overflow) + 근거 미매칭(unmatched) 합, overflow·unmatched 는 그중 각각만
     public record Summary(int chunks, int completed, int failed, int skipped, int generated, int kept, int removed,
-                          int dropped, int overflow) {
+                          int dropped, int overflow, int unmatched) {
     }
 
     public StagedRun {
@@ -160,6 +160,7 @@ public record StagedRun(
         int removed = 0;
         int dropped = 0;
         int overflow = 0;
+        int unmatched = 0;
         for (ChunkOutcome chunk : chunks) {
             dropped += chunk.dropped();
             switch (chunk.status()) {
@@ -170,6 +171,7 @@ public record StagedRun(
                     kept += keptHere;
                     removed += chunk.generated().size() - keptHere;
                     overflow += (int) chunk.verdicts().stream().filter(FilterVerdict::overflow).count();
+                    unmatched += chunk.unmatched();
                 }
                 case FAILED -> failed++;
                 case SKIPPED -> skipped++;
@@ -177,6 +179,7 @@ public record StagedRun(
                 }
             }
         }
-        return new Summary(chunks.size(), completed, failed, skipped, generated, kept, removed, dropped, overflow);
+        return new Summary(chunks.size(), completed, failed, skipped, generated, kept, removed, dropped, overflow,
+                unmatched);
     }
 }

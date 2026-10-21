@@ -168,7 +168,7 @@ class StagedRunServiceTest {
             assertThat(run.quizzes()).extracting(FinalQuiz::chunkIndex, FinalQuiz::question, FinalQuiz::conceptName)
                     .containsExactly(org.assertj.core.groups.Tuple.tuple(1, "q1", "TCP"),
                             org.assertj.core.groups.Tuple.tuple(2, "q3", "UDP"));
-            assertThat(run.summary()).isEqualTo(new Summary(2, 2, 0, 0, 3, 2, 1, 1, 0));
+            assertThat(run.summary()).isEqualTo(new Summary(2, 2, 0, 0, 3, 2, 1, 1, 0, 0));
             verify(fileStore, times(1)).save(any());
 
             // then — 설정 echo: 프롬프트는 빈 항목만 기본으로, 모델은 resolve 적용
@@ -228,7 +228,7 @@ class StagedRunServiceTest {
             assertThat(failed.concepts()).extracting(Concept::name).containsExactly("UDP");
             assertThat(failed.calls()).hasSize(1);
             assertThat(run.quizzes()).extracting(FinalQuiz::question).containsExactly("q1");
-            assertThat(run.summary()).isEqualTo(new Summary(2, 1, 1, 0, 2, 1, 1, 1, 0));
+            assertThat(run.summary()).isEqualTo(new Summary(2, 1, 1, 0, 2, 1, 1, 1, 0, 0));
             verify(filterStage, never()).run(anyString(), anyList(), anyList(), any(), anyString(), eq(2), any());
         }
 
@@ -246,7 +246,7 @@ class StagedRunServiceTest {
             assertThat(run.chunks()).extracting(ChunkOutcome::status).containsOnly(ChunkStatus.SKIPPED);
             assertThat(run.chunks().get(0).learningGoal()).isEqualTo("빈 목표");
             assertThat(run.chunks().get(0).calls()).hasSize(1);
-            assertThat(run.summary()).isEqualTo(new Summary(2, 0, 0, 2, 0, 0, 0, 0, 0));
+            assertThat(run.summary()).isEqualTo(new Summary(2, 0, 0, 2, 0, 0, 0, 0, 0, 0));
             verify(generateStage, never()).run(anyString(), anyList(), any(), anyString(), anyInt(), anyInt());
             verify(filterStage, never()).run(anyString(), anyList(), anyList(), any(), anyString(), anyInt(), any());
         }

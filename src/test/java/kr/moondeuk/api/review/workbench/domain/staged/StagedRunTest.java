@@ -52,12 +52,13 @@ class StagedRunTest {
         return new ChunkOutcome(index, status, null, null, "제목", "목표", concepts, generated, dropped, verdicts, List.of(), 1L);
     }
 
-    // 청크1 COMPLETED(keep·drop), 청크2 FAILED(문항 1개 — 집계 제외), 청크3 COMPLETED(판정 없음 → keep)
+    // 청크1 COMPLETED(keep·drop·근거 미매칭), 청크2 FAILED(문항 1개 — 집계 제외), 청크3 COMPLETED(판정 없음 → keep)
     private static StagedRun threeChunks() {
         return started().withChunking(chunking(3))
                 .withChunk(outcome(1, ChunkStatus.COMPLETED, List.of(new Concept(1, "TCP", "연결형")),
-                        List.of(quiz("q1", 1), quiz("q2", 1)), 1,
-                        List.of(new FilterVerdict(1, true, "ok", null), new FilterVerdict(2, false, "A5", null))))
+                        List.of(quiz("q1", 1), quiz("q2", 1), quiz("q5", 1)), 1,
+                        List.of(new FilterVerdict(1, true, "ok", null), new FilterVerdict(2, false, "A5", null),
+                                new FilterVerdict(3, true, "ok", 50).asUnmatched())))
                 .withChunk(new ChunkOutcome(2, ChunkStatus.FAILED, "filter", "boom", "제목", "목표",
                         List.of(new Concept(1, "UDP", "비연결형")), List.of(quiz("q3", 1)), 0, List.of(), List.of(), 1L))
                 .withChunk(outcome(3, ChunkStatus.COMPLETED, List.of(new Concept(1, "IP", "주소")),
@@ -165,8 +166,9 @@ class StagedRunTest {
             // when
             Summary summary = run.summary();
 
-            // then — generated 는 COMPLETED 청크 합(2+1), removed 는 generated(3) − kept(2), dropped 는 전 청크 합(1+0+2)
-            assertThat(summary).isEqualTo(new Summary(3, 2, 1, 0, 3, 2, 1, 3, 0));
+            // then — generated 는 COMPLETED 청크 합(3+1), removed 는 generated(4) − kept(2)(필터 탈락 1 + 근거 미매칭 1),
+            // dropped 는 전 청크 합(1+0+2), overflow 0, unmatched 1
+            assertThat(summary).isEqualTo(new Summary(3, 2, 1, 0, 4, 2, 2, 3, 0, 1));
         }
 
         @Test

@@ -550,6 +550,13 @@
       <button id="sp-btnFiles" disabled>새로고침 (GET /api/dev/workbench/files)</button>
     </div>
     <div class="row">
+      <input id="sp-fileInput" type="file" accept=".pdf,.ppt,.pptx" disabled>
+      <button id="sp-btnUpload" disabled>업로드 (presign → S3 PUT → complete)</button>
+      <span id="sp-sUpload" class="badge">대기</span>
+      <span class="hint">올리면 목록을 새로고침하고 그 파일을 선택합니다</span>
+    </div>
+    <p id="sp-uploadErr" class="err" hidden></p>
+    <div class="row">
       <label class="inline">실행 메모 <input id="sp-label" type="text" class="w-24" placeholder="(선택) 결과 파일에 남는 라벨"></label>
     </div>
     <h3>전사 창</h3>

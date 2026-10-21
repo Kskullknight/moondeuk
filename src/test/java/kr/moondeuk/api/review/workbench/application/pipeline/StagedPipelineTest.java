@@ -78,7 +78,8 @@ class StagedPipelineTest {
                 List.of("정답", "오답1", "오답2", "오답3"), concept, false);
     }
 
-    // 청크 1: 개념 2개(TCP·UDP) → 문항 3개(1·2 는 개념 1, 3 은 개념 2) → 2 는 필터 탈락. 청크 2: 개념 1개 → 문항 1개(유지 상한 초과)
+    // 청크 1: 개념 2개(TCP·UDP) → 문항 3개(1·2 는 개념 1, 3 은 개념 2) → 2 는 필터 탈락.
+    // 청크 2: 개념 1개 → 문항 2개(4 는 유지 상한 초과, 5 는 근거 미매칭)
     private void stubHappyPath() {
         when(conceptStage.run(anyString(), any(), anyString(), anyInt(), eq(1))).thenReturn(new ConceptStage.Result(
                 "제목1", "목표1", List.of(new Concept(1, "TCP", "연결형"), new Concept(2, "UDP", "비연결형")), CALL));
@@ -87,12 +88,13 @@ class StagedPipelineTest {
         when(generateStage.run(anyString(), anyList(), any(), anyString(), anyInt(), eq(1))).thenReturn(
                 new GenerateStage.Result(List.of(quiz("q1", 1), quiz("q2", 1), quiz("q3", 2)), 1, CALL));
         when(generateStage.run(anyString(), anyList(), any(), anyString(), anyInt(), eq(2))).thenReturn(
-                new GenerateStage.Result(List.of(quiz("q4", 1)), 0, CALL));
+                new GenerateStage.Result(List.of(quiz("q4", 1), quiz("q5", 1)), 0, CALL));
         when(filterStage.run(anyString(), anyList(), anyList(), any(), anyString(), eq(1), any())).thenReturn(
                 new FilterStage.Result(List.of(new FilterVerdict(1, true, "ok", 90), new FilterVerdict(2, false, "A5", 10),
                         new FilterVerdict(3, true, "ok", 80)), CALL));
         when(filterStage.run(anyString(), anyList(), anyList(), any(), anyString(), eq(2), any())).thenReturn(
-                new FilterStage.Result(List.of(new FilterVerdict(1, true, "ok", 70).asOverflow()), CALL));
+                new FilterStage.Result(List.of(new FilterVerdict(1, true, "ok", 70).asOverflow(),
+                        new FilterVerdict(2, true, "ok", 60).asUnmatched()), CALL));
     }
 
     @Nested
@@ -130,7 +132,7 @@ class StagedPipelineTest {
             assertThat(concepts).extracting(c -> c.get("index"), c -> c.get("name"), c -> c.get("group"),
                             c -> c.get("quizCount"), c -> c.get("generatedCount"), c -> c.get("removedCount"))
                     .containsExactly(tuple(1, "TCP", 1, 1, 2, 1), tuple(2, "UDP", 1, 1, 1, 0),
-                            tuple(3, "스레드", 2, 0, 1, 1));
+                            tuple(3, "스레드", 2, 0, 2, 2));
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> groups = (List<Map<String, Object>>) meta.get("conceptGroups");
             assertThat(groups).extracting(g -> g.get("index"), g -> g.get("fragments"), g -> g.get("concepts"))
@@ -145,7 +147,7 @@ class StagedPipelineTest {
         }
 
         @Test
-        void 제거_문항은_FILTER_OVERFLOW_규칙으로_removedQuizzes_에_남고_verify_요약이_맞는다() {
+        void 제거_문항은_FILTER_OVERFLOW_EVIDENCE_규칙으로_removedQuizzes_에_남고_verify_요약이_맞는다() {
             // given
             stubHappyPath();
 
@@ -156,18 +158,22 @@ class StagedPipelineTest {
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> removed = (List<Map<String, Object>>) meta.get("removedQuizzes");
             assertThat(removed).extracting(r -> r.get("question"), r -> r.get("conceptIndex"), r -> r.get("score"))
-                    .containsExactly(tuple("q2", 1, 10), tuple("q4", 3, 70));
+                    .containsExactly(tuple("q2", 1, 10), tuple("q4", 3, 70), tuple("q5", 3, 60));
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> v0 = (List<Map<String, Object>>) removed.get(0).get("violations");
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> v1 = (List<Map<String, Object>>) removed.get(1).get("violations");
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> v2 = (List<Map<String, Object>>) removed.get(2).get("violations");
             assertThat(v0.get(0)).containsEntry("rule", "FILTER").containsEntry("reason", "A5");
             assertThat(v1.get(0)).containsEntry("rule", "OVERFLOW");
+            assertThat(v2.get(0)).containsEntry("rule", "EVIDENCE").containsEntry("reason", "ok");
             @SuppressWarnings("unchecked")
             Map<String, Object> verify = (Map<String, Object>) meta.get("verify");
-            assertThat(verify).containsEntry("enabled", true).containsEntry("generated", 4).containsEntry("kept", 2)
+            assertThat(verify).containsEntry("enabled", true).containsEntry("generated", 5).containsEntry("kept", 2)
                     .containsEntry("removedByRule", 1).containsEntry("removedByOverflow", 1)
-                    .containsEntry("ruleCounts", Map.of("FILTER", 1, "OVERFLOW", 1));
+                    .containsEntry("removedByEvidence", 1).containsEntry("judgeViolations", 1)
+                    .containsEntry("ruleCounts", Map.of("FILTER", 1, "OVERFLOW", 1, "EVIDENCE", 1));
             assertThat(meta.get("quizScores")).isEqualTo(List.of(90, 80));
         }
     }

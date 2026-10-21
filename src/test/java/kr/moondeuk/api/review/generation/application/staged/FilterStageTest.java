@@ -60,7 +60,12 @@ class FilterStageTest {
     }
 
     private static GeneratedQuiz quiz(String question) {
-        return new GeneratedQuiz(question, "연결형", List.of("연결형", "비연결형", "무상태", "브로드캐스트"), 1, false);
+        return quiz(question, 1, true);
+    }
+
+    private static GeneratedQuiz quiz(String question, Integer conceptIndex, boolean evidenceMatched) {
+        return new GeneratedQuiz(question, "연결형", List.of("연결형", "비연결형", "무상태", "브로드캐스트"), conceptIndex,
+                false, "근거", List.of(), evidenceMatched);
     }
 
     private static List<GeneratedQuiz> quizzes(int count) {
@@ -143,15 +148,15 @@ class FilterStageTest {
 
         // 개념 1 문항 3개(점수 70·95·80) + 개념 2 문항 1개
         private List<GeneratedQuiz> mixed() {
-            return List.of(quiz("질문 1"), quiz("질문 2"), quiz("질문 3"),
-                    new GeneratedQuiz("질문 4", "비연결형", List.of("비연결형", "연결형", "무상태", "브로드캐스트"), 2, false));
+            return List.of(quiz("질문 1"), quiz("질문 2"), quiz("질문 3"), quiz("질문 4", 2, true));
         }
 
         @Test
         void 개념당_점수순_상위_M개만_남기고_나머지는_overflow_로_표시한다() {
             // given
             respond("""
-                    {"verdicts":[{"quiz":1,"keep":true,"reason":"a","score":70},{"quiz":2,"keep":true,"reason":"b","score":95},
+                    {"verdicts":[{"quiz":1,"keep":true,"reason":"a","score":70},
+                                 {"quiz":2,"keep":true,"reason":"b","score":95},
                                  {"quiz":3,"keep":true,"reason":"c","score":80},{"quiz":4,"keep":true,"reason":"d","score":10}]}
                     """);
 
@@ -169,7 +174,8 @@ class FilterStageTest {
         void 탈락_문항은_상한_계산에_들어가지_않고_동점은_생성_순서다() {
             // given — 문항 1 탈락, 2·3 동점 90, 상한 1 → 2 유지·3 overflow
             respond("""
-                    {"verdicts":[{"quiz":1,"keep":false,"reason":"x","score":99},{"quiz":2,"keep":true,"reason":"b","score":90},
+                    {"verdicts":[{"quiz":1,"keep":false,"reason":"x","score":99},
+                                 {"quiz":2,"keep":true,"reason":"b","score":90},
                                  {"quiz":3,"keep":true,"reason":"c","score":90}]}
                     """);
 
@@ -185,7 +191,8 @@ class FilterStageTest {
         void 상한이_없으면_통과_문항을_전부_유지한다() {
             // given
             respond("""
-                    {"verdicts":[{"quiz":1,"keep":true,"reason":"a","score":1},{"quiz":2,"keep":true,"reason":"b","score":2}]}
+                    {"verdicts":[{"quiz":1,"keep":true,"reason":"a","score":1},
+                                 {"quiz":2,"keep":true,"reason":"b","score":2}]}
                     """);
 
             // when
@@ -194,6 +201,121 @@ class FilterStageTest {
             // then
             assertThat(result.verdicts()).extracting(FilterVerdict::keep).containsExactly(true, true);
             assertThat(result.verdicts()).extracting(FilterVerdict::score).containsExactly(1, 2);
+        }
+    }
+
+    // DEV-652 — 근거를 청크 원문에서 못 찾은 문항은 개념당 상한을 적용하기 전에 후보에서 뺀다
+    @Nested
+    class 근거_미매칭 {
+
+        @Test
+        void 미매칭_1등은_상한_전에_빠지고_근거_맞는_2등이_채택된다() {
+            // given — 같은 개념 문항 3개, 1등(95)만 근거 미매칭, 상한 1
+            respond("""
+                    {"verdicts":[{"quiz":1,"keep":true,"reason":"a","score":95},
+                                 {"quiz":2,"keep":true,"reason":"b","score":80},
+                                 {"quiz":3,"keep":true,"reason":"c","score":70}]}
+                    """);
+            List<GeneratedQuiz> quizzes = List.of(quiz("질문 1", 1, false), quiz("질문 2", 1, true), quiz("질문 3", 1, true));
+
+            // when
+            FilterStage.Result result = stage.run(DOCUMENT, CONCEPTS, quizzes, prompts, MODEL, 1, 1);
+
+            // then — 1 은 미매칭(overflow 아님, 사유·점수 유지), 2 채택, 3 은 상한에 밀린 overflow
+            assertThat(result.verdicts()).extracting(FilterVerdict::quiz, FilterVerdict::keep, FilterVerdict::unmatched,
+                            FilterVerdict::overflow, FilterVerdict::reason, FilterVerdict::score)
+                    .containsExactly(tuple(1, false, true, false, "a", 95), tuple(2, true, false, false, "b", 80),
+                            tuple(3, false, false, true, "c", 70));
+        }
+
+        @Test
+        void 동점이면_근거_매칭_뒤_생성_순서로_채택한다() {
+            // given — 전부 90점, 1 은 미매칭
+            respond("""
+                    {"verdicts":[{"quiz":1,"keep":true,"reason":"a","score":90},
+                                 {"quiz":2,"keep":true,"reason":"b","score":90},
+                                 {"quiz":3,"keep":true,"reason":"c","score":90}]}
+                    """);
+            List<GeneratedQuiz> quizzes = List.of(quiz("질문 1", 1, false), quiz("질문 2", 1, true), quiz("질문 3", 1, true));
+
+            // when
+            FilterStage.Result result = stage.run(DOCUMENT, CONCEPTS, quizzes, prompts, MODEL, 1, 1);
+
+            // then
+            assertThat(result.verdicts()).extracting(FilterVerdict::quiz, FilterVerdict::keep, FilterVerdict::unmatched,
+                            FilterVerdict::overflow)
+                    .containsExactly(tuple(1, false, true, false), tuple(2, true, false, false),
+                            tuple(3, false, false, true));
+        }
+
+        @Test
+        void 전부_미매칭이면_개념을_포기하고_overflow_는_없다() {
+            // given
+            respond("""
+                    {"verdicts":[{"quiz":1,"keep":true,"reason":"a","score":95},
+                                 {"quiz":2,"keep":true,"reason":"b","score":80}]}
+                    """);
+            List<GeneratedQuiz> quizzes = List.of(quiz("질문 1", 1, false), quiz("질문 2", 1, false));
+
+            // when
+            FilterStage.Result result = stage.run(DOCUMENT, CONCEPTS, quizzes, prompts, MODEL, 1, 1);
+
+            // then — 탈락 문항을 되살려 채우지 않는다
+            assertThat(result.verdicts())
+                    .extracting(FilterVerdict::keep, FilterVerdict::unmatched, FilterVerdict::overflow)
+                    .containsExactly(tuple(false, true, false), tuple(false, true, false));
+        }
+
+        @Test
+        void 상한이_없어도_미매칭은_제외한다() {
+            // given
+            respond("""
+                    {"verdicts":[{"quiz":1,"keep":true,"reason":"a","score":95},
+                                 {"quiz":2,"keep":true,"reason":"b","score":80}]}
+                    """);
+            List<GeneratedQuiz> quizzes = List.of(quiz("질문 1", 1, false), quiz("질문 2", 1, true));
+
+            // when
+            FilterStage.Result result = stage.run(DOCUMENT, CONCEPTS, quizzes, prompts, MODEL, 1, null);
+
+            // then
+            assertThat(result.verdicts()).extracting(FilterVerdict::keep, FilterVerdict::unmatched)
+                    .containsExactly(tuple(false, true), tuple(true, false));
+        }
+
+        @Test
+        void 판정_누락_문항도_미매칭이면_제외한다() {
+            // given — 응답에 없어 fail-open 으로 keep 이 될 문항이지만 근거가 없다
+            respond("""
+                    {"verdicts":[]}
+                    """);
+            List<GeneratedQuiz> quizzes = List.of(quiz("질문 1", 1, false), quiz("질문 2", 1, true));
+
+            // when
+            FilterStage.Result result = stage.run(DOCUMENT, CONCEPTS, quizzes, prompts, MODEL, 1, 1);
+
+            // then
+            assertThat(result.verdicts())
+                    .extracting(FilterVerdict::keep, FilterVerdict::unmatched, FilterVerdict::reason)
+                    .containsExactly(tuple(false, true, "판정 누락"), tuple(true, false, "판정 누락"));
+        }
+
+        @Test
+        void 필터_탈락_문항은_미매칭으로_표시하지_않는다() {
+            // given — 모델이 이미 떨어뜨린 문항은 근거와 무관하게 필터 탈락이다
+            respond("""
+                    {"verdicts":[{"quiz":1,"keep":false,"reason":"A5","score":10},
+                                 {"quiz":2,"keep":true,"reason":"b","score":80}]}
+                    """);
+            List<GeneratedQuiz> quizzes = List.of(quiz("질문 1", 1, false), quiz("질문 2", 1, true));
+
+            // when
+            FilterStage.Result result = stage.run(DOCUMENT, CONCEPTS, quizzes, prompts, MODEL, 1, 1);
+
+            // then
+            assertThat(result.verdicts())
+                    .extracting(FilterVerdict::keep, FilterVerdict::unmatched, FilterVerdict::overflow)
+                    .containsExactly(tuple(false, false, false), tuple(true, false, false));
         }
     }
 

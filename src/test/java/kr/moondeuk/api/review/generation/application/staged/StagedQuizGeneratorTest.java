@@ -34,6 +34,7 @@ import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragme
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.ChunkStatus;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.FilterVerdict;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
 import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration;
 import kr.moondeuk.api.review.generation.domain.staged.StagedTranscription;
@@ -291,12 +292,31 @@ class StagedQuizGeneratorTest {
     }
 
     @Test
-    void 근거를_못_찾은_문항만_남으면_NoValidQuizException() {
-        // given: 완료 청크지만 문항 전부 evidenceMatched=false — 저장할 문항이 없다(DEV-628)
+    void 근거_미매칭_판정_문항은_저장하지_않는다() {
+        // given: 필터가 채택 전에 미매칭으로 뺀 문항(DEV-652)과 채택 문항이 섞인 청크
         when(transcribeStage.run(any(), any(), any(), anyString())).thenReturn(transcription("본문."));
         when(chunker.chunk(anyList(), any())).thenReturn(chunking(1));
         runnerReturns(new ChunkOutcome(1, ChunkStatus.COMPLETED, null, null, "제목", "목표",
-                List.of(new Concept(1, "개념", "정의")), List.of(quiz("1-1", false), quiz("1-2", false)), 0, List.of(),
+                List.of(new Concept(1, "개념", "정의")), List.of(quiz("1-1", false), quiz("1-2", true)), 0,
+                List.of(new FilterVerdict(1, true, "ok", 95).asUnmatched(), new FilterVerdict(2, true, "ok", 80)),
+                List.of(), 1L));
+
+        // when
+        StagedGeneration generation = generator().generate(PDF);
+
+        // then
+        assertThat(generation.quizzes()).extracting(QuizCommand::question).containsExactly("1-2");
+    }
+
+    @Test
+    void 근거_미매칭_판정만_남으면_NoValidQuizException() {
+        // given: 완료 청크지만 문항 전부 미매칭으로 제외 — 저장할 문항이 없다(DEV-628·652)
+        when(transcribeStage.run(any(), any(), any(), anyString())).thenReturn(transcription("본문."));
+        when(chunker.chunk(anyList(), any())).thenReturn(chunking(1));
+        runnerReturns(new ChunkOutcome(1, ChunkStatus.COMPLETED, null, null, "제목", "목표",
+                List.of(new Concept(1, "개념", "정의")), List.of(quiz("1-1", false), quiz("1-2", false)), 0,
+                List.of(new FilterVerdict(1, true, "ok", 95).asUnmatched(),
+                        new FilterVerdict(2, true, "ok", 80).asUnmatched()),
                 List.of(), 1L));
 
         // when & then

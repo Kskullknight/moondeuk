@@ -111,8 +111,10 @@ public class StagedQuizGenerator {
         List<Topic> topics = new ArrayList<>();
         int skipped = 0;
         int failed = 0;
+        int unmatched = 0;
         for (int i = 0; i < outcomes.size(); i++) {
             ChunkOutcome outcome = outcomes.get(i);
+            unmatched += outcome.unmatched();
             if (outcome.status() == ChunkStatus.SKIPPED) {
                 skipped++;
             } else if (outcome.status() == ChunkStatus.FAILED) {
@@ -129,7 +131,7 @@ public class StagedQuizGenerator {
         StagedGeneration generation = new StagedGeneration(topics);
         int quizzes = generation.quizzes().size();
         log.info("단계 생성 완료 [content={}, chunks={}, completed={}, skipped={}, failed={}, quizzes={}, unmatched={}]",
-                content.getId(), outcomes.size(), topics.size(), skipped, failed, quizzes, generation.unmatched());
+                content.getId(), outcomes.size(), topics.size(), skipped, failed, quizzes, unmatched);
         if (skipped == outcomes.size()) {
             throw new ConceptExtractionEmptyException();
         }

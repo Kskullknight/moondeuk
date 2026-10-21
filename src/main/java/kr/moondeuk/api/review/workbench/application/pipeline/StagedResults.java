@@ -22,12 +22,14 @@ import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.FilterVerdic
 
 // 슬롯 단계 파이프라인의 결과 조립 — 청크별 ChunkOutcome 을 개념 실험(ConceptResults)과 같은 PipelineResult·meta 계약으로 펼친다:
 // 개념 번호는 청크를 가로질러 전역 1-base, "구간"(conceptGroups)은 문장 청크 하나, "조각"(fragments)도 문장 청크 하나(조각 = 구간).
-// 제거 문항은 removedQuizzes 에 규칙 FILTER(필터 탈락)·OVERFLOW(유지 상한 초과)로 넣어 UI 의 제거 패널·잘못 제거 라벨이 그대로 동작한다.
-// verify 메타는 규칙 판정기 요약과 같은 키(enabled·generated·kept·removedByRule·removedByOverflow·ruleCounts…)로 맞춘다.
+// 제거 문항은 removedQuizzes 에 규칙 FILTER(필터 탈락)·OVERFLOW(유지 상한 초과)·EVIDENCE(근거 미매칭, DEV-652)로 넣어 UI 의 제거 패널·
+// 잘못 제거 라벨이 그대로 동작한다. verify 메타는 규칙 판정기 요약과 같은 키(enabled·generated·kept·removedByRule·removedByOverflow·
+// ruleCounts…)에 removedByEvidence 를 더한다 — judgeViolations 는 모델 탈락(removedByRule)만.
 final class StagedResults {
 
     static final String RULE_FILTER = "FILTER";
     static final String RULE_OVERFLOW = "OVERFLOW";
+    static final String RULE_EVIDENCE = "EVIDENCE";
 
     private StagedResults() {
     }
@@ -79,6 +81,7 @@ final class StagedResults {
         int generatedTotal = 0;
         int removedByRule = 0;
         int removedByOverflow = 0;
+        int removedByEvidence = 0;
 
         for (ChunkOutcome outcome : outcomes) {
             SentenceChunk chunk = chunkByIndex.get(outcome.index());
@@ -102,11 +105,11 @@ final class StagedResults {
                             .orElse(null);
                     boolean keep = verdict == null || verdict.keep();
                     if (!keep) {
-                        boolean overflow = verdict.overflow();
-                        if (overflow) {
-                            removedByOverflow++;
-                        } else {
-                            removedByRule++;
+                        String rule = ruleOf(verdict);
+                        switch (rule) {
+                            case RULE_OVERFLOW -> removedByOverflow++;
+                            case RULE_EVIDENCE -> removedByEvidence++;
+                            default -> removedByRule++;
                         }
                         if (concept != null) {
                             removedByConcept.merge(concept, 1, Integer::sum);
@@ -118,7 +121,7 @@ final class StagedResults {
                         entry.put("conceptIndex", concept);
                         entry.put("group", outcome.index());
                         entry.put("score", verdict.score());
-                        entry.put("violations", List.of(Map.of("rule", overflow ? RULE_OVERFLOW : RULE_FILTER,
+                        entry.put("violations", List.of(Map.of("rule", rule,
                                 "source", "JUDGE", "reason", verdict.reason() == null ? "" : verdict.reason())));
                         removed.add(entry);
                         continue;
@@ -184,12 +187,16 @@ final class StagedResults {
         verify.put("kept", quizzes.size());
         verify.put("removedByRule", removedByRule);
         verify.put("removedByOverflow", removedByOverflow);
+        verify.put("removedByEvidence", removedByEvidence);
         Map<String, Integer> ruleCounts = new LinkedHashMap<>();
         if (removedByRule > 0) {
             ruleCounts.put(RULE_FILTER, removedByRule);
         }
         if (removedByOverflow > 0) {
             ruleCounts.put(RULE_OVERFLOW, removedByOverflow);
+        }
+        if (removedByEvidence > 0) {
+            ruleCounts.put(RULE_EVIDENCE, removedByEvidence);
         }
         verify.put("ruleCounts", ruleCounts);
         verify.put("codeViolations", 0);
@@ -237,5 +244,16 @@ final class StagedResults {
             edited.add("filterUser");
         }
         return edited;
+    }
+
+    // keep=false 판정의 제거 규칙 — 상한 초과·근거 미매칭이 아니면 모델 탈락
+    private static String ruleOf(FilterVerdict verdict) {
+        if (verdict.overflow()) {
+            return RULE_OVERFLOW;
+        }
+        if (verdict.unmatched()) {
+            return RULE_EVIDENCE;
+        }
+        return RULE_FILTER;
     }
 }

@@ -75,6 +75,8 @@
     const li = loggedIn();
     $("btnLogout").disabled = !li;
     $("btnFiles").disabled = !li;
+    $("fileInput").disabled = !li;
+    $("btnUpload").disabled = !(li && $("fileInput").files.length);
     $("btnDefaults").disabled = !li;
     $("btnLoadRun").disabled = !li;
     $("who").textContent = li ? "memberId " + decodeSub(api.getTokens().accessToken) : "";
@@ -122,24 +124,57 @@
   document.addEventListener("dev:tab-shown", e => { if (e.detail?.tab === "staged") mountLogin(); });
   renderLogin();
 
-  /* ---------- 파일 목록 (PDF·PPT·PPTX 형식별 호출 후 합침) ---------- */
-  async function loadFiles() {
+  /* ---------- 파일 목록 (PDF·PPT·PPTX 형식별 호출 후 합침) — selectId 는 방금 올린 파일을 목록에서 고르는 용도 ---------- */
+  async function loadFiles(selectId) {
     setBadge("sFiles", "조회 중…", "wait");
     const lists = await Promise.all(FILE_TYPES.map(t => call("GET", "/api/dev/workbench/files?fileType=" + t)));
     if (lists.some(r => r.status !== 200 || !Array.isArray(r.json?.files))) { setBadge("sFiles", "실패 " + lists.find(r => r.status !== 200)?.status, "err"); return; }
     const files = lists.flatMap((r, i) => r.json.files.map(f => ({ ...f, type: FILE_TYPES[i] })))
       .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-    const keep = $("file").value;
+    const keep = typeof selectId === "string" ? selectId : $("file").value;
     $("file").innerHTML = files.length
       ? files.map(f => `<option value="${esc(f.fileId)}">[${f.type}] ${esc(f.name)} · ${(f.fileSize / 1024).toFixed(1)}KB · ${esc((f.createdAt || "").slice(0, 10))}</option>`).join("")
-      : '<option value="">(pdf·ppt·pptx 파일 없음 — 서버 워크플로우 탭 4단계나 앱에서 업로드 후 새로고침)</option>';
+      : '<option value="">(pdf·ppt·pptx 파일 없음 — 아래 업로드 후 새로고침)</option>';
     if (keep && files.some(f => f.fileId === keep)) $("file").value = keep;
     const counts = FILE_TYPES.map((t, i) => lists[i].json.files.length ? `${t} ${lists[i].json.files.length}` : "").filter(Boolean);
     setBadge("sFiles", counts.join(" · ") || "0개", "ok");
     updateButtons();
   }
-  $("btnFiles").onclick = loadFiles;
+  $("btnFiles").onclick = () => loadFiles();
   $("file").onchange = updateButtons;
+
+  /* ---------- 파일 업로드 — presign → S3 직접 PUT → complete (서버 워크플로우 탭 소스 준비와 같은 흐름). 브라우저가 MIME 을
+     비워 보내면 확장자로 보정한다(e2e.js MIME_BY_EXT 와 같은 값). 실행 목록은 pdf·ppt·pptx 만 받으므로 입력도 그 셋으로 제한 ---------- */
+  const MIME_BY_EXT = { pdf: "application/pdf", ppt: "application/vnd.ms-powerpoint",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation" };
+  $("fileInput").onchange = () => { $("btnUpload").disabled = !(loggedIn() && $("fileInput").files.length); };
+  $("btnUpload").onclick = async () => {
+    const file = $("fileInput").files[0];
+    if (!file) return;
+    showErr("uploadErr", "");
+    const ext = file.name.split(".").pop().toLowerCase();
+    if (!MIME_BY_EXT[ext]) { showErr("uploadErr", "pdf·ppt·pptx 만 올릴 수 있습니다: " + file.name); return; }
+    const contentType = file.type || MIME_BY_EXT[ext];
+    $("btnUpload").disabled = true;
+    try {
+      setBadge("sUpload", "presign 요청 중…", "wait");
+      const p = await call("POST", "/api/content/files/presign", { fileName: file.name, contentType, fileSize: file.size });
+      if (p.status !== 201 || !p.json?.uploadUrl) throw new Error("presign 실패 " + p.status + " — " + errText(p));
+      setBadge("sUpload", "S3 업로드 중…", "wait");
+      let put;
+      try { put = await fetch(p.json.uploadUrl, { method: "PUT", headers: { "Content-Type": contentType }, body: file }); }
+      catch (e) { throw new Error("S3 PUT 실패 — 버킷 CORS 에 " + location.origin + " PUT 허용 여부 확인 (" + e + ")"); }
+      if (!put.ok) throw new Error("S3 PUT 실패 " + put.status);
+      setBadge("sUpload", "complete 요청 중…", "wait");
+      const c = await call("POST", "/api/content/files/" + encodeURIComponent(p.json.contentId) + "/complete", { fileName: file.name });
+      if (c.status !== 201 || !c.json?.fileId) throw new Error("complete 실패 " + c.status + " — " + errText(c));
+      setBadge("sUpload", "업로드 완료 · " + file.name, "ok");
+      $("fileInput").value = "";
+      await loadFiles(c.json.fileId);
+      if ($("file").value !== c.json.fileId) showErr("uploadErr", "올라갔지만 실행 목록에 없습니다 (fileType " + c.json.fileType + ")");
+    } catch (e) { setBadge("sUpload", "실패", "err"); showErr("uploadErr", e.message); }
+    finally { $("btnUpload").disabled = !(loggedIn() && $("fileInput").files.length); }
+  };
   function updateButtons() { $("btnRun").disabled = running || !(loggedIn() && $("file").value); }
 
   /* ---------- 프롬프트 (defaults 원문 + 편집본 기억 dev.staged.prompts) ---------- */

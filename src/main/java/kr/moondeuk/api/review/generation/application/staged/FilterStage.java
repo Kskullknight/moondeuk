@@ -23,8 +23,10 @@ import lombok.extern.slf4j.Slf4j;
 // 규칙표 판정(ConceptQuizVerifier)과 달리 자유 프롬프트. 결과는 문항 수와 같은 길이·번호 순으로 정규화한다: 응답에 없는 번호는
 // keep("판정 누락", fail-open — 필터 품질 문제로 문항을 잃지 않게), 범위 밖 번호 무시, 중복 번호는 첫 판정. 문항 0개면 호출 생략.
 // 응답 JSON 이 깨지면 예외 전파 — 호출 측이 청크 FAILED 로 격리한다.
-// keepPerConcept 가 있으면 통과 문항을 개념(conceptIndex, null 포함)별로 점수 내림차순(동점·점수 없음은 생성 순)으로 세워 앞 M개만 남기고
-// 나머지는 overflow(keep=false)로 표시한다 — 추가 LLM 호출 없음.
+// 통과 문항 중 근거를 청크 원문에서 못 찾은 문항(evidenceMatched=false)은 채택 전에 unmatched(keep=false)로 뺀다 — 상한 유무와 무관
+// (DEV-652: 채택 뒤에 빼면 근거 맞는 차순위가 이미 overflow 로 버려져 개념이 0개가 된다).
+// keepPerConcept 가 있으면 남은 통과 문항을 개념(conceptIndex, null 포함)별로 점수 내림차순 → 근거 매칭 → 생성 순으로 세워 앞 M개만
+// 남기고 나머지는 overflow(keep=false)로 표시한다. 통과 후보가 0개인 개념은 비어 있는 채로 둔다 — 추가 LLM 호출 없음.
 @Slf4j
 @Component
 public class FilterStage {
@@ -79,16 +81,28 @@ public class FilterStage {
         for (int n = 1; n <= quizzes.size(); n++) {
             verdicts.add(byQuiz.getOrDefault(n, new FilterVerdict(n, true, MISSING_REASON, null)));
         }
-        verdicts = applyKeepCap(verdicts, quizzes, keepPerConcept);
+        verdicts = applyKeepCap(excludeUnmatched(verdicts, quizzes), quizzes, keepPerConcept);
         LlmCallRecord call = new LlmCallRecord(KIND, chunkIndex, modelId, TokenEstimator.estimateTokens(userPrompt),
                 TokenEstimator.estimateTokens(response), durationMs);
-        log.info("단계 파이프라인 필터 [chunk={}, quizzes={}, kept={}, overflow={}, missing={}, model={}]", chunkIndex,
-                quizzes.size(), verdicts.stream().filter(FilterVerdict::keep).count(),
+        log.info("단계 파이프라인 필터 [chunk={}, quizzes={}, kept={}, unmatched={}, overflow={}, missing={}, model={}]",
+                chunkIndex, quizzes.size(), verdicts.stream().filter(FilterVerdict::keep).count(),
+                verdicts.stream().filter(FilterVerdict::unmatched).count(),
                 verdicts.stream().filter(FilterVerdict::overflow).count(), quizzes.size() - byQuiz.size(), modelId);
         return new Result(verdicts, call);
     }
 
-    // 개념당 유지 상한 — 통과 문항을 conceptIndex 별로 모아 점수 내림차순(동점·null 은 번호순)으로 앞 M개만 keep, 나머지는 overflow
+    // 근거 미매칭 제외 — 통과 문항 중 evidenceMatched=false 를 unmatched 로 내린다. 모델이 이미 떨어뜨린 문항은 그대로(필터 탈락)
+    static List<FilterVerdict> excludeUnmatched(List<FilterVerdict> verdicts, List<GeneratedQuiz> quizzes) {
+        List<FilterVerdict> excluded = new ArrayList<>(verdicts.size());
+        for (FilterVerdict verdict : verdicts) {
+            boolean matched = quizzes.get(verdict.quiz() - 1).evidenceMatched();
+            excluded.add(verdict.keep() && !matched ? verdict.asUnmatched() : verdict);
+        }
+        return excluded;
+    }
+
+    // 개념당 유지 상한 — 통과 문항을 conceptIndex 별로 모아 점수 내림차순 → 근거 매칭 → 번호순으로 앞 M개만 keep, 나머지는 overflow.
+    // 미매칭은 excludeUnmatched 가 먼저 뺐으므로 여기 오는 통과 문항은 전부 매칭이지만, 채택 규칙은 코드에 그대로 둔다
     static List<FilterVerdict> applyKeepCap(List<FilterVerdict> verdicts, List<GeneratedQuiz> quizzes,
                                             Integer keepPerConcept) {
         if (keepPerConcept == null) {
@@ -104,6 +118,8 @@ public class FilterStage {
         Map<Integer, FilterVerdict> overflow = new HashMap<>();
         for (List<FilterVerdict> passed : passedByConcept.values()) {
             passed.sort(Comparator.comparingInt((FilterVerdict v) -> v.score() == null ? -1 : v.score()).reversed()
+                    .thenComparing((FilterVerdict v) -> quizzes.get(v.quiz() - 1).evidenceMatched(),
+                            Comparator.reverseOrder())
                     .thenComparingInt(FilterVerdict::quiz));
             for (int i = keepPerConcept; i < passed.size(); i++) {
                 overflow.put(passed.get(i).quiz(), passed.get(i).asOverflow());
