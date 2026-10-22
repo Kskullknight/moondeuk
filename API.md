@@ -890,6 +890,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 > 채점이 커밋되면 서버가 **회독 완료 판정**(DEV-631)을 이어서 돈다 — 회독 시작 이후 폴더의
 > (삭제 안 된) 모든 퀴즈가 1회 이상 풀렸으면 `folder_report` 가 완료되고 리포트가 열린다.
+> 회독 시작점은 **첫 회독은 그 폴더의 첫 회독 풀이 시각, 두 번째부터는 직전 리포트의 완료 시각**이다(DEV-659).
 > 판정 실패는 채점 응답(204)을 바꾸지 않으며 다음 채점에서 복구된다.
 
 ---
@@ -1005,7 +1006,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | 필드 | 타입 | 설명 |
 |---|---|---|
 | reportId·folderId·folderName·cycleNo | | 리포트 식별·폴더명·회독 번호 |
-| periodStart·completedAt·readAt | instant | 회독 기간과 최초 열람 시각 |
+| periodStart·completedAt·readAt | instant | 회독 기간과 최초 열람 시각. `periodStart` 는 **첫 회독이면 그 폴더의 첫 회독 풀이 시각**(폴더 생성·기능 출시 시각이 아님), 두 번째부터는 직전 리포트의 `completedAt`(DEV-659) |
 | access | string | 접근 수준 — 지금은 전원 `FULL`. 프리미엄 게이트(DEV-634) 도입 시 무료 2회차부터 `TEASER`(상세 마스킹) 추가 예정 |
 | totalCount·correctCount | int | 기간 내 풀린 퀴즈 수·그중 정답 수(마지막 풀이 기준) |
 | habit.solvedDays·habit.periodDays | int | 회독 기간(KST 날짜) 중 이 폴더를 풀었던 날 수 / 기간 전체 일수 — "9일 중 8일을 풀었어요" |

@@ -41,6 +41,17 @@ public class FolderReport {
         return completedAt == null;
     }
 
+    /**
+     * 완료 판정·집계 윈도의 하한(exclusive, reviewed_at > from).
+     * 첫 회독은 하한이 없다(폴더의 모든 회독 풀이) — periodStart 는 시작 시점에 본 가장 이른 풀이 시각이라
+     * 결과는 같지만, 첫 풀이들이 동시에 올라오면 시작 경쟁에 진 요청의 더 이른 행이 그 뒤에 커밋될 수 있어
+     * periodStart 에 묶으면 그 행이 영영 빠진다(DEV-659). 두 번째 회독부터는 직전 완료 시각 —
+     * 같은 초의 행은 직전 회독 몫이므로 exclusive 그대로.
+     */
+    public Instant windowFrom() {
+        return cycleNo == 1 ? Instant.EPOCH : periodStart;
+    }
+
     public FolderReport complete(Instant at) {
         return new FolderReport(id, folderId, cycleNo, periodStart, at, readAt);
     }

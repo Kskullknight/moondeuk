@@ -8,6 +8,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 // 리포트 집계 전용 읽기 모델(DEV-631). 리포트는 payload를 저장하지 않으므로 열 때마다
@@ -43,6 +44,19 @@ public class FolderReportQueryReader {
                 .setParameter("folderId", folderId)
                 .getSingleResult();
         return count.intValue();
+    }
+
+    /** 폴더의 가장 이른 회독 풀이 시각(DEV-659) — 첫 회독의 periodStart. 회독 풀이(source IS NOT NULL)만 보고,
+     *  삭제 표시 퀴즈도 포함한다(폴더를 처음 푼 시각이라 뒤에 지워져도 바뀌지 않는다 — 집계와 같은 기준).
+     *  회독 풀이가 없으면 empty. */
+    public Optional<Instant> firstSolvedAt(String folderId) {
+        Object min = entityManager
+                .createNativeQuery("SELECT MIN(rl.reviewed_at) FROM review_log rl "
+                        + "JOIN quiz q ON q.quiz_id = rl.quiz_id "
+                        + "WHERE q.folder_id = :folderId AND rl.source IS NOT NULL")
+                .setParameter("folderId", folderId)
+                .getSingleResult();
+        return min == null ? Optional.empty() : Optional.of(toInstant(min));
     }
 
     /** 완료 판정 분자 — 회독 시작 이후 회독 풀이로 1회 이상 풀린(삭제 안 된) 퀴즈 수.

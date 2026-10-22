@@ -72,7 +72,7 @@ public class FolderReportQueryService {
                             // 목록 행의 정답률 표기용 — 회독 수가 적어 리포트별 집계 비용은 미미하다.
                             // 델타는 클라이언트가 같은 폴더의 연속 회독으로 계산한다.
                             Aggregation counts = aggregate(folder.getId(),
-                                    report.getPeriodStart(), report.getCompletedAt());
+                                    report.windowFrom(), report.getCompletedAt());
                             return new FolderReportListResponse.Item(report.getId(), folder.getId(),
                                     folder.getName(), report.getCycleNo(), report.getPeriodStart(),
                                     report.getCompletedAt(), report.getReadAt(),
@@ -96,11 +96,11 @@ public class FolderReportQueryService {
             throw new FolderReportNotFoundException(reportId);
         }
 
-        Aggregation current = aggregate(report.getFolderId(), report.getPeriodStart(), report.getCompletedAt());
+        Aggregation current = aggregate(report.getFolderId(), report.windowFrom(), report.getCompletedAt());
         Optional<Aggregation> previous = folderReportRepository.findAllByFolderId(report.getFolderId()).stream()
                 .filter(past -> past.getCycleNo() == report.getCycleNo() - 1 && !past.isInProgress())
                 .findFirst()
-                .map(past -> aggregate(past.getFolderId(), past.getPeriodStart(), past.getCompletedAt()));
+                .map(past -> aggregate(past.getFolderId(), past.windowFrom(), past.getCompletedAt()));
 
         if (report.getReadAt() == null) {
             folderReportRepository.save(report.markRead(Instant.now()));
@@ -119,6 +119,7 @@ public class FolderReportQueryService {
         }
     }
 
+    // from 은 FolderReport.windowFrom()(exclusive) — 첫 회독은 하한 없음, 이후는 직전 완료 시각
     private Aggregation aggregate(String folderId, Instant from, Instant to) {
         List<SolvedQuizRow> rows = reader.solvedInWindow(folderId, from, to);
         Map<String, SolvedQuizRow> lastByQuiz = new LinkedHashMap<>();

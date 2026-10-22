@@ -10,10 +10,13 @@ import kr.moondeuk.api.review.report.domain.FolderReportRepository;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCard;
 import kr.moondeuk.api.review.reviewcard.domain.ReviewCardState;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepository;
+import kr.moondeuk.api.review.reviewlog.domain.Grade;
+import kr.moondeuk.api.review.reviewlog.domain.ReviewLog;
+import kr.moondeuk.api.review.reviewlog.domain.ReviewSource;
+import kr.moondeuk.api.review.reviewlog.repository.ReviewLogRepository;
 import kr.moondeuk.api.support.AbstractApiIntegrationTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -21,9 +24,12 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 // DEV-631: 회독 완료 판정 — 회독 시작 이후 폴더의 (삭제 안 된) 모든 퀴즈가 1회 이상 풀리면
@@ -43,10 +49,10 @@ class FolderReportCompletionApiTest extends AbstractApiIntegrationTest {
     FolderReportTracker folderReportTracker;
 
     @Autowired
-    JdbcTemplate jdbcTemplate;
+    ReviewLogRepository reviewLogRepository;
 
-    @Value("${app.report.launch-at}")
-    String launchAt;
+    @Autowired
+    JdbcTemplate jdbcTemplate;
 
     @Test
     void 회독_시작_이후_폴더의_모든_퀴즈가_풀리면_folder_report가_생성된다() throws Exception {
@@ -121,15 +127,54 @@ class FolderReportCompletionApiTest extends AbstractApiIntegrationTest {
         assertThat(inProgress.getPeriodStart()).isEqualTo(firstCompletedAt);
     }
 
+    // DEV-659: 첫 회독은 출시 시각 설정값이 아니라 그 폴더의 첫 회독 풀이 시각부터
     @Test
-    void 직전_리포트가_없으면_기능_출시_시각이_기간_시작이다() throws Exception {
-        String token = login("sub-cycle-launch");
+    void 직전_리포트가_없으면_폴더의_첫_회독_풀이_시각이_기간_시작이다() throws Exception {
+        String token = login("sub-cycle-first-solve");
         QuizFolder folder = seedFolder(subjectOf(token), 2);
 
         grade(token, folder.getQuizzes().get(0).getId());
 
         FolderReport inProgress = folderReportRepository.findInProgress(folder.getId()).orElseThrow();
-        assertThat(inProgress.getPeriodStart()).isEqualTo(Instant.parse(launchAt));
+        assertThat(inProgress.getPeriodStart()).isEqualTo(firstCycleSolvedAt(folder));
+    }
+
+    // 완료 조건: N일에 처음 풀고 N+1일에 한 바퀴를 끝내면 periodStart = 첫 풀이 시각, periodDays = 2
+    @Test
+    void 첫_회독_기간은_첫_풀이_날부터_완료_날까지다() throws Exception {
+        String token = login("sub-cycle-period-days");
+        QuizFolder folder = seedFolder(subjectOf(token), 2);
+        Instant yesterday = Instant.now().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        saveCycleLog(folder.getQuizzes().get(0).getId(), yesterday);
+
+        grade(token, folder.getQuizzes().get(1).getId());
+
+        String reportId = jdbcTemplate.queryForObject(
+                "SELECT report_id FROM folder_report WHERE folder_id = ? AND completed_at IS NOT NULL",
+                String.class, folder.getId());
+        mockMvc.perform(get("/api/reviews/reports/" + reportId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.periodStart").value(yesterday.toString()))
+                .andExpect(jsonPath("$.totalCount").value(2))
+                .andExpect(jsonPath("$.habit.periodDays").value(2))
+                .andExpect(jsonPath("$.habit.solvedDays").value(2));
+    }
+
+    // 구채점(source IS NULL) 기록은 회독 집합이 아니므로 첫 회독의 시작점도 되지 않는다(DEV-649 와 같은 기준)
+    @Test
+    void 구채점_기록은_첫_회독_시작점이_되지_않는다() throws Exception {
+        String token = login("sub-cycle-legacy-log");
+        QuizFolder folder = seedFolder(subjectOf(token), 2);
+        Instant legacyAt = Instant.now().minus(2, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        reviewLogRepository.save(ReviewLog.reconstitute(UUID.randomUUID().toString(),
+                folder.getQuizzes().get(0).getId(), Grade.GOOD, 0, legacyAt, null, null));
+
+        grade(token, folder.getQuizzes().get(0).getId());
+
+        FolderReport inProgress = folderReportRepository.findInProgress(folder.getId()).orElseThrow();
+        assertThat(inProgress.getPeriodStart()).isAfter(legacyAt);
+        assertThat(inProgress.getPeriodStart()).isEqualTo(firstCycleSolvedAt(folder));
     }
 
     private QuizFolder seedFolder(String memberId, int quizCount) {
@@ -144,6 +189,19 @@ class FolderReportCompletionApiTest extends AbstractApiIntegrationTest {
                 quiz.getId(), null, null, ReviewCardState.LEARNING,
                 Instant.now().minus(1, ChronoUnit.DAYS), null)));
         return folder;
+    }
+
+    // reviewed_at 은 UTC 벽시계 timestamp — JVM 기본 타임존(KST)으로 읽히지 않게 LocalDateTime 으로 받아 UTC 로 해석
+    private Instant firstCycleSolvedAt(QuizFolder folder) {
+        return jdbcTemplate.queryForObject(
+                "SELECT MIN(rl.reviewed_at) FROM review_log rl JOIN quiz q ON q.quiz_id = rl.quiz_id "
+                        + "WHERE q.folder_id = ? AND rl.source IS NOT NULL",
+                java.time.LocalDateTime.class, folder.getId()).toInstant(java.time.ZoneOffset.UTC);
+    }
+
+    private void saveCycleLog(String quizId, Instant reviewedAt) {
+        reviewLogRepository.save(ReviewLog.reconstitute(UUID.randomUUID().toString(), quizId, Grade.GOOD,
+                0, reviewedAt, null, ReviewSource.APP));
     }
 
     // 회독 풀이(attempt)로 채점 — 구채점(complete)은 완료 판정에 세지 않는다(DEV-649)

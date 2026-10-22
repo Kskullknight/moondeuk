@@ -133,18 +133,32 @@ class FolderReportQueryApiTest extends AbstractApiIntegrationTest {
                 .andExpect(jsonPath("$.correctCount").value(3));
     }
 
+    // 첫 회독은 폴더의 첫 회독 풀이부터라 "기간 전 풀이" 가 없다(DEV-659) — 경계는 2회독으로 검증한다.
     @Test
     void 기간_밖_풀이는_집계에서_제외된다() throws Exception {
         Seed seed = seedCompletedCycle("sub-report-window");
-        // 기간 시작 전 오답, 기간 끝 뒤 오답 — 집계에 영향 없어야 한다
-        saveLog(seed.quizzes.get(0).getId(), Grade.AGAIN, Instant.parse("2026-10-04T00:00:00Z"),
-                wrongChoiceOf(seed.quizzes.get(0)));
-        saveLog(seed.quizzes.get(0).getId(), Grade.AGAIN, Instant.parse("2026-10-14T00:00:00Z"),
-                wrongChoiceOf(seed.quizzes.get(0)));
+        String secondReportId = seedSecondCycle(seed);
+        // 직전 완료 시각과 같은 초의 오답(직전 회독 몫), 완료 뒤 오답 — 2회독 집계에 영향 없어야 한다
+        saveLog(seed.quizzes.get(1).getId(), Grade.AGAIN, COMPLETED_AT, wrongChoiceOf(seed.quizzes.get(1)));
+        saveLog(seed.quizzes.get(1).getId(), Grade.AGAIN, Instant.parse("2026-10-21T00:00:00Z"),
+                wrongChoiceOf(seed.quizzes.get(1)));
 
-        detail(seed.token, seed.reportId)
+        detail(seed.token, secondReportId)
                 .andExpect(jsonPath("$.correctCount").value(3))
                 .andExpect(jsonPath("$.quizResults[?(@.correct == false)]", hasSize(1)));
+    }
+
+    // 첫 회독은 하한 없이 폴더의 모든 회독 풀이를 본다 — 시작 경쟁으로 periodStart 보다 이른 행이 있어도 포함
+    @Test
+    void 첫_회독은_periodStart_이전_회독_풀이도_집계한다() throws Exception {
+        Seed seed = seedCompletedCycle("sub-report-first-unbounded");
+        // q1 의 유일한 풀이(10-06)를 periodStart(10-05) 앞으로 옮긴다 — 그래도 4문제 중 3정답이어야 한다
+        jdbcTemplate.update("UPDATE review_log SET reviewed_at = ? WHERE quiz_id = ?",
+                java.sql.Timestamp.valueOf("2026-10-04 00:00:00"), seed.quizzes.get(0).getId());
+
+        detail(seed.token, seed.reportId)
+                .andExpect(jsonPath("$.totalCount").value(4))
+                .andExpect(jsonPath("$.correctCount").value(3));
     }
 
     @Test
