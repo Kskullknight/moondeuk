@@ -17,6 +17,7 @@ import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.cluster.ClusterFileQuizGenerator;
+import kr.moondeuk.api.review.generation.application.staged.StagedProgress;
 import kr.moondeuk.api.review.generation.application.staged.StagedQuizGenerator;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
 import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration;
@@ -33,6 +34,7 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.repository.QuizGenerationJobProgressRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.content.domain.ImageType;
@@ -84,6 +86,7 @@ import kr.moondeuk.api.review.topic.domain.TopicRepository;
 class QuizGenerationServiceTest {
 
     InMemoryJobRepository jobRepository;
+    RecordingProgressRepository progressRepository;
     InMemoryFolderRepository folderRepository;
     InMemoryTopicRepository topicRepository;
     InMemoryConceptRepository conceptRepository;
@@ -111,6 +114,7 @@ class QuizGenerationServiceTest {
     @BeforeEach
     void setUp() {
         jobRepository = new InMemoryJobRepository();
+        progressRepository = new RecordingProgressRepository();
         saveOrder = new ArrayList<>();
         folderRepository = new InMemoryFolderRepository(saveOrder);
         topicRepository = new InMemoryTopicRepository(saveOrder);
@@ -161,11 +165,13 @@ class QuizGenerationServiceTest {
                 new ReviewCardService(reviewCardRepository), analytics, billingService,
                 router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, stagedGenerator, meterRegistry,
                 mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace,
-                titleGenerator, MODELS);
+                titleGenerator, MODELS, progressRepository, PROGRESS_SAVE_STEP);
     }
 
     // 운영 역할별 모델 — 통째 생성은 generation, 폴더 제목은 folderTitle 로 호출된다 (DEV-596)
     static final GenerationModels MODELS = new GenerationModels("gen-model", "title-model");
+    // 진행률 전용 저장 간격(DEV-655) — 운영 기본값과 같은 5%p
+    static final int PROGRESS_SAVE_STEP = 5;
 
     FolderTitleGenerator titleGenerator(LlmClient client, boolean enabled) {
         return new FolderTitleGenerator(client,
@@ -332,7 +338,7 @@ class QuizGenerationServiceTest {
             StagedGeneration.Topic base = staged("문항 1").topics().get(0);
             StagedGeneration.Topic rule = StagedGeneration.Topic.of(1, base.title(), "목표", base.sourceText(),
                     List.of(new Concept(1, "프로세스", "실행 중인 프로그램")), base.quizzes(), KnowledgeType.RULE);
-            when(stagedGenerator.generate(any())).thenReturn(new StagedGeneration(List.of(rule)));
+            when(stagedGenerator.generate(any(), any())).thenReturn(new StagedGeneration(List.of(rule)));
 
             generationService.generateAsync(job.getId());
 
@@ -345,7 +351,7 @@ class QuizGenerationServiceTest {
             router = new GenerationRouter("staged", true);
             generationService = serviceWith(new RecordingAnalytics());
             StagedGeneration generation = staged("문항 1", "문항 2");
-            when(stagedGenerator.generate(any())).thenReturn(generation);
+            when(stagedGenerator.generate(any(), any())).thenReturn(generation);
 
             generationService.generateAsync(job.getId());
 
@@ -389,7 +395,7 @@ class QuizGenerationServiceTest {
             QuizGenerationJob twoFiles = jobRepository.save(QuizGenerationJob.start("member-1", "묶음",
                     List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
                             new QuizGenerationJob.JobFile(pdf.getId(), pdf.getName()))));
-            when(stagedGenerator.generate(any())).thenAnswer(call -> staged("문항"));
+            when(stagedGenerator.generate(any(), any())).thenAnswer(call -> staged("문항"));
 
             generationService.generateAsync(twoFiles.getId());
 
@@ -420,7 +426,7 @@ class QuizGenerationServiceTest {
         void 주제_저장이_실패하면_폴더를_만들지_않고_잡이_실패한다() {
             router = new GenerationRouter("staged", true);
             generationService = serviceWith(new RecordingAnalytics());
-            when(stagedGenerator.generate(any())).thenReturn(staged("문항"));
+            when(stagedGenerator.generate(any(), any())).thenReturn(staged("문항"));
             topicRepository.error = new RuntimeException("db down");
 
             generationService.generateAsync(job.getId());
@@ -435,7 +441,7 @@ class QuizGenerationServiceTest {
         void staged_모드는_단계_생성기로_만들고_출처를_태깅한다() {
             router = new GenerationRouter("staged", true);
             generationService = serviceWith(new RecordingAnalytics());
-            when(stagedGenerator.generate(any())).thenReturn(staged("단계 문항 1", "단계 문항 2"));
+            when(stagedGenerator.generate(any(), any())).thenReturn(staged("단계 문항 1", "단계 문항 2"));
 
             generationService.generateAsync(job.getId());
 
@@ -458,7 +464,7 @@ class QuizGenerationServiceTest {
             QuizGenerationJob twoFiles = jobRepository.save(QuizGenerationJob.start("member-1", "묶음",
                     List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
                             new QuizGenerationJob.JobFile(pdf.getId(), pdf.getName()))));
-            when(stagedGenerator.generate(any())).thenAnswer(call -> {
+            when(stagedGenerator.generate(any(), any())).thenAnswer(call -> {
                 if (((Content) call.getArgument(0)).getId().equals("file-2")) {
                     throw new ConceptExtractionEmptyException();
                 }
@@ -479,13 +485,60 @@ class QuizGenerationServiceTest {
         void staged_모드_전부_실패하면_사유_코드가_그대로_내려간다() {
             router = new GenerationRouter("staged", true);
             generationService = serviceWith(new RecordingAnalytics());
-            when(stagedGenerator.generate(any())).thenThrow(new EmptyQuizSourceException());
+            when(stagedGenerator.generate(any(), any())).thenThrow(new EmptyQuizSourceException());
 
             generationService.generateAsync(job.getId());
 
             QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
             assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
             assertThat(saved.getFailureCode()).isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT);
+        }
+
+        // 진행률(DEV-655) — 단계 신호로 오른 잡 진행률을 마지막 저장값보다 5%p 이상 오를 때만 전용 경로로 저장한다
+        @Test
+        void staged_모드는_단계_신호로_오른_잡_진행률을_5퍼센트포인트마다_전용_경로로_저장한다() {
+            // given
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            when(stagedGenerator.generate(any(), any())).thenAnswer(call -> {
+                StagedProgress progress = call.getArgument(1);
+                progress.prepared();      // 파일 45 → 잡 42: 저장
+                progress.chunked(10);     // 파일 50 → 잡 47: +5 저장
+                progress.stepsDone(1);    // 파일 51 → 잡 48: +1 이라 저장 안 함
+                progress.stepsDone(5);    // 파일 60 → 잡 57: +10 저장
+                progress.stepsDone(24);   // 파일 100 → 잡 95: 저장
+                return staged("문항");
+            });
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(progressRepository.raised).containsExactly(42, 47, 57, 95);
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.getProgress()).isEqualTo(100);
+        }
+
+        @Test
+        void 진행률_저장이_실패해도_생성은_계속된다() {
+            // given
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            progressRepository.fail = true;
+            when(stagedGenerator.generate(any(), any())).thenAnswer(call -> {
+                StagedProgress progress = call.getArgument(1);
+                progress.prepared();
+                progress.chunked(1);
+                return staged("문항");
+            });
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(jobRepository.findById(job.getId()).orElseThrow().getStatus())
+                    .isEqualTo(QuizGenerationStatus.SUCCEEDED);
         }
     }
 
@@ -606,13 +659,13 @@ class QuizGenerationServiceTest {
         }
 
         @Test
-        void 파일을_처리할_때마다_progress가_파일_비율로_오른다() {
+        void 파일을_처리할_때마다_progress가_폴더_저장_전_상한_95_안에서_오른다() {
             QuizGenerationJob multiJob = QuizGenerationJob.start("m", "폴더",
                     List.of(new QuizGenerationJob.JobFile("f1", "a"), new QuizGenerationJob.JobFile("f2", "b")));
             multiJob.fileSucceeded("f1");
-            assertThat(multiJob.getProgress()).isEqualTo(50);
+            assertThat(multiJob.getProgress()).isEqualTo(47);
             multiJob.fileFailed("f2", "err");
-            assertThat(multiJob.getProgress()).isEqualTo(100);
+            assertThat(multiJob.getProgress()).isEqualTo(95);
             assertThat(multiJob.failedFileNames()).containsExactly("b");
             assertThat(multiJob.hasAnySucceededFile()).isTrue();
             assertThat(multiJob.succeededFileIds()).containsExactly("f1");
@@ -745,7 +798,7 @@ class QuizGenerationServiceTest {
                     .containsExactly(tuple("A 질문", fileA.getId()), tuple("B 질문", fileB.getId()));
         }
 
-        // A 가 끝나고 B 가 아직 도는 중에 잡을 조회하면 progress 50 이 이미 저장되어 있어야 한다
+        // A 가 끝나고 B 가 아직 도는 중에 잡을 조회하면 progress 47(95 × 1/2) 이 이미 저장되어 있어야 한다
         @Test
         void 먼저_끝난_파일은_나머지가_도는_중에도_잡_progress에_반영된다() throws Exception {
             CountDownLatch bEntered = new CountDownLatch(1);
@@ -766,11 +819,11 @@ class QuizGenerationServiceTest {
             try {
                 assertThat(bEntered.await(WAIT_SECONDS, TimeUnit.SECONDS)).as("B 가 LLM 에 진입").isTrue();
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
-                while (jobRepository.findById(twoFileJob.getId()).orElseThrow().getProgress() < 50
+                while (jobRepository.findById(twoFileJob.getId()).orElseThrow().getProgress() < 47
                         && System.nanoTime() < deadline) {
                     Thread.sleep(10);
                 }
-                assertThat(jobRepository.findById(twoFileJob.getId()).orElseThrow().getProgress()).isEqualTo(50);
+                assertThat(jobRepository.findById(twoFileJob.getId()).orElseThrow().getProgress()).isEqualTo(47);
                 assertThat(twoFileJob.getStatus()).isEqualTo(QuizGenerationStatus.RUNNING);
             } finally {
                 releaseB.countDown();
@@ -1443,6 +1496,21 @@ class QuizGenerationServiceTest {
         @Override
         public void notionImportFailed(String m, String reason) {
             events.add("notion_import_failed");
+        }
+    }
+
+    // 진행률 전용 저장 기록(DEV-655) — fail 이면 DB 장애처럼 던진다
+    static class RecordingProgressRepository implements QuizGenerationJobProgressRepository {
+
+        final List<Integer> raised = new CopyOnWriteArrayList<>();
+        volatile boolean fail;
+
+        @Override
+        public void raiseProgress(String jobId, int progress) {
+            if (fail) {
+                throw new IllegalStateException("db down");
+            }
+            raised.add(progress);
         }
     }
 

@@ -24,11 +24,18 @@ public class StagedSourceText {
     }
 
     public String read(Content content, StagedOptions options, StagedPrompts prompts, String transcribeModelId) {
+        return read(content, options, prompts, transcribeModelId, StagedProgress.NONE);
+    }
+
+    // 진행률(DEV-655) — 전사 형식은 전사 단계가 창 단위로 알리고, 원문 형식은 받는 즉시 읽기 끝(prepared)을 알린다
+    public String read(Content content, StagedOptions options, StagedPrompts prompts, String transcribeModelId,
+                       StagedProgress progress) {
         FileType fileType = content.getFileType();
-        return switch (fileType) {
-            case PDF, PPT, PPTX, DOC, DOCX -> transcribeStage.run(content, options, prompts, transcribeModelId).text();
-            case MD -> new String(contentReader.download(content.getUrl()), StandardCharsets.UTF_8);
-            case TXT -> PlainTextSplitter.decode(contentReader.download(content.getUrl()));
-        };
+        if (fileType == FileType.MD || fileType == FileType.TXT) {
+            byte[] bytes = contentReader.download(content.getUrl());
+            progress.prepared();
+            return fileType == FileType.MD ? new String(bytes, StandardCharsets.UTF_8) : PlainTextSplitter.decode(bytes);
+        }
+        return transcribeStage.run(content, options, prompts, transcribeModelId, progress).text();
     }
 }

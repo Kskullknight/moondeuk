@@ -38,4 +38,13 @@ public interface QuizGenerationJobJpaRepository extends JpaRepository<QuizGenera
                                kr.moondeuk.api.review.generation.domain.QuizGenerationStatus.RUNNING)
             """)
     int markAllUnfinishedAsFailed();
+
+    // 진행률 전용(DEV-655) — 높을 때만 올리고 파일 행은 건드리지 않는다
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            UPDATE QuizGenerationJobJpaEntity j
+            SET j.progress = :progress, j.updatedAt = :now
+            WHERE j.id = :jobId AND j.progress < :progress
+            """)
+    int raiseProgress(@Param("jobId") String jobId, @Param("progress") int progress, @Param("now") Instant now);
 }

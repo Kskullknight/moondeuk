@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.DoubleAdder;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -37,6 +38,8 @@ public class StagedChunkRunner {
     static final String STAGE_GENERATE = "generate";
     static final String STAGE_FILTER = "filter";
     public static final int GENERATE_BATCH_CONCEPTS = 10;
+    // 진행률 스텝 수 — 개념·생성·필터 (DEV-655)
+    private static final int STEPS = 3;
 
     private final ConceptStage conceptStage;
     private final GenerateStage generateStage;
@@ -69,7 +72,16 @@ public class StagedChunkRunner {
     public ChunkOutcome run(int index, String text, List<Fragment> sentences, StagedPrompts prompts,
                             StagedModels models, Integer maxConcepts, int quizzesPerConcept, Integer keepPerConcept,
                             TrackRouting routing) {
+        return run(index, text, sentences, prompts, models, maxConcepts, quizzesPerConcept, keepPerConcept, routing,
+                StagedProgress.NONE);
+    }
+
+    // 진행률(DEV-655) — 개념이 끝나면 1스텝, 생성·필터는 묶음마다 1/묶음 수 스텝씩. SKIPPED·FAILED 는 남은 스텝을 finally 에서 한꺼번에 알린다
+    public ChunkOutcome run(int index, String text, List<Fragment> sentences, StagedPrompts prompts,
+                            StagedModels models, Integer maxConcepts, int quizzesPerConcept, Integer keepPerConcept,
+                            TrackRouting routing, StagedProgress progress) {
         long start = System.nanoTime();
+        DoubleAdder stepsReported = new DoubleAdder();
         List<LlmCallRecord> calls = new ArrayList<>();
         KnowledgeType knowledgeType = null;
         String routeReason = null;
@@ -103,10 +115,18 @@ public class StagedChunkRunner {
                 return new ChunkOutcome(index, ChunkStatus.SKIPPED, null, null, title, learningGoal, concepts, generated,
                         dropped, verdicts, calls, elapsed(start), knowledgeType, routeReason);
             }
+            progress.stepsDone(1);
+            stepsReported.add(1);
 
             stage = STAGE_GENERATE;
+            // 생성·필터 2스텝을 묶음 수로 나눠 묶음마다 알린다 — 묶음이 병렬이라 끝나는 대로 오른다
+            int batchCount = (concepts.size() + GENERATE_BATCH_CONCEPTS - 1) / GENERATE_BATCH_CONCEPTS;
+            Runnable batchStep = () -> {
+                progress.stepsDone(1.0 / batchCount);
+                stepsReported.add(1.0 / batchCount);
+            };
             List<BatchResult> batches = runBatches(text, sentences, concepts, prompts, models, quizzesPerConcept,
-                    keepPerConcept, excludedRules, ruleOverrides, index);
+                    keepPerConcept, excludedRules, ruleOverrides, index, batchStep);
             List<GeneratedQuiz> allGenerated = new ArrayList<>();
             List<FilterVerdict> allVerdicts = new ArrayList<>();
             BatchFailure failure = null;
@@ -136,6 +156,8 @@ public class StagedChunkRunner {
             log.warn("단계 파이프라인 청크 실패 [chunk={}, stage={}]", index, stage, e);
             return new ChunkOutcome(index, ChunkStatus.FAILED, stage, describe(e), title, learningGoal, concepts, generated,
                     dropped, verdicts, calls, elapsed(start), knowledgeType, routeReason);
+        } finally {
+            progress.stepsDone(Math.max(0, STEPS - stepsReported.sum()));
         }
     }
 
@@ -145,13 +167,13 @@ public class StagedChunkRunner {
     private List<BatchResult> runBatches(String text, List<Fragment> sentences, List<Concept> concepts,
                                          StagedPrompts prompts, StagedModels models, int quizzesPerConcept,
                                          Integer keepPerConcept, Set<String> excludedRules,
-                                         Map<String, String> ruleOverrides, int index) {
+                                         Map<String, String> ruleOverrides, int index, Runnable batchStep) {
         List<CompletableFuture<BatchResult>> futures = new ArrayList<>();
         for (int from = 0; from < concepts.size(); from += GENERATE_BATCH_CONCEPTS) {
             int offset = from;
             List<Concept> slice = concepts.subList(from, Math.min(concepts.size(), from + GENERATE_BATCH_CONCEPTS));
             futures.add(CompletableFuture.supplyAsync(() -> runBatch(text, sentences, slice, offset, prompts, models,
-                    quizzesPerConcept, keepPerConcept, excludedRules, ruleOverrides, index), executor));
+                    quizzesPerConcept, keepPerConcept, excludedRules, ruleOverrides, index, batchStep), executor));
         }
         return futures.stream().map(CompletableFuture::join).toList();
     }
@@ -159,7 +181,7 @@ public class StagedChunkRunner {
     private BatchResult runBatch(String text, List<Fragment> sentences, List<Concept> slice, int offset,
                                  StagedPrompts prompts, StagedModels models, int quizzesPerConcept,
                                  Integer keepPerConcept, Set<String> excludedRules, Map<String, String> ruleOverrides,
-                                 int index) {
+                                 int index, Runnable batchStep) {
         List<Concept> local = new ArrayList<>(slice.size());
         for (int i = 0; i < slice.size(); i++) {
             local.add(new Concept(i + 1, slice.get(i).name(), slice.get(i).definition()));
@@ -176,6 +198,7 @@ public class StagedChunkRunner {
                     .map(quiz -> quiz.located(EvidenceLocator.locate(quiz.evidence(), sentences)))
                     .toList();
             dropped = generation.dropped();
+            batchStep.run();
 
             stage = STAGE_FILTER;
             FilterStage.Result filter = filterStage.run(text, local, localQuizzes, prompts, models.filter(), index,
@@ -183,6 +206,7 @@ public class StagedChunkRunner {
             if (filter.call() != null) {
                 calls.add(filter.call());
             }
+            batchStep.run();
             return new BatchResult(globalize(localQuizzes, offset), dropped, filter.verdicts(), calls, null);
         } catch (Exception e) {
             return new BatchResult(globalize(localQuizzes, offset), dropped, List.of(), calls,

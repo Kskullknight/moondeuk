@@ -67,18 +67,25 @@ public class TranscribeStage {
     }
 
     public StagedTranscription run(Content content, StagedOptions options, StagedPrompts prompts, String modelId) {
+        return run(content, options, prompts, modelId, StagedProgress.NONE);
+    }
+
+    // 진행률(DEV-655) — 창을 자르면 창 수를, 창 전사가 끝날 때마다 완료를 알린다. 쪽별 재전사는 개수를 몰라 알리지 않는다
+    public StagedTranscription run(Content content, StagedOptions options, StagedPrompts prompts, String modelId,
+                                   StagedProgress progress) {
         long start = System.nanoTime();
         // 창 자르기와 쪽별 재전사가 같은 준비 PDF 를 쓴다 — docx 렌더·다운로드·회전 판정은 한 번
         try (PdfSlicingService.PreparedPdf prepared = slicingService.prepare(content)) {
-            return run(content, prepared, options, prompts, modelId, start);
+            return run(content, prepared, options, prompts, modelId, start, progress);
         }
     }
 
     private StagedTranscription run(Content content, PdfSlicingService.PreparedPdf prepared, StagedOptions options,
-                                    StagedPrompts prompts, String modelId, long start) {
+                                    StagedPrompts prompts, String modelId, long start, StagedProgress progress) {
         List<PdfSliceArtifact> slices = slicingService.slice(content.getMemberId(), content, prepared,
                 PdfSliceParams.fixedPages(options.pagesPerWindow(), options.overlapPages())).slices();
         checkSliceSizes(slices);
+        progress.windowsSliced(slices.size());
 
         List<CompletableFuture<WindowCall>> futures = new ArrayList<>();
         for (int i = 0; i < slices.size(); i++) {
@@ -88,10 +95,12 @@ public class TranscribeStage {
             int pagesToTranscribe = pagesToTranscribe(slice, skipFirstPage);
             String userPrompt = PromptText.render(prompts.transcribeUser(),
                     Map.of("n", String.valueOf(pagesToTranscribe)));
-            futures.add(CompletableFuture.supplyAsync(
-                    () -> limiter.run(() -> transcribeWindow(windowIndex, slice, skipFirstPage, pagesToTranscribe,
-                            prompts.transcribeSystem(), userPrompt, modelId)),
-                    executor));
+            futures.add(CompletableFuture.supplyAsync(() -> {
+                WindowCall call = limiter.run(() -> transcribeWindow(windowIndex, slice, skipFirstPage,
+                        pagesToTranscribe, prompts.transcribeSystem(), userPrompt, modelId));
+                progress.windowTranscribed();
+                return call;
+            }, executor));
         }
         List<WindowCall> windowCalls = join(futures);
         Map<Integer, List<PageCall>> repaired = repairSkippedPages(content, prepared, windowCalls, prompts, modelId);

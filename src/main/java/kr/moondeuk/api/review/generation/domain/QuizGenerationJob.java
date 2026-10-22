@@ -8,7 +8,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
-// 폴더 1개를 만드는 비동기 잡(DEV-248: 파일 여러 개 → 폴더 1개). progress는 처리(성공+실패) 파일 수 기반.
+// 폴더 1개를 만드는 비동기 잡(DEV-248: 파일 여러 개 → 폴더 1개).
+// progress 는 max(이전, ⌊95 × 파일 진행률 평균⌋) — 끝난 파일은 100 으로 치고, 100 은 폴더 저장(succeed)에서만 (DEV-655).
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class QuizGenerationJob {
@@ -25,6 +26,8 @@ public class QuizGenerationJob {
         // 클라이언트 분기용 안정 식별자(errorMessage 는 표시용) — 실패 전엔 null. V28 이전 레거시 실패 행도 null.
         private QuizGenerationFailureCode failureCode;
         private String errorMessage;
+        // 처리 중 파일 진행률(0–100, DEV-655) — 메모리 전용(DB 미저장). 끝난 파일은 상태로 100 을 대신한다.
+        private int progress;
 
         public JobFile(String fileId, String fileName) {
             this(fileId, fileName, 1, QuizGenerationFileStatus.PENDING, null, null);
@@ -53,6 +56,9 @@ public class QuizGenerationJob {
             this.errorMessage = errorMessage;
         }
     }
+
+    // 폴더 저장 전 잡 진행률 상한 — 남은 5 는 폴더·카드 저장 구간 (DEV-655)
+    private static final int BEFORE_FOLDER_SAVED = 95;
 
     private String id;
     private String memberId;
@@ -161,10 +167,17 @@ public class QuizGenerationJob {
                 .orElseThrow(() -> new IllegalArgumentException("파일을 찾을 수 없습니다: " + fileId));
     }
 
+    // 처리 중 파일의 진행률 신호(DEV-655) — 낮은 값·끝난 파일에 늦게 온 값은 잡 진행률을 바꾸지 않는다
+    public void fileProgressed(String fileId, int percent) {
+        JobFile file = fileOf(fileId);
+        file.progress = Math.max(file.progress, Math.min(percent, 100));
+        refreshProgress();
+    }
+
     private void refreshProgress() {
-        long processed = files.stream()
-                .filter(f -> f.status != QuizGenerationFileStatus.PENDING).count();
-        this.progress = (int) (processed * 100 / files.size());
+        long sum = files.stream()
+                .mapToLong(f -> f.status != QuizGenerationFileStatus.PENDING ? 100 : f.progress).sum();
+        this.progress = Math.max(this.progress, (int) (BEFORE_FOLDER_SAVED * sum / (100L * files.size())));
     }
 
     public boolean hasAnySucceededFile() {

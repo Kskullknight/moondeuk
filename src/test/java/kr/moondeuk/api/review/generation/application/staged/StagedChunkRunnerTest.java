@@ -266,6 +266,66 @@ class StagedChunkRunnerTest {
         }
     }
 
+    // 진행률 신호(DEV-655) — 청크 1개 = 3스텝(개념·생성·필터), SKIPPED·FAILED 는 남은 스텝을 한꺼번에 알린다
+    @Nested
+    class 진행률 {
+
+        private final java.util.List<Integer> reported = new java.util.ArrayList<>();
+
+        private StagedProgress chunkProgress() {
+            // 청크 1개 = 3스텝 → 50 + 50×k/3
+            StagedProgress progress = new StagedProgress(reported::add);
+            progress.prepared();
+            progress.chunked(1);
+            reported.clear();
+            return progress;
+        }
+
+        @Test
+        void 개념_생성_필터가_끝날_때마다_한_스텝씩_알린다() {
+            // given
+            StagedProgress progress = chunkProgress();
+
+            // when
+            ChunkOutcome outcome = runner.run(1, TEXT, SENTENCES, prompts, MODELS, 3, 3, 1, null, progress);
+
+            // then
+            assertThat(outcome.status()).isEqualTo(ChunkStatus.COMPLETED);
+            assertThat(reported).containsExactly(66, 83, 100);
+        }
+
+        @Test
+        void 개념_묶음이_여럿이면_묶음마다_생성과_필터를_묶음_수로_나눈_스텝씩_알린다() {
+            // given — 개념 15개 = 묶음 2개(10·5), 테스트 러너는 묶음을 차례로 돈다
+            respond("concepts", conceptsJson(15));
+            respond("quizzes_with_evidence", quizzesJson(1, 2, 3, 4, 5, 6, 7, 8, 9, 10), quizzesJson(1, 2, 3, 4, 5));
+            StagedProgress progress = chunkProgress();
+
+            // when
+            ChunkOutcome outcome = runner.run(1, TEXT, SENTENCES, prompts, MODELS, null, 3, 1, null, progress);
+
+            // then — 스텝 1 → 1.5 → 2 → 2.5 → 3
+            assertThat(outcome.status()).isEqualTo(ChunkStatus.COMPLETED);
+            assertThat(reported).containsExactly(66, 75, 83, 91, 100);
+        }
+
+        @Test
+        void 개념이_없어_SKIPPED면_세_스텝을_한꺼번에_알린다() {
+            // given
+            respond("concepts", """
+                    {"title":"T","learningGoal":"G","concepts":[]}
+                    """);
+            StagedProgress progress = chunkProgress();
+
+            // when
+            ChunkOutcome outcome = runner.run(1, TEXT, SENTENCES, prompts, MODELS, 3, 3, 1, null, progress);
+
+            // then
+            assertThat(outcome.status()).isEqualTo(ChunkStatus.SKIPPED);
+            assertThat(reported).containsExactly(100);
+        }
+    }
+
     // 여러 개면 호출 순서대로 하나씩, 마지막 응답은 이후 호출에도 그대로
     private void respond(String schema, String... jsons) {
         llmClient.structuredResponses.put(schema, new ArrayDeque<>(List.of(jsons)));

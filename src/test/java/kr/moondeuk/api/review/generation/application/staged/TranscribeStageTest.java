@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -123,6 +124,24 @@ class TranscribeStageTest {
 
             // then
             assertThat(llmClient.transcribeUserPrompts).containsExactly("페이지 5장", "페이지 5장");
+        }
+    }
+
+    // 진행률 신호(DEV-655) — 창을 자르면 창 수를, 창 전사가 끝날 때마다 완료를 알린다
+    @Nested
+    class 진행률 {
+
+        @Test
+        void 창을_자른_뒤_창_수를_알리고_창마다_전사_완료를_알린다() {
+            // given
+            stubSlices(slice(1, 5, "k1", 10L), slice(6, 10, "k2", 10L));
+            List<Integer> reported = new ArrayList<>();
+
+            // when
+            stage.run(PDF, options(5, 0), prompts, MODEL, new StagedProgress(reported::add));
+
+            // then — 5 → 5 + 40×1/2 → 45
+            assertThat(reported).containsExactly(5, 25, 45);
         }
     }
 

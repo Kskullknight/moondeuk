@@ -14,6 +14,7 @@ import kr.moondeuk.api.invite.infrastructure.persistence.JpaInviteRedemptionRepo
 import kr.moondeuk.api.member.infrastructure.persistence.JpaMemberRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.JpaRefreshTokenRepository;
 import kr.moondeuk.api.push.reminder.repository.ReminderSegmentReaderImpl;
+import kr.moondeuk.api.review.generation.repository.QuizGenerationJobProgressRepositoryImpl;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepositoryImpl;
 import kr.moondeuk.api.review.quiz.repository.FolderProgressReaderImpl;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepositoryImpl;
@@ -58,6 +59,7 @@ import org.springframework.context.annotation.Import;
         ReviewLogRepositoryImpl.class,
         ReviewSummaryReaderImpl.class,
         QuizGenerationJobRepositoryImpl.class,
+        QuizGenerationJobProgressRepositoryImpl.class,
         ExamRepositoryImpl.class,
         JpaMemberSubscriptionRepository.class,
         JpaRevenueCatEventRepository.class,

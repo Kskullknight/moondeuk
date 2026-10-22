@@ -63,19 +63,25 @@ public class StagedQuizGenerator {
     }
 
     public StagedGeneration generate(Content content) {
+        return generate(content, StagedProgress.NONE);
+    }
+
+    // 진행률(DEV-655) — 원문은 다운로드 후 준비를, 청킹 후 청크 수를 알리고, 전사 단계·청크 러너에 같은 진행률을 넘긴다
+    public StagedGeneration generate(Content content, StagedProgress progress) {
         StagedOptions options = StagedOptions.defaults();
-        String text = sourceText.read(content, options, prompts, models.transcribe());
+        String text = sourceText.read(content, options, prompts, models.transcribe(), progress);
         if (text.isBlank()) {
             throw new EmptyQuizSourceException();
         }
         SentenceChunking chunking = chunk(text, options);
+        progress.chunked(chunking.chunks().size());
 
         List<CompletableFuture<ChunkOutcome>> futures = new ArrayList<>();
         for (SentenceChunk chunk : chunking.chunks()) {
             List<Fragment> sentences = chunking.sentences().subList(chunk.sentenceStart(), chunk.sentenceEnd());
             futures.add(CompletableFuture.supplyAsync(() -> chunkRunner.run(chunk.index(), chunk.text(), sentences,
                     prompts, models, options.maxConceptsPerChunk(), options.quizzesPerConcept(),
-                    options.keepPerConcept(), routing), executor));
+                    options.keepPerConcept(), routing, progress), executor));
         }
         List<ChunkOutcome> outcomes = futures.stream().map(CompletableFuture::join).toList();
         return assemble(content, chunking, outcomes);

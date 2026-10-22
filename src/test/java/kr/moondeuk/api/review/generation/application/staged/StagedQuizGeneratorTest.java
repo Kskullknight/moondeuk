@@ -135,7 +135,7 @@ class StagedQuizGeneratorTest {
     private void runnerReturns(ChunkOutcome... outcomes) {
         for (ChunkOutcome outcome : outcomes) {
             when(runner.run(eq(outcome.index()), anyString(), anyList(), any(), any(), any(), anyInt(), any(),
-                    any()))
+                    any(), any()))
                     .thenReturn(outcome);
         }
     }
@@ -143,7 +143,7 @@ class StagedQuizGeneratorTest {
     @Test
     void pdf는_전사본을_문장_청킹해_청크별로_돌린다() {
         // given
-        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL)))
+        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL), any()))
                 .thenReturn(transcription("<<<PAGE 1>>>\n프로세스는 실행 중인 프로그램이다."));
         when(chunker.chunk(anyList(), any())).thenReturn(chunking(2));
         runnerReturns(completed(1, 1), completed(2, 1));
@@ -158,7 +158,7 @@ class StagedQuizGeneratorTest {
                 .containsExactly("<<<PAGE 1>>>\n프로세스는 실행 중인 프로그램이다.");
         ArgumentCaptor<StagedModels> models = ArgumentCaptor.captor();
         verify(runner, times(2)).run(anyInt(), anyString(), anyList(), any(), models.capture(), isNull(), eq(3),
-                eq(1), isNull());
+                eq(1), isNull(), any());
         assertThat(models.getValue())
                 .isEqualTo(new StagedModels(TRANSCRIBE_MODEL, GENERATION_MODEL, GENERATION_MODEL, GENERATION_MODEL,
                         GENERATION_MODEL));
@@ -169,7 +169,7 @@ class StagedQuizGeneratorTest {
     @Test
     void 운영_경로는_개념_상한_없이_추출한다() {
         // given — 청크당 개념 수는 모델이 문서를 보고 정한다(상한 null)
-        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL))).thenReturn(transcription("전사본"));
+        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL), any())).thenReturn(transcription("전사본"));
         when(chunker.chunk(anyList(), any())).thenReturn(chunking(1));
         runnerReturns(completed(1, 1));
 
@@ -177,13 +177,13 @@ class StagedQuizGeneratorTest {
         generator().generate(PDF);
 
         // then
-        verify(runner).run(eq(1), anyString(), anyList(), any(), any(), isNull(), anyInt(), any(), any());
+        verify(runner).run(eq(1), anyString(), anyList(), any(), any(), isNull(), anyInt(), any(), any(), any());
     }
 
     @Test
     void 완료_청크가_제목과_쪽_구분자를_되살린_원문을_가진_주제가_된다() {
         // given — 청크 1 은 3·4쪽에 걸친 문장 둘, 청크 2 는 4쪽 문장 하나
-        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL))).thenReturn(transcription("전사본"));
+        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL), any())).thenReturn(transcription("전사본"));
         List<Fragment> sentences = List.of(new Fragment(0, 0, "p3", "A."), new Fragment(1, 0, "p4", "B."),
                 new Fragment(2, 0, "p4", "C."));
         List<SentenceChunk> chunks = List.of(new SentenceChunk(1, 0, 2, 4, List.of(0), "A.\nB."),
@@ -208,7 +208,7 @@ class StagedQuizGeneratorTest {
     @Test
     void docx도_전사_경로를_탄다() {
         // given
-        when(transcribeStage.run(eq(DOCX), any(), any(), eq(TRANSCRIBE_MODEL))).thenReturn(transcription("본문."));
+        when(transcribeStage.run(eq(DOCX), any(), any(), eq(TRANSCRIBE_MODEL), any())).thenReturn(transcription("본문."));
         when(chunker.chunk(anyList(), any())).thenReturn(chunking(1));
         runnerReturns(completed(1, 1));
 
@@ -216,7 +216,7 @@ class StagedQuizGeneratorTest {
         generator().generate(DOCX);
 
         // then
-        verify(transcribeStage).run(eq(DOCX), any(), any(), eq(TRANSCRIBE_MODEL));
+        verify(transcribeStage).run(eq(DOCX), any(), any(), eq(TRANSCRIBE_MODEL), any());
     }
 
     @Test
@@ -283,7 +283,7 @@ class StagedQuizGeneratorTest {
     @Test
     void 일부_청크_실패는_나머지_문항을_남긴다() {
         // given
-        when(transcribeStage.run(any(), any(), any(), anyString())).thenReturn(transcription("본문."));
+        when(transcribeStage.run(any(), any(), any(), anyString(), any())).thenReturn(transcription("본문."));
         when(chunker.chunk(anyList(), any())).thenReturn(chunking(3));
         runnerReturns(completed(1, 2), failed(2), completed(3, 1));
 
@@ -298,7 +298,7 @@ class StagedQuizGeneratorTest {
     @Test
     void 모든_청크가_개념_0이면_ConceptExtractionEmptyException() {
         // given
-        when(transcribeStage.run(any(), any(), any(), anyString())).thenReturn(transcription("본문."));
+        when(transcribeStage.run(any(), any(), any(), anyString(), any())).thenReturn(transcription("본문."));
         when(chunker.chunk(anyList(), any())).thenReturn(chunking(2));
         runnerReturns(skipped(1), skipped(2));
 
@@ -309,7 +309,7 @@ class StagedQuizGeneratorTest {
     @Test
     void 유지_문항_0이면_NoValidQuizException() {
         // given: 하나는 개념 없음, 하나는 생성 실패 — 남은 문항이 없다
-        when(transcribeStage.run(any(), any(), any(), anyString())).thenReturn(transcription("본문."));
+        when(transcribeStage.run(any(), any(), any(), anyString(), any())).thenReturn(transcription("본문."));
         when(chunker.chunk(anyList(), any())).thenReturn(chunking(2));
         runnerReturns(skipped(1), failed(2));
 
@@ -320,7 +320,7 @@ class StagedQuizGeneratorTest {
     @Test
     void 근거_미매칭_판정_문항은_저장하지_않는다() {
         // given: 필터가 채택 전에 미매칭으로 뺀 문항(DEV-652)과 채택 문항이 섞인 청크
-        when(transcribeStage.run(any(), any(), any(), anyString())).thenReturn(transcription("본문."));
+        when(transcribeStage.run(any(), any(), any(), anyString(), any())).thenReturn(transcription("본문."));
         when(chunker.chunk(anyList(), any())).thenReturn(chunking(1));
         runnerReturns(new ChunkOutcome(1, ChunkStatus.COMPLETED, null, null, "제목", "목표",
                 List.of(new Concept(1, "개념", "정의")), List.of(quiz("1-1", false), quiz("1-2", true)), 0,
@@ -337,7 +337,7 @@ class StagedQuizGeneratorTest {
     @Test
     void 근거_미매칭_판정만_남으면_NoValidQuizException() {
         // given: 완료 청크지만 문항 전부 미매칭으로 제외 — 저장할 문항이 없다(DEV-628·652)
-        when(transcribeStage.run(any(), any(), any(), anyString())).thenReturn(transcription("본문."));
+        when(transcribeStage.run(any(), any(), any(), anyString(), any())).thenReturn(transcription("본문."));
         when(chunker.chunk(anyList(), any())).thenReturn(chunking(1));
         runnerReturns(new ChunkOutcome(1, ChunkStatus.COMPLETED, null, null, "제목", "목표",
                 List.of(new Concept(1, "개념", "정의")), List.of(quiz("1-1", false), quiz("1-2", false)), 0,
@@ -360,7 +360,7 @@ class StagedQuizGeneratorTest {
         StagedGeneration generation = generator().generate(MD);
 
         // then
-        verify(runner).run(eq(1), anyString(), anyList(), any(), any(), any(), anyInt(), any(), isNull());
+        verify(runner).run(eq(1), anyString(), anyList(), any(), any(), any(), anyInt(), any(), isNull(), any());
         assertThat(generation.topics()).extracting(Topic::knowledgeType).containsExactly(KnowledgeType.FACT);
     }
 
@@ -376,7 +376,7 @@ class StagedQuizGeneratorTest {
 
         // then — 라우팅 설정을 넘기고, 주제는 청크 순서대로 그 트랙을 갖는다
         verify(runner, times(2)).run(anyInt(), anyString(), anyList(), any(), any(), any(), anyInt(), any(),
-                isNotNull());
+                isNotNull(), any());
         assertThat(generation.topics()).extracting(Topic::knowledgeType)
                 .containsExactly(KnowledgeType.FACT, KnowledgeType.RULE);
     }
@@ -389,7 +389,7 @@ class StagedQuizGeneratorTest {
     @Test
     void 문항_수_상한이_없다() {
         // given
-        when(transcribeStage.run(any(), any(), any(), anyString())).thenReturn(transcription("본문."));
+        when(transcribeStage.run(any(), any(), any(), anyString(), any())).thenReturn(transcription("본문."));
         when(chunker.chunk(anyList(), any())).thenReturn(chunking(4));
         runnerReturns(completed(1, 10), completed(2, 10), completed(3, 10), completed(4, 10));
 
@@ -398,5 +398,43 @@ class StagedQuizGeneratorTest {
 
         // then
         assertThat(generation.quizzes()).hasSize(40);
+    }
+
+    // 진행률 신호(DEV-655) — 원문은 준비·청킹을 직접 알리고, 전사·청크 스텝은 같은 진행률 객체를 넘겨 하위 단계가 알린다
+    @Test
+    void md는_다운로드_후_읽기_끝_45_청킹_후_50을_알린다() {
+        // given
+        contentReader.register(MD_URL, "스레드는 실행 흐름이다.".getBytes(StandardCharsets.UTF_8));
+        when(chunker.chunk(anyList(), any())).thenReturn(chunking(2));
+        runnerReturns(completed(1, 1), completed(2, 1));
+        List<Integer> reported = new ArrayList<>();
+
+        // when
+        generator().generate(MD, new StagedProgress(reported::add));
+
+        // then — 러너는 목이라 스텝 신호가 없다. 원문도 전사 형식과 같은 구간(DEV-655)
+        assertThat(reported).containsExactly(45, 50);
+    }
+
+    @Test
+    void pdf는_전사_단계와_청크_러너에_같은_진행률_객체를_넘기고_청킹_후_50을_알린다() {
+        // given — 전사 단계 목이 실제처럼 창 1개를 자르고 전사했다고 알린다
+        List<Integer> reported = new ArrayList<>();
+        StagedProgress progress = new StagedProgress(reported::add);
+        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL), eq(progress))).thenAnswer(invocation -> {
+            progress.windowsSliced(1);
+            progress.windowTranscribed();
+            return transcription("<<<PAGE 1>>>\n프로세스는 실행 중인 프로그램이다.");
+        });
+        when(chunker.chunk(anyList(), any())).thenReturn(chunking(2));
+        runnerReturns(completed(1, 1), completed(2, 1));
+
+        // when
+        generator().generate(PDF, progress);
+
+        // then
+        verify(runner, times(2)).run(anyInt(), anyString(), anyList(), any(), any(), any(), anyInt(), any(),
+                any(), eq(progress));
+        assertThat(reported).containsExactly(5, 45, 50);
     }
 }

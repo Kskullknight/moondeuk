@@ -5,6 +5,7 @@ import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
 import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.application.cluster.ClusterFileQuizGenerator;
+import kr.moondeuk.api.review.generation.application.staged.StagedProgress;
 import kr.moondeuk.api.review.generation.application.staged.StagedQuizGenerator;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.InvalidQuizChoicesException;
@@ -26,6 +27,7 @@ import kr.moondeuk.api.review.topic.domain.Concept;
 import kr.moondeuk.api.review.topic.domain.ConceptRepository;
 import kr.moondeuk.api.review.topic.domain.Topic;
 import kr.moondeuk.api.review.topic.domain.TopicRepository;
+import kr.moondeuk.api.review.generation.repository.QuizGenerationJobProgressRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -37,6 +39,7 @@ import kr.moondeuk.api.push.application.PushRescheduler;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
@@ -87,6 +90,9 @@ public class QuizGenerationService {
     private final LlmConcurrencyLimiter limiter;
     private final LlmFileTrace fileTrace;
     private final FolderTitleGenerator titleGenerator;
+    // 진행률 전용 저장(DEV-655) — 마지막 저장값보다 progressSaveStep 이상 오를 때만 쓴다
+    private final QuizGenerationJobProgressRepository progressRepository;
+    private final int progressSaveStep;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
@@ -109,7 +115,9 @@ public class QuizGenerationService {
                                  LlmConcurrencyLimiter limiter,
                                  LlmFileTrace fileTrace,
                                  FolderTitleGenerator titleGenerator,
-                                 GenerationModels models) {
+                                 GenerationModels models,
+                                 QuizGenerationJobProgressRepository progressRepository,
+                                 @Value("${app.review.generation.progress.save-step}") int progressSaveStep) {
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
         this.topicRepository = topicRepository;
@@ -132,6 +140,8 @@ public class QuizGenerationService {
         this.fileTrace = fileTrace;
         this.titleGenerator = titleGenerator;
         this.models = models;
+        this.progressRepository = progressRepository;
+        this.progressSaveStep = progressSaveStep;
         Gauge.builder("quiz.generation.jobs.active", activeJobs, AtomicInteger::get)
                 .description("진행 중인 퀴즈 생성 잡 수").register(meterRegistry);
     }
@@ -187,11 +197,13 @@ public class QuizGenerationService {
         // 동시 실행 상한은 따로 두지 않고 LLM 리프 호출의 LlmConcurrencyLimiter 하나로 묶는다(2026-09-30 결정).
         // 각 파일 결과는 끝나는 즉시 잡에 반영·저장돼 폴링하는 앱이 progress 를 실시간으로 본다.
         // join 은 파일 순서대로 — 어느 파일이 먼저 끝나든 폴더 문항 순서·소스 태깅은 순차 처리와 같다.
+        // 진행률 마지막 저장값(DEV-655) — 전용 저장과 파일 종료 저장이 함께 갱신한다(job 잠금 안)
+        AtomicInteger savedProgress = new AtomicInteger(job.getProgress());
         List<CompletableFuture<FileOutcome>> futures = job.getFiles().stream()
                 .map(file -> CompletableFuture
-                        .supplyAsync(() -> processFile(job, file), executor)
+                        .supplyAsync(() -> processFile(job, file, savedProgress), executor)
                         .thenApply(outcome -> {
-                            applyOutcome(job, outcome);
+                            applyOutcome(job, outcome, savedProgress);
                             return outcome;
                         }))
                 .toList();
@@ -286,12 +298,33 @@ public class QuizGenerationService {
     // 가상 스레드에서 실행되지만 mdcTaskDecorator 가 제출 시점의 jobId 를 복사해 로그 문맥은 유지된다.
     // 파일 하나의 LLM 호출(개념 추출·요약·전사·문제 생성)을 Langfuse 트레이스 하나로 묶는다 — 파일별 비용·실패를
     // 한곳에서 본다(DEV-583). 실패는 아래에서 삼켜 FileOutcome 으로 돌려주므로 트레이스에는 따로 실패 코드를 남긴다.
-    private FileOutcome processFile(QuizGenerationJob job, QuizGenerationJob.JobFile file) {
+    private FileOutcome processFile(QuizGenerationJob job, QuizGenerationJob.JobFile file,
+                                    AtomicInteger savedProgress) {
+        StagedProgress progress = new StagedProgress(
+                percent -> reportProgress(job, file.getFileId(), percent, savedProgress));
         return fileTrace.inFileTrace(job.getId(), job.getMemberId(), file.getFileId(),
-                () -> generateFile(job.getId(), file));
+                () -> generateFile(job.getId(), file, progress));
     }
 
-    private FileOutcome generateFile(String jobId, QuizGenerationJob.JobFile file) {
+    // 파일 진행률 신호를 잡에 반영하고, 마지막 저장값보다 progressSaveStep 이상 오르면 진행률만 저장한다(DEV-655).
+    // 저장 실패는 진행률 표시만 늦을 뿐이라 생성을 멈추지 않는다 — 파일 종료 저장(applyOutcome)이 이어서 따라잡는다
+    private void reportProgress(QuizGenerationJob job, String fileId, int percent, AtomicInteger savedProgress) {
+        synchronized (job) {
+            job.fileProgressed(fileId, percent);
+            int progress = job.getProgress();
+            if (progress - savedProgress.get() < progressSaveStep) {
+                return;
+            }
+            try {
+                progressRepository.raiseProgress(job.getId(), progress);
+                savedProgress.set(progress);
+            } catch (RuntimeException e) {
+                log.warn("잡 진행률 저장 실패 [job={}, progress={}]", job.getId(), progress, e);
+            }
+        }
+    }
+
+    private FileOutcome generateFile(String jobId, QuizGenerationJob.JobFile file, StagedProgress progress) {
         long startNanos = System.nanoTime();
         String routeTag = "unknown";
         String fileTypeTag = "unknown";
@@ -308,7 +341,7 @@ public class QuizGenerationService {
             fileTrace.tagRoute(route.name(), content.getFileType().name());
             log.info("퀴즈 생성 경로 [job={}, file={}, type={}, route={}]", jobId, file.getFileId(),
                     content.getFileType(), route);
-            RouteResult generated = generateByRoute(route, content);
+            RouteResult generated = generateByRoute(route, content, progress);
             List<QuizCommand> commands = generated.commands().stream()
                     .map(command -> command.withSource(content.getId(), content.getName(), sourceTypeOf(content)))
                     .toList();
@@ -335,7 +368,7 @@ public class QuizGenerationService {
 
     // 파일 결과를 잡에 반영하고 저장한다. 여러 가상 스레드가 같은 잡 객체를 바꾸고 저장하므로 잡 객체로 직렬화한다 —
     // 저장이 findById 후 갱신이라 락 없이는 늦게 저장한 스레드가 먼저 반영된 파일 결과를 덮어쓴다.
-    private void applyOutcome(QuizGenerationJob job, FileOutcome outcome) {
+    private void applyOutcome(QuizGenerationJob job, FileOutcome outcome, AtomicInteger savedProgress) {
         synchronized (job) {
             if (outcome.succeeded()) {
                 job.fileSucceeded(outcome.fileId());
@@ -345,6 +378,7 @@ public class QuizGenerationService {
                         e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
             }
             jobRepository.save(job);
+            savedProgress.set(job.getProgress());
         }
     }
 
@@ -369,7 +403,8 @@ public class QuizGenerationService {
     // 라우터가 정한 경로로 파일 하나의 커맨드를 만든다 — 예외는 파일 실패 정책이 받는다 (DEV-422)
     // 세마포어는 LLM 리프 호출에서만 잡는다. 파일 처리 전체를 감싸면 안에서 다시 퍼밋을 잡는 CLUSTER·PDF 경로와
     // 중첩되어 바깥이 퍼밋을 전부 쥔 채 안쪽을 기다리는 데드락이 난다. WHOLE_FILE 은 리프가 이 호출 자체라 여기서 잡는다.
-    private RouteResult generateByRoute(GenerationRoute route, Content content) {
+    // 진행률은 단계 경로만 신호를 보낸다 — 다른 경로는 파일 종료 때만 오른다 (DEV-655)
+    private RouteResult generateByRoute(GenerationRoute route, Content content, StagedProgress progress) {
         return switch (route) {
             case WHOLE_FILE -> RouteResult.of(limiter.run(() -> llmClient.generateQuizCommands(models.generation(),
                     quizSource(content), "")));
@@ -382,7 +417,7 @@ public class QuizGenerationService {
             // 단계 경로만 청크=주제 구조를 함께 돌려준다 — 퀴즈는 주제·개념 ID 를 태깅한 채 펼쳐지고, 구조는 폴더와 함께 저장된다
             case STAGED -> {
                 logDroppedNotionImages(content);
-                StagedGeneration generation = stagedGenerator.generate(content);
+                StagedGeneration generation = stagedGenerator.generate(content, progress);
                 yield new RouteResult(generation.quizzes(), generation.topics());
             }
         };
