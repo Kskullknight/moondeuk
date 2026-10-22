@@ -1,11 +1,13 @@
 package kr.moondeuk.api.review.report.application;
 
 import kr.moondeuk.api.review.report.domain.FolderReport;
+import kr.moondeuk.api.review.report.domain.FolderReportCompletedEvent;
 import kr.moondeuk.api.review.report.domain.FolderReportRepository;
 import kr.moondeuk.api.review.report.repository.FolderReportQueryReader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
@@ -17,6 +19,7 @@ import java.util.List;
 // 전체를 한 트랜잭션으로 묶지 않는다: 시작 경쟁의 uk 충돌이 묶인 트랜잭션 전체를 롤백시키기 때문.
 // 각 저장은 저장소 기본 트랜잭션으로 돌고, 중복 시작은 uk(folder_id, cycle_no)가 한 행으로 막는다.
 // 실패는 삼킨다(채점 204 불변, DEV-528의 reschedule과 같은 계약) — 놓친 완료는 다음 채점이 복구한다.
+// 완료는 조건부 UPDATE 로 한 번만 전이되고, 전이에 성공한 호출만 완료 사건을 발행한다(DEV-632 — 푸시 중복 방지).
 @Service
 public class FolderReportTracker {
 
@@ -24,13 +27,16 @@ public class FolderReportTracker {
 
     private final FolderReportRepository folderReportRepository;
     private final FolderReportQueryReader reader;
+    private final ApplicationEventPublisher eventPublisher;
     private final Instant launchAt;
 
     public FolderReportTracker(FolderReportRepository folderReportRepository,
                                FolderReportQueryReader reader,
+                               ApplicationEventPublisher eventPublisher,
                                @Value("${app.report.launch-at}") String launchAt) {
         this.folderReportRepository = folderReportRepository;
         this.reader = reader;
+        this.eventPublisher = eventPublisher;
         this.launchAt = Instant.parse(launchAt);
     }
 
@@ -60,8 +66,12 @@ public class FolderReportTracker {
             // 초 단위 절삭 — review_log.reviewed_at(timestamp, 소수초 없음)과 정밀도를 맞춘다.
             // 안 맞추면 방금 저장한 메모리 periodStart(마이크로초)가 DB 행보다 미래가 돼
             // 완료 직후 같은 초의 풀이가 다음 회독 판정에서 빠진다.
-            folderReportRepository.save(inProgress.complete(
-                    Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)));
+            boolean completed = folderReportRepository.completeIfInProgress(inProgress.getId(),
+                    Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
+            if (completed) {
+                eventPublisher.publishEvent(new FolderReportCompletedEvent(
+                        inProgress.getId(), folderId, inProgress.getCycleNo()));
+            }
         }
     }
 

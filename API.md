@@ -1047,6 +1047,23 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ---
 
+#### 푸시: 바퀴 완료 알림 (서버 → 클라이언트)
+**바퀴 완료 푸시**(DEV-632) — 회독이 완료돼 리포트가 열리면 폴더 주인에게 알림을 **리포트당 1회** 보낸다.
+API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, Android `FCM` 토큰)로 오는 푸시 계약이다.
+- 수신거부(`PUT /api/push/reminder-setting` `enabled=false`)면 보내지 않는다 — 리마인더와 같은 토글.
+- 문구: 제목 `📬 {폴더명(20자 초과 시 말줄임)} 1바퀴 완주!`, 본문 `이번 바퀴 리포트가 도착했어요. 지금 열어보세요`
+
+| 키 | 값 | 설명 |
+|---|---|---|
+| type | `report_ready` | 딥링크 라우팅 키(리마인더의 `reminder_review` 등과 같은 위치) |
+| folderId | string | 리포트의 폴더 ID |
+| reportId | string | `GET /api/reviews/reports/{reportId}` 로 열 리포트 ID |
+
+- iOS(APNs): `aps.alert` 밖 **최상위 커스텀 키**로 `type`·`folderId`·`reportId`.
+- Android(FCM): data-only 메시지의 `data` 에 `type`·`title`·`body`·`folderId`·`reportId` — 클라가 배너를 그린다(DEV-594).
+
+---
+
 ### 3.5 퀴즈·폴더 관리 (Quiz Folders)
 
 퀴즈 생성(3.4)이 만든 **폴더와 퀴즈를 관리**한다. 모든 엔드포인트는 인증(Bearer JWT)이 필요하고, 폴더 소유자가 아니면 **403**, 폴더가 없거나 삭제되었으면 **404** 를 반환한다.

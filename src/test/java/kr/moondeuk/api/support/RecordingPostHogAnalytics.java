@@ -19,7 +19,11 @@ public class RecordingPostHogAnalytics extends PostHogAnalytics {
     public record ReminderSentEvent(String memberId, String deeplinkType, String kind) {
     }
 
+    public record ReportReadySentEvent(String memberId, String folderId, String reportId, int cycleNo) {
+    }
+
     private final List<ReminderSentEvent> reminderSents = new CopyOnWriteArrayList<>();
+    private final List<ReportReadySentEvent> reportReadySents = new CopyOnWriteArrayList<>();
 
     public RecordingPostHogAnalytics() {
         super(Optional.empty(), new PostHogProperties(null, "https://us.i.posthog.com", "test"));
@@ -31,10 +35,29 @@ public class RecordingPostHogAnalytics extends PostHogAnalytics {
         super.reminderSent(memberId, deeplinkType, kind); // 운영 경로(no-op) 보존
     }
 
+    // 바퀴 완료 푸시(DEV-632) — reminder_sent(type=report_ready)로 발행된다
+    @Override
+    public void reportReadySent(String memberId, String folderId, String reportId, int cycleNo) {
+        reportReadySents.add(new ReportReadySentEvent(memberId, folderId, reportId, cycleNo));
+        super.reportReadySent(memberId, folderId, reportId, cycleNo);
+    }
+
     // --- 테스트 관찰 ---
 
     public void reset() {
         reminderSents.clear();
+        reportReadySents.clear();
+    }
+
+    public long reportReadySentCount(String memberId) {
+        return reportReadySents.stream().filter(e -> e.memberId().equals(memberId)).count();
+    }
+
+    public ReportReadySentEvent lastReportReadySent(String memberId) {
+        return reportReadySents.stream()
+                .filter(e -> e.memberId().equals(memberId))
+                .reduce((first, second) -> second)
+                .orElseThrow(() -> new AssertionError("report_ready 계측 기록 없음: " + memberId));
     }
 
     public long reminderSentCount(String memberId, String kind) {

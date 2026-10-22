@@ -3,7 +3,9 @@ package kr.moondeuk.api.review.report.repository;
 import kr.moondeuk.api.review.report.domain.FolderReport;
 import kr.moondeuk.api.review.report.domain.FolderReportRepository;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -20,6 +22,12 @@ public class FolderReportRepositoryImpl implements FolderReportRepository {
     public FolderReport save(FolderReport report) {
         jpa.save(FolderReportJpaEntity.from(report));
         return report;
+    }
+
+    @Override
+    @Transactional
+    public boolean completeIfInProgress(String reportId, Instant completedAt) {
+        return jpa.completeIfInProgress(reportId, completedAt) == 1;
     }
 
     @Override
