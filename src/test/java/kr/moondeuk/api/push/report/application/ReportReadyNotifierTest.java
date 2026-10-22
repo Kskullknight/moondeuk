@@ -52,13 +52,13 @@ class ReportReadyNotifierTest {
     }
 
     @Test
-    void 완료된_리포트의_폴더_주인_토큰마다_report_ready_알림을_보낸다() {
+    void 완료된_리포트의_폴더_주인_토큰마다_report_알림을_보낸다() {
         tokenStore.tokens.put("m1", List.of(fcmToken("m1", "a"), apnsToken("m1", "b")));
 
         notifier().onReportCompleted(EVENT);
 
         assertThat(sender.sent).extracting(s -> s.token().token()).containsExactly("a", "b");
-        assertThat(sender.sent).allSatisfy(s -> assertThat(s.message().deeplinkType()).isEqualTo("report_ready"));
+        assertThat(sender.sent).allSatisfy(s -> assertThat(s.message().deeplinkType()).isEqualTo("report"));
     }
 
     @Test
@@ -121,7 +121,7 @@ class ReportReadyNotifierTest {
     }
 
     @Test
-    void 발송하면_reminder_sent를_report_ready_타입으로_기록한다() {
+    void 발송하면_reminder_sent를_report_타입으로_기록한다() {
         tokenStore.tokens.put("m1", List.of(fcmToken("m1", "a")));
 
         notifier().onReportCompleted(EVENT);

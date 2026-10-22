@@ -12,13 +12,13 @@ class ApnsAlertSenderPayloadTest {
 
     @Test
     void APNs_alert_페이로드에_extras가_최상위_커스텀_키로_들어간다() {
-        ReminderMessage message = new ReminderMessage("제목", "본문", "report_ready",
+        ReminderMessage message = new ReminderMessage("제목", "본문", "report",
                 Map.of("folderId", "f1", "reportId", "r1"));
 
         Map<String, Object> payload = ApnsAlertSender.payload(message);
 
         assertThat(payload)
-                .containsEntry("type", "report_ready")
+                .containsEntry("type", "report")
                 .containsEntry("folderId", "f1")
                 .containsEntry("reportId", "r1")
                 .containsKey("aps");

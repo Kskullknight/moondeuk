@@ -17,13 +17,13 @@ class FcmNotificationSenderMessageTest {
 
     @Test
     void FCM_data에_extras가_들어간다() {
-        ReminderMessage message = new ReminderMessage("제목", "본문", "report_ready",
+        ReminderMessage message = new ReminderMessage("제목", "본문", "report",
                 Map.of("folderId", "f1", "reportId", "r1"));
 
         Map<String, String> data = data(FcmNotificationSender.message(TOKEN, message));
 
         assertThat(data)
-                .containsEntry("type", "report_ready")
+                .containsEntry("type", "report")
                 .containsEntry("title", "제목")
                 .containsEntry("body", "본문")
                 .containsEntry("folderId", "f1")

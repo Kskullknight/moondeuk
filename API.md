@@ -1055,7 +1055,7 @@ API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, A
 
 | 키 | 값 | 설명 |
 |---|---|---|
-| type | `report_ready` | 딥링크 라우팅 키(리마인더의 `reminder_review` 등과 같은 위치) |
+| type | `report` | 딥링크 라우팅 키(리마인더의 `reminder_review` 등과 같은 위치). 탭하면 **리포트 탭 목록**으로 간다(iOS·AOS) |
 | folderId | string | 리포트의 폴더 ID |
 | reportId | string | `GET /api/reviews/reports/{reportId}` 로 열 리포트 ID |
 

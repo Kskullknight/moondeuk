@@ -65,7 +65,7 @@ class FolderReportPushApiTest extends AbstractApiIntegrationTest {
         ReminderMessage message = recordingSender.lastMessageTo(memberId);
         String reportId = jdbcTemplate.queryForObject(
                 "SELECT report_id FROM folder_report WHERE folder_id = ?", String.class, folder.getId());
-        assertThat(message.deeplinkType()).isEqualTo("report_ready");
+        assertThat(message.deeplinkType()).isEqualTo("report");
         assertThat(message.extras())
                 .containsEntry("folderId", folder.getId())
                 .containsEntry("reportId", reportId);

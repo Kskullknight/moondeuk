@@ -33,7 +33,7 @@ import java.util.Optional;
 @Component
 public class ReportReadyNotifier {
 
-    static final String DEEPLINK_TYPE = "report_ready";
+    static final String DEEPLINK_TYPE = "report";
     private static final int FOLDER_NAME_MAX = 20;
 
     private final ReportPushTargetReader targetReader;
