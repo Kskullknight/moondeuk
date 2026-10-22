@@ -49,7 +49,7 @@ public class PostHogAnalytics {
         capture(memberId, "reminder_sent", Map.of("type", deeplinkType, "kind", kind));
     }
 
-    // 바퀴 완료 푸시(DEV-632) — 리마인더 대시보드와 한 이벤트로 보도록 reminder_sent 에 싣는다.
+    // 회독 완료 푸시(DEV-632) — 리마인더 대시보드와 한 이벤트로 보도록 reminder_sent 에 싣는다.
     public void reportReadySent(String memberId, String folderId, String reportId, int cycleNo) {
         capture(memberId, "reminder_sent", Map.of(
                 "type", "report",

@@ -19,7 +19,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * 바퀴 완료 푸시 (DEV-632) — 리포트가 열리면 폴더 주인에게 리포트 딥링크 알림을 보낸다. 리마인더 센더 재사용.
+ * 회독 완료 푸시 (DEV-632) — 리포트가 열리면 폴더 주인에게 리포트 딥링크 알림을 보낸다. 리마인더 센더 재사용.
  *
  * <ul>
  *   <li>한 리포트에 최대 1회 — 중복 방지는 발행 쪽 책임(완료 전이에 성공한 호출만 사건을 낸다).
@@ -27,6 +27,7 @@ import java.util.Optional;
  *   <li>@Async — APNs/FCM 왕복이 채점 204 응답에 얹히지 않게 한다. 실패는 삼킨다(채점·완료는 이미 커밋됨).</li>
  *   <li>수신거부(reminder_setting.enabled=false)면 보내지 않는다 — 리마인더와 같은 토글.</li>
  *   <li>토큰 단위 실패 격리 — 한 기기 실패가 다른 기기 발송을 막지 않는다.</li>
+ *   <li>건너뜀·발송 결과를 info 로 남긴다 — 실기기에서 "안 왔다"가 서버 미발송인지 기기 미표시인지 로그로 가른다.</li>
  * </ul>
  */
 @Slf4j
@@ -68,25 +69,30 @@ public class ReportReadyNotifier {
         }
         Optional<ReportPushTarget> found = targetReader.findByFolderId(event.folderId());
         if (found.isEmpty()) {
+            log.info("리포트 완료 푸시 건너뜀(폴더 없음): reportId={} folderId={}", event.reportId(), event.folderId());
             return; // 그사이 폴더가 지워졌다
         }
         ReportPushTarget target = found.get();
         if (!reminderStore.reminderEnabled(target.memberId())) {
+            log.info("리포트 완료 푸시 건너뜀(수신거부): reportId={} memberId={}", event.reportId(), target.memberId());
             return;
         }
         List<PushToken> tokens = tokenStore.findAllByMemberId(target.memberId());
         if (tokens.isEmpty()) {
+            log.info("리포트 완료 푸시 건너뜀(토큰 없음): reportId={} memberId={}", event.reportId(), target.memberId());
             return;
         }
         ReminderMessage message = new ReminderMessage(
-                "📬 " + shorten(target.folderName()) + " 1바퀴 완주!",
-                "이번 바퀴 리포트가 도착했어요. 지금 열어보세요",
+                "📬 " + shorten(target.folderName()) + " " + event.cycleNo() + "회독 완주!",
+                "이번 회독 리포트가 도착했어요. 지금 열어보세요",
                 DEEPLINK_TYPE,
                 Map.of("folderId", event.folderId(), "reportId", event.reportId()));
         analytics.reportReadySent(target.memberId(), event.folderId(), event.reportId(), event.cycleNo());
         for (PushToken token : tokens) {
             sendTo(token, message);
         }
+        log.info("리포트 완료 푸시 처리: reportId={} memberId={} cycleNo={} tokens={}",
+                event.reportId(), target.memberId(), event.cycleNo(), tokens.size());
     }
 
     private void sendTo(PushToken token, ReminderMessage message) {
@@ -95,7 +101,9 @@ public class ReportReadyNotifier {
                 continue;
             }
             try {
-                if (!sender.send(token, message)) {
+                if (sender.send(token, message)) {
+                    log.info("리포트 완료 푸시 발송: memberId={} kind={}", token.memberId(), token.kind());
+                } else {
                     tokenStore.deleteOwned(token.memberId(), token.token());
                     log.info("무효 푸시 토큰 정리: memberId={} kind={}", token.memberId(), token.kind());
                 }

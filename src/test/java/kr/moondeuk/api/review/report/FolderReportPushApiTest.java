@@ -28,7 +28,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-// DEV-632: 바퀴가 완료되면(folder_report 완료) 폴더 주인에게 리포트 딥링크 푸시를 한 번 보낸다.
+// DEV-632: 회독이 완료되면(folder_report 완료) 폴더 주인에게 리포트 딥링크 푸시를 한 번 보낸다.
 // 테스트 컨텍스트는 @Async 를 요청 스레드에서 돌리므로(ApiTestConfig) 채점 응답 직후 발송이 관찰된다.
 class FolderReportPushApiTest extends AbstractApiIntegrationTest {
 
@@ -53,7 +53,7 @@ class FolderReportPushApiTest extends AbstractApiIntegrationTest {
     }
 
     @Test
-    void 마지막_퀴즈를_풀어_바퀴가_완료되면_알림을_한번_보낸다() throws Exception {
+    void 마지막_퀴즈를_풀어_회독이_완료되면_알림을_한번_보낸다() throws Exception {
         String token = memberWithFcmToken();
         String memberId = subjectOf(token);
         QuizFolder folder = seedFolder(memberId, 2);
@@ -72,7 +72,7 @@ class FolderReportPushApiTest extends AbstractApiIntegrationTest {
     }
 
     @Test
-    void 바퀴가_완료되지_않은_채점은_알림을_보내지_않는다() throws Exception {
+    void 회독이_완료되지_않은_채점은_알림을_보내지_않는다() throws Exception {
         String token = memberWithFcmToken();
         String memberId = subjectOf(token);
         QuizFolder folder = seedFolder(memberId, 2);
@@ -83,7 +83,7 @@ class FolderReportPushApiTest extends AbstractApiIntegrationTest {
     }
 
     @Test
-    void 완료된_바퀴에서_더_풀어도_알림을_다시_보내지_않는다() throws Exception {
+    void 완료된_회독에서_더_풀어도_알림을_다시_보내지_않는다() throws Exception {
         String token = memberWithFcmToken();
         String memberId = subjectOf(token);
         QuizFolder folder = seedFolder(memberId, 2);

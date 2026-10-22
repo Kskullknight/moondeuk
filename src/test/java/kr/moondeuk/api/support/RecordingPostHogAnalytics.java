@@ -35,7 +35,7 @@ public class RecordingPostHogAnalytics extends PostHogAnalytics {
         super.reminderSent(memberId, deeplinkType, kind); // 운영 경로(no-op) 보존
     }
 
-    // 바퀴 완료 푸시(DEV-632) — reminder_sent(type=report)로 발행된다
+    // 회독 완료 푸시(DEV-632) — reminder_sent(type=report)로 발행된다
     @Override
     public void reportReadySent(String memberId, String folderId, String reportId, int cycleNo) {
         reportReadySents.add(new ReportReadySentEvent(memberId, folderId, reportId, cycleNo));

@@ -26,7 +26,7 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
-// DEV-632: 바퀴 완료(folder_report 완료) 푸시 — 리마인더 센더 재사용, 수신거부 존중, 딥링크는 리포트 화면.
+// DEV-632: 회독 완료(folder_report 완료) 푸시 — 리마인더 센더 재사용, 수신거부 존중, 딥링크는 리포트 화면.
 class ReportReadyNotifierTest {
 
     static final FolderReportCompletedEvent EVENT = new FolderReportCompletedEvent("r1", "f1", 2);
@@ -146,9 +146,27 @@ class ReportReadyNotifierTest {
     void 제목에_폴더명을_싣는다() {
         tokenStore.tokens.put("m1", List.of(fcmToken("m1", "a")));
 
+        notifier().onReportCompleted(new FolderReportCompletedEvent("r1", "f1", 1));
+
+        assertThat(sender.sent.get(0).message().title()).isEqualTo("📬 생물학 1단원 1회독 완주!");
+    }
+
+    @Test
+    void 제목에_회독_차수를_싣는다() {
+        tokenStore.tokens.put("m1", List.of(fcmToken("m1", "a")));
+
+        notifier().onReportCompleted(new FolderReportCompletedEvent("r1", "f1", 3));
+
+        assertThat(sender.sent.get(0).message().title()).isEqualTo("📬 생물학 1단원 3회독 완주!");
+    }
+
+    @Test
+    void 본문은_회독_리포트_도착_문구다() {
+        tokenStore.tokens.put("m1", List.of(fcmToken("m1", "a")));
+
         notifier().onReportCompleted(EVENT);
 
-        assertThat(sender.sent.get(0).message().title()).contains("생물학 1단원");
+        assertThat(sender.sent.get(0).message().body()).isEqualTo("이번 회독 리포트가 도착했어요. 지금 열어보세요");
     }
 
     @Test
