@@ -46,15 +46,16 @@ public class FolderReportQueryReader {
         return count.intValue();
     }
 
-    /** 폴더의 가장 이른 회독 풀이 시각(DEV-659) — 첫 회독의 periodStart. 회독 풀이(source IS NOT NULL)만 보고,
-     *  삭제 표시 퀴즈도 포함한다(폴더를 처음 푼 시각이라 뒤에 지워져도 바뀌지 않는다 — 집계와 같은 기준).
-     *  회독 풀이가 없으면 empty. */
-    public Optional<Instant> firstSolvedAt(String folderId) {
+    /** after(exclusive) 이후 폴더의 가장 이른 회독 풀이 시각(DEV-659) — 각 회독의 periodStart.
+     *  회독 풀이(source IS NOT NULL)만 보고, 삭제 표시 퀴즈도 포함한다(처음 푼 시각이라 뒤에 지워져도 바뀌지 않는다 —
+     *  집계와 같은 기준). 회독 풀이가 없으면 empty. */
+    public Optional<Instant> firstSolvedAfter(String folderId, Instant after) {
         Object min = entityManager
                 .createNativeQuery("SELECT MIN(rl.reviewed_at) FROM review_log rl "
                         + "JOIN quiz q ON q.quiz_id = rl.quiz_id "
-                        + "WHERE q.folder_id = :folderId AND rl.source IS NOT NULL")
+                        + "WHERE q.folder_id = :folderId AND rl.source IS NOT NULL AND rl.reviewed_at > :after")
                 .setParameter("folderId", folderId)
+                .setParameter("after", utcWallClock(after))
                 .getSingleResult();
         return min == null ? Optional.empty() : Optional.of(toInstant(min));
     }
@@ -66,7 +67,7 @@ public class FolderReportQueryReader {
         Number count = (Number) entityManager
                 .createNativeQuery("SELECT COUNT(DISTINCT rl.quiz_id) FROM review_log rl "
                         + "JOIN quiz q ON q.quiz_id = rl.quiz_id "
-                        // 시작 경계는 exclusive — periodStart = 직전 completedAt 이라 같은 시각 행은 직전 회독 몫
+                        // 시작 경계는 exclusive — from = 직전 completedAt 이라 같은 시각 행은 직전 회독 몫
                         + "WHERE q.folder_id = :folderId AND q.is_deleted = 0 "
                         + "AND rl.source IS NOT NULL AND rl.reviewed_at > :from")
                 .setParameter("folderId", folderId)

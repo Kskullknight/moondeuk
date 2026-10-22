@@ -161,6 +161,17 @@ class FolderReportQueryApiTest extends AbstractApiIntegrationTest {
                 .andExpect(jsonPath("$.correctCount").value(3));
     }
 
+    // 이후 회독도 집계 하한은 periodStart(그 회독의 첫 풀이)가 아니라 직전 완료 시각 — 첫 풀이 행이 exclusive 경계에 빠지지 않는다
+    @Test
+    void 이후_회독_집계는_periodStart가_아니라_직전_완료_시각부터다() throws Exception {
+        Seed seed = seedCompletedCycle("sub-report-second-window");
+        String secondReportId = seedSecondCycle(seed, Instant.parse("2026-10-15T01:00:00Z"));
+
+        detail(seed.token, secondReportId)
+                .andExpect(jsonPath("$.totalCount").value(4))
+                .andExpect(jsonPath("$.habit.periodDays").value(6));
+    }
+
     @Test
     void 습관_지표는_풀이한_날짜를_중복_없이_센다() throws Exception {
         Seed seed = seedCompletedCycle("sub-report-habit");
@@ -337,12 +348,16 @@ class FolderReportQueryApiTest extends AbstractApiIntegrationTest {
 
     /** 2회독(기간 10-13~10-20): q1만 오답, 나머지 정답 → 4 중 3 정답, 주제A 1/2. */
     private String seedSecondCycle(Seed seed) {
+        return seedSecondCycle(seed, COMPLETED_AT);
+    }
+
+    private String seedSecondCycle(Seed seed, Instant periodStart) {
         saveLog(seed.quizzes.get(0).getId(), Grade.AGAIN, Instant.parse("2026-10-15T01:00:00Z"),
                 wrongChoiceOf(seed.quizzes.get(0)));
         saveLog(seed.quizzes.get(1).getId(), Grade.GOOD, Instant.parse("2026-10-15T02:00:00Z"), null);
         saveLog(seed.quizzes.get(2).getId(), Grade.GOOD, Instant.parse("2026-10-16T01:00:00Z"), null);
         saveLog(seed.quizzes.get(3).getId(), Grade.GOOD, Instant.parse("2026-10-16T02:00:00Z"), null);
-        FolderReport second = FolderReport.start(seed.folderId, 2, COMPLETED_AT)
+        FolderReport second = FolderReport.start(seed.folderId, 2, periodStart)
                 .complete(Instant.parse("2026-10-20T00:00:00Z"));
         folderReportRepository.save(second);
         return second.getId();

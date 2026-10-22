@@ -111,20 +111,113 @@ class FolderReportCompletionApiTest extends AbstractApiIntegrationTest {
         assertThat(rows).isZero();
     }
 
+    // DEV-659: 이후 회독도 직전 완료 시각이 아니라 그 회독의 첫 회독 풀이 시각부터 — 회독 사이 쉰 날은 기간이 아니다
     @Test
-    void 직전_리포트가_있으면_그_완료_시각이_기간_시작이다() throws Exception {
+    void 이후_회독은_직전_완료_뒤_첫_회독_풀이_시각이_기간_시작이다() throws Exception {
         String token = login("sub-cycle-chain");
         QuizFolder folder = seedFolder(subjectOf(token), 2);
         Instant firstCompletedAt = Instant.parse("2026-10-10T03:00:00Z");
-        folderReportRepository.save(FolderReport
-                .start(folder.getId(), 1, Instant.parse("2026-10-01T00:00:00Z"))
-                .complete(firstCompletedAt));
+        saveCompletedCycle(folder, 1, Instant.parse("2026-10-01T00:00:00Z"), firstCompletedAt);
 
         grade(token, folder.getQuizzes().get(0).getId());
 
         FolderReport inProgress = folderReportRepository.findInProgress(folder.getId()).orElseThrow();
         assertThat(inProgress.getCycleNo()).isEqualTo(2);
-        assertThat(inProgress.getPeriodStart()).isEqualTo(firstCompletedAt);
+        assertThat(inProgress.getPeriodStart()).isAfter(firstCompletedAt);
+        assertThat(inProgress.getPeriodStart()).isEqualTo(cycleSolvedAtAfter(folder, firstCompletedAt));
+    }
+
+    @Test
+    void 세_번째_회독도_직전_회독_완료_뒤_첫_풀이부터_시작한다() throws Exception {
+        String token = login("sub-cycle-third");
+        QuizFolder folder = seedFolder(subjectOf(token), 2);
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        Instant secondCompletedAt = now.minus(6, ChronoUnit.DAYS);
+        saveCompletedCycle(folder, 1, now.minus(12, ChronoUnit.DAYS), now.minus(9, ChronoUnit.DAYS));
+        saveCompletedCycle(folder, 2, now.minus(8, ChronoUnit.DAYS), secondCompletedAt);
+        Instant thirdFirstSolvedAt = now.minus(3, ChronoUnit.DAYS);
+        saveCycleLog(folder.getQuizzes().get(0).getId(), thirdFirstSolvedAt);
+
+        grade(token, folder.getQuizzes().get(1).getId());
+
+        String reportId = jdbcTemplate.queryForObject(
+                "SELECT report_id FROM folder_report WHERE folder_id = ? AND cycle_no = 3 AND completed_at IS NOT NULL",
+                String.class, folder.getId());
+        mockMvc.perform(get("/api/reviews/reports/" + reportId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.periodStart").value(thirdFirstSolvedAt.toString()))
+                .andExpect(jsonPath("$.totalCount").value(2))
+                .andExpect(jsonPath("$.habit.periodDays").value(4))
+                .andExpect(jsonPath("$.habit.solvedDays").value(2));
+    }
+
+    @Test
+    void 회독_사이에_쉰_날은_습관_기간에_포함되지_않는다() throws Exception {
+        String token = login("sub-cycle-rest-gap");
+        QuizFolder folder = seedFolder(subjectOf(token), 2);
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        saveCompletedCycle(folder, 1, now.minus(8, ChronoUnit.DAYS), now.minus(5, ChronoUnit.DAYS));
+        saveCycleLog(folder.getQuizzes().get(0).getId(), now.minus(1, ChronoUnit.DAYS));
+
+        grade(token, folder.getQuizzes().get(1).getId());
+
+        String reportId = jdbcTemplate.queryForObject(
+                "SELECT report_id FROM folder_report WHERE folder_id = ? AND cycle_no = 2 AND completed_at IS NOT NULL",
+                String.class, folder.getId());
+        mockMvc.perform(get("/api/reviews/reports/" + reportId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.habit.periodDays").value(2))
+                .andExpect(jsonPath("$.habit.solvedDays").value(2));
+    }
+
+    @Test
+    void 이후_회독_판정은_여전히_직전_완료_시각_이후_풀이를_센다() throws Exception {
+        String token = login("sub-cycle-window");
+        QuizFolder folder = seedFolder(subjectOf(token), 2);
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        Instant firstCompletedAt = now.minus(5, ChronoUnit.DAYS);
+        saveCompletedCycle(folder, 1, now.minus(8, ChronoUnit.DAYS), firstCompletedAt);
+        saveCycleLog(folder.getQuizzes().get(0).getId(), firstCompletedAt.minus(1, ChronoUnit.DAYS));
+
+        grade(token, folder.getQuizzes().get(1).getId());
+
+        FolderReport inProgress = folderReportRepository.findInProgress(folder.getId()).orElseThrow();
+        assertThat(inProgress.getCycleNo()).isEqualTo(2);
+    }
+
+    @Test
+    void 직전_완료와_같은_초의_풀이는_다음_회독_시작점이_되지_않는다() throws Exception {
+        String token = login("sub-cycle-same-second");
+        QuizFolder folder = seedFolder(subjectOf(token), 2);
+        Instant firstCompletedAt = Instant.now().minus(2, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        saveCompletedCycle(folder, 1, firstCompletedAt.minus(3, ChronoUnit.DAYS), firstCompletedAt);
+        saveCycleLog(folder.getQuizzes().get(0).getId(), firstCompletedAt);
+
+        grade(token, folder.getQuizzes().get(1).getId());
+
+        FolderReport inProgress = folderReportRepository.findInProgress(folder.getId()).orElseThrow();
+        assertThat(inProgress.getCycleNo()).isEqualTo(2);
+        assertThat(inProgress.getPeriodStart()).isAfter(firstCompletedAt);
+    }
+
+    @Test
+    void 구채점_기록은_다음_회독_시작점이_되지_않는다() throws Exception {
+        String token = login("sub-cycle-legacy-next");
+        QuizFolder folder = seedFolder(subjectOf(token), 2);
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        Instant firstCompletedAt = now.minus(5, ChronoUnit.DAYS);
+        saveCompletedCycle(folder, 1, now.minus(8, ChronoUnit.DAYS), firstCompletedAt);
+        Instant legacyAt = now.minus(2, ChronoUnit.DAYS);
+        reviewLogRepository.save(ReviewLog.reconstitute(UUID.randomUUID().toString(),
+                folder.getQuizzes().get(0).getId(), Grade.GOOD, 0, legacyAt, null, null));
+
+        grade(token, folder.getQuizzes().get(0).getId());
+
+        FolderReport inProgress = folderReportRepository.findInProgress(folder.getId()).orElseThrow();
+        assertThat(inProgress.getPeriodStart()).isAfter(legacyAt);
+        assertThat(inProgress.getPeriodStart()).isEqualTo(cycleSolvedAtAfter(folder, firstCompletedAt));
     }
 
     // DEV-659: 첫 회독은 출시 시각 설정값이 아니라 그 폴더의 첫 회독 풀이 시각부터
@@ -193,10 +286,20 @@ class FolderReportCompletionApiTest extends AbstractApiIntegrationTest {
 
     // reviewed_at 은 UTC 벽시계 timestamp — JVM 기본 타임존(KST)으로 읽히지 않게 LocalDateTime 으로 받아 UTC 로 해석
     private Instant firstCycleSolvedAt(QuizFolder folder) {
+        return cycleSolvedAtAfter(folder, Instant.EPOCH);
+    }
+
+    private Instant cycleSolvedAtAfter(QuizFolder folder, Instant after) {
         return jdbcTemplate.queryForObject(
                 "SELECT MIN(rl.reviewed_at) FROM review_log rl JOIN quiz q ON q.quiz_id = rl.quiz_id "
-                        + "WHERE q.folder_id = ? AND rl.source IS NOT NULL",
-                java.time.LocalDateTime.class, folder.getId()).toInstant(java.time.ZoneOffset.UTC);
+                        + "WHERE q.folder_id = ? AND rl.source IS NOT NULL AND rl.reviewed_at > ?",
+                java.time.LocalDateTime.class, folder.getId(),
+                java.time.LocalDateTime.ofInstant(after, java.time.ZoneOffset.UTC))
+                .toInstant(java.time.ZoneOffset.UTC);
+    }
+
+    private void saveCompletedCycle(QuizFolder folder, int cycleNo, Instant periodStart, Instant completedAt) {
+        folderReportRepository.save(FolderReport.start(folder.getId(), cycleNo, periodStart).complete(completedAt));
     }
 
     private void saveCycleLog(String quizId, Instant reviewedAt) {
