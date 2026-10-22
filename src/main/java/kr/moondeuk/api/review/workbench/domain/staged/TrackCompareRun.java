@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 import kr.moondeuk.api.review.generation.application.staged.RouteStage;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome;
@@ -64,6 +65,18 @@ public record TrackCompareRun(
         next.removeIf(existing -> existing.index() == pair.index());
         next.add(pair);
         next.sort(Comparator.comparingInt(ChunkPair::index));
+        return new TrackCompareRun(runId, memberId, fileId, fileName, label, status, cacheHit, chunkCount, next,
+                error, createdAt, finishedAt);
+    }
+
+    // on 쪽 청크 결과를 한꺼번에 바꾼다 — 단어장 파일 단위 선택(DEV-658)처럼 청크를 가로지르는 후처리용. 순서·개수는 유지해야 한다
+    public TrackCompareRun mapOn(UnaryOperator<List<ChunkOutcome>> mapper) {
+        List<ChunkOutcome> mapped = mapper.apply(chunks.stream().map(ChunkPair::on).toList());
+        List<ChunkPair> next = new ArrayList<>(chunks.size());
+        for (int i = 0; i < chunks.size(); i++) {
+            ChunkPair pair = chunks.get(i);
+            next.add(new ChunkPair(pair.index(), pair.text(), pair.pages(), pair.off(), mapped.get(i)));
+        }
         return new TrackCompareRun(runId, memberId, fileId, fileName, label, status, cacheHit, chunkCount, next,
                 error, createdAt, finishedAt);
     }

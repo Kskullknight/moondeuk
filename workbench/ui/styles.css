@@ -299,11 +299,12 @@ th { color: var(--muted); font-weight: 500; font-size: 12px; }
 #tab-rotation .rt-pdfs { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin: 8px 0; }
 #tab-rotation .rt-pdfs iframe { width: 100%; height: 80vh; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 
-/* 트랙 비교 탭 (DEV-630) — 트랙 5색, 청크 행 4열(원문 | 트랙 | off | on), 좁은 화면은 한 열 */
-#tab-track { --t-fact: #6ea8fe; --t-process: #f0a35e; --t-rule: #b48cff; --t-quant: #5ed3c8; --t-scenario: #ff8fa3; }
+/* 트랙 비교 탭 (DEV-630) — 트랙 6색(VOCAB DEV-658), 청크 행 4열(원문 | 트랙 | off | on), 좁은 화면은 한 열 */
+#tab-track { --t-fact: #6ea8fe; --t-process: #f0a35e; --t-rule: #b48cff; --t-quant: #5ed3c8; --t-scenario: #ff8fa3; --t-vocab: #9bd36a; }
 #tab-track .tc-track { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid currentColor; }
 #tab-track .t-FACT { color: var(--t-fact); } #tab-track .t-PROCESS { color: var(--t-process); } #tab-track .t-RULE { color: var(--t-rule); }
 #tab-track .t-QUANTITATIVE { color: var(--t-quant); } #tab-track .t-SCENARIO { color: var(--t-scenario); }
+#tab-track .t-VOCAB { color: var(--t-vocab); }
 #tab-track .tc-track.fallback { border-style: dashed; }
 #tab-track .badge.RUNNING { color: var(--warn); border-color: var(--warn); }
 #tab-track .badge.COMPLETED { color: var(--ok); border-color: var(--ok); }

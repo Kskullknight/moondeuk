@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -36,6 +37,7 @@ import kr.moondeuk.api.review.generation.application.staged.TrackPromptDefaults;
 import kr.moondeuk.api.review.generation.application.staged.TrackRouting;
 import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome;
+import kr.moondeuk.api.review.generation.domain.staged.VocabQuizAssembler;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -176,6 +178,9 @@ public class TrackCompareService {
                         .thenAccept(pair -> registry.update(runId, run -> run.withPair(pair))));
             }
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+            // 단어장 청크(DEV-658) — 운영 경로처럼 on 쪽 단어 항목을 파일 전체에서 100개로 골라 문항을 채운다(off 는 현행 그대로)
+            long seed = VocabQuizAssembler.seedOf(content.getId());
+            registry.update(runId, run -> run.mapOn(on -> VocabQuizAssembler.apply(on, Set.of(), seed)));
 
             TrackCompareRun completed = registry.update(runId, run -> run.completed(clock.instant()));
             log.info("트랙 비교 완료 [runId={}, chunks={}, cacheHit={}, summary={}]", runId, completed.chunks().size(),

@@ -84,12 +84,12 @@ public final class LlmSchemas {
             }
             """;
 
-    // 단계 파이프라인 청크 지식 유형 분류(DEV-630) — knowledgeType 은 KnowledgeType 상수 5종 enum 으로 묶어 범위 밖 값을 막는다.
+    // 단계 파이프라인 청크 지식 유형 분류(DEV-630) — knowledgeType 은 KnowledgeType 상수(5종 + VOCAB, DEV-658) enum 으로 묶어 범위 밖 값을 막는다.
     public static final String STAGED_ROUTE_SCHEMA = """
             {
               "type": "object",
               "properties": {
-                "knowledgeType": {"type": "string", "enum": ["FACT", "PROCESS", "RULE", "QUANTITATIVE", "SCENARIO"],
+                "knowledgeType": {"type": "string", "enum": ["FACT", "PROCESS", "RULE", "QUANTITATIVE", "SCENARIO", "VOCAB"],
                                   "description": "이 문서 조각의 지식 유형"},
                 "reason": {"type": "string", "description": "그 유형을 고른 근거 한 문장"}
               },

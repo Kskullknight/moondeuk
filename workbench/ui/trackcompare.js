@@ -13,8 +13,8 @@
   const loggedIn = () => !!api.getTokens()?.accessToken;
 
   const FILE_TYPES = ["PDF", "PPT", "PPTX", "DOC", "DOCX", "MD", "TXT"];
-  const TRACKS = ["FACT", "PROCESS", "RULE", "QUANTITATIVE", "SCENARIO"];
-  const TRACK_LABEL = { FACT: "팩트·매핑", PROCESS: "절차·메커니즘", RULE: "규정·기준", QUANTITATIVE: "계산·수식", SCENARIO: "시나리오" };
+  const TRACKS = ["FACT", "PROCESS", "RULE", "QUANTITATIVE", "SCENARIO", "VOCAB"];
+  const TRACK_LABEL = { FACT: "팩트·매핑", PROCESS: "절차·메커니즘", RULE: "규정·기준", QUANTITATIVE: "계산·수식", SCENARIO: "시나리오", VOCAB: "단어장" };
   const POLL_MS = 2000;
 
   let config = null;
@@ -136,9 +136,14 @@
   }
 
   /* ---------- 렌더 ---------- */
+  // 서버 ChunkOutcome.kept() 와 같은 규칙 — 판정이 없는 문항도 유지(VOCAB 템플릿 문항은 필터를 거치지 않아 판정이 없다, DEV-658)
   function keptOf(outcome) {
     if (!outcome || outcome.status !== "COMPLETED") return [];
-    return (outcome.verdicts || []).filter(v => v.keep).map(v => outcome.generated[v.quiz - 1]).filter(Boolean);
+    const verdicts = outcome.verdicts || [];
+    return (outcome.generated || []).filter((q, i) => {
+      const v = verdicts.find(x => x.quiz === i + 1);
+      return !v || v.keep;
+    });
   }
   function droppedOf(outcome) {
     if (!outcome) return [];
@@ -160,7 +165,9 @@
     }).join("");
     const kept = keptOf(outcome);
     const dropped = $("showDropped").checked ? droppedOf(outcome) : [];
-    return `<div class="tc-label">개념 ${outcome.concepts.length}</div><ol class="tc-concepts">${concepts}</ol>
+    const conceptLabel = outcome.vocab?.length
+      ? `파싱 단어 ${outcome.vocab.length} 중 선택 ${outcome.concepts.length}` : `개념 ${outcome.concepts.length}`;
+    return `<div class="tc-label">${conceptLabel}</div><ol class="tc-concepts">${concepts}</ol>
       <div class="tc-label">유지 문항 ${kept.length}${outcome.verdicts?.length ? ` / 생성 ${outcome.generated.length}` : ""}</div>
       <ol class="tc-quizzes">${kept.map(q => quizHtml(q)).join("")}${dropped.map(d => quizHtml(d.quiz, d.verdict)).join("")}</ol>`;
   }

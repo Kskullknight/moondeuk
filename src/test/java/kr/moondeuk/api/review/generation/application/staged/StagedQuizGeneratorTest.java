@@ -40,6 +40,7 @@ import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.FilterVerdic
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
 import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration;
 import kr.moondeuk.api.review.generation.domain.staged.StagedTranscription;
+import kr.moondeuk.api.review.generation.domain.staged.VocabEntry;
 import kr.moondeuk.api.review.generation.exception.ConceptExtractionEmptyException;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
@@ -437,4 +438,76 @@ class StagedQuizGeneratorTest {
                 any(), eq(progress));
         assertThat(reported).containsExactly(5, 45, 50);
     }
+
+    // 단어장(DEV-658) — 청크 러너는 VOCAB 청크에 단어 항목만 담고, 파일 단위로 100개를 골라 템플릿 문항을 만든다
+    private static ChunkOutcome vocab(int index, int from, int count) {
+        List<VocabEntry> entries = IntStream.range(from, from + count)
+                .mapToObj(i -> new VocabEntry("word" + i, "뜻" + i, "| word" + i + " | 뜻" + i + " |", List.of(), true))
+                .toList();
+        return new ChunkOutcome(index, ChunkStatus.COMPLETED, null, null, "단어장 " + index, "", List.of(), List.of(),
+                0, List.of(), List.of(), 1L, KnowledgeType.VOCAB, "단어표", entries);
+    }
+
+    @Test
+    void VOCAB_청크_문항은_파일_전체에서_100개로_제한된다() {
+        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL), any())).thenReturn(transcription("전사본"));
+        when(chunker.chunk(anyList(), any())).thenReturn(chunking(2));
+        runnerReturns(vocab(1, 0, 1500), vocab(2, 1500, 1500));
+
+        StagedGeneration generation = generator().generate(PDF);
+
+        assertThat(generation.quizzes()).hasSize(100);
+        assertThat(generation.topics()).extracting(Topic::seq).containsExactly(1, 2);
+        assertThat(generation.topics()).allSatisfy(topic -> assertThat(topic.quizzes()).hasSize(50));
+    }
+
+    @Test
+    void VOCAB이_아닌_청크_문항은_상한_없이_그대로다() {
+        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL), any())).thenReturn(transcription("전사본"));
+        when(chunker.chunk(anyList(), any())).thenReturn(chunking(2));
+        runnerReturns(vocab(1, 0, 300), completed(2, 150));
+
+        StagedGeneration generation = generator().generate(PDF);
+
+        assertThat(generation.quizzes()).hasSize(250);
+    }
+
+    @Test
+    void VOCAB_주제는_knowledge_type_VOCAB으로_저장된다() {
+        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL), any())).thenReturn(transcription("전사본"));
+        when(chunker.chunk(anyList(), any())).thenReturn(chunking(1));
+        runnerReturns(vocab(1, 0, 10));
+
+        StagedGeneration generation = generator().generate(PDF);
+
+        assertThat(generation.topics()).singleElement().satisfies(topic -> {
+            assertThat(topic.knowledgeType()).isEqualTo(KnowledgeType.VOCAB);
+            assertThat(topic.concepts()).hasSize(10);
+        });
+    }
+
+    @Test
+    void 같은_파일이면_VOCAB_선택과_보기가_매번_같다() {
+        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL), any())).thenReturn(transcription("전사본"));
+        when(chunker.chunk(anyList(), any())).thenReturn(chunking(1));
+        runnerReturns(vocab(1, 0, 500));
+
+        List<QuizCommand> first = generator().generate(PDF).quizzes();
+        List<QuizCommand> second = generator().generate(PDF).quizzes();
+
+        assertThat(second).extracting(QuizCommand::answer).containsExactlyElementsOf(
+                first.stream().map(QuizCommand::answer).toList());
+        assertThat(second).extracting(QuizCommand::choices).containsExactlyElementsOf(
+                first.stream().map(QuizCommand::choices).toList());
+    }
+
+    @Test
+    void VOCAB_항목이_보기를_못_만들_만큼_적으면_빈_퀴즈_예외다() {
+        when(transcribeStage.run(eq(PDF), any(), any(), eq(TRANSCRIBE_MODEL), any())).thenReturn(transcription("전사본"));
+        when(chunker.chunk(anyList(), any())).thenReturn(chunking(1));
+        runnerReturns(vocab(1, 0, 1));
+
+        assertThatThrownBy(() -> generator().generate(PDF)).isInstanceOf(NoValidQuizException.class);
+    }
 }
+

@@ -124,6 +124,19 @@ class TrackPromptDefaultsTest {
         }
 
         @Test
+        void route_시스템_프롬프트가_VOCAB_유형을_설명한다() {
+            assertThat(defaults.routeSystem()).contains("VOCAB").contains("단어").contains("뜻");
+        }
+
+        @Test
+        void VOCAB_개념_프롬프트는_단어마다_노드_하나로_단어와_뜻을_뽑게_한다() {
+            // LLM 폴백(파싱 실패 청크)은 개념 단계로 "단어: 뜻" 쌍을 받는다 — FACT 처럼 용어 묶음을 한 노드로 묶으면 쌍이 깨진다
+            KnowledgeTrackPrompts vocab = defaults.of(KnowledgeType.VOCAB);
+            assertThat(vocab.conceptSystem()).contains("단어 하나가 노드 하나").doesNotContain("노드 하나로 묶습니다");
+            assertThat(vocab.conceptUser()).contains("{document}");
+        }
+
+        @Test
         void route_사용자_프롬프트는_문서_자리표시자를_가진다() {
             assertThat(defaults.routeUser()).contains("{document}");
             assertThat(defaults.routeSystem()).contains("FACT").contains("PROCESS").contains("RULE")

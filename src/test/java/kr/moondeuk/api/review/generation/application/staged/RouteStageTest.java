@@ -74,6 +74,29 @@ class RouteStageTest {
         }
 
         @Test
+        void VOCAB_응답을_VOCAB으로_받는다() {
+            respond("""
+                    {"knowledgeType":"VOCAB","reason":"단어와 뜻 대응표"}
+                    """);
+
+            RouteStage.Result result = stage.run(DOCUMENT, SYSTEM, USER, MODEL, 1);
+
+            assertThat(result.knowledgeType()).isEqualTo(KnowledgeType.VOCAB);
+            assertThat(result.fallback()).isFalse();
+        }
+
+        @Test
+        void 스키마_enum에_VOCAB이_있다() {
+            respond("""
+                    {"knowledgeType":"FACT","reason":"R"}
+                    """);
+
+            stage.run(DOCUMENT, SYSTEM, USER, MODEL, 1);
+
+            assertThat(llmClient.structuredSchemas).singleElement().asString().contains("VOCAB");
+        }
+
+        @Test
         void 대소문자_공백이_달라도_받아들인다() {
             respond("""
                     {"knowledgeType":" process ","reason":"R"}

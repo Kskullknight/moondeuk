@@ -46,6 +46,7 @@ import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.ChunkStatus;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.FilterVerdict;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
+import kr.moondeuk.api.review.generation.domain.staged.VocabEntry;
 import kr.moondeuk.api.review.topic.domain.KnowledgeType;
 import kr.moondeuk.api.review.workbench.application.staged.TrackCompareService.StartTrackCompare;
 import kr.moondeuk.api.review.workbench.domain.staged.TrackCompareRun;
@@ -115,6 +116,15 @@ class TrackCompareServiceTest {
                 List.of(new Concept(1, "개념 " + index, "정의")), generated, 0, verdicts, List.of(), 1L, type, reason);
     }
 
+    private static ChunkOutcome vocabOutcome(int index, int from, int count) {
+        List<VocabEntry> entries = new ArrayList<>();
+        for (int i = from; i < from + count; i++) {
+            entries.add(new VocabEntry("word" + i, "뜻" + i, "| word" + i + " | 뜻" + i + " |", List.of(), true));
+        }
+        return new ChunkOutcome(index, ChunkStatus.COMPLETED, null, null, "단어장 " + index, "", List.of(), List.of(),
+                0, List.of(), List.of(), 1L, KnowledgeType.VOCAB, "단어표", entries);
+    }
+
     private void stubOff(int index, ChunkOutcome outcome) {
         when(runner.run(eq(index), anyString(), anyList(), any(), any(), any(), anyInt(), any(), isNull()))
                 .thenReturn(outcome);
@@ -182,6 +192,20 @@ class TrackCompareServiceTest {
             assertThat(summary.fallbackCount()).isEqualTo(1);
             assertThat(summary.offQuizzes()).isEqualTo(2);
             assertThat(summary.onQuizzes()).isEqualTo(3);
+        }
+
+        @Test
+        void 트랙_비교_on_결과에_VOCAB_100개_선택이_반영된다() {
+            // 단어장(DEV-658) — on 쪽 VOCAB 청크 항목을 파일 전체에서 100개로 골라 문항을 만든다. off 는 현행 그대로
+            stubOff(1, outcome(1, ChunkStatus.COMPLETED, null, null, 0));
+            stubOff(2, outcome(2, ChunkStatus.COMPLETED, null, null, 0));
+            stubOn(1, vocabOutcome(1, 0, 300));
+            stubOn(2, vocabOutcome(2, 300, 300));
+
+            TrackCompareRun run = startAndGet(false);
+
+            assertThat(run.summary().onQuizzes()).isEqualTo(100);
+            assertThat(run.chunks()).allSatisfy(pair -> assertThat(pair.on().kept()).hasSize(50));
         }
 
         @Test

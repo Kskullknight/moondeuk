@@ -2,6 +2,7 @@ package kr.moondeuk.api.review.generation.application.staged;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -19,6 +20,7 @@ import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.ChunkStatus;
 import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration;
 import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration.Topic;
+import kr.moondeuk.api.review.generation.domain.staged.VocabQuizAssembler;
 import kr.moondeuk.api.review.generation.exception.ConceptExtractionEmptyException;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -27,7 +29,8 @@ import lombok.extern.slf4j.Slf4j;
 
 // 운영 STAGED 경로(DEV-627): 워크벤치 단계 파이프라인과 같은 꼬리(문장 청킹 → 청크별 개념·생성·필터)를 실제 생성 잡에 붙인다.
 // 입력은 형식별로 한 덩어리 텍스트가 된다 — pdf·ppt·doc·docx 는 창 전사본(쪽마다 <<<PAGE n>>>, docx 는 PdfSlicingService 가 렌더),
-// md·txt(노션 포함)는 원문 그대로(쪽 구분 없음 → 근거 쪽수 빈 목록). 옵션·프롬프트는 2026-10-16 실험 기본값, 문항 수 상한·전사 캐시 없음.
+// md·txt(노션 포함)는 원문 그대로(쪽 구분 없음 → 근거 쪽수 빈 목록). 옵션·프롬프트는 2026-10-16 실험 기본값, 문항 수 상한·전사 캐시 없음
+// — 단, 단어장(VOCAB) 청크 문항은 파일당 VocabQuizAssembler.LIMIT(100)개(DEV-658).
 // 청크 실패는 그 청크만 빠지고(StagedChunkRunner 가 FAILED 로 격리), 남은 문항이 없을 때만 파일 실패. 리미터 퍼밋은 단계 리프가 잡는다 —
 // 여기서 잡은 채 청크를 기다리면 데드락이다.
 @Slf4j
@@ -84,6 +87,8 @@ public class StagedQuizGenerator {
                     options.keepPerConcept(), routing, progress), executor));
         }
         List<ChunkOutcome> outcomes = futures.stream().map(CompletableFuture::join).toList();
+        // 단어장 청크(DEV-658)는 청크 러너가 단어 항목만 담았다 — 파일 전체에서 100개를 골라 템플릿 문항으로 채운다
+        outcomes = VocabQuizAssembler.apply(outcomes, Set.of(), VocabQuizAssembler.seedOf(content.getId()));
         return assemble(content, chunking, outcomes);
     }
 

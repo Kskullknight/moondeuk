@@ -24,8 +24,17 @@ public record ChunkOutcome(
         List<LlmCallRecord> calls,
         long durationMs,
         KnowledgeType knowledgeType,
-        String routeReason
+        String routeReason,
+        List<VocabEntry> vocab
 ) {
+
+    // VOCAB 이 아닌 청크 — 단어 항목 없음
+    public ChunkOutcome(int index, ChunkStatus status, String stage, String error, String title, String learningGoal,
+                        List<Concept> concepts, List<GeneratedQuiz> generated, int dropped, List<FilterVerdict> verdicts,
+                        List<LlmCallRecord> calls, long durationMs, KnowledgeType knowledgeType, String routeReason) {
+        this(index, status, stage, error, title, learningGoal, concepts, generated, dropped, verdicts, calls, durationMs,
+                knowledgeType, routeReason, List.of());
+    }
 
     // 라우터 off — 지식 유형·분류 사유 없음
     public ChunkOutcome(int index, ChunkStatus status, String stage, String error, String title, String learningGoal,
@@ -94,6 +103,7 @@ public record ChunkOutcome(
         generated = generated == null ? List.of() : List.copyOf(generated);
         verdicts = verdicts == null ? List.of() : List.copyOf(verdicts);
         calls = calls == null ? List.of() : List.copyOf(calls);
+        vocab = vocab == null ? List.of() : List.copyOf(vocab);
     }
 
     public static ChunkOutcome running(int index) {

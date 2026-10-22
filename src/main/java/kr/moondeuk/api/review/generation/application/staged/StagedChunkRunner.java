@@ -20,6 +20,8 @@ import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.FilterVerdict;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
 import kr.moondeuk.api.review.generation.domain.staged.EvidenceLocator;
+import kr.moondeuk.api.review.generation.domain.staged.VocabEntry;
+import kr.moondeuk.api.review.generation.domain.staged.VocabParser;
 import kr.moondeuk.api.review.topic.domain.KnowledgeType;
 import lombok.extern.slf4j.Slf4j;
 
@@ -29,6 +31,7 @@ import lombok.extern.slf4j.Slf4j;
 // 어느 단계에서 실패해도 그때까지의 산출물·호출 기록을 남기고 그 청크만 FAILED(stage·error). 개념 0개는 SKIPPED(생성·필터 호출 없음).
 // routing 이 있으면 맨 앞에 route(지식 유형 분류, DEV-630)를 돌려 그 트랙 묶음으로 개념·생성 프롬프트와 필터 규칙표를 바꾼다.
 // route 는 실패해도 PROCESS(현행 프롬프트)로 폴백하므로 청크를 실패시키지 않는다. routing 이 null 이면 현행 그대로.
+// route 가 VOCAB(단어장, DEV-658)이면 개념·생성·필터 대신 단어·뜻 파싱만 하고 문항은 파일 단위(VocabQuizAssembler)로 미룬다.
 @Slf4j
 @Component
 public class StagedChunkRunner {
@@ -40,6 +43,8 @@ public class StagedChunkRunner {
     public static final int GENERATE_BATCH_CONCEPTS = 10;
     // 진행률 스텝 수 — 개념·생성·필터 (DEV-655)
     private static final int STEPS = 3;
+    // VOCAB 청크에서 코드 파싱 항목이 이보다 적으면 형식을 못 읽은 것으로 보고 개념 단계(LLM)로 단어·뜻 쌍을 뽑는다(DEV-658)
+    static final int VOCAB_MIN_PARSED = 5;
 
     private final ConceptStage conceptStage;
     private final GenerateStage generateStage;
@@ -97,6 +102,14 @@ public class StagedChunkRunner {
             prompts = track.applyTo(prompts);
             excludedRules = track.excludedFilterRules();
             ruleOverrides = track.filterRuleOverrides();
+        }
+        if (knowledgeType == KnowledgeType.VOCAB) {
+            // 진행률(DEV-655) — 단어장 청크는 개념·생성·필터를 돌지 않으므로 끝날 때 청크 몫 3스텝을 한꺼번에 알린다
+            try {
+                return runVocab(index, text, sentences, prompts, models, calls, routeReason, start);
+            } finally {
+                progress.stepsDone(STEPS);
+            }
         }
         String stage = STAGE_CONCEPT;
         String title = null;
@@ -159,6 +172,47 @@ public class StagedChunkRunner {
         } finally {
             progress.stepsDone(Math.max(0, STEPS - stepsReported.sum()));
         }
+    }
+
+    // 단어장 청크(DEV-658) — 개념·생성·필터를 돌지 않고 단어·뜻을 코드로 파싱해 vocab 에 담는다(근거 행마다 쪽수). 문항은 파일 단위로
+    // VocabQuizAssembler 가 만든다. 파싱 항목이 VOCAB_MIN_PARSED 개 미만이면 VOCAB 개념 프롬프트로 "단어: 뜻" 을 뽑는다(LLM 폴백) —
+    // 폴백이 비면 파싱 결과를 쓴다. 항목이 하나도 없으면 SKIPPED, 폴백 호출이 실패하면 concept 단계 FAILED
+    private ChunkOutcome runVocab(int index, String text, List<Fragment> sentences, StagedPrompts prompts,
+                                  StagedModels models, List<LlmCallRecord> calls, String routeReason, long start) {
+        List<VocabEntry> entries = VocabParser.parse(text).stream()
+                .map(entry -> entry.located(EvidenceLocator.locate(entry.evidence(), sentences)))
+                .toList();
+        String title = rangeTitle(entries);
+        String learningGoal = null;
+        if (entries.size() < VOCAB_MIN_PARSED) {
+            try {
+                ConceptStage.Result concept = conceptStage.run(text, prompts, models.concept(), null, index);
+                calls.add(concept.call());
+                List<VocabEntry> extracted = VocabParser.fromConcepts(concept.concepts(), sentences);
+                if (!extracted.isEmpty()) {
+                    entries = extracted;
+                    title = concept.title();
+                    learningGoal = concept.learningGoal();
+                }
+            } catch (Exception e) {
+                log.warn("단계 파이프라인 단어장 폴백 실패 [chunk={}]", index, e);
+                return new ChunkOutcome(index, ChunkStatus.FAILED, STAGE_CONCEPT, describe(e), title, learningGoal,
+                        List.of(), List.of(), 0, List.of(), calls, elapsed(start), KnowledgeType.VOCAB, routeReason,
+                        entries);
+            }
+        }
+        ChunkStatus status = entries.isEmpty() ? ChunkStatus.SKIPPED : ChunkStatus.COMPLETED;
+        log.info("단계 파이프라인 단어장 [chunk={}, entries={}, status={}]", index, entries.size(), status);
+        return new ChunkOutcome(index, status, null, null, title, learningGoal, List.of(), List.of(), 0, List.of(),
+                calls, elapsed(start), KnowledgeType.VOCAB, routeReason, entries);
+    }
+
+    // 파싱한 단어장 청크 제목 — 첫 단어 ~ 마지막 단어(개념 단계가 없어 모델 제목이 없다). 항목이 없으면 null(저장 단계가 "주제 n")
+    private static String rangeTitle(List<VocabEntry> entries) {
+        if (entries.isEmpty()) {
+            return null;
+        }
+        return entries.get(0).term() + " ~ " + entries.get(entries.size() - 1).term();
     }
 
     // 개념을 GENERATE_BATCH_CONCEPTS 개씩 나눠 묶음마다 생성 → 필터를 병렬로 돈다. 한 번에 84문항(개념 28 × 3)을 요청한 생성 호출이

@@ -14,6 +14,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.ChunkStatus;
+import kr.moondeuk.api.review.generation.domain.staged.VocabEntry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.topic.domain.KnowledgeType;
 import kr.moondeuk.api.support.FakeLlmClient;
@@ -323,6 +324,164 @@ class StagedChunkRunnerTest {
             // then
             assertThat(outcome.status()).isEqualTo(ChunkStatus.SKIPPED);
             assertThat(reported).containsExactly(100);
+        }
+    }
+
+    // 단어장 청크(DEV-658) — route 가 VOCAB 이면 개념·생성·필터 LLM 을 돌리지 않고 단어·뜻을 코드로 파싱해 결과에 담는다.
+    // 문항은 파일 단위로 VocabQuizAssembler 가 만든다(여기서는 항목만). 파싱 항목이 VOCAB_MIN_PARSED 개 미만이면 개념 단계(LLM)로 쌍을 뽑는다
+    @Nested
+    class VOCAB_트랙 {
+
+        private static final String TABLE = """
+                | 번호 | 단어 | 뜻 |
+                |---:|---|---|
+                | 1 | a | 하나의 |
+                | 2 | abandon | 버리다 |
+                | 3 | able | 할 수 있는 |
+                | 4 | aboard | 배로 |
+                | 5 | abort | 유산하다 |
+                | 6 | about | -에 대하여 |
+                """;
+        private static final List<Fragment> TABLE_SENTENCES = TABLE.lines()
+                .map(line -> new Fragment(0, 0, "p3", line))
+                .toList();
+        private static final String LOOSE = """
+                abandon
+                  [동] 버리다, 포기하다
+                  He abandoned the car.
+                absent
+                  [형] 부재의
+                """;
+        private static final List<Fragment> LOOSE_SENTENCES = LOOSE.lines()
+                .map(line -> new Fragment(0, 0, "p7", line))
+                .toList();
+
+        @BeforeEach
+        void routeVocab() {
+            respond(RouteStage.SCHEMA_NAME, """
+                    {"knowledgeType":"VOCAB","reason":"단어와 뜻 대응표"}
+                    """);
+        }
+
+        @Test
+        void VOCAB_청크는_개념_생성_필터_LLM을_부르지_않는다() {
+            runner.run(1, TABLE, TABLE_SENTENCES, prompts, MODELS, null, 3, 1, TrackRouting.from(trackDefaults));
+
+            assertThat(promptsOf("concepts")).isEmpty();
+            assertThat(promptsOf("quizzes_with_evidence")).isEmpty();
+            assertThat(promptsOf("quiz_filter")).isEmpty();
+        }
+
+        @Test
+        void VOCAB_청크는_파싱한_항목을_결과에_담는다() {
+            ChunkOutcome outcome = runner.run(1, TABLE, TABLE_SENTENCES, prompts, MODELS, null, 3, 1,
+                    TrackRouting.from(trackDefaults));
+
+            assertThat(outcome.status()).isEqualTo(ChunkStatus.COMPLETED);
+            assertThat(outcome.vocab()).extracting(VocabEntry::term)
+                    .containsExactly("a", "abandon", "able", "aboard", "abort", "about");
+            assertThat(outcome.vocab().get(1).meaning()).isEqualTo("버리다");
+            assertThat(outcome.vocab().get(1).evidence()).isEqualTo("| 2 | abandon | 버리다 |");
+            assertThat(outcome.vocab().get(1).pages()).containsExactly(3);
+            // 문항은 파일 단위 선택이 만든다 — 청크 러너 단계에서는 비어 있다
+            assertThat(outcome.generated()).isEmpty();
+        }
+
+        @Test
+        void VOCAB_청크도_끝나면_청크_몫_3스텝을_알린다() {
+            // 진행률(DEV-655) — 개념·생성·필터를 돌지 않아도 청크 1개 몫(50→100)을 채운다
+            List<Integer> reported = new java.util.ArrayList<>();
+            StagedProgress progress = new StagedProgress(reported::add);
+            progress.prepared();
+            progress.chunked(1);
+            reported.clear();
+
+            runner.run(1, TABLE, TABLE_SENTENCES, prompts, MODELS, null, 3, 1, TrackRouting.from(trackDefaults),
+                    progress);
+
+            assertThat(reported).containsExactly(100);
+        }
+
+        @Test
+        void VOCAB_청크_결과에_지식_유형과_분류_사유가_남는다() {
+            ChunkOutcome outcome = runner.run(1, TABLE, TABLE_SENTENCES, prompts, MODELS, null, 3, 1,
+                    TrackRouting.from(trackDefaults));
+
+            assertThat(outcome.knowledgeType()).isEqualTo(KnowledgeType.VOCAB);
+            assertThat(outcome.routeReason()).isEqualTo("단어와 뜻 대응표");
+            assertThat(outcome.calls()).extracting(call -> call.kind()).containsExactly("route");
+        }
+
+        @Test
+        void VOCAB_청크_파싱_항목이_5개_미만이면_LLM으로_쌍을_뽑는다() {
+            respond("concepts", """
+                    {"title":"단어","learningGoal":"G","concepts":["abandon: 버리다, 포기하다","absent: 부재의"]}
+                    """);
+
+            ChunkOutcome outcome = runner.run(1, LOOSE, LOOSE_SENTENCES, prompts, MODELS, null, 3, 1,
+                    TrackRouting.from(trackDefaults));
+
+            assertThat(StagedChunkRunner.VOCAB_MIN_PARSED).isEqualTo(5);
+            assertThat(llmClient.structuredSystemPrompts.get(1))
+                    .isEqualTo(trackDefaults.of(KnowledgeType.VOCAB).conceptSystem());
+            assertThat(outcome.status()).isEqualTo(ChunkStatus.COMPLETED);
+            assertThat(outcome.vocab()).extracting(VocabEntry::term).containsExactly("abandon", "absent");
+            assertThat(outcome.vocab()).extracting(VocabEntry::meaning).containsExactly("버리다, 포기하다", "부재의");
+            assertThat(outcome.vocab().get(0).pages()).containsExactly(7);
+            assertThat(promptsOf("quizzes_with_evidence")).isEmpty();
+            assertThat(promptsOf("quiz_filter")).isEmpty();
+        }
+
+        @Test
+        void LLM_폴백_단어가_원문에_없으면_버린다() {
+            respond("concepts", """
+                    {"title":"단어","learningGoal":"G","concepts":["abandon: 버리다","zebra: 얼룩말"]}
+                    """);
+
+            ChunkOutcome outcome = runner.run(1, LOOSE, LOOSE_SENTENCES, prompts, MODELS, null, 3, 1,
+                    TrackRouting.from(trackDefaults));
+
+            assertThat(outcome.vocab()).extracting(VocabEntry::term).containsExactly("abandon");
+        }
+
+        @Test
+        void LLM_폴백이_비면_파싱한_항목을_그대로_쓴다() {
+            respond("concepts", """
+                    {"title":"단어","learningGoal":"G","concepts":[]}
+                    """);
+            String text = "abandon — 버리다\nabsent — 부재의";
+            List<Fragment> sentences = text.lines().map(line -> new Fragment(0, 0, "p2", line)).toList();
+
+            ChunkOutcome outcome = runner.run(1, text, sentences, prompts, MODELS, null, 3, 1,
+                    TrackRouting.from(trackDefaults));
+
+            assertThat(promptsOf("concepts")).hasSize(1);
+            assertThat(outcome.status()).isEqualTo(ChunkStatus.COMPLETED);
+            assertThat(outcome.vocab()).extracting(VocabEntry::term).containsExactly("abandon", "absent");
+        }
+
+        @Test
+        void LLM_폴백도_0개면_청크를_SKIPPED로_둔다() {
+            respond("concepts", """
+                    {"title":"단어","learningGoal":"G","concepts":[]}
+                    """);
+
+            ChunkOutcome outcome = runner.run(1, LOOSE, LOOSE_SENTENCES, prompts, MODELS, null, 3, 1,
+                    TrackRouting.from(trackDefaults));
+
+            assertThat(outcome.status()).isEqualTo(ChunkStatus.SKIPPED);
+            assertThat(outcome.knowledgeType()).isEqualTo(KnowledgeType.VOCAB);
+        }
+
+        @Test
+        void LLM_폴백_호출이_실패하면_청크를_FAILED로_둔다() {
+            llmClient.structuredErrors.put("concepts", new ArrayDeque<>(List.of(new IllegalStateException("boom"))));
+
+            ChunkOutcome outcome = runner.run(1, LOOSE, LOOSE_SENTENCES, prompts, MODELS, null, 3, 1,
+                    TrackRouting.from(trackDefaults));
+
+            assertThat(outcome.status()).isEqualTo(ChunkStatus.FAILED);
+            assertThat(outcome.stage()).isEqualTo("concept");
         }
     }
 
