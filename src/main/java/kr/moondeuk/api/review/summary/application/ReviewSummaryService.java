@@ -12,10 +12,12 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
-// 홈 요약(DEV-421): 오늘 완료/전체 카운트, 주간(월~일) 수행 여부, 연속 복습 일수.
+// 홈 요약(DEV-421): 오늘 완료/전체 카운트, 주간(월~일) 수행 여부·요일별 풀이 수(DEV-665), 연속 복습 일수.
 // 오늘 경계는 KST 자정 — today 큐(모레 0시, 오프라인 프리페치용)와 달리 "오늘" 문구 그대로
 // 오늘 due 만 센다. 전체 = due ∪ 오늘 채점(채점하면 due 가 미래로 밀려 due 집합에서 빠지므로 합집합).
 // 스트릭은 채점 기록이 있는 날만 잇는다 — due 0개였던 날의 유지는 과거 due 를 복원할 수 없어
@@ -46,18 +48,20 @@ public class ReviewSummaryService {
         total.addAll(reviewedToday);
 
         Instant historyStart = today.minusDays(HISTORY_DAYS).atStartOfDay(KST).toInstant();
-        Set<LocalDate> reviewedDates = reviewSummaryReader.reviewedAt(memberId, historyStart).stream()
-                .map(at -> LocalDate.ofInstant(at, KST))
-                .collect(Collectors.toSet());
+        // 채점 기록 행 수 = 풀이 수 — 복습 채점·회독 풀이 모두, 같은 퀴즈 재풀이도 1회씩(DEV-665)
+        Map<LocalDate, Long> countsByDate = reviewSummaryReader.reviewedAt(memberId, historyStart).stream()
+                .collect(Collectors.groupingBy(at -> LocalDate.ofInstant(at, KST), Collectors.counting()));
+        List<Integer> weekCounts = weekCounts(today, countsByDate);
 
         return new ReviewSummary(reviewedToday.size(), total.size(),
-                week(today, reviewedDates), streakDays(today, reviewedDates));
+                weekCounts.stream().map(count -> count > 0).toList(), weekCounts,
+                streakDays(today, countsByDate.keySet()));
     }
 
-    private List<Boolean> week(LocalDate today, Set<LocalDate> reviewedDates) {
+    private List<Integer> weekCounts(LocalDate today, Map<LocalDate, Long> countsByDate) {
         LocalDate monday = today.with(DayOfWeek.MONDAY);
-        return java.util.stream.IntStream.range(0, 7)
-                .mapToObj(i -> reviewedDates.contains(monday.plusDays(i)))
+        return IntStream.range(0, 7)
+                .mapToObj(i -> countsByDate.getOrDefault(monday.plusDays(i), 0L).intValue())
                 .toList();
     }
 
