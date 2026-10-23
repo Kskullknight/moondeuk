@@ -995,6 +995,17 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 집계 규칙: 정답 = `GOOD`·`EASY`(현 클라이언트는 객관식 정답→GOOD·오답→AGAIN 바이너리만 전송),
 퀴즈를 기간 내 여러 번 풀면 **마지막 풀이**가 정답 여부를 정한다. 삭제 표시 퀴즈 포함, 현재 active 여부 무관,
 모의고사 기록 제외(exam 은 `review_log` 를 쓰지 않음). 주제는 **정답률 낮은 순**.
+
+**열람 제한(DEV-671)** — 무료 회원은 계정에서 **가장 먼저 완주한 리포트 1개**만 `access=FULL`, 그 뒤 리포트는
+`access=TEASER` 다. 프리미엄은 전부 `FULL`.
+- 요금제는 **조회할 때마다** 판정한다(받을 당시 요금제를 기록하지 않음) — 프리미엄으로 바꾸면 무료일 때 받은 리포트도
+  `FULL`, 해지하면 프리미엄일 때 받은 리포트도 첫 리포트 외엔 다시 `TEASER`.
+- 첫 리포트는 `completedAt` 이 가장 이른 리포트(동률은 `reportId` 순). 삭제한 폴더의 리포트도 포함 — 폴더를 지워도
+  다음 리포트가 첫 리포트가 되지 않는다.
+- `TEASER` 응답은 화면 상단 재료만 채운다 — 폴더명·회독 번호·기간(`periodStart`·`completedAt`)·`readAt`·
+  `totalCount`·`correctCount`(정답률·문제 수)·`previous`(지난 회독 대비). `habit` 은 `null`, `topics`·`quizResults` 는
+  빈 배열 — 앱은 그 아래를 견본 화면으로 흐리게 그리고 카드뉴스를 건너뛴다. 열람 시 `readAt` 기록은 `FULL` 과 같다.
+- 리포트 목록(`GET /api/reviews/reports`)·회독 완료 푸시는 요금제와 무관하게 그대로다.
 - 인증: **필요**
 - 성공 상태코드: **200**
 
@@ -1008,13 +1019,14 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|---|
 | reportId·folderId·folderName·cycleNo | | 리포트 식별·폴더명·회독 번호 |
 | periodStart·completedAt·readAt | instant | 회독 기간과 최초 열람 시각. `periodStart` 는 **그 회독의 첫 회독 풀이 시각** — 첫 회독은 폴더의 첫 풀이(폴더 생성·기능 출시 시각이 아님), 이후는 직전 리포트 `completedAt` 뒤 첫 풀이라 회독 사이 쉰 날은 기간에 안 들어간다(DEV-659) |
-| access | string | 접근 수준 — 지금은 전원 `FULL`. 프리미엄 게이트(DEV-634) 도입 시 무료 2회차부터 `TEASER`(상세 마스킹) 추가 예정 |
-| totalCount·correctCount | int | 기간 내 풀린 퀴즈 수·그중 정답 수(마지막 풀이 기준) |
+| access | string | 접근 수준 — `FULL`(전체 공개) / `TEASER`(무료 회원의 계정 첫 리포트가 아님, `habit`·`topics`·`quizResults` 마스킹). 위 "열람 제한" 참고 |
+| totalCount·correctCount | int | 기간 내 풀린 퀴즈 수·그중 정답 수(마지막 풀이 기준). `TEASER` 도 보낸다 |
+| habit | object? | 습관 지표. `TEASER` 면 null |
 | habit.solvedDays·habit.periodDays | int | 회독 기간(KST 날짜) 중 이 폴더를 풀었던 날 수 / 기간 전체 일수 — "9일 중 8일을 풀었어요" |
 | habit.days[] | `{date, solvedCount}` | 기간의 모든 KST 날짜(`yyyy-MM-dd`, 오름차순, 안 푼 날은 0)와 그날 회독 풀이 수(재풀이 포함) — 인트로 습관 격자 |
-| topics[] | | 주제별 집계(정답률 낮은 순): `topicId`·`title`·`totalCount`·`correctCount`·`prevTotalCount`·`prevCorrectCount`(직전 회독, 첫 회독은 null). V18 이전 퀴즈(주제 없음)는 `topicId`·`title` null 한 묶음 |
-| quizResults[] | | 기간 내 풀린 **전체** 퀴즈의 시험지 리뷰 카드 재료(주제 상세 전체/틀린 탭용) — `topicId`·`conceptId`·`name`·`definition`·`quizId`·`question`·`choices[]`(선지 전문)·`answerNumber`(0-based 정답 번호)·`selectedChoice`(내가 고른 보기, 미전송은 null)·`correct`(마지막 풀이 정답 여부)·`evidenceSentence`. 주제 막대와 같은 순서 |
-| previous | object | 직전 회독 요약 `{ cycleNo, totalCount, correctCount }` — 히어로 델타 계산용. 첫 회독은 null |
+| topics[] | | `TEASER` 면 빈 배열. 주제별 집계(정답률 낮은 순): `topicId`·`title`·`totalCount`·`correctCount`·`prevTotalCount`·`prevCorrectCount`(직전 회독, 첫 회독은 null). V18 이전 퀴즈(주제 없음)는 `topicId`·`title` null 한 묶음 |
+| quizResults[] | | `TEASER` 면 빈 배열. 기간 내 풀린 **전체** 퀴즈의 시험지 리뷰 카드 재료(주제 상세 전체/틀린 탭용) — `topicId`·`conceptId`·`name`·`definition`·`quizId`·`question`·`choices[]`(선지 전문)·`answerNumber`(0-based 정답 번호)·`selectedChoice`(내가 고른 보기, 미전송은 null)·`correct`(마지막 풀이 정답 여부)·`evidenceSentence`. 주제 막대와 같은 순서 |
+| previous | object | 직전 회독 요약 `{ cycleNo, totalCount, correctCount }` — 히어로 델타 계산용. 첫 회독은 null. `TEASER` 도 보낸다 |
 
 응답 예시 (200)
 ```json
@@ -1036,6 +1048,18 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
       "answerNumber": 0, "selectedChoice": "스트로마", "correct": false,
       "evidenceSentence": "명반응은 틸라코이드 막에서 일어난다." }
   ],
+  "previous": { "cycleNo": 1, "totalCount": 16, "correctCount": 9 }
+}
+```
+
+응답 예시 (200, `TEASER` — 무료 회원의 두 번째 이후 리포트)
+```json
+{
+  "reportId": "r-2", "folderId": "f-1", "folderName": "생명과학 3단원", "cycleNo": 2,
+  "periodStart": "2026-10-13T00:00:00Z", "completedAt": "2026-10-20T07:00:00Z", "readAt": null,
+  "access": "TEASER",
+  "totalCount": 16, "correctCount": 11, "habit": null,
+  "topics": [], "quizResults": [],
   "previous": { "cycleNo": 1, "totalCount": 16, "correctCount": 9 }
 }
 ```

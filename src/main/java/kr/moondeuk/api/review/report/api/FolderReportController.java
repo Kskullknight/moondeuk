@@ -37,7 +37,8 @@ public class FolderReportController {
 
     @Operation(summary = "리포트 상세",
             description = "기간 내 풀이 기록을 집계해 주제별 정답률(낮은 순)·약점 개념·습관 지표·직전 회독 수치를 "
-                    + "반환한다. 처음 열람하면 read_at이 기록된다.")
+                    + "반환한다. 처음 열람하면 read_at이 기록된다. 무료 회원은 계정 첫 리포트만 access=FULL, "
+                    + "그 뒤는 TEASER 로 정답률·직전 회독 대비·기간만 보내고 습관·주제·문항은 뺀다(DEV-671).")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "리포트 상세", useReturnTypeSchema = true),
             @ApiResponse(responseCode = "403", description = "해당 리포트 소유자가 아님"),

@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -130,6 +131,8 @@ class FolderReportCompletionApiTest extends AbstractApiIntegrationTest {
     @Test
     void 세_번째_회독도_직전_회독_완료_뒤_첫_풀이부터_시작한다() throws Exception {
         String token = login("sub-cycle-third");
+        // 2회독부터는 무료면 TEASER(DEV-671)라 습관 지표가 빈다 — 기간 검증을 위해 프리미엄으로 본다
+        givePremium(subjectOf(token));
         QuizFolder folder = seedFolder(subjectOf(token), 2);
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         Instant secondCompletedAt = now.minus(6, ChronoUnit.DAYS);
@@ -155,6 +158,8 @@ class FolderReportCompletionApiTest extends AbstractApiIntegrationTest {
     @Test
     void 회독_사이에_쉰_날은_습관_기간에_포함되지_않는다() throws Exception {
         String token = login("sub-cycle-rest-gap");
+        // 2회독부터는 무료면 TEASER(DEV-671)라 습관 지표가 빈다 — 기간 검증을 위해 프리미엄으로 본다
+        givePremium(subjectOf(token));
         QuizFolder folder = seedFolder(subjectOf(token), 2);
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         saveCompletedCycle(folder, 1, now.minus(8, ChronoUnit.DAYS), now.minus(5, ChronoUnit.DAYS));
@@ -314,5 +319,12 @@ class FolderReportCompletionApiTest extends AbstractApiIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"grade\":\"GOOD\",\"source\":\"APP\"}"))
                 .andExpect(status().isNoContent());
+    }
+
+    private void givePremium(String memberId) {
+        jdbcTemplate.update(
+                "INSERT INTO member_subscription (member_id, entitlement, store, environment, expires_at, updated_at) "
+                        + "VALUES (?, 'premium', 'APP_STORE', 'PRODUCTION', ?, ?)",
+                memberId, Timestamp.from(Instant.now().plus(30, ChronoUnit.DAYS)), Timestamp.from(Instant.now()));
     }
 }

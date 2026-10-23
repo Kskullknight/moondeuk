@@ -7,7 +7,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 // 리포트 상세(DEV-631) — 저장된 payload 없이 열 때 기간 내 풀이를 집계한 결과.
-// access는 프리미엄 게이트 자리(DEV-634) — 지금은 전원 FULL, 마스킹 도입 시 TEASER가 추가된다.
+// access=TEASER(DEV-671)면 상단(기간·정답률·직전 회독)만 — habit 은 null, topics·quizResults 는 빈 배열.
 public record FolderReportDetailResponse(
         String reportId,
         String folderId,
@@ -16,10 +16,12 @@ public record FolderReportDetailResponse(
         Instant periodStart,
         Instant completedAt,
         Instant readAt,
-        @Schema(description = "리포트 접근 수준. FULL=전체 공개, TEASER=무료 마스킹(DEV-634 예정)")
+        @Schema(description = "리포트 접근 수준. FULL=전체 공개, TEASER=무료 회원의 계정 첫 리포트가 아님"
+                + " — habit 은 null, topics·quizResults 는 빈 배열(정답률·직전 회독·기간은 그대로)")
         String access,
         int totalCount,
         int correctCount,
+        @Schema(description = "습관 지표. TEASER 면 null")
         Habit habit,
         List<TopicStat> topics,
         List<QuizResult> quizResults,

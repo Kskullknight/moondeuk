@@ -6,6 +6,7 @@ import kr.moondeuk.api.review.report.api.dto.FolderReportDetailResponse;
 import kr.moondeuk.api.review.report.api.dto.FolderReportListResponse;
 import kr.moondeuk.api.review.report.domain.FolderReport;
 import kr.moondeuk.api.review.report.domain.FolderReportRepository;
+import kr.moondeuk.api.review.report.domain.ReportAccess;
 import kr.moondeuk.api.review.report.exception.FolderReportAccessDeniedException;
 import kr.moondeuk.api.review.report.exception.FolderReportNotFoundException;
 import kr.moondeuk.api.review.report.repository.FolderReportQueryReader;
@@ -38,24 +39,26 @@ public class FolderReportQueryService {
 
     // 습관 지표의 "풀이한 날"은 사용자 체감 날짜 기준 — 서버는 UTC로 저장하므로 KST로 묶는다.
     private static final ZoneId USER_ZONE = ZoneId.of("Asia/Seoul");
-    private static final String ACCESS_FULL = "FULL";
 
     private final FolderReportRepository folderReportRepository;
     private final QuizFolderRepository quizFolderRepository;
     private final TopicRepository topicRepository;
     private final ConceptRepository conceptRepository;
     private final FolderReportQueryReader reader;
+    private final ReportAccessPolicy accessPolicy;
 
     public FolderReportQueryService(FolderReportRepository folderReportRepository,
                                     QuizFolderRepository quizFolderRepository,
                                     TopicRepository topicRepository,
                                     ConceptRepository conceptRepository,
-                                    FolderReportQueryReader reader) {
+                                    FolderReportQueryReader reader,
+                                    ReportAccessPolicy accessPolicy) {
         this.folderReportRepository = folderReportRepository;
         this.quizFolderRepository = quizFolderRepository;
         this.topicRepository = topicRepository;
         this.conceptRepository = conceptRepository;
         this.reader = reader;
+        this.accessPolicy = accessPolicy;
     }
 
     @Transactional(readOnly = true)
@@ -109,6 +112,10 @@ public class FolderReportQueryService {
         if (report.getReadAt() == null) {
             folderReportRepository.save(report.markRead(Instant.now()));
         }
+        // TEASER 는 상단(정답률·지난 회독 대비)만 — 습관·주제·문항은 아예 보내지 않는다(클라 블러만으로는 응답을 열어 우회 가능)
+        if (accessPolicy.decide(memberId, reportId) == ReportAccess.TEASER) {
+            return teaserResponse(report, folder, current, previous);
+        }
         return buildResponse(report, folder, current, previous);
     }
 
@@ -153,6 +160,20 @@ public class FolderReportQueryService {
 
     // --- 응답 조립 ---
 
+    private static FolderReportDetailResponse teaserResponse(FolderReport report, QuizFolder folder,
+                                                             Aggregation current, Optional<Aggregation> previous) {
+        return new FolderReportDetailResponse(report.getId(), folder.getId(), folder.getName(),
+                report.getCycleNo(), report.getPeriodStart(), report.getCompletedAt(), report.getReadAt(),
+                ReportAccess.TEASER.name(), current.totalCount(), current.correctCount(),
+                null, List.of(), List.of(), previousCycle(report, previous));
+    }
+
+    private static FolderReportDetailResponse.PreviousCycle previousCycle(FolderReport report,
+                                                                          Optional<Aggregation> previous) {
+        return previous.map(p -> new FolderReportDetailResponse.PreviousCycle(
+                report.getCycleNo() - 1, p.totalCount(), p.correctCount())).orElse(null);
+    }
+
     private FolderReportDetailResponse buildResponse(FolderReport report, QuizFolder folder,
                                                      Aggregation current, Optional<Aggregation> previous) {
         Map<String, String> topicTitles = topicRepository.findAllByFolderId(folder.getId()).stream()
@@ -185,11 +206,9 @@ public class FolderReportQueryService {
 
         return new FolderReportDetailResponse(report.getId(), folder.getId(), folder.getName(),
                 report.getCycleNo(), report.getPeriodStart(), report.getCompletedAt(), report.getReadAt(),
-                ACCESS_FULL, current.totalCount(), current.correctCount(),
+                ReportAccess.FULL.name(), current.totalCount(), current.correctCount(),
                 new FolderReportDetailResponse.Habit(current.solvedDays(), periodDays, days),
-                topics, quizResults,
-                previous.map(p -> new FolderReportDetailResponse.PreviousCycle(
-                        report.getCycleNo() - 1, p.totalCount(), p.correctCount())).orElse(null));
+                topics, quizResults, previousCycle(report, previous));
     }
 
     // 전체 퀴즈 결과 — 주제 상세의 전체/틀린 탭 재료. 주제 막대와 같은 순서(정답률 낮은 주제 먼저),
