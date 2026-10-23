@@ -241,6 +241,7 @@ class FolderReportCompletionApiTest extends AbstractApiIntegrationTest {
     @Test
     void 첫_회독_기간은_첫_풀이_날부터_완료_날까지다() throws Exception {
         String token = login("sub-cycle-period-days");
+        givePremium(subjectOf(token)); // 무료는 체험 전 TEASER 라 habit 이 없다(DEV-671 후속)
         QuizFolder folder = seedFolder(subjectOf(token), 2);
         Instant yesterday = Instant.now().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         saveCycleLog(folder.getQuizzes().get(0).getId(), yesterday);

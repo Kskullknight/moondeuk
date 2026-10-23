@@ -1,6 +1,7 @@
 package kr.moondeuk.api.member.application;
 
 import kr.moondeuk.api.review.report.domain.FolderReportRepository;
+import kr.moondeuk.api.review.report.domain.ReportFreeTrialRepository;
 import kr.moondeuk.api.review.topic.domain.ConceptRepository;
 import kr.moondeuk.api.review.topic.domain.TopicRepository;
 import kr.moondeuk.api.connection.repository.NotionConnectionJpaEntity;
@@ -72,6 +73,7 @@ public class MemberPurgeService {
     private final TopicRepository topicRepository;
     private final ConceptRepository conceptRepository;
     private final FolderReportRepository folderReportRepository;
+    private final ReportFreeTrialRepository reportFreeTrialRepository;
 
     @Transactional(readOnly = true)
     public List<Member> findExpired(Instant threshold) {
@@ -108,6 +110,7 @@ public class MemberPurgeService {
         conceptRepository.deleteAllByTopicIdIn(topicRepository.findIdsByFolderIdIn(folderIds));
         topicRepository.deleteAllByFolderIdIn(folderIds);
         folderReportRepository.deleteAllByFolderIdIn(folderIds);
+        reportFreeTrialRepository.deleteByMemberId(memberId);
         quizFolderJpaRepository.deleteAll(folders);
 
         // 2. 노션 연동 (페이지 → 연결 순, disconnect와 동일 순서)

@@ -7,8 +7,10 @@ import kr.moondeuk.api.review.report.api.dto.FolderReportListResponse;
 import kr.moondeuk.api.review.report.domain.FolderReport;
 import kr.moondeuk.api.review.report.domain.FolderReportRepository;
 import kr.moondeuk.api.review.report.domain.ReportAccess;
+import kr.moondeuk.api.review.report.domain.ReportFreeTrialRepository;
 import kr.moondeuk.api.review.report.exception.FolderReportAccessDeniedException;
 import kr.moondeuk.api.review.report.exception.FolderReportNotFoundException;
+import kr.moondeuk.api.review.report.exception.ReportFreeTrialUsedException;
 import kr.moondeuk.api.review.report.repository.FolderReportQueryReader;
 import kr.moondeuk.api.review.report.repository.FolderReportQueryReader.SolvedQuizRow;
 import kr.moondeuk.api.review.topic.domain.Concept;
@@ -46,19 +48,22 @@ public class FolderReportQueryService {
     private final ConceptRepository conceptRepository;
     private final FolderReportQueryReader reader;
     private final ReportAccessPolicy accessPolicy;
+    private final ReportFreeTrialRepository freeTrialRepository;
 
     public FolderReportQueryService(FolderReportRepository folderReportRepository,
                                     QuizFolderRepository quizFolderRepository,
                                     TopicRepository topicRepository,
                                     ConceptRepository conceptRepository,
                                     FolderReportQueryReader reader,
-                                    ReportAccessPolicy accessPolicy) {
+                                    ReportAccessPolicy accessPolicy,
+                                    ReportFreeTrialRepository freeTrialRepository) {
         this.folderReportRepository = folderReportRepository;
         this.quizFolderRepository = quizFolderRepository;
         this.topicRepository = topicRepository;
         this.conceptRepository = conceptRepository;
         this.reader = reader;
         this.accessPolicy = accessPolicy;
+        this.freeTrialRepository = freeTrialRepository;
     }
 
     @Transactional(readOnly = true)
@@ -91,16 +96,9 @@ public class FolderReportQueryService {
 
     @Transactional
     public FolderReportDetailResponse detail(String memberId, String reportId) {
-        FolderReport report = folderReportRepository.findById(reportId)
-                .orElseThrow(() -> new FolderReportNotFoundException(reportId));
+        FolderReport report = findOwnedCompleted(memberId, reportId);
         QuizFolder folder = quizFolderRepository.findById(report.getFolderId())
                 .orElseThrow(() -> new FolderReportNotFoundException(reportId));
-        if (!folder.isOwnedBy(memberId)) {
-            throw new FolderReportAccessDeniedException(reportId);
-        }
-        if (report.isInProgress()) {
-            throw new FolderReportNotFoundException(reportId);
-        }
 
         List<FolderReport> history = folderReportRepository.findAllByFolderId(report.getFolderId());
         Aggregation current = aggregate(report.getFolderId(), report.windowFrom(history), report.getCompletedAt());
@@ -113,10 +111,44 @@ public class FolderReportQueryService {
             folderReportRepository.save(report.markRead(Instant.now()));
         }
         // TEASER 는 상단(정답률·지난 회독 대비)만 — 습관·주제·문항은 아예 보내지 않는다(클라 블러만으로는 응답을 열어 우회 가능)
-        if (accessPolicy.decide(memberId, reportId) == ReportAccess.TEASER) {
-            return teaserResponse(report, folder, current, previous);
+        ReportAccessPolicy.Decision decision = accessPolicy.decide(memberId, reportId);
+        if (decision.access() == ReportAccess.TEASER) {
+            return teaserResponse(report, folder, current, previous, decision.trialAvailable());
         }
         return buildResponse(report, folder, current, previous);
+    }
+
+    /**
+     * 무료 1회 체험 — 이 리포트를 체험으로 기록하고 전체(FULL) 상세를 돌려준다. 회원당 한 번.
+     * 프리미엄은 기록 없이 상세만(체험을 아껴 둔다), 같은 리포트로 다시 부르면 그대로 상세(재시도 안전).
+     * 이미 다른 리포트에 썼으면 409 — 동시에 두 리포트로 부르면 PK 충돌로 하나만 남고 나머지는 409.
+     */
+    @Transactional
+    public FolderReportDetailResponse startFreeTrial(String memberId, String reportId) {
+        findOwnedCompleted(memberId, reportId);
+        if (!accessPolicy.isPremium(memberId)) {
+            freeTrialRepository.claim(memberId, reportId, Instant.now());
+            String trialReportId = freeTrialRepository.findReportId(memberId).orElseThrow();
+            if (!trialReportId.equals(reportId)) {
+                throw new ReportFreeTrialUsedException(reportId);
+            }
+        }
+        return detail(memberId, reportId);
+    }
+
+    /** 리포트 존재·소유·완료 확인. 삭제된 폴더의 리포트는 404. */
+    private FolderReport findOwnedCompleted(String memberId, String reportId) {
+        FolderReport report = folderReportRepository.findById(reportId)
+                .orElseThrow(() -> new FolderReportNotFoundException(reportId));
+        QuizFolder folder = quizFolderRepository.findById(report.getFolderId())
+                .orElseThrow(() -> new FolderReportNotFoundException(reportId));
+        if (!folder.isOwnedBy(memberId)) {
+            throw new FolderReportAccessDeniedException(reportId);
+        }
+        if (report.isInProgress()) {
+            throw new FolderReportNotFoundException(reportId);
+        }
+        return report;
     }
 
     // --- 집계 ---
@@ -161,10 +193,11 @@ public class FolderReportQueryService {
     // --- 응답 조립 ---
 
     private static FolderReportDetailResponse teaserResponse(FolderReport report, QuizFolder folder,
-                                                             Aggregation current, Optional<Aggregation> previous) {
+                                                             Aggregation current, Optional<Aggregation> previous,
+                                                             boolean trialAvailable) {
         return new FolderReportDetailResponse(report.getId(), folder.getId(), folder.getName(),
                 report.getCycleNo(), report.getPeriodStart(), report.getCompletedAt(), report.getReadAt(),
-                ReportAccess.TEASER.name(), current.totalCount(), current.correctCount(),
+                ReportAccess.TEASER.name(), trialAvailable, current.totalCount(), current.correctCount(),
                 null, List.of(), List.of(), previousCycle(report, previous));
     }
 
@@ -206,7 +239,7 @@ public class FolderReportQueryService {
 
         return new FolderReportDetailResponse(report.getId(), folder.getId(), folder.getName(),
                 report.getCycleNo(), report.getPeriodStart(), report.getCompletedAt(), report.getReadAt(),
-                ReportAccess.FULL.name(), current.totalCount(), current.correctCount(),
+                ReportAccess.FULL.name(), false, current.totalCount(), current.correctCount(),
                 new FolderReportDetailResponse.Habit(current.solvedDays(), periodDays, days),
                 topics, quizResults, previousCycle(report, previous));
     }

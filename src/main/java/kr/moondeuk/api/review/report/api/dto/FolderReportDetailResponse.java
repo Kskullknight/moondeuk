@@ -8,6 +8,7 @@ import java.util.List;
 
 // 리포트 상세(DEV-631) — 저장된 payload 없이 열 때 기간 내 풀이를 집계한 결과.
 // access=TEASER(DEV-671)면 상단(기간·정답률·직전 회독)만 — habit 은 null, topics·quizResults 는 빈 배열.
+// trialAvailable 이면 무료 1회 체험(POST .../{reportId}/free-trial)으로 이 리포트를 열 수 있다.
 public record FolderReportDetailResponse(
         String reportId,
         String folderId,
@@ -16,9 +17,12 @@ public record FolderReportDetailResponse(
         Instant periodStart,
         Instant completedAt,
         Instant readAt,
-        @Schema(description = "리포트 접근 수준. FULL=전체 공개, TEASER=무료 회원의 계정 첫 리포트가 아님"
+        @Schema(description = "리포트 접근 수준. FULL=전체 공개(프리미엄 또는 무료 체험한 리포트), TEASER=무료 회원의 그 밖의 리포트"
                 + " — habit 은 null, topics·quizResults 는 빈 배열(정답률·직전 회독·기간은 그대로)")
         String access,
+        @Schema(description = "TEASER 이고 무료 1회 체험을 아직 안 썼다 — 앱은 '프리미엄으로 열기' 대신 '무료로 1회 체험하기'를 보인다."
+                + " FULL 이면 항상 false")
+        boolean trialAvailable,
         int totalCount,
         int correctCount,
         @Schema(description = "습관 지표. TEASER 면 null")

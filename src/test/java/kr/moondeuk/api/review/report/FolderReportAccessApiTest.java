@@ -12,29 +12,30 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * DEV-671: 리포트 열람 제한 — 무료 회원은 계정에서 가장 먼저 완주한 리포트만 FULL, 그 뒤는 TEASER.
+ * DEV-671 후속: 리포트 열람 제한 — 무료 회원은 "무료로 1회 체험하기"로 고른 리포트 1개만 FULL, 그 밖은 TEASER.
  * TEASER 는 상단(폴더명·회독 번호·기간·정답률·지난 회독 대비)만 보내고 습관·주제·문항은 서버가 보내지 않는다.
- * 요금제는 조회할 때마다 판정한다 — 프리미엄 전환 시 지난 리포트도 열리고, 해지하면 다시 잠긴다.
+ * 요금제는 조회할 때마다 판정한다 — 프리미엄 전환 시 지난 리포트도 열리고, 해지하면 다시 잠긴다(체험한 리포트는 계속 열림).
  */
 class FolderReportAccessApiTest extends ReportApiTestSupport {
 
     @Test
-    void 무료_첫_리포트는_FULL이다() throws Exception {
-        Seed seed = seedCompletedCycle("sub-access-first");
+    void 무료_체험_전에는_첫_리포트도_TEASER이고_체험할_수_있다() throws Exception {
+        Seed seed = seedFreeCompletedCycle("sub-access-first");
 
         detail(seed.token(), seed.reportId())
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.access").value("FULL"))
+                .andExpect(jsonPath("$.access").value("TEASER"))
+                .andExpect(jsonPath("$.trialAvailable").value(true))
                 .andExpect(jsonPath("$.totalCount").value(4))
                 .andExpect(jsonPath("$.correctCount").value(3))
-                .andExpect(jsonPath("$.habit.periodDays").value(9))
-                .andExpect(jsonPath("$.topics", hasSize(2)))
-                .andExpect(jsonPath("$.quizResults", hasSize(4)));
+                .andExpect(jsonPath("$.habit").value(nullValue()))
+                .andExpect(jsonPath("$.topics", hasSize(0)))
+                .andExpect(jsonPath("$.quizResults", hasSize(0)));
     }
 
     @Test
-    void 무료_두번째_리포트는_TEASER로_정답률과_지난_회독_대비만_보낸다() throws Exception {
-        Seed seed = seedCompletedCycle("sub-access-second");
+    void TEASER는_정답률과_지난_회독_대비만_보낸다() throws Exception {
+        Seed seed = seedFreeCompletedCycle("sub-access-second");
         String secondReportId = seedSecondCycle(seed);
 
         detail(seed.token(), secondReportId)
@@ -56,51 +57,112 @@ class FolderReportAccessApiTest extends ReportApiTestSupport {
     }
 
     @Test
-    void TEASER도_열람하면_read_at이_기록된다() throws Exception {
-        Seed seed = seedCompletedCycle("sub-access-teaser-read");
+    void 무료_체험하면_그_리포트_전체를_돌려주고_이후에도_FULL이다() throws Exception {
+        Seed seed = seedFreeCompletedCycle("sub-access-trial");
         String secondReportId = seedSecondCycle(seed);
 
-        detail(seed.token(), secondReportId).andExpect(jsonPath("$.access").value("TEASER"));
+        freeTrial(seed.token(), secondReportId)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.access").value("FULL"))
+                .andExpect(jsonPath("$.trialAvailable").value(false))
+                .andExpect(jsonPath("$.habit.solvedDays").exists())
+                .andExpect(jsonPath("$.topics", hasSize(2)))
+                .andExpect(jsonPath("$.quizResults", hasSize(4)));
+
+        detail(seed.token(), secondReportId)
+                .andExpect(jsonPath("$.access").value("FULL"))
+                .andExpect(jsonPath("$.topics", hasSize(2)));
+    }
+
+    @Test
+    void 체험을_쓰면_다른_리포트는_TEASER이고_더는_체험할_수_없다() throws Exception {
+        Seed seed = seedFreeCompletedCycle("sub-access-trial-used");
+        String secondReportId = seedSecondCycle(seed);
+        freeTrial(seed.token(), secondReportId).andExpect(status().isOk());
+
+        detail(seed.token(), seed.reportId())
+                .andExpect(jsonPath("$.access").value("TEASER"))
+                .andExpect(jsonPath("$.trialAvailable").value(false));
+        freeTrial(seed.token(), seed.reportId())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("REPORT_FREE_TRIAL_USED"));
+    }
+
+    @Test
+    void 같은_리포트로_체험을_다시_부르면_그대로_FULL이다() throws Exception {
+        Seed seed = seedFreeCompletedCycle("sub-access-trial-retry");
+
+        freeTrial(seed.token(), seed.reportId()).andExpect(status().isOk());
+        freeTrial(seed.token(), seed.reportId())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.access").value("FULL"));
+    }
+
+    @Test
+    void 프리미엄은_체험을_기록하지_않는다() throws Exception {
+        Seed seed = seedFreeCompletedCycle("sub-access-premium-trial");
+        giveSubscription(subjectOf(seed.token()), Instant.now().plus(Duration.ofDays(30)));
+
+        freeTrial(seed.token(), seed.reportId())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.access").value("FULL"));
+
+        Integer rows = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM report_free_trial WHERE member_id = ?", Integer.class, subjectOf(seed.token()));
+        assertThat(rows).isZero();
+    }
+
+    @Test
+    void 남의_리포트는_체험할_수_없다() throws Exception {
+        Seed owner = seedFreeCompletedCycle("sub-access-trial-owner");
+        String other = login("sub-access-trial-other");
+
+        freeTrial(other, owner.reportId()).andExpect(status().isForbidden());
+        Integer rows = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM report_free_trial WHERE member_id = ?", Integer.class, subjectOf(other));
+        assertThat(rows).isZero();
+    }
+
+    @Test
+    void 진행_중_회독은_체험할_수_없다() throws Exception {
+        Seed seed = seedFreeCompletedCycle("sub-access-trial-in-progress");
+        jdbcTemplate.update("UPDATE folder_report SET completed_at = NULL WHERE report_id = ?", seed.reportId());
+
+        freeTrial(seed.token(), seed.reportId()).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void 체험한_폴더를_지워도_체험은_돌아오지_않는다() throws Exception {
+        Seed first = seedFreeCompletedCycle("sub-access-trial-deleted");
+        Seed later = seedCompletedCycle(first.token(), "두번째폴더", Instant.parse("2026-10-20T00:00:00Z"));
+        freeTrial(first.token(), first.reportId()).andExpect(status().isOk());
+        jdbcTemplate.update("UPDATE quiz_folder SET is_deleted = 1 WHERE folder_id = ?", first.folderId());
+
+        detail(first.token(), later.reportId())
+                .andExpect(jsonPath("$.access").value("TEASER"))
+                .andExpect(jsonPath("$.trialAvailable").value(false));
+    }
+
+    @Test
+    void TEASER도_열람하면_read_at이_기록된다() throws Exception {
+        Seed seed = seedFreeCompletedCycle("sub-access-teaser-read");
+
+        detail(seed.token(), seed.reportId()).andExpect(jsonPath("$.access").value("TEASER"));
 
         Object readAt = jdbcTemplate.queryForMap(
-                "SELECT read_at FROM folder_report WHERE report_id = ?", secondReportId).get("read_at");
+                "SELECT read_at FROM folder_report WHERE report_id = ?", seed.reportId()).get("read_at");
         assertThat(readAt).isNotNull();
     }
 
     @Test
-    void 다른_폴더의_나중_리포트도_TEASER다() throws Exception {
-        Seed first = seedCompletedCycle("sub-access-other-folder");
-        Seed later = seedCompletedCycle(first.token(), "두번째폴더", Instant.parse("2026-10-20T00:00:00Z"));
-
-        detail(first.token(), later.reportId())
-                .andExpect(jsonPath("$.access").value("TEASER"))
-                .andExpect(jsonPath("$.folderName").value("두번째폴더"));
-        detail(first.token(), first.reportId())
-                .andExpect(jsonPath("$.access").value("FULL"));
-    }
-
-    @Test
-    void 첫_리포트는_폴더_생성순이_아니라_가장_먼저_완주한_리포트다() throws Exception {
-        Seed createdFirst = seedCompletedCycle("sub-access-completed-order");
-        Seed completedFirst = seedCompletedCycle(createdFirst.token(), "먼저완주",
-                Instant.parse("2026-10-12T00:00:00Z"));
-
-        detail(createdFirst.token(), completedFirst.reportId())
-                .andExpect(jsonPath("$.access").value("FULL"));
-        detail(createdFirst.token(), createdFirst.reportId())
-                .andExpect(jsonPath("$.access").value("TEASER"));
-    }
-
-    @Test
-    void 프리미엄은_어느_리포트든_FULL이다() throws Exception {
-        Seed seed = seedCompletedCycle("sub-access-premium");
+    void 프리미엄은_어느_리포트든_FULL이고_체험_표시가_없다() throws Exception {
+        Seed seed = seedFreeCompletedCycle("sub-access-premium");
         giveSubscription(subjectOf(seed.token()), Instant.now().plus(Duration.ofDays(30)));
         String secondReportId = seedSecondCycle(seed);
 
         detail(seed.token(), secondReportId)
                 .andExpect(jsonPath("$.access").value("FULL"))
-                .andExpect(jsonPath("$.totalCount").value(4))
-                .andExpect(jsonPath("$.previous.cycleNo").value(1))
+                .andExpect(jsonPath("$.trialAvailable").value(false))
                 .andExpect(jsonPath("$.topics", hasSize(2)))
                 .andExpect(jsonPath("$.quizResults", hasSize(4)));
         detail(seed.token(), seed.reportId())
@@ -109,7 +171,7 @@ class FolderReportAccessApiTest extends ReportApiTestSupport {
 
     @Test
     void 프리미엄으로_전환하면_무료일_때_받은_지난_리포트도_FULL이다() throws Exception {
-        Seed seed = seedCompletedCycle("sub-access-upgrade");
+        Seed seed = seedFreeCompletedCycle("sub-access-upgrade");
         String secondReportId = seedSecondCycle(seed);
         detail(seed.token(), secondReportId).andExpect(jsonPath("$.access").value("TEASER"));
 
@@ -121,8 +183,9 @@ class FolderReportAccessApiTest extends ReportApiTestSupport {
     }
 
     @Test
-    void 프리미엄을_해지하면_프리미엄일_때_받은_리포트도_첫_리포트_외엔_TEASER다() throws Exception {
-        Seed seed = seedCompletedCycle("sub-access-downgrade");
+    void 프리미엄을_해지하면_체험한_리포트_외엔_TEASER다() throws Exception {
+        Seed seed = seedFreeCompletedCycle("sub-access-downgrade");
+        freeTrial(seed.token(), seed.reportId()).andExpect(status().isOk());
         giveSubscription(subjectOf(seed.token()), Instant.now().plus(Duration.ofDays(30)));
         String secondReportId = seedSecondCycle(seed);
         detail(seed.token(), secondReportId).andExpect(jsonPath("$.access").value("FULL"));
@@ -131,31 +194,10 @@ class FolderReportAccessApiTest extends ReportApiTestSupport {
 
         detail(seed.token(), secondReportId)
                 .andExpect(jsonPath("$.access").value("TEASER"))
+                .andExpect(jsonPath("$.trialAvailable").value(false))
                 .andExpect(jsonPath("$.habit").value(nullValue()))
                 .andExpect(jsonPath("$.topics", hasSize(0)));
         detail(seed.token(), seed.reportId())
-                .andExpect(jsonPath("$.access").value("FULL"));
-    }
-
-    @Test
-    void 삭제된_폴더의_더_이른_리포트가_첫_리포트다() throws Exception {
-        Seed first = seedCompletedCycle("sub-access-deleted-first");
-        Seed later = seedCompletedCycle(first.token(), "두번째폴더", Instant.parse("2026-10-20T00:00:00Z"));
-        jdbcTemplate.update("UPDATE quiz_folder SET is_deleted = 1 WHERE folder_id = ?", first.folderId());
-
-        detail(first.token(), later.reportId())
-                .andExpect(jsonPath("$.access").value("TEASER"));
-    }
-
-    @Test
-    void 진행_중_회독은_첫_리포트_판정에_들지_않는다() throws Exception {
-        String token = login("sub-access-in-progress");
-        Seed inProgress = seedCompletedCycle(token, "진행중폴더", Instant.parse("2026-10-01T00:00:00Z"));
-        jdbcTemplate.update("UPDATE folder_report SET completed_at = NULL WHERE report_id = ?",
-                inProgress.reportId());
-        Seed completed = seedCompletedCycle(token, "완주폴더", COMPLETED_AT);
-
-        detail(token, completed.reportId())
                 .andExpect(jsonPath("$.access").value("FULL"));
     }
 }

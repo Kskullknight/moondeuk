@@ -29,9 +29,13 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
  * 리포트 API 통합 테스트 공용 시드(DEV-631·671).
+ *
+ * <p>{@link #seedCompletedCycle(String)} 는 회원에게 프리미엄을 준다 — 무료 회원은 체험 전 모든 리포트가 TEASER 라
+ * 집계 검증이 막힌다. 열람 제한 자체는 {@link #seedFreeCompletedCycle(String)} 로 무료 회원을 시드해 검증한다.
  *
  * <p>기본 시드: 주제 2개(각 개념·퀴즈 2개), 회독 기간 2026-10-05T00:00Z ~ 10-13T00:00Z(KST 9일).
  * 풀이: q1 정답(10-06), q2 오답(10-06), q3 정답(10-07), q4 정답(10-08) → 전체 4 중 3 정답,
@@ -64,6 +68,13 @@ abstract class ReportApiTestSupport extends AbstractApiIntegrationTest {
     }
 
     Seed seedCompletedCycle(String subject) throws Exception {
+        Seed seed = seedFreeCompletedCycle(subject);
+        giveSubscription(subjectOf(seed.token()), Instant.now().plus(java.time.Duration.ofDays(30)));
+        return seed;
+    }
+
+    /** 무료 회원(구독 없음) — 열람 제한(TEASER·무료 체험) 검증용. */
+    Seed seedFreeCompletedCycle(String subject) throws Exception {
         return seedCompletedCycle(login(subject), "리포트폴더", COMPLETED_AT);
     }
 
@@ -148,6 +159,12 @@ abstract class ReportApiTestSupport extends AbstractApiIntegrationTest {
         return quiz.getChoices().stream()
                 .filter(choice -> !choice.equals(quiz.getAnswer()))
                 .findFirst().orElseThrow();
+    }
+
+    ResultActions freeTrial(String token, String reportId) throws Exception {
+        return mockMvc.perform(post("/api/reviews/reports/" + reportId + "/free-trial")
+                .header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON));
     }
 
     ResultActions detail(String token, String reportId) throws Exception {

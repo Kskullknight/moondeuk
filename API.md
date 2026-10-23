@@ -998,12 +998,13 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 퀴즈를 기간 내 여러 번 풀면 **마지막 풀이**가 정답 여부를 정한다. 삭제 표시 퀴즈 포함, 현재 active 여부 무관,
 모의고사 기록 제외(exam 은 `review_log` 를 쓰지 않음). 주제는 **정답률 낮은 순**.
 
-**열람 제한(DEV-671)** — 무료 회원은 계정에서 **가장 먼저 완주한 리포트 1개**만 `access=FULL`, 그 뒤 리포트는
-`access=TEASER` 다. 프리미엄은 전부 `FULL`.
+**열람 제한(DEV-671)** — 무료 회원의 리포트는 처음엔 전부 `access=TEASER` 다. 사용자가 잠긴 리포트에서
+**"무료로 1회 체험하기"**(`POST /api/reviews/reports/{reportId}/free-trial`, 아래)를 누른 리포트 1개만 그 뒤로 `FULL`.
+프리미엄은 전부 `FULL`. (2026-10-23 변경 — 처음엔 "가장 먼저 완주한 리포트 자동 `FULL`" 이었으나 사용자가 고르는 체험으로 바꿨다.)
 - 요금제는 **조회할 때마다** 판정한다(받을 당시 요금제를 기록하지 않음) — 프리미엄으로 바꾸면 무료일 때 받은 리포트도
-  `FULL`, 해지하면 프리미엄일 때 받은 리포트도 첫 리포트 외엔 다시 `TEASER`.
-- 첫 리포트는 `completedAt` 이 가장 이른 리포트(동률은 `reportId` 순). 삭제한 폴더의 리포트도 포함 — 폴더를 지워도
-  다음 리포트가 첫 리포트가 되지 않는다.
+  `FULL`, 해지하면 프리미엄일 때 받은 리포트도 체험한 리포트 외엔 다시 `TEASER`.
+- 체험은 **회원당 한 번**이고 기록은 폴더를 지워도 남는다(체험을 다시 얻는 우회 방지). `trialAvailable` 이 true 면
+  아직 안 쓴 것 — 앱은 "프리미엄으로 열기" 대신 체험 버튼을 보인다.
 - `TEASER` 응답은 화면 상단 재료만 채운다 — 폴더명·회독 번호·기간(`periodStart`·`completedAt`)·`readAt`·
   `totalCount`·`correctCount`(정답률·문제 수)·`previous`(지난 회독 대비). `habit` 은 `null`, `topics`·`quizResults` 는
   빈 배열 — 앱은 그 아래를 견본 화면으로 흐리게 그리고 카드뉴스를 건너뛴다. 열람 시 `readAt` 기록은 `FULL` 과 같다.
@@ -1021,7 +1022,8 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|---|
 | reportId·folderId·folderName·cycleNo | | 리포트 식별·폴더명·회독 번호 |
 | periodStart·completedAt·readAt | instant | 회독 기간과 최초 열람 시각. `periodStart` 는 **그 회독의 첫 회독 풀이 시각** — 첫 회독은 폴더의 첫 풀이(폴더 생성·기능 출시 시각이 아님), 이후는 직전 리포트 `completedAt` 뒤 첫 풀이라 회독 사이 쉰 날은 기간에 안 들어간다(DEV-659) |
-| access | string | 접근 수준 — `FULL`(전체 공개) / `TEASER`(무료 회원의 계정 첫 리포트가 아님, `habit`·`topics`·`quizResults` 마스킹). 위 "열람 제한" 참고 |
+| access | string | 접근 수준 — `FULL`(프리미엄 또는 무료 체험한 리포트) / `TEASER`(무료 회원의 그 밖의 리포트, `habit`·`topics`·`quizResults` 마스킹). 위 "열람 제한" 참고 |
+| trialAvailable | boolean | `TEASER` 이고 무료 1회 체험을 아직 안 썼다. `FULL` 이면 항상 false |
 | totalCount·correctCount | int | 기간 내 풀린 퀴즈 수·그중 정답 수(마지막 풀이 기준). `TEASER` 도 보낸다 |
 | habit | object? | 습관 지표. `TEASER` 면 null |
 | habit.solvedDays·habit.periodDays | int | 회독 기간(KST 날짜) 중 이 폴더를 풀었던 날 수 / 기간 전체 일수 — "9일 중 8일을 풀었어요" |
@@ -1035,7 +1037,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 {
   "reportId": "r-2", "folderId": "f-1", "folderName": "생명과학 3단원", "cycleNo": 2,
   "periodStart": "2026-10-13T00:00:00Z", "completedAt": "2026-10-20T07:00:00Z", "readAt": null,
-  "access": "FULL",
+  "access": "FULL", "trialAvailable": false,
   "totalCount": 16, "correctCount": 11,
   "habit": { "solvedDays": 8, "periodDays": 9,
              "days": [{ "date": "2026-10-08", "solvedCount": 20 }, { "date": "2026-10-09", "solvedCount": 0 }] },
@@ -1054,12 +1056,12 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 }
 ```
 
-응답 예시 (200, `TEASER` — 무료 회원의 두 번째 이후 리포트)
+응답 예시 (200, `TEASER` — 무료 회원, 체험 전)
 ```json
 {
   "reportId": "r-2", "folderId": "f-1", "folderName": "생명과학 3단원", "cycleNo": 2,
   "periodStart": "2026-10-13T00:00:00Z", "completedAt": "2026-10-20T07:00:00Z", "readAt": null,
-  "access": "TEASER",
+  "access": "TEASER", "trialAvailable": true,
   "totalCount": 16, "correctCount": 11, "habit": null,
   "topics": [], "quizResults": [],
   "previous": { "cycleNo": 1, "totalCount": 16, "correctCount": 9 }
@@ -1072,6 +1074,23 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|
 | 403 | 해당 리포트 소유자가 아님 |
 | 404 | 리포트가 없거나 아직 완료되지 않은 회독 |
+
+---
+
+#### `POST /api/reviews/reports/{reportId}/free-trial` — 리포트 무료 1회 체험
+무료 회원이 잠긴(`TEASER`) 리포트 하나를 체험으로 연다(DEV-671 후속). 기록 후 그 리포트의 **전체(`FULL`) 상세**를 돌려준다 —
+응답은 `GET /api/reviews/reports/{reportId}` 와 같다. 앱은 이어서 카드뉴스부터 보여준다.
+- **회원당 한 번.** 같은 리포트로 다시 부르면 그대로 200(재시도 안전), 이미 다른 리포트에 썼으면 409.
+- 프리미엄은 기록하지 않고 상세만 돌려준다(체험을 아껴 둔다).
+- 요청 본문 없음. 인증: **필요**. 성공 상태코드: **200**
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 해당 리포트 소유자가 아님 |
+| 404 | 리포트가 없거나(삭제한 폴더 포함) 아직 완료되지 않은 회독 |
+| 409 | `code=REPORT_FREE_TRIAL_USED` — 무료 체험을 이미 다른 리포트에 씀. 앱은 상세를 다시 불러 "프리미엄으로 열기"로 바꾼다 |
 
 ---
 

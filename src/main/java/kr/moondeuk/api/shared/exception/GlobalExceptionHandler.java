@@ -48,6 +48,7 @@ import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotActiveException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotFoundException;
 import kr.moondeuk.api.review.report.exception.FolderReportAccessDeniedException;
 import kr.moondeuk.api.review.report.exception.FolderReportNotFoundException;
+import kr.moondeuk.api.review.report.exception.ReportFreeTrialUsedException;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunAccessDeniedException;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunNotFoundException;
 import org.springframework.http.HttpStatus;
@@ -248,6 +249,14 @@ public class GlobalExceptionHandler {
         problem.setProperty("code", "SOURCE_PARSE_FAILED");
         problem.setProperty("fileId", e.fileId());
         problem.setProperty("fileName", e.fileName());
+        return problem;
+    }
+
+    // 무료 체험을 이미 다른 리포트에 썼다(DEV-671 후속) — 앱은 체험 버튼을 접고 상세를 다시 불러 '프리미엄으로 열기'로 바꾼다.
+    @ExceptionHandler(ReportFreeTrialUsedException.class)
+    public ProblemDetail handleReportFreeTrialUsed(ReportFreeTrialUsedException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "REPORT_FREE_TRIAL_USED");
         return problem;
     }
 

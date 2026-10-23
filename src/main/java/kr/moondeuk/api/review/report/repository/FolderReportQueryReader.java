@@ -37,20 +37,6 @@ public class FolderReportQueryReader {
         return ids.isEmpty() ? null : ids.get(0);
     }
 
-    /** 회원의 계정 첫 리포트(DEV-671) — 가장 먼저 완료된 회독, 동률은 report_id 순. 완료된 리포트가 없으면 empty.
-     *  삭제된 폴더도 포함한다(폴더를 지워 무료 전체 열람을 다시 얻는 우회 방지). */
-    public Optional<String> firstCompletedReportId(String memberId) {
-        @SuppressWarnings("unchecked")
-        List<String> ids = entityManager
-                .createNativeQuery("SELECT fr.report_id FROM folder_report fr "
-                        + "JOIN quiz_folder f ON f.folder_id = fr.folder_id "
-                        + "WHERE f.member_id = :memberId AND fr.completed_at IS NOT NULL "
-                        + "ORDER BY fr.completed_at, fr.report_id LIMIT 1")
-                .setParameter("memberId", memberId)
-                .getResultList();
-        return ids.stream().findFirst();
-    }
-
     /** 완료 판정 분모 — 현재 폴더에 존재하는(삭제 안 된) 퀴즈 수. */
     public int countCurrentQuizzes(String folderId) {
         Number count = (Number) entityManager
