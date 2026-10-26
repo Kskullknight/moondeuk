@@ -40,11 +40,12 @@ class MemberWithdrawalServiceTest {
         Member member = memberRepository.save(
                 Member.register(LoginProvider.APPLE, "apple-sub-1", new Email("user@example.com")));
         appleCredentialRepository.save(
-                AppleCredential.archive(member.getMemberId(), "apple-refresh-token"));
+                AppleCredential.archive(member.getMemberId(), "apple-refresh-token", "kr.moondeuk.signin"));
 
         withdrawalService.withdraw(member.getMemberId());
 
         assertThat(appleAuthClient.revokedTokens).containsExactly("apple-refresh-token");
+        assertThat(appleAuthClient.revokedClientIds).containsExactly("kr.moondeuk.signin");
         assertThat(appleCredentialRepository.findByMemberId(member.getMemberId())).isEmpty();
         assertThat(member.isWithdrawn()).isTrue();
     }

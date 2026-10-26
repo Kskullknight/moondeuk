@@ -23,9 +23,15 @@ public record AuthProperties(
         }
     }
 
-    public record AppleProperties(List<String> clientIds, String jwkSetUri, AppleRevokeProperties revoke) {
+    // webClientIds: 애플 웹 로그인(Android, DEV-677)의 서비스 ID — 이 aud 로 발급된 토큰은 nonce 가 필수다
+    public record AppleProperties(List<String> clientIds, List<String> webClientIds, String jwkSetUri,
+                                  AppleRevokeProperties revoke) {
 
         private static final String DEFAULT_JWK_SET_URI = "https://appleid.apple.com/auth/keys";
+
+        public AppleProperties {
+            webClientIds = webClientIds != null ? List.copyOf(webClientIds) : List.of();
+        }
 
         public String jwkSetUriOrDefault() {
             return jwkSetUri != null ? jwkSetUri : DEFAULT_JWK_SET_URI;
@@ -34,6 +40,10 @@ public record AuthProperties(
         // 앱의 client_id = 로그인에 쓰는 대표 번들 ID (clientIds 첫 항목)
         public String primaryClientId() {
             return clientIds.get(0);
+        }
+
+        public boolean isWebClientId(String clientId) {
+            return webClientIds.contains(clientId);
         }
     }
 

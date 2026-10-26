@@ -233,9 +233,12 @@ class AuthServiceTest {
     @Nested
     class 애플_토큰_보관 {
 
+        StubAppleVerifier appleVerifier = new StubAppleVerifier(
+                new VerifiedIdToken("apple-sub-1", "user@example.com", "kr.moondeuk.app"));
+
         AuthService appleAuthService() {
             return new AuthService(
-                    List.of(new StubAppleVerifier(new VerifiedIdToken("apple-sub-1", "user@example.com"))),
+                    List.of(appleVerifier),
                     memberRepository, tokenService, publishedEvents::add, appleAuthClient,
                     appleCredentialRepository, "2026-08-05");
         }
@@ -257,6 +260,31 @@ class AuthServiceTest {
 
             assertThat(storedToken()).isEqualTo("apple-refresh-token");
             assertThat(appleAuthClient.exchangedCodes).containsExactly("auth-code-123");
+        }
+
+        @Test
+        void 토큰이_발급된_client_id로_교환하고_함께_보관한다() {
+            // 웹 로그인(Android) 코드는 서비스 ID 로만 교환된다 (DEV-677)
+            appleVerifier = new StubAppleVerifier(
+                    new VerifiedIdToken("apple-sub-1", "user@example.com", "kr.moondeuk.signin"));
+            appleAuthClient.refreshTokenToReturn = "apple-refresh-token";
+
+            appleAuthService().login(LoginProvider.APPLE, "apple-id-token", "2026-08-05", "auth-code-123", "raw-nonce");
+
+            assertThat(appleAuthClient.exchangedClientIds).containsExactly("kr.moondeuk.signin");
+            Member member = memberRepository
+                    .findByProviderAndExternalSubject(LoginProvider.APPLE, "apple-sub-1")
+                    .orElseThrow();
+            assertThat(appleCredentialRepository.findByMemberId(member.getMemberId()))
+                    .map(AppleCredential::getClientId)
+                    .contains("kr.moondeuk.signin");
+        }
+
+        @Test
+        void nonce를_검증기에_넘긴다() {
+            appleAuthService().login(LoginProvider.APPLE, "apple-id-token", "2026-08-05", null, "raw-nonce");
+
+            assertThat(appleVerifier.receivedNonce).isEqualTo("raw-nonce");
         }
 
         @Test
@@ -301,23 +329,28 @@ class AuthServiceTest {
 
         String refreshTokenToReturn;
         List<String> exchangedCodes = new ArrayList<>();
+        List<String> exchangedClientIds = new ArrayList<>();
         List<String> revokedTokens = new ArrayList<>();
+        List<String> revokedClientIds = new ArrayList<>();
 
         @Override
-        public Optional<String> exchangeRefreshToken(String authorizationCode) {
+        public Optional<String> exchangeRefreshToken(String authorizationCode, String clientId) {
             exchangedCodes.add(authorizationCode);
+            exchangedClientIds.add(clientId);
             return Optional.ofNullable(refreshTokenToReturn);
         }
 
         @Override
-        public void revoke(String refreshToken) {
+        public void revoke(String refreshToken, String clientId) {
             revokedTokens.add(refreshToken);
+            revokedClientIds.add(clientId);
         }
     }
 
     static class StubAppleVerifier implements IdTokenVerifier {
 
         private final VerifiedIdToken result;
+        String receivedNonce;
 
         StubAppleVerifier(VerifiedIdToken result) {
             this.result = result;
@@ -330,6 +363,12 @@ class AuthServiceTest {
 
         @Override
         public VerifiedIdToken verify(String idToken) {
+            return result;
+        }
+
+        @Override
+        public VerifiedIdToken verify(String idToken, String rawNonce) {
+            receivedNonce = rawNonce;
             return result;
         }
     }

@@ -24,13 +24,18 @@ public class AppleCredential {
     @Column(name = "refresh_token", nullable = false, length = 1024)
     private String refreshToken;
 
+    // refresh token 을 발급한 client_id (DEV-677) — null 은 이 칼럼 도입 전 행으로, 대표 번들 ID(iOS) 로 간주한다
+    @Column(name = "client_id")
+    private String clientId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
-    public static AppleCredential archive(String memberId, String refreshToken) {
+    public static AppleCredential archive(String memberId, String refreshToken, String clientId) {
         AppleCredential credential = new AppleCredential();
         credential.memberId = memberId;
         credential.refreshToken = refreshToken;
+        credential.clientId = clientId;
         credential.createdAt = Instant.now();
         return credential;
     }

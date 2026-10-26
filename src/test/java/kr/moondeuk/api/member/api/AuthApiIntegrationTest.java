@@ -8,6 +8,11 @@ import kr.moondeuk.api.support.AbstractApiIntegrationTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MvcResult;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -186,6 +191,113 @@ class AuthApiIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     @Nested
+    class 애플_웹_로그인 {
+
+        static final String RAW_NONCE = "android-raw-nonce";
+        // sha256 hex("android-raw-nonce") — 앱이 인가 요청 nonce 로 넣는 값
+        static final String HASHED_NONCE = sha256Hex(RAW_NONCE);
+
+        @Test
+        void 서비스_ID_토큰과_nonce_원문이면_iOS_애플_회원과_같은_계정으로_로그인된다() throws Exception {
+            // given — 같은 개발자 팀의 애플 sub 는 앱·웹이 같다
+            MvcResult ios = mockMvc.perform(post("/api/auth/apple")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\"" + appleIdToken("apple-web-1", "web1@privaterelay.appleid.com")
+                                    + "\",\"agreedTermsVersion\":\"" + currentTermsVersion + "\"}"))
+                    .andExpect(status().isOk())
+                    .andReturn();
+
+            // when
+            MvcResult android = mockMvc.perform(post("/api/auth/apple")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\""
+                                    + appleWebIdToken("apple-web-1", "web1@privaterelay.appleid.com", HASHED_NONCE)
+                                    + "\",\"nonce\":\"" + RAW_NONCE + "\"}"))
+                    .andExpect(status().isOk())
+                    .andReturn();
+
+            // then
+            assertThat(subjectOf(JsonPath.read(android.getResponse().getContentAsString(), "$.accessToken")))
+                    .isEqualTo(subjectOf(JsonPath.read(ios.getResponse().getContentAsString(), "$.accessToken")));
+        }
+
+        @Test
+        void 서비스_ID_토큰에_nonce가_없으면_401() throws Exception {
+            // 커스텀 스킴 링크를 가로챈 앱은 nonce 원문이 없다
+            mockMvc.perform(post("/api/auth/apple")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\""
+                                    + appleWebIdToken("apple-web-2", "web2@privaterelay.appleid.com", HASHED_NONCE)
+                                    + "\",\"agreedTermsVersion\":\"" + currentTermsVersion + "\"}"))
+                    .andExpect(status().isUnauthorized());
+            assertThat(memberRepository.findByProviderAndExternalSubject(LoginProvider.APPLE, "apple-web-2")).isEmpty();
+        }
+
+        @Test
+        void 서비스_ID_토큰의_nonce가_다르면_401() throws Exception {
+            mockMvc.perform(post("/api/auth/apple")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"idToken\":\""
+                                    + appleWebIdToken("apple-web-3", "web3@privaterelay.appleid.com", HASHED_NONCE)
+                                    + "\",\"nonce\":\"stolen-guess\","
+                                    + "\"agreedTermsVersion\":\"" + currentTermsVersion + "\"}"))
+                    .andExpect(status().isUnauthorized());
+        }
+
+        @Test
+        void 콜백은_애플이_보낸_값을_앱_딥링크로_담은_복귀_페이지를_돌려준다() throws Exception {
+            String html = mockMvc.perform(post("/api/auth/apple/callback")
+                            .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                            .param("id_token", "header.payload.sig")
+                            .param("code", "c1a2b3.0.abc")
+                            .param("state", "state-123")
+                            .param("user", "{\"name\":{\"firstName\":\"길동\"}}"))
+                    .andExpect(status().isOk())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_HTML))
+                    .andReturn().getResponse().getContentAsString();
+
+            assertThat(html).contains("moondeuk://auth/apple?status=success&idToken=header.payload.sig"
+                    + "&authorizationCode=c1a2b3.0.abc&state=state-123");
+        }
+
+        @Test
+        void 사용자가_취소하면_애플_error를_reason으로_전달한다() throws Exception {
+            String html = mockMvc.perform(post("/api/auth/apple/callback")
+                            .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                            .param("error", "user_cancelled_authorize")
+                            .param("state", "state-123"))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+
+            assertThat(html).contains("moondeuk://auth/apple?status=error&reason=user_cancelled_authorize&state=state-123");
+        }
+
+        @Test
+        void 토큰이_없으면_missing_token으로_전달한다() throws Exception {
+            String html = mockMvc.perform(post("/api/auth/apple/callback")
+                            .contentType(MediaType.APPLICATION_FORM_URLENCODED))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+
+            assertThat(html).contains("moondeuk://auth/apple?status=error&reason=missing_token");
+        }
+
+        @Test
+        void 외부_입력은_인코딩돼_페이지에_스크립트로_끼어들지_못한다() throws Exception {
+            String html = mockMvc.perform(post("/api/auth/apple/callback")
+                            .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                            .param("id_token", "t")
+                            .param("state", "\");alert(1);//<script>a b"))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+
+            assertThat(html).contains("state=%22%29%3Balert%281%29%3B%2F%2F%3Cscript%3Ea%20b")
+                    .doesNotContain("alert(1)")
+                    .doesNotContain("<script>a");
+        }
+    }
+
+    @Nested
     class 보호_자원_접근 {
 
         @Test
@@ -291,5 +403,14 @@ class AuthApiIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     record LoginTokens(String accessToken, String refreshToken) {
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            return HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

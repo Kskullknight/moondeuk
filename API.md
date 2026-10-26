@@ -108,20 +108,53 @@
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
 | idToken | string | O | Sign in with Apple로 발급받은 identity token(JWT) |
-| authorizationCode | string | - | 애플 authorization code. 전달하면 서버가 **로그인 시점에 refresh token으로 교환해 보관**했다가 탈퇴 시 애플 연결 해제(revoke)에 사용한다(5분 내 만료라 로그인 직후 교환 필요) |
+| authorizationCode | string | - | 애플 authorization code. 전달하면 서버가 **로그인 시점에 refresh token으로 교환해 보관**했다가 탈퇴 시 애플 연결 해제(revoke)에 사용한다(5분 내 만료라 로그인 직후 교환 필요). 교환·revoke 는 토큰이 발급된 client_id(앱 번들 ID 또는 웹 서비스 ID)로 한다 |
+| agreedTermsVersion | string | - | 사용자가 동의한 약관 버전. 신규 가입 시 현재 버전과 일치해야 한다 |
+| nonce | string | △ | 인가 요청 전에 앱이 만든 nonce **원문**. 서버가 `sha256(nonce)`(소문자 hex)를 identity token 의 `nonce` 클레임과 대조한다. **애플 웹 로그인(Android, 서비스 ID `kr.moondeuk.signin`) 토큰은 필수**, iOS(번들 ID) 토큰은 보낼 때만 검증한다 |
 
 요청 예시
 ```json
 { "idToken": "eyJraWQiOiJXNldjT0tC...", "authorizationCode": "c1a2b3..." }
 ```
 
+요청 예시 (Android — 애플 웹 로그인)
+```json
+{ "idToken": "eyJraWQiOiJXNldjT0tC...", "authorizationCode": "c1a2b3...", "nonce": "q8Zt...원문" }
+```
+
 응답: `LoginResponse` — `POST /api/auth/google` 응답과 **동일 구조** (`accessToken`·`refreshToken`·`onboardCompleted`·`deleted`·`termsAgreed`)
+
+같은 개발자 팀의 애플 `sub` 는 앱·웹이 같아서, Android 에서 애플 웹 로그인으로 들어와도 iOS 에서 애플로 가입한 회원과 **같은 계정**이 된다.
 
 주요 에러
 
 | 상태 | 상황 |
 |---|---|
-| 401 | 위조/유효하지 않은 애플 identity token |
+| 401 | 위조/유효하지 않은 애플 identity token, 또는 nonce 누락(웹 로그인 토큰)·불일치 |
+
+---
+
+#### POST /api/auth/apple/callback
+Android 애플 웹 로그인의 `redirect_uri`. 애플이 `response_mode=form_post` 로 결과를 이 주소에 POST 하면, 서버는 **검증 없이** 값을 앱 딥링크 `moondeuk://auth/apple` 에 담아 앱 복귀 HTML 페이지(자동 이동 + "문득 앱으로 돌아가기" 버튼)로 돌려준다. 노션 연동 콜백과 같은 방식.
+- 호출 주체: **애플**(브라우저 form POST) — 앱이 직접 부르지 않는다
+- 인증: **불필요**
+- 성공 상태코드: **200** (`text/html`, 성공·실패 모두)
+
+애플이 보내는 폼 필드: `id_token`, `code`, `state`, `user`(첫 동의 때만, 서버는 사용 안 함) 또는 `error`
+
+앱으로 넘어가는 딥링크 (값은 URL 인코딩, 공백은 `%20`)
+
+| 경우 | 딥링크 |
+|---|---|
+| 성공 | `moondeuk://auth/apple?status=success&idToken=<id_token>&authorizationCode=<code>&state=<state>` |
+| 애플 오류(사용자 취소 등) | `moondeuk://auth/apple?status=error&reason=<애플 error, 예: user_cancelled_authorize>&state=<state>` |
+| 토큰 없음 | `moondeuk://auth/apple?status=error&reason=missing_token` |
+
+앱 흐름 (Android)
+1. `rawNonce`·`state` 를 만들고 Custom Tab 으로 연다:
+   `https://appleid.apple.com/auth/authorize?client_id=kr.moondeuk.signin&redirect_uri=<API>/api/auth/apple/callback&response_type=code%20id_token&response_mode=form_post&scope=name%20email&state=<state>&nonce=<sha256hex(rawNonce)>`
+2. 딥링크를 받으면 `state` 가 보낸 값과 같은지 확인한다(다르면 버린다).
+3. `POST /api/auth/apple` 에 `idToken`·`authorizationCode`·`nonce: rawNonce`(+ 신규면 `agreedTermsVersion`)를 보낸다.
 
 ---
 

@@ -17,7 +17,12 @@ import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.stereotype.Component;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.stream.Stream;
 
 @Component
 public class AppleIdTokenVerifier implements IdTokenVerifier {
@@ -25,15 +30,20 @@ public class AppleIdTokenVerifier implements IdTokenVerifier {
     private static final String APPLE_ISSUER = "https://appleid.apple.com";
 
     private final JwtDecoder decoder;
+    private final AuthProperties.AppleProperties apple;
+    // 앱 번들 ID + 웹 로그인 서비스 ID (DEV-677)
+    private final List<String> allowedClientIds;
 
     public AppleIdTokenVerifier(AuthProperties properties) {
+        this.apple = properties.apple();
+        this.allowedClientIds = Stream.concat(apple.clientIds().stream(), apple.webClientIds().stream()).toList();
         NimbusJwtDecoder decoder = NimbusJwtDecoder
-                .withJwkSetUri(properties.apple().jwkSetUriOrDefault())
+                .withJwkSetUri(apple.jwkSetUriOrDefault())
                 .build();
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
                 new JwtTimestampValidator(),
                 issuerValidator(),
-                audienceValidator(properties.apple().clientIds()),
+                audienceValidator(allowedClientIds),
                 emailValidator()));
         this.decoder = decoder;
     }
@@ -45,11 +55,50 @@ public class AppleIdTokenVerifier implements IdTokenVerifier {
 
     @Override
     public VerifiedIdToken verify(String idToken) {
+        return verify(idToken, null);
+    }
+
+    @Override
+    public VerifiedIdToken verify(String idToken, String rawNonce) {
+        Jwt jwt;
         try {
-            Jwt jwt = decoder.decode(idToken);
-            return new VerifiedIdToken(jwt.getSubject(), jwt.getClaimAsString("email"));
+            jwt = decoder.decode(idToken);
         } catch (JwtException e) {
             throw new InvalidIdTokenException(e);
+        }
+        // audienceValidator 를 통과했으니 허용 목록에 든 aud 가 하나는 있다
+        String clientId = jwt.getAudience().stream()
+                .filter(allowedClientIds::contains)
+                .findFirst()
+                .orElseThrow();
+        verifyNonce(jwt, clientId, rawNonce);
+        return new VerifiedIdToken(jwt.getSubject(), jwt.getClaimAsString("email"), clientId);
+    }
+
+    // 웹 로그인 결과는 커스텀 스킴 링크로 앱에 전달돼 다른 앱이 가로챌 수 있다 — 서비스 ID 토큰은 nonce 원문을 가진
+    // 쪽만 쓸 수 있게 nonce 를 필수로 한다. 애플은 인가 요청의 nonce 를 그대로 토큰에 싣고, 앱은 요청에 원문의
+    // sha256 hex 를 넣는다(iOS SDK 관례와 같다). 번들 ID(iOS) 토큰은 nonce 가 올 때만 검증한다.
+    private void verifyNonce(Jwt jwt, String clientId, String rawNonce) {
+        if (rawNonce == null) {
+            if (apple.isWebClientId(clientId)) {
+                throw new InvalidIdTokenException("웹 로그인 토큰에는 nonce 가 필요합니다.");
+            }
+            return;
+        }
+        String nonceClaim = jwt.getClaimAsString("nonce");
+        if (nonceClaim == null || !MessageDigest.isEqual(
+                sha256Hex(rawNonce).getBytes(StandardCharsets.UTF_8),
+                nonceClaim.getBytes(StandardCharsets.UTF_8))) {
+            throw new InvalidIdTokenException("nonce 가 일치하지 않습니다.");
+        }
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            return HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 
