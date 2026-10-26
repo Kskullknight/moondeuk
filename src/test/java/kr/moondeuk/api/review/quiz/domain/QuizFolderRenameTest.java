@@ -30,6 +30,18 @@ class QuizFolderRenameTest {
     }
 
     @Test
+    void 자모_분리형_NFD_이름은_완성형_NFC로_정규화되어_저장된다() {
+        // given — PATCH 경로는 FolderNamingPolicy 를 거치지 않으므로 도메인이 직접 보장한다(DEV-674)
+        QuizFolder folder = folder();
+
+        // when
+        folder.rename("\u1105\u1172\u1109\u1165\u11BC");
+
+        // then
+        assertThat(folder.getName()).isEqualTo("\uB958\uC131");
+    }
+
+    @Test
     void 빈_이름이면_IllegalArgumentException을_던진다() {
         // given
         QuizFolder folder = folder();

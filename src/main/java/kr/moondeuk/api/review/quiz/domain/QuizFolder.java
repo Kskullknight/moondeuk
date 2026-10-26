@@ -7,6 +7,7 @@ import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import kr.moondeuk.api.review.quiz.exception.QuizNotFoundException;
 import lombok.Getter;
 
+import java.text.Normalizer;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -102,11 +103,12 @@ public class QuizFolder {
         return this.memberId.equals(memberId);
     }
 
+    // PATCH 경로는 FolderNamingPolicy 를 거치지 않으므로 NFC 정규화를 도메인이 직접 보장한다(DEV-674)
     public void rename(String name) {
         if (name == null || name.isBlank()) {
             throw new IllegalArgumentException("폴더 이름은 비어 있을 수 없습니다.");
         }
-        this.name = name;
+        this.name = Normalizer.normalize(name, Normalizer.Form.NFC);
         this.updatedAt = Instant.now();
     }
 

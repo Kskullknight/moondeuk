@@ -123,6 +123,42 @@ class FolderNamingPolicyTest {
         }
     }
 
+    // macOS 파일명은 자모 분리형(NFD)으로 올라온다 — 폴더명은 완성형(NFC)으로 고정한다(DEV-674)
+    @Nested
+    class 유니코드_정규화 {
+
+        private static final String NFD_RYUSEONG = "\u1105\u1172\u1109\u1165\u11BC";
+        private static final String NFC_RYUSEONG = "\uB958\uC131";
+
+        @Test
+        void 파일명_유래_이름은_NFC로_정규화된다() {
+            // when & then
+            assertThat(policy.fromFileName(NFD_RYUSEONG + ".pdf")).isEqualTo(NFC_RYUSEONG);
+        }
+
+        @Test
+        void 노션_제목_유래_이름은_NFC로_정규화된다() {
+            // when & then
+            assertThat(policy.fromNotionTitle(NFD_RYUSEONG)).isEqualTo(NFC_RYUSEONG);
+        }
+
+        @Test
+        void 사용자_지정_이름은_NFC로_정규화된다() {
+            // when & then
+            assertThat(policy.fromUserInput("  " + NFD_RYUSEONG + "  ")).isEqualTo(NFC_RYUSEONG);
+        }
+
+        @Test
+        void 상한은_NFC_길이_기준으로_잰다() {
+            // given — NFD "가"(2유닛) 255개는 510유닛이지만 NFC 로는 255유닛이라 잘리면 안 된다
+            String nfdGa = "\u1100\u1161";
+
+            // when & then
+            assertThat(policy.fromNotionTitle(nfdGa.repeat(255))).isEqualTo("가".repeat(255));
+            assertThat(policy.fromNotionTitle(nfdGa.repeat(256))).isEqualTo("가".repeat(255));
+        }
+    }
+
     @Nested
     class 여러_파일_이름_조합 {
 
@@ -185,8 +221,8 @@ class FolderNamingPolicyTest {
 
         @Test
         void 결합_문자를_기저_문자와_분리하지_않는다() {
-            // given — 분해형(NFD) e + U+0301이 [254,256)에 걸쳐 자소 하나로 탈락해야 한다
-            String name = "가".repeat(254) + "e\u0301";
+            // given — 합성형이 없는 x + U+0301(NFC 로도 2유닛)이 [254,256)에 걸쳐 자소 하나로 탈락해야 한다
+            String name = "가".repeat(254) + "x\u0301";
 
             // when & then
             assertThat(policy.fromNotionTitle(name)).isEqualTo("가".repeat(254));

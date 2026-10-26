@@ -30,7 +30,8 @@ public class TextFileSaveService {
         long size = markdown.getBytes(StandardCharsets.UTF_8).length;
         String key = Content.generateKey(memberId, FileSource.FILE, baseName, FileType.MD);
         String url = s3ContentWriter.upload(key, markdown, MARKDOWN_CONTENT_TYPE);
-        String name = baseName + "." + FileType.MD.extension();
+        // 저장된 이름은 NFC 라 비교용 이름도 NFC 로 맞춘다 — 안 맞추면 NFD baseName 마다 새 행이 생긴다(DEV-674)
+        String name = Content.toNfc(baseName) + "." + FileType.MD.extension();
         Content saved = contentRepository.findAllByMemberIdAndFileType(memberId, FileType.MD).stream()
                 .filter(existing -> name.equals(existing.getName()))
                 .findFirst()

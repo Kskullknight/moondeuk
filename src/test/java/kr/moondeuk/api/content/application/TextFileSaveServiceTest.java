@@ -57,4 +57,23 @@ class TextFileSaveServiceTest {
         assertThat(saved.getUrl()).isEqualTo("https://new");
         assertThat(saved.getFileSize()).isEqualTo("갱신된 본문".getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
     }
+
+    @Test
+    void NFD_baseName이라도_NFC로_저장된_같은_이름의_md가_있으면_새_레코드_대신_기존_레코드를_갱신한다() {
+        // given — 기존 행은 완성형(NFC) "류성.md", 요청 baseName 은 자모 분리형(NFD)
+        Content existing = Content.create("c1", "m1", "\uB958\uC131.md", FileType.MD, 10L, "https://old");
+        when(writer.upload(eq("member/m1/file/\uB958\uC131.md"), any(String.class), any())).thenReturn("https://new");
+        when(contentRepository.findAllByMemberIdAndFileType("m1", FileType.MD)).thenReturn(List.of(existing));
+        when(contentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        // when
+        Content saved = service.saveMarkdown("m1", "\u1105\u1172\u1109\u1165\u11BC", "본문");
+
+        // then
+        ArgumentCaptor<Content> captor = ArgumentCaptor.forClass(Content.class);
+        verify(contentRepository).save(captor.capture());
+        assertThat(captor.getValue().getId()).isEqualTo("c1");
+        assertThat(saved.getName()).isEqualTo("\uB958\uC131.md");
+        assertThat(saved.getUrl()).isEqualTo("https://new");
+    }
 }
