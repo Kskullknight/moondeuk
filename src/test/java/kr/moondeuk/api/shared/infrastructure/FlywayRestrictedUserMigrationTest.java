@@ -1,5 +1,6 @@
 package kr.moondeuk.api.shared.infrastructure;
 
+import db.migration.V21__normalize_names_to_nfc;
 import kr.moondeuk.api.support.AbstractIntegrationTest;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationVersion;
@@ -13,6 +14,7 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -532,6 +534,122 @@ class FlywayRestrictedUserMigrationTest extends AbstractIntegrationTest {
                 assertThat(V18_리포트_스키마.columns(c, "quiz")).endsWith(
                         "evidence_sentence:text:YES", "evidence_pages:varchar(1000):YES");
             }
+        }
+    }
+
+    // DEV-675 — V21(Java): DEV-674 이전에 저장된 맥 NFD 이름을 NFC 로. 이름 칸만 바꾸고 S3 경로는 그대로 둔다.
+    @Nested
+    class V21_이름_NFC_정규화 {
+
+        private static final String NFD = "류성";
+        private static final String NFC = "류성";
+
+        @BeforeEach
+        void migrateToV20AndSeed() throws SQLException {
+            restrictedFlyway("20").migrate();
+            try (Connection c = restrictedConnection(); Statement st = c.createStatement()) {
+                st.execute("INSERT INTO file (id, member_id, name, file_type, file_size, url, created_at)"
+                        + " VALUES ('file-1', 'member-1', '" + NFD + ".pdf', 'PDF', 1,"
+                        + " 'https://s3/member/member-1/file/c1-" + NFD + ".pdf', NOW())");
+                st.execute(insertNamedFolder("folder-nfd", NFD));
+                st.execute(insertNamedFolder("folder-nfc", NFC));
+                st.execute(insertQuiz("quiz-nfd", "folder-nfd"));
+                st.execute("UPDATE quiz SET source_name = '" + NFD + ".pdf' WHERE quiz_id = 'quiz-nfd'");
+                st.execute(insertQuiz("quiz-null", "folder-nfd"));
+                st.execute("INSERT INTO quiz_generation_job (job_id, member_id, status, progress, created_at, folder_name)"
+                        + " VALUES ('job-1', 'member-1', 'COMPLETED', 100, NOW(), '" + NFD + "')");
+                st.execute(insertJobFile(0, NFD + ".pdf"));
+                st.execute(insertJobFile(1, NFC + ".pdf"));
+                st.execute(insertJobFile(2, NFD + "2.pdf"));
+                st.execute(insertExam("exam-1", NFD));
+                st.execute("INSERT INTO notion_connection (id, member_id, workspace_id, workspace_name, bot_id,"
+                        + " access_token, sync_status, created_at)"
+                        + " VALUES ('conn-1', 'member-1', 'ws-1', '" + NFD + "', 'bot', 'token', 'SYNCED', NOW())");
+                st.execute("INSERT INTO notion_page (id, connection_id, notion_page_id, title, created_at)"
+                        + " VALUES ('page-1', 'conn-1', 'np-1', '" + NFD + "', NOW())");
+                st.execute("INSERT INTO topic (topic_id, folder_id, file_id, seq, title, source_text, knowledge_type,"
+                        + " created_at) VALUES ('topic-1', 'folder-nfd', 'file-1', 0, '" + NFD + "', 's', 'FACT', NOW())");
+                st.execute("INSERT INTO concept (concept_id, topic_id, name, definition, created_at)"
+                        + " VALUES ('concept-1', 'topic-1', '" + NFD + "', 'd', NOW())");
+            }
+        }
+
+        @Test
+        void 이름_칸의_NFD_값은_NFC_로_바뀐다() throws SQLException {
+            // when
+            restrictedFlyway(null).migrate();
+
+            // then
+            try (Connection c = restrictedConnection()) {
+                assertThat(ids(c, "SELECT name FROM file")).containsExactly(NFC + ".pdf");
+                assertThat(ids(c, "SELECT name FROM quiz_folder ORDER BY folder_id")).containsExactly(NFC, NFC);
+                assertThat(ids(c, "SELECT source_name FROM quiz WHERE quiz_id = 'quiz-nfd'")).containsExactly(NFC + ".pdf");
+                assertThat(ids(c, "SELECT folder_name FROM quiz_generation_job")).containsExactly(NFC);
+                assertThat(ids(c, "SELECT file_name FROM quiz_generation_job_file ORDER BY file_order"))
+                        .containsExactly(NFC + ".pdf", NFC + ".pdf", NFC + "2.pdf");
+                assertThat(ids(c, "SELECT name FROM exam")).containsExactly(NFC);
+                assertThat(ids(c, "SELECT workspace_name FROM notion_connection")).containsExactly(NFC);
+                assertThat(ids(c, "SELECT title FROM notion_page")).containsExactly(NFC);
+                assertThat(ids(c, "SELECT title FROM topic")).containsExactly(NFC);
+                assertThat(ids(c, "SELECT name FROM concept")).containsExactly(NFC);
+            }
+        }
+
+        @Test
+        void NULL_은_그대로_두고_S3_경로는_바꾸지_않는다() throws SQLException {
+            // when
+            restrictedFlyway(null).migrate();
+
+            // then
+            try (Connection c = restrictedConnection()) {
+                assertThat(count(c, "SELECT COUNT(*) FROM quiz WHERE quiz_id = 'quiz-null' AND source_name IS NULL"))
+                        .isEqualTo(1);
+                assertThat(ids(c, "SELECT url FROM file")).containsExactly("https://s3/member/member-1/file/c1-" + NFD + ".pdf");
+            }
+        }
+
+        @Test
+        void 다시_돌리면_바꿀_행이_없다() throws SQLException {
+            // given
+            restrictedFlyway(null).migrate();
+
+            // when
+            Map<String, Integer> converted;
+            try (Connection c = restrictedConnection()) {
+                converted = V21__normalize_names_to_nfc.normalizeAll(c, 1000);
+            }
+
+            // then
+            assertThat(converted).hasSize(10).allSatisfy((column, count) -> assertThat(count).isZero());
+        }
+
+        @Test
+        void 페이지_경계를_넘어도_NFD_행만_빠짐없이_센다() throws SQLException {
+            // when — 페이지 2행: quiz_folder 2행, job_file 복합 PK 3행이 페이지를 넘긴다
+            Map<String, Integer> converted;
+            try (Connection c = restrictedConnection()) {
+                converted = V21__normalize_names_to_nfc.normalizeAll(c, 2);
+            }
+
+            // then
+            assertThat(converted).containsEntry("quiz_folder.name", 1)
+                    .containsEntry("quiz_generation_job_file.file_name", 2)
+                    .containsEntry("quiz.source_name", 1)
+                    .containsEntry("file.name", 1);
+            try (Connection c = restrictedConnection()) {
+                assertThat(count(c, "SELECT COUNT(*) FROM quiz_generation_job_file WHERE file_name LIKE '%" + NFC + "%'"))
+                        .isEqualTo(3);
+            }
+        }
+
+        private static String insertNamedFolder(String id, String name) {
+            return "INSERT INTO quiz_folder (folder_id, member_id, name, active, created_at, updated_at, is_deleted, is_example)"
+                    + " VALUES ('" + id + "', 'member-1', '" + name + "', 1, NOW(), NOW(), 0, 0)";
+        }
+
+        private static String insertJobFile(int order, String fileName) {
+            return "INSERT INTO quiz_generation_job_file (job_id, file_order, file_id, file_name, status)"
+                    + " VALUES ('job-1', " + order + ", 'file-" + order + "', '" + fileName + "', 'COMPLETED')";
         }
     }
 
