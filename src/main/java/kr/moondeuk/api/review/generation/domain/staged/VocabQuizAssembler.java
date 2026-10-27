@@ -121,6 +121,21 @@ public final class VocabQuizAssembler {
                 outcome.durationMs(), outcome.knowledgeType(), outcome.routeReason(), outcome.vocab());
     }
 
+    /** 문항 방향 — 뜻을 주고 단어 고르기 / 단어를 주고 뜻 고르기. */
+    public enum Direction { MEANING_TO_WORD, WORD_TO_MEANING }
+
+    // 단어 하나의 문항을 방향을 정해 만든다(DEV-634 재생성 — 약점 단어는 이전과 반대 방향). 오답은 pool 의 다른 단어·뜻
+    public static Built build(VocabEntry answer, List<VocabEntry> pool, Direction direction, Random random) {
+        return direction == Direction.MEANING_TO_WORD ? meaningToWord(answer, pool, random)
+                : wordToMeaning(answer, pool, random);
+    }
+
+    // 이전 문항의 방향 — 단어→뜻 문구는 모두 "'단어'" 로 시작한다(WORD_TO_MEANING_FORMS). 그 외(뜻→단어 문구)는 MEANING_TO_WORD
+    public static Direction directionOf(String question, String term) {
+        return question != null && term != null && question.startsWith("'" + term + "'")
+                ? Direction.WORD_TO_MEANING : Direction.MEANING_TO_WORD;
+    }
+
     // 뜻을 주고 단어를 고른다 — 오답은 다른 단어(뜻이 정답과 같은 단어 제외)
     private static Built meaningToWord(VocabEntry answer, List<VocabEntry> pool, Random random) {
         List<String> forms = new ArrayList<>(MEANING_TO_WORD_FORMS);
@@ -231,7 +246,8 @@ public final class VocabQuizAssembler {
     private record Owned(int chunkIndex, VocabEntry entry) {
     }
 
-    private record Built(VocabEntry entry, String question, String answer, List<String> choices) {
+    /** 템플릿 문항 하나 — choices 는 정답이 맨 앞(보기 순서는 저장할 때 섞인다). 보기가 2개 미만이면 호출 측이 버린다. */
+    public record Built(VocabEntry entry, String question, String answer, List<String> choices) {
     }
 
     // 뜻의 첫 풀이(쉼표·세미콜론·슬래시 앞) 어미로 품사를 대강 가른다 — 한국어 뜻 기준, 그 밖은 NOUN

@@ -2,9 +2,11 @@ package kr.moondeuk.api.review.quiz.repository;
 
 import kr.moondeuk.api.review.quiz.domain.FolderProgress;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 public interface QuizFolderJpaRepository extends JpaRepository<QuizFolderJpaEntity, String> {
@@ -48,4 +50,30 @@ public interface QuizFolderJpaRepository extends JpaRepository<QuizFolderJpaEnti
             + "WHERE rc.quizId = q.id AND rc.maxStability IS NOT NULL "
             + "AND f.id = :folderId AND f.deleted = false AND q.deleted = false")
     double sumProgressInFolder(@Param("folderId") String folderId);
+
+    // 재생성 상태(DEV-634) — regenerated_at·regeneration_job_id 는 엔티티에 매핑하지 않고 네이티브로만 다룬다.
+    // [regenerated_at, 진행 중 잡 id] 한 행 (폴더가 없으면 빈 리스트).
+    @Query(value = "SELECT f.regenerated_at, CASE WHEN EXISTS(SELECT 1 FROM quiz_generation_job j "
+            + "WHERE j.job_id = f.regeneration_job_id AND j.status IN ('PENDING','RUNNING')) "
+            + "THEN f.regeneration_job_id END FROM quiz_folder f WHERE f.folder_id = :folderId", nativeQuery = true)
+    List<Object[]> findRegenerationState(@Param("folderId") String folderId);
+
+    @Modifying
+    // regenerated_at 가드 — 검증 뒤 앞선 재생성이 끝났으면(이 리포트 완료 이후 재생성) 선점하지 않는다.
+    // 경계는 RegenerationAccessPolicy.alreadyRegenerated(regenerated_at ≥ completed_at)와 같다.
+    @Query(value = "UPDATE quiz_folder SET regeneration_job_id = :jobId WHERE folder_id = :folderId "
+            + "AND (regenerated_at IS NULL OR regenerated_at < :reportCompletedAt) "
+            + "AND NOT EXISTS (SELECT 1 FROM quiz_generation_job j WHERE j.job_id = quiz_folder.regeneration_job_id "
+            + "AND j.status IN ('PENDING','RUNNING'))", nativeQuery = true)
+    int claimRegeneration(@Param("folderId") String folderId, @Param("jobId") String jobId,
+                          @Param("reportCompletedAt") LocalDateTime reportCompletedAt);
+
+    @Modifying
+    @Query(value = "UPDATE quiz_folder SET regeneration_job_id = NULL "
+            + "WHERE folder_id = :folderId AND regeneration_job_id = :jobId", nativeQuery = true)
+    int releaseRegeneration(@Param("folderId") String folderId, @Param("jobId") String jobId);
+
+    @Modifying
+    @Query(value = "UPDATE quiz_folder SET regenerated_at = :now WHERE folder_id = :folderId", nativeQuery = true)
+    int markRegenerated(@Param("folderId") String folderId, @Param("now") LocalDateTime now);
 }

@@ -17,6 +17,7 @@ import kr.moondeuk.api.review.generation.domain.GenerationSource;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFileStatus;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationMode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 
 import java.time.Instant;
@@ -66,6 +67,17 @@ class QuizGenerationJobJpaEntity {
     @Column(name = "name_origin", length = 20)
     FolderNameOrigin nameOrigin;
 
+    // V23(DEV-634) — 잡 종류. DEFAULT 'GENERATE' 라 구 행도 값이 있으나 null 이면 도메인이 GENERATE 로 해석.
+    @Enumerated(EnumType.STRING)
+    @Column(name = "mode", nullable = false, length = 16)
+    QuizGenerationMode mode;
+
+    @Column(name = "target_folder_id", length = 36)
+    String targetFolderId;
+
+    @Column(name = "source_report_id", length = 36)
+    String sourceReportId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
 
@@ -84,7 +96,8 @@ class QuizGenerationJobJpaEntity {
                                QuizGenerationStatus status, int progress, String folderId,
                                QuizGenerationFailureCode failureCode, String errorMessage, Instant createdAt,
                                List<JobFileEmbeddable> files, GenerationSource source,
-                               FolderNameOrigin nameOrigin) {
+                               FolderNameOrigin nameOrigin, QuizGenerationMode mode,
+                               String targetFolderId, String sourceReportId) {
         this.id = id;
         this.memberId = memberId;
         this.folderName = folderName;
@@ -98,6 +111,9 @@ class QuizGenerationJobJpaEntity {
         this.files = files != null ? files : new ArrayList<>();
         this.source = source;
         this.nameOrigin = nameOrigin;
+        this.mode = mode != null ? mode : QuizGenerationMode.GENERATE;
+        this.targetFolderId = targetFolderId;
+        this.sourceReportId = sourceReportId;
     }
 
     static QuizGenerationJobJpaEntity from(QuizGenerationJob job) {
@@ -106,7 +122,8 @@ class QuizGenerationJobJpaEntity {
                 .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
         return new QuizGenerationJobJpaEntity(job.getId(), job.getMemberId(), job.getFolderName(),
                 job.getStatus(), job.getProgress(), job.getFolderId(), job.getFailureCode(),
-                job.getErrorMessage(), job.getCreatedAt(), files, job.getSource(), job.getNameOrigin());
+                job.getErrorMessage(), job.getCreatedAt(), files, job.getSource(), job.getNameOrigin(),
+                job.getMode(), job.getTargetFolderId(), job.getSourceReportId());
     }
 
     QuizGenerationJob toQuizGenerationJob() {
@@ -114,7 +131,8 @@ class QuizGenerationJobJpaEntity {
                 .map(JobFileEmbeddable::toDomain)
                 .toList();
         return QuizGenerationJob.reconstitute(id, memberId, folderName,
-                status, progress, folderId, failureCode, errorMessage, createdAt, domainFiles, source, nameOrigin);
+                status, progress, folderId, failureCode, errorMessage, createdAt, domainFiles, source, nameOrigin,
+                mode, targetFolderId, sourceReportId);
     }
 
     /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. */

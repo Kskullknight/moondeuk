@@ -31,6 +31,11 @@ public class QuizGenerationJobRepositoryImpl implements QuizGenerationJobReposit
     }
 
     @Override
+    public void deleteById(String jobId) {
+        jpa.deleteById(jobId);
+    }
+
+    @Override
     public Optional<QuizGenerationJob> findById(String jobId) {
         return jpa.findById(jobId).map(QuizGenerationJobJpaEntity::toQuizGenerationJob);
     }

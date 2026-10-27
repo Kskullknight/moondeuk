@@ -46,6 +46,7 @@
 | 4단계 · 콘텐츠 확보 | 노션 페이지 → 콘텐츠 / 파일 presign → S3 PUT → complete (md·pdf·txt·doc·docx·ppt·pptx) |
 | 5단계 · 리뷰 생성 | `POST /api/reviews`(202) → `GET /api/reviews/jobs/{jobId}` 2초 폴링 → folderId |
 | 6단계 · 오늘의 복습 | `GET /api/reviews/today` → 등급 버튼으로 `POST …/cards/{quizId}/complete` |
+| 6.5단계 · 회독 풀이·리포트·재생성 | 폴더 퀴즈 조회 → 보기 클릭/전체 풀기로 `attempt` → 리포트 목록·상세 → (무료 체험) → `regenerate`(202) 폴링 → 새 세트 자동 재조회 |
 | 7단계 · 시험 | 생성·목록·세션·답안 PATCH·제출·결과·재시작·삭제 |
 | 만능 요청 콘솔 | 전용 UI 없는 경로를 메서드·본문·인증 여부 골라 직접 호출 |
 
@@ -254,6 +255,7 @@ src/main/resources/devconsole/
 `GET /api/connections`, `GET /api/connections/notion/authorize-url`, `POST /api/connections/{id}/sync`, `GET /api/connections/{id}/pages/search`,
 `GET /api/content/sources/notion/items`, `POST /api/content/notion`, `POST /api/content/files/presign`·`/files/{contentId}/complete`,
 `POST /api/reviews`, `GET /api/reviews/jobs/{jobId}`, `GET /api/reviews/today`, `POST /api/reviews/cards/{quizId}/complete`,
+`GET /api/quiz-folders/{folderId}/quizzes`, `POST /api/reviews/cards/{quizId}/attempt`, `GET /api/reviews/reports(?folderId=)`, `GET /api/reviews/reports/{reportId}`, `POST /api/reviews/reports/{reportId}/free-trial`·`/regenerate`,
 `POST/GET /api/exams`, `GET/DELETE /api/exams/{id}`, `PATCH /api/exams/{id}/answers`, `POST /api/exams/{id}/complete`·`/restart`, `GET /api/exams/{id}/result`
 (+ 만능 콘솔로 임의 경로).
 

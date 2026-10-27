@@ -2,6 +2,7 @@ package kr.moondeuk.api.review.report.repository;
 
 import kr.moondeuk.api.review.report.domain.FolderReport;
 import kr.moondeuk.api.review.report.domain.FolderReportRepository;
+import kr.moondeuk.api.review.report.domain.ReportFreeTrialRepository;
 import kr.moondeuk.api.support.AbstractPersistenceTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,6 +26,9 @@ class FolderReportPersistenceTest extends AbstractPersistenceTest {
 
     @Autowired
     TestEntityManager em;
+
+    @Autowired
+    ReportFreeTrialRepository freeTrialRepository;
 
     @Test
     void 시작한_획독은_진행_중으로_조회되고_완료하면_빠진다() {
@@ -103,5 +107,41 @@ class FolderReportPersistenceTest extends AbstractPersistenceTest {
         // then
         assertThat(repository.findAllByFolderId("folder-1")).isEmpty();
         assertThat(repository.findAllByFolderId("folder-keep")).hasSize(1);
+    }
+
+    @Test
+    void deleteInProgress는_완료_행을_남기고_진행_중_행만_지운다() {
+        // given
+        repository.save(FolderReport.start("folder-1", 1, START).complete(DONE));
+        repository.save(FolderReport.start("folder-1", 2, DONE));
+        repository.save(FolderReport.start("folder-other", 1, START));
+        em.flush();
+        em.clear();
+
+        // when
+        int deleted = repository.deleteInProgress("folder-1");
+        em.clear();
+
+        // then
+        assertThat(deleted).isEqualTo(1);
+        assertThat(repository.findAllByFolderId("folder-1")).extracting(FolderReport::getCycleNo).containsExactly(1);
+        assertThat(repository.findInProgress("folder-other")).isPresent();
+    }
+
+    @Test
+    void markRegenerated_뒤_regenerationUsed는_true다() {
+        // given
+        freeTrialRepository.claim("member-1", "report-1", START);
+        em.flush();
+        assertThat(freeTrialRepository.regenerationUsed("member-1")).isFalse();
+        assertThat(freeTrialRepository.regenerationUsed("member-none")).isFalse();
+
+        // when
+        freeTrialRepository.markRegenerated("member-1", DONE);
+        em.flush();
+        em.clear();
+
+        // then
+        assertThat(freeTrialRepository.regenerationUsed("member-1")).isTrue();
     }
 }

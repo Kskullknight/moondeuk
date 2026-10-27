@@ -22,8 +22,13 @@ public class RecordingPostHogAnalytics extends PostHogAnalytics {
     public record ReportReadySentEvent(String memberId, String folderId, String reportId, int cycleNo) {
     }
 
+    // 생성 완료 푸시(DEV-634) — mode 는 GENERATE·REGENERATE 문자열
+    public record GenerationReadySentEvent(String memberId, String folderId, String jobId, String mode) {
+    }
+
     private final List<ReminderSentEvent> reminderSents = new CopyOnWriteArrayList<>();
     private final List<ReportReadySentEvent> reportReadySents = new CopyOnWriteArrayList<>();
+    private final List<GenerationReadySentEvent> generationReadySents = new CopyOnWriteArrayList<>();
 
     public RecordingPostHogAnalytics() {
         super(Optional.empty(), new PostHogProperties(null, "https://us.i.posthog.com", "test"));
@@ -42,11 +47,31 @@ public class RecordingPostHogAnalytics extends PostHogAnalytics {
         super.reportReadySent(memberId, folderId, reportId, cycleNo);
     }
 
+    // 생성 완료 푸시(DEV-634) — GENERATE·REGENERATE 잡 성공 시 reminder_sent(type=folder)로 발행된다.
+    // PostHogAnalytics.generationReadySent(memberId, folderId, jobId, mode) 는 구현이 추가해야 한다.
+    @Override
+    public void generationReadySent(String memberId, String folderId, String jobId, String mode) {
+        generationReadySents.add(new GenerationReadySentEvent(memberId, folderId, jobId, mode));
+        super.generationReadySent(memberId, folderId, jobId, mode);
+    }
+
     // --- 테스트 관찰 ---
 
     public void reset() {
         reminderSents.clear();
         reportReadySents.clear();
+        generationReadySents.clear();
+    }
+
+    public long generationReadySentCount(String memberId) {
+        return generationReadySents.stream().filter(e -> e.memberId().equals(memberId)).count();
+    }
+
+    public GenerationReadySentEvent lastGenerationReadySent(String memberId) {
+        return generationReadySents.stream()
+                .filter(e -> e.memberId().equals(memberId))
+                .reduce((first, second) -> second)
+                .orElseThrow(() -> new AssertionError("생성 완료 푸시 계측 기록 없음: " + memberId));
     }
 
     public long reportReadySentCount(String memberId) {

@@ -50,7 +50,7 @@ class ReviewCompletionServiceTest {
     @Test
     void 채점하면_카드가_FSRS로_갱신저장되고_복습로그가_남는다() {
         // given — 내 소유·활성 카드
-        accessReader.put("quiz-1", new QuizReviewAccess("member-1", true, true, false));
+        accessReader.put("quiz-1", new QuizReviewAccess("member-1", true, false, true, false));
         cardRepository.save(ReviewCard.createFor("quiz-1", CREATED));
 
         // when
@@ -77,7 +77,7 @@ class ReviewCompletionServiceTest {
     @Test
     void 타인의_카드면_ReviewCardAccessDeniedException을_던지고_아무것도_저장하지_않는다() {
         // given — quiz-1은 member-1 소유
-        accessReader.put("quiz-1", new QuizReviewAccess("member-1", true, true, false));
+        accessReader.put("quiz-1", new QuizReviewAccess("member-1", true, false, true, false));
         cardRepository.save(ReviewCard.createFor("quiz-1", CREATED));
 
         // when & then
@@ -89,7 +89,7 @@ class ReviewCompletionServiceTest {
     @Test
     void 비활성_퀴즈나_삭제된_폴더면_ReviewCardNotActiveException을_던진다() {
         // given — 퀴즈가 비활성
-        accessReader.put("quiz-1", new QuizReviewAccess("member-1", false, true, false));
+        accessReader.put("quiz-1", new QuizReviewAccess("member-1", false, false, true, false));
         cardRepository.save(ReviewCard.createFor("quiz-1", CREATED));
 
         // when & then

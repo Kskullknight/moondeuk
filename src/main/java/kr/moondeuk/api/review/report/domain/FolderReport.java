@@ -18,24 +18,39 @@ public class FolderReport {
     Instant periodStart;
     Instant completedAt;
     Instant readAt;
+    // 이 회독이 시작될 때 폴더의 regenerated_at 스냅샷(DEV-634) — 창 하한. null = 재생성 전에 시작한 회독
+    Instant regeneratedAt;
 
-    FolderReport(String id, String folderId, int cycleNo, Instant periodStart, Instant completedAt, Instant readAt) {
+    FolderReport(String id, String folderId, int cycleNo, Instant periodStart, Instant completedAt, Instant readAt,
+                 Instant regeneratedAt) {
         this.id = id;
         this.folderId = folderId;
         this.cycleNo = cycleNo;
         this.periodStart = periodStart;
         this.completedAt = completedAt;
         this.readAt = readAt;
+        this.regeneratedAt = regeneratedAt;
     }
 
-    /** 새 획독 시작 — (folderId, cycleNo) 유니크 키가 동시 시작을 한 행으로 막는다. */
+    /** 새 획독 시작 — (folderId, cycleNo) 유니크 키가 동시 시작을 한 행으로 막는다. 재생성된 적 없는 폴더용. */
     public static FolderReport start(String folderId, int cycleNo, Instant periodStart) {
-        return new FolderReport(UUID.randomUUID().toString(), folderId, cycleNo, periodStart, null, null);
+        return start(folderId, cycleNo, periodStart, null);
+    }
+
+    /** regeneratedAt = 시작 시점의 폴더 regenerated_at(없으면 null) — 이 회독 창의 하한으로 고정된다. */
+    public static FolderReport start(String folderId, int cycleNo, Instant periodStart, Instant regeneratedAt) {
+        return new FolderReport(UUID.randomUUID().toString(), folderId, cycleNo, periodStart, null, null,
+                regeneratedAt);
     }
 
     public static FolderReport reconstitute(String id, String folderId, int cycleNo, Instant periodStart,
                                             Instant completedAt, Instant readAt) {
-        return new FolderReport(id, folderId, cycleNo, periodStart, completedAt, readAt);
+        return reconstitute(id, folderId, cycleNo, periodStart, completedAt, readAt, null);
+    }
+
+    public static FolderReport reconstitute(String id, String folderId, int cycleNo, Instant periodStart,
+                                            Instant completedAt, Instant readAt, Instant regeneratedAt) {
+        return new FolderReport(id, folderId, cycleNo, periodStart, completedAt, readAt, regeneratedAt);
     }
 
     public boolean isInProgress() {
@@ -48,8 +63,21 @@ public class FolderReport {
      * 올라오면 시작 경쟁에 진 요청의 더 이른 행이 periodStart 조회 뒤에 커밋될 수 있어 periodStart 에 묶으면
      * 그 행이 영영 빠진다. 첫 회독은 하한 없음(폴더의 모든 회독 풀이), 이후는 직전 완료 시각 —
      * 같은 초의 행은 직전 회독 몫이므로 exclusive.
+     *
+     * <p>이 회독이 시작될 때의 폴더 재생성 시각 스냅샷(regeneratedAt)이 기본 하한보다 늦으면 그것이 하한이다(DEV-634) —
+     * 옛 세트의 풀이가 재생성 뒤 회독으로 새지 않게 한다. 폴더의 현재 값이 아니라 리포트별 스냅샷을 쓰므로
+     * 이후 재생성이 몇 번 일어나도 이미 열린 리포트의 창은 바뀌지 않는다(옛 리포트 보존, §4.10-4).
      */
     public Instant windowFrom(List<FolderReport> folderHistory) {
+        Instant base = baseWindowFrom(folderHistory);
+        // 스냅샷은 회독 시작 때 찍으므로 완료보다 앞선다 — 완료 비교는 방어용
+        boolean applies = regeneratedAt != null
+                && (completedAt == null || regeneratedAt.isBefore(completedAt))
+                && regeneratedAt.isAfter(base);
+        return applies ? regeneratedAt : base;
+    }
+
+    private Instant baseWindowFrom(List<FolderReport> folderHistory) {
         if (cycleNo == 1) {
             return Instant.EPOCH;
         }
@@ -61,10 +89,10 @@ public class FolderReport {
     }
 
     public FolderReport complete(Instant at) {
-        return new FolderReport(id, folderId, cycleNo, periodStart, at, readAt);
+        return new FolderReport(id, folderId, cycleNo, periodStart, at, readAt, regeneratedAt);
     }
 
     public FolderReport markRead(Instant at) {
-        return new FolderReport(id, folderId, cycleNo, periodStart, completedAt, at);
+        return new FolderReport(id, folderId, cycleNo, periodStart, completedAt, at, regeneratedAt);
     }
 }

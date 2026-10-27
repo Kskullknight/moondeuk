@@ -20,6 +20,8 @@ import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationMode;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationSucceededEvent;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration;
@@ -40,6 +42,7 @@ import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
@@ -92,6 +95,7 @@ public class QuizGenerationService {
     private final FolderTitleGenerator titleGenerator;
     // 진행률 전용 저장(DEV-655) — 마지막 저장값보다 progressSaveStep 이상 오를 때만 쓴다
     private final QuizGenerationJobProgressRepository progressRepository;
+    private final ApplicationEventPublisher eventPublisher;
     private final int progressSaveStep;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
@@ -117,8 +121,10 @@ public class QuizGenerationService {
                                  FolderTitleGenerator titleGenerator,
                                  GenerationModels models,
                                  QuizGenerationJobProgressRepository progressRepository,
+                                 ApplicationEventPublisher eventPublisher,
                                  @Value("${app.review.generation.progress.save-step}") int progressSaveStep) {
         this.jobRepository = jobRepository;
+        this.eventPublisher = eventPublisher;
         this.folderRepository = folderRepository;
         this.topicRepository = topicRepository;
         this.conceptRepository = conceptRepository;
@@ -269,6 +275,16 @@ public class QuizGenerationService {
             recordFailure(job);
         }
         jobRepository.save(job);
+        // 완료 문구 푸시(DEV-634) — 성공이 저장된 뒤 한 번만 알린다
+        // 푸시는 부가 기능이다 — 발행이 던져도 아래 정산을 건너뛰지 않게 삼킨다
+        if (job.getStatus() == QuizGenerationStatus.SUCCEEDED) {
+            try {
+                eventPublisher.publishEvent(new QuizGenerationSucceededEvent(job.getId(), job.getMemberId(),
+                        job.getFolderId(), job.getFolderName(), QuizGenerationMode.GENERATE));
+            } catch (Exception e) {
+                log.error("생성 완료 사건 발행 실패: jobId={}", job.getId(), e);
+            }
+        }
         // 정산 — 실패 파일분 크레딧을 차감된 버킷으로 환불한다. 잡 상태 저장 후 수행해
         // 정산 실패가 잡 결과를 깨지 않게 한다. 폴더 생성 실패(전체 실패)면 전량 환불.
         generationBillingService.settle(job.getMemberId(), job.getId(),

@@ -1,6 +1,7 @@
 package kr.moondeuk.api.push.report.application;
 
 import kr.moondeuk.api.push.domain.PushToken;
+import kr.moondeuk.api.push.reminder.application.ReminderFanout;
 import kr.moondeuk.api.push.reminder.application.ReminderSender;
 import kr.moondeuk.api.push.reminder.domain.ReminderMessage;
 import kr.moondeuk.api.push.reminder.repository.ReminderStore;
@@ -83,37 +84,13 @@ public class ReportReadyNotifier {
             return;
         }
         ReminderMessage message = new ReminderMessage(
-                "📬 " + shorten(target.folderName()) + " " + event.cycleNo() + "회독 완주!",
+                "📬 " + ReminderFanout.shortenFolderName(target.folderName(), FOLDER_NAME_MAX) + " " + event.cycleNo() + "회독 완주!",
                 "이번 회독 리포트가 도착했어요. 지금 열어보세요",
                 DEEPLINK_TYPE,
                 Map.of("folderId", event.folderId(), "reportId", event.reportId()));
         analytics.reportReadySent(target.memberId(), event.folderId(), event.reportId(), event.cycleNo());
-        for (PushToken token : tokens) {
-            sendTo(token, message);
-        }
+        ReminderFanout.sendToTokens(senders, tokenStore, tokens, message, "리포트 완료 푸시");
         log.info("리포트 완료 푸시 처리: reportId={} memberId={} cycleNo={} tokens={}",
                 event.reportId(), target.memberId(), event.cycleNo(), tokens.size());
-    }
-
-    private void sendTo(PushToken token, ReminderMessage message) {
-        for (ReminderSender sender : senders) {
-            if (!sender.supports(token.kind()) || !sender.ready()) {
-                continue;
-            }
-            try {
-                if (sender.send(token, message)) {
-                    log.info("리포트 완료 푸시 발송: memberId={} kind={}", token.memberId(), token.kind());
-                } else {
-                    tokenStore.deleteOwned(token.memberId(), token.token());
-                    log.info("무효 푸시 토큰 정리: memberId={} kind={}", token.memberId(), token.kind());
-                }
-            } catch (Exception e) {
-                log.error("리포트 완료 푸시 토큰 발송 실패: memberId={} kind={}", token.memberId(), token.kind(), e);
-            }
-        }
-    }
-
-    private static String shorten(String folderName) {
-        return folderName.length() <= FOLDER_NAME_MAX ? folderName : folderName.substring(0, FOLDER_NAME_MAX) + "…";
     }
 }

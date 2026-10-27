@@ -23,5 +23,8 @@ public interface FolderReportRepository {
     /** 폴더의 획독 기록을 cycle_no 내림차순으로. */
     List<FolderReport> findAllByFolderId(String folderId);
 
+    /** 진행 중 획독(completed_at IS NULL)만 지운다(DEV-634 재생성 — 완료 행은 보존). @return 지운 행 수 */
+    int deleteInProgress(String folderId);
+
     void deleteAllByFolderIdIn(List<String> folderIds);
 }

@@ -19,6 +19,7 @@ import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepositoryI
 import kr.moondeuk.api.review.quiz.repository.FolderProgressReaderImpl;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepositoryImpl;
 import kr.moondeuk.api.review.report.repository.FolderReportRepositoryImpl;
+import kr.moondeuk.api.review.report.repository.ReportFreeTrialRepositoryImpl;
 import kr.moondeuk.api.review.reviewcard.repository.QuizReviewAccessReaderImpl;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepositoryImpl;
 import kr.moondeuk.api.review.reviewcard.repository.TodayReviewReaderImpl;
@@ -68,7 +69,8 @@ import org.springframework.context.annotation.Import;
         ReminderSegmentReaderImpl.class,
         TopicRepositoryImpl.class,
         ConceptRepositoryImpl.class,
-        FolderReportRepositoryImpl.class
+        FolderReportRepositoryImpl.class,
+        ReportFreeTrialRepositoryImpl.class
 })
 public abstract class AbstractPersistenceTest extends AbstractIntegrationTest {
 }

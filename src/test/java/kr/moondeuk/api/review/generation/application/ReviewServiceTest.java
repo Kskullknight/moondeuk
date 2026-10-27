@@ -506,7 +506,7 @@ class ReviewServiceTest {
             // 16번째 인자(MeterRegistry)는 생성자에서 게이지를 등록하므로 null 이면 안 된다 (quiz.generation.jobs.active)
             super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                     new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), null, null, null, null, null, null,
-                    null, 0);
+                    null, null, 0);
         }
 
         @Override
@@ -571,6 +571,11 @@ class ReviewServiceTest {
             savedCount++;
             store.put(job.getId(), job);
             return job;
+        }
+
+        @Override
+        public void deleteById(String jobId) {
+            store.remove(jobId);
         }
 
         @Override

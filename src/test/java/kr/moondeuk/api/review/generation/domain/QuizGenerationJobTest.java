@@ -96,6 +96,23 @@ class QuizGenerationJobTest {
         }
 
         @Test
+        void 성공_표시_뒤_실패로_덮으면_folderId는_비고_진행률은_성공_직전으로_돌아간다() {
+            // given — 재생성 교체 트랜잭션 안에서 succeed 했지만 커밋이 롤백됐다(DEV-634)
+            QuizGenerationJob job = QuizGenerationJob.startRegeneration("member-1", "폴더", "folder-1", "report-1");
+            job.run();
+            job.progressTo(95);
+            job.succeed("folder-1");
+
+            // when
+            job.fail(QuizGenerationFailureCode.UNKNOWN, "교체 실패");
+
+            // then — API 계약: folderId 는 성공 시만
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(job.getFolderId()).isNull();
+            assertThat(job.getProgress()).isEqualTo(95);
+        }
+
+        @Test
         void 끝나지_않은_잡인지_판정한다() {
             // given
             QuizGenerationJob pending = job();

@@ -123,4 +123,26 @@ class QuizGenerationJobPersistenceTest extends AbstractPersistenceTest {
         assertThat(jobRepository.findById(succeeded.getId()).orElseThrow().getStatus())
                 .isEqualTo(QuizGenerationStatus.SUCCEEDED);
     }
+
+    @Test
+    void REGENERATE_잡은_mode_target_source가_저장되고_되읽힌다() {
+        // DEV-634 — 파일 없는 잡. 일반 잡은 GENERATE·null 로 왕복한다.
+        QuizGenerationJob regen = QuizGenerationJob.startRegeneration("member-1", "내 폴더", "folder-1", "report-1");
+        QuizGenerationJob plain = QuizGenerationJob.start("member-1", "파일 노트",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-1", "파일 노트")));
+        regen.progressTo(40);
+        jobRepository.save(regen);
+        jobRepository.save(plain);
+
+        QuizGenerationJob loaded = jobRepository.findById(regen.getId()).orElseThrow();
+        assertThat(loaded.getMode()).isEqualTo(kr.moondeuk.api.review.generation.domain.QuizGenerationMode.REGENERATE);
+        assertThat(loaded.isRegeneration()).isTrue();
+        assertThat(loaded.getTargetFolderId()).isEqualTo("folder-1");
+        assertThat(loaded.getSourceReportId()).isEqualTo("report-1");
+        assertThat(loaded.getFiles()).isEmpty();
+        assertThat(loaded.getProgress()).isEqualTo(40);
+        QuizGenerationJob loadedPlain = jobRepository.findById(plain.getId()).orElseThrow();
+        assertThat(loadedPlain.isRegeneration()).isFalse();
+        assertThat(loadedPlain.getTargetFolderId()).isNull();
+    }
 }

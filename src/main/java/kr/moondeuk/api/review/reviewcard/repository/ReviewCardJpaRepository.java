@@ -45,7 +45,7 @@ public interface ReviewCardJpaRepository extends JpaRepository<ReviewCardJpaEnti
     // 채점 대상 퀴즈의 소유자·활성/삭제 상태를 조인해 읽기 모델로 투영한다.
     // quiz 애그리거트 엔티티를 JPQL 이름으로 참조 — TodayReview 쿼리와 동일한 방식.
     @Query("SELECT new kr.moondeuk.api.review.reviewcard.repository.QuizReviewAccess(" +
-            "f.memberId, q.active, f.active, f.deleted) " +
+            "f.memberId, q.active, q.deleted, f.active, f.deleted) " +
             "FROM QuizFolderJpaEntity f JOIN f.quizzes q WHERE q.id = :quizId")
     Optional<QuizReviewAccess> findReviewAccessByQuizId(@Param("quizId") String quizId);
 

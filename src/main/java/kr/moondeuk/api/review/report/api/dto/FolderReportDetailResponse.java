@@ -29,7 +29,12 @@ public record FolderReportDetailResponse(
         Habit habit,
         List<TopicStat> topics,
         List<QuizResult> quizResults,
-        PreviousCycle previous) {
+        PreviousCycle previous,
+        @Schema(description = "약점 재생성 버튼 상태. UNAVAILABLE=숨김(최신 리포트 아님·이미 재생성·약점 없음),"
+                + " PREMIUM=프리미엄 가능, FREE_TRIAL=무료 1회 가능, LOCKED=잠김(프리미엄 유도)")
+        String regenerate,
+        @Schema(description = "진행 중인 재생성 잡 ID. 없으면 null — 앱이 재진입 시 이어서 폴링한다", nullable = true)
+        String regenerationJobId) {
 
     @Schema(description = "습관 지표 — 회독 기간(KST 날짜) 중 이 폴더를 풀었던 날 수."
             + " days는 기간의 모든 날짜(안 푼 날은 0)와 그날의 회독 풀이 수")

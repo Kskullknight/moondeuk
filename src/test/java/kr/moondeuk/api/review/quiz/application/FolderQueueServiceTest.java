@@ -130,6 +130,25 @@ class FolderQueueServiceTest {
     // 실제 저장소처럼 소프트 삭제 폴더는 findById 에서 빠진다(여기선 저장하지 않는 것으로 표현).
     static class InMemoryFolderRepository implements QuizFolderRepository {
 
+        // DEV-634 재생성 상태 — 이 페이크는 쓰지 않는다.
+        @Override
+        public RegenerationState regenerationState(String folderId) {
+            return new RegenerationState(null, null);
+        }
+
+        @Override
+        public boolean claimRegeneration(String folderId, String jobId, java.time.Instant reportCompletedAt) {
+            return true;
+        }
+
+        @Override
+        public void releaseRegeneration(String folderId, String jobId) {
+        }
+
+        @Override
+        public void markRegenerated(String folderId, java.time.Instant now) {
+        }
+
         final Map<String, QuizFolder> store = new HashMap<>();
 
         @Override

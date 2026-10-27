@@ -46,6 +46,8 @@ public enum QuizGenerationFailureCode {
     AI_ERROR,
     /** 생성 결과의 객관식 보기가 정책에 맞지 않음(폴더 단계) — 재시도 가능. */
     INVALID_CHOICES,
+    /** 재생성 결과가 0문항(DEV-634) — 기존 폴더는 그대로 두고 재시도 가능. */
+    REGENERATION_EMPTY,
     /** 그 외 — 재시도 가능. */
     UNKNOWN;
 

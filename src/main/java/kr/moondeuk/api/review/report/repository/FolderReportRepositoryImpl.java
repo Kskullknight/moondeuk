@@ -46,6 +46,12 @@ public class FolderReportRepositoryImpl implements FolderReportRepository {
     }
 
     @Override
+    @Transactional
+    public int deleteInProgress(String folderId) {
+        return jpa.deleteInProgress(folderId);
+    }
+
+    @Override
     public void deleteAllByFolderIdIn(List<String> folderIds) {
         if (!folderIds.isEmpty()) {
             jpa.deleteAllByFolderIdIn(folderIds);

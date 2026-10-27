@@ -15,6 +15,8 @@ import kr.moondeuk.api.credit.domain.repository.MemberCreditRepository;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
+import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -54,7 +56,7 @@ class SyncRecoveryRunnerTest {
             NotionConnection idle = repository.save(
                     NotionConnection.connect("member-1", "ws-2", "워크스페이스2", "bot-2", "token-2"));
             GenerationBillingService billing = billingServiceWith(new InMemoryCreditRepository(), new InMemoryTransactionRepository());
-            SyncRecoveryRunner runner = new SyncRecoveryRunner(repository, new InMemoryJobRepository(), billing);
+            SyncRecoveryRunner runner = new SyncRecoveryRunner(repository, new InMemoryJobRepository(), billing, new NoOpFolderRepository());
 
             // when
             runner.recover();
@@ -73,7 +75,7 @@ class SyncRecoveryRunnerTest {
             running.run();
             jobRepository.save(running);
             GenerationBillingService billing = billingServiceWith(new InMemoryCreditRepository(), new InMemoryTransactionRepository());
-            SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing);
+            SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing, new NoOpFolderRepository());
 
             // when
             runner.recover();
@@ -102,7 +104,7 @@ class SyncRecoveryRunnerTest {
             GenerationBillingService billing = billingServiceWith(creditRepo, txRepo);
             billing.charge("member-1", List.of(new JobCharge(job.getId(), 3)));
             assertThat(creditRepo.balancesOf("member-1")).isEqualTo(new CreditBalances(0, 3));
-            SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing);
+            SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing, new NoOpFolderRepository());
 
             // when — 재기동 복구가 두 번 돌아도(정산 후 bulk-fail 전에 다시 죽은 경우) — 전량(3크레딧) 재정산
             runner.recover();
@@ -130,7 +132,7 @@ class SyncRecoveryRunnerTest {
             jobRepository.save(legacyJob);
 
             GenerationBillingService billing = billingServiceWith(creditRepo, txRepo);
-            SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing);
+            SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing, new NoOpFolderRepository());
 
             // when
             runner.recover();
@@ -142,6 +144,47 @@ class SyncRecoveryRunnerTest {
         }
     }
 
+    // 재생성 선점 해제만 쓰는 대역 — 이 테스트의 잡은 전부 GENERATE 라 호출되지 않는다
+    static class NoOpFolderRepository implements QuizFolderRepository {
+
+        @Override
+        public QuizFolder save(QuizFolder folder) {
+            return folder;
+        }
+
+        @Override
+        public Optional<QuizFolder> findById(String folderId) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<QuizFolder> findAllByMemberId(String memberId) {
+            return List.of();
+        }
+
+        @Override
+        public void delete(QuizFolder folder) {
+        }
+
+        @Override
+        public RegenerationState regenerationState(String folderId) {
+            return new RegenerationState(null, null);
+        }
+
+        @Override
+        public boolean claimRegeneration(String folderId, String jobId, java.time.Instant reportCompletedAt) {
+            return false;
+        }
+
+        @Override
+        public void releaseRegeneration(String folderId, String jobId) {
+        }
+
+        @Override
+        public void markRegenerated(String folderId, java.time.Instant now) {
+        }
+    }
+
     static class InMemoryJobRepository implements QuizGenerationJobRepository {
 
         private final Map<String, QuizGenerationJob> store = new HashMap<>();
@@ -150,6 +193,11 @@ class SyncRecoveryRunnerTest {
         public QuizGenerationJob save(QuizGenerationJob job) {
             store.put(job.getId(), job);
             return job;
+        }
+
+        @Override
+        public void deleteById(String jobId) {
+            store.remove(jobId);
         }
 
         @Override

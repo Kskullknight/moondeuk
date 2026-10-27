@@ -13,6 +13,9 @@ public interface QuizGenerationJobRepository {
     // 일일 공정사용 가드(2026-10 개편) — 기준 시각 이후 생성 시작한 파일 수
     int countFilesStartedSince(String memberId, Instant since);
 
+    // 재생성 폴더 선점에 진 잡 행 정리용(DEV-634)
+    void deleteById(String jobId);
+
     Optional<QuizGenerationJob> findById(String jobId);
 
     // 서버 재기동 시 PENDING/RUNNING 잔류분 조회 — 크레딧 정산 후 bulk-fail 전 사용

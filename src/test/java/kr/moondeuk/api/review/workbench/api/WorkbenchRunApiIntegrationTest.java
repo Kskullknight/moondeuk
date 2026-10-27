@@ -5,6 +5,7 @@ import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.support.AbstractApiIntegrationTest;
 import kr.moondeuk.api.support.FakeS3ContentReader;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,6 +44,16 @@ class WorkbenchRunApiIntegrationTest extends AbstractApiIntegrationTest {
 
     @Value("${app.workbench.output-dir}")
     String outputDir;
+
+    // FakeLlmClient 는 컨텍스트 공유 싱글턴 — 다른 테스트 클래스가 남긴 상태(commands·error·구조화 응답)를 지운다
+    @BeforeEach
+    void resetLlmFake() {
+        llmClient.commands = new kr.moondeuk.api.support.FakeLlmClient().commands;
+        llmClient.failNext = false;
+        llmClient.error = null;
+        llmClient.structuredResponses.clear();
+        llmClient.structuredErrors.clear();
+    }
 
     private String seedMarkdown(String memberId) {
         String section = "본문 내용 채우기 ".repeat(40);

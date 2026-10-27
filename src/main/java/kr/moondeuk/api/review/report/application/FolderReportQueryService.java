@@ -49,6 +49,7 @@ public class FolderReportQueryService {
     private final FolderReportQueryReader reader;
     private final ReportAccessPolicy accessPolicy;
     private final ReportFreeTrialRepository freeTrialRepository;
+    private final RegenerationAccessPolicy regenerationPolicy;
 
     public FolderReportQueryService(FolderReportRepository folderReportRepository,
                                     QuizFolderRepository quizFolderRepository,
@@ -56,7 +57,8 @@ public class FolderReportQueryService {
                                     ConceptRepository conceptRepository,
                                     FolderReportQueryReader reader,
                                     ReportAccessPolicy accessPolicy,
-                                    ReportFreeTrialRepository freeTrialRepository) {
+                                    ReportFreeTrialRepository freeTrialRepository,
+                                    RegenerationAccessPolicy regenerationPolicy) {
         this.folderReportRepository = folderReportRepository;
         this.quizFolderRepository = quizFolderRepository;
         this.topicRepository = topicRepository;
@@ -64,6 +66,7 @@ public class FolderReportQueryService {
         this.reader = reader;
         this.accessPolicy = accessPolicy;
         this.freeTrialRepository = freeTrialRepository;
+        this.regenerationPolicy = regenerationPolicy;
     }
 
     @Transactional(readOnly = true)
@@ -101,7 +104,9 @@ public class FolderReportQueryService {
                 .orElseThrow(() -> new FolderReportNotFoundException(reportId));
 
         List<FolderReport> history = folderReportRepository.findAllByFolderId(report.getFolderId());
-        Aggregation current = aggregate(report.getFolderId(), report.windowFrom(history), report.getCompletedAt());
+        QuizFolderRepository.RegenerationState regenState = quizFolderRepository.regenerationState(report.getFolderId());
+        Aggregation current = aggregate(report.getFolderId(), report.windowFrom(history),
+                report.getCompletedAt());
         Optional<Aggregation> previous = history.stream()
                 .filter(past -> past.getCycleNo() == report.getCycleNo() - 1 && !past.isInProgress())
                 .findFirst()
@@ -111,11 +116,14 @@ public class FolderReportQueryService {
             folderReportRepository.save(report.markRead(Instant.now()));
         }
         // TEASER 는 상단(정답률·지난 회독 대비)만 — 습관·주제·문항은 아예 보내지 않는다(클라 블러만으로는 응답을 열어 우회 가능)
+        RegenerationAccessPolicy.Decision regeneration = regenerationPolicy.decide(memberId, report, history,
+                regenState, FolderReportQueryReader.hasWeakConcept(current.lastByQuiz().values()));
         ReportAccessPolicy.Decision decision = accessPolicy.decide(memberId, reportId);
         if (decision.access() == ReportAccess.TEASER) {
-            return teaserResponse(report, folder, current, previous, decision.trialAvailable());
+            return teaserResponse(report, folder, current, previous, decision.trialAvailable(),
+                    regeneration);
         }
-        return buildResponse(report, folder, current, previous);
+        return buildResponse(report, folder, current, previous, regeneration);
     }
 
     /**
@@ -137,7 +145,14 @@ public class FolderReportQueryService {
     }
 
     /** 리포트 존재·소유·완료 확인. 삭제된 폴더의 리포트는 404. */
-    private FolderReport findOwnedCompleted(String memberId, String reportId) {
+    @Transactional(readOnly = true)
+    public FolderReport findOwnedCompleted(String memberId, String reportId) {
+        return findOwnedCompletedWithFolder(memberId, reportId).report();
+    }
+
+    /** 확인에 읽은 폴더도 함께 — 호출 측이 폴더를 다시 읽지 않게 한다. 폴더는 lazy 컬렉션을 매핑하므로 트랜잭션 안에서 부른다. */
+    @Transactional(readOnly = true)
+    public OwnedReport findOwnedCompletedWithFolder(String memberId, String reportId) {
         FolderReport report = folderReportRepository.findById(reportId)
                 .orElseThrow(() -> new FolderReportNotFoundException(reportId));
         QuizFolder folder = quizFolderRepository.findById(report.getFolderId())
@@ -148,7 +163,10 @@ public class FolderReportQueryService {
         if (report.isInProgress()) {
             throw new FolderReportNotFoundException(reportId);
         }
-        return report;
+        return new OwnedReport(report, folder);
+    }
+
+    public record OwnedReport(FolderReport report, QuizFolder folder) {
     }
 
     // --- 집계 ---
@@ -162,11 +180,10 @@ public class FolderReportQueryService {
         }
     }
 
-    // from 은 FolderReport.windowFrom(history)(exclusive) — 첫 회독은 하한 없음, 이후는 직전 완료 시각
+    // from 은 FolderReport.windowFrom(history)(exclusive) — 첫 회독은 하한 없음, 이후는 직전 완료 시각(재생성 스냅샷 반영)
     private Aggregation aggregate(String folderId, Instant from, Instant to) {
         List<SolvedQuizRow> rows = reader.solvedInWindow(folderId, from, to);
-        Map<String, SolvedQuizRow> lastByQuiz = new LinkedHashMap<>();
-        rows.forEach(row -> lastByQuiz.put(row.quizId(), row));
+        Map<String, SolvedQuizRow> lastByQuiz = FolderReportQueryReader.lastByQuiz(rows);
 
         Map<LocalDate, Long> solvedByDay = rows.stream()
                 .collect(Collectors.groupingBy(row -> LocalDate.ofInstant(row.reviewedAt(), USER_ZONE),
@@ -194,11 +211,13 @@ public class FolderReportQueryService {
 
     private static FolderReportDetailResponse teaserResponse(FolderReport report, QuizFolder folder,
                                                              Aggregation current, Optional<Aggregation> previous,
-                                                             boolean trialAvailable) {
+                                                             boolean trialAvailable,
+                                                             RegenerationAccessPolicy.Decision regeneration) {
         return new FolderReportDetailResponse(report.getId(), folder.getId(), folder.getName(),
                 report.getCycleNo(), report.getPeriodStart(), report.getCompletedAt(), report.getReadAt(),
                 ReportAccess.TEASER.name(), trialAvailable, current.totalCount(), current.correctCount(),
-                null, List.of(), List.of(), previousCycle(report, previous));
+                null, List.of(), List.of(), previousCycle(report, previous),
+                regeneration.status().name(), regeneration.activeJobId());
     }
 
     private static FolderReportDetailResponse.PreviousCycle previousCycle(FolderReport report,
@@ -208,7 +227,8 @@ public class FolderReportQueryService {
     }
 
     private FolderReportDetailResponse buildResponse(FolderReport report, QuizFolder folder,
-                                                     Aggregation current, Optional<Aggregation> previous) {
+                                                     Aggregation current, Optional<Aggregation> previous,
+                                                     RegenerationAccessPolicy.Decision regeneration) {
         Map<String, String> topicTitles = topicRepository.findAllByFolderId(folder.getId()).stream()
                 .collect(Collectors.toMap(Topic::getId, Topic::getTitle));
 
@@ -241,7 +261,8 @@ public class FolderReportQueryService {
                 report.getCycleNo(), report.getPeriodStart(), report.getCompletedAt(), report.getReadAt(),
                 ReportAccess.FULL.name(), false, current.totalCount(), current.correctCount(),
                 new FolderReportDetailResponse.Habit(current.solvedDays(), periodDays, days),
-                topics, quizResults, previousCycle(report, previous));
+                topics, quizResults, previousCycle(report, previous),
+                regeneration.status().name(), regeneration.activeJobId());
     }
 
     // 전체 퀴즈 결과 — 주제 상세의 전체/틀린 탭 재료. 주제 막대와 같은 순서(정답률 낮은 주제 먼저),

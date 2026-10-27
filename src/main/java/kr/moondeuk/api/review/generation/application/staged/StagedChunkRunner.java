@@ -44,7 +44,7 @@ public class StagedChunkRunner {
     // 진행률 스텝 수 — 개념·생성·필터 (DEV-655)
     private static final int STEPS = 3;
     // VOCAB 청크에서 코드 파싱 항목이 이보다 적으면 형식을 못 읽은 것으로 보고 개념 단계(LLM)로 단어·뜻 쌍을 뽑는다(DEV-658)
-    static final int VOCAB_MIN_PARSED = 5;
+    public static final int VOCAB_MIN_PARSED = 5;
 
     private final ConceptStage conceptStage;
     private final GenerateStage generateStage;
@@ -172,6 +172,50 @@ public class StagedChunkRunner {
         } finally {
             progress.stepsDone(Math.max(0, STEPS - stepsReported.sum()));
         }
+    }
+
+    /** 개념이 정해진 생성 → 필터 결과(DEV-634 재생성) — kept 는 필터 통과·상한 안 문항(생성 순서), calls 는 LLM 호출 기록. */
+    public record GenerateFilterResult(List<GeneratedQuiz> kept, List<LlmCallRecord> calls) {
+        public GenerateFilterResult {
+            kept = List.copyOf(kept);
+            calls = List.copyOf(calls);
+        }
+    }
+
+    // 개념 단계 없이 주어진 개념으로 생성 → 필터만 돈다(DEV-634 재생성 — 개념은 주제에 이미 저장돼 있다). 묶음 나누기·근거 위치·
+    // 번호 되돌리기·유지 상한은 run 과 같은 runBatches 를 쓴다. 묶음 하나라도 실패하면 그 원인 예외를 그대로 던진다 — 호출 측
+    // (QuizGenerationFailureCode.from)이 원인 타입으로 실패 코드를 고른다. kept 는 ChunkOutcome.kept() 와 같은 규칙(판정 없으면 유지)
+    public GenerateFilterResult generateAndFilter(String text, List<Fragment> sentences, List<Concept> concepts,
+                                                  StagedPrompts prompts, StagedModels models, int quizzesPerConcept,
+                                                  Integer keepPerConcept, Set<String> excludedRules,
+                                                  Map<String, String> ruleOverrides, int index) {
+        if (concepts.isEmpty()) {
+            return new GenerateFilterResult(List.of(), List.of());
+        }
+        List<BatchResult> batches = runBatches(text, sentences, concepts, prompts, models, quizzesPerConcept,
+                keepPerConcept, excludedRules, ruleOverrides, index, () -> { });
+        List<LlmCallRecord> calls = new ArrayList<>();
+        List<GeneratedQuiz> generated = new ArrayList<>();
+        List<FilterVerdict> verdicts = new ArrayList<>();
+        for (BatchResult batch : batches) {
+            if (batch.failure() != null) {
+                throw rethrowable(batch.failure().cause());
+            }
+            int offset = generated.size();
+            calls.addAll(batch.calls());
+            generated.addAll(batch.generated());
+            for (FilterVerdict verdict : batch.verdicts()) {
+                verdicts.add(renumber(verdict, offset));
+            }
+        }
+        List<FilterVerdict> capped = FilterStage.applyKeepCap(verdicts, generated, keepPerConcept);
+        List<GeneratedQuiz> kept = new ChunkOutcome(index, ChunkStatus.COMPLETED, null, null, null, null, concepts,
+                generated, 0, capped, calls, 0L).kept();
+        return new GenerateFilterResult(kept, calls);
+    }
+
+    private static RuntimeException rethrowable(Exception cause) {
+        return cause instanceof RuntimeException runtime ? runtime : new IllegalStateException(describe(cause), cause);
     }
 
     // 단어장 청크(DEV-658) — 개념·생성·필터를 돌지 않고 단어·뜻을 코드로 파싱해 vocab 에 담는다(근거 행마다 쪽수). 문항은 파일 단위로

@@ -23,4 +23,8 @@ interface FolderReportJpaRepository extends JpaRepository<FolderReportJpaEntity,
     @Modifying
     @Query("DELETE FROM FolderReportJpaEntity r WHERE r.folderId IN :folderIds")
     void deleteAllByFolderIdIn(@Param("folderIds") List<String> folderIds);
+
+    @Modifying
+    @Query("DELETE FROM FolderReportJpaEntity r WHERE r.folderId = :folderId AND r.completedAt IS NULL")
+    int deleteInProgress(@Param("folderId") String folderId);
 }

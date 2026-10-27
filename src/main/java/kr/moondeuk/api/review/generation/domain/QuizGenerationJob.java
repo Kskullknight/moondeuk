@@ -65,6 +65,8 @@ public class QuizGenerationJob {
     private String folderName;
     private QuizGenerationStatus status;
     private int progress;
+    // succeed 직전 진행률 — 저장하지 않는다. succeed 뒤 롤백으로 fail 할 때 되돌릴 값
+    private Integer progressBeforeSuccess;
     private String folderId;
     // 잡 전체 실패 사유 코드 — 파일 전량 실패면 파일 코드가 하나로 모일 때 그 코드, 폴더 단계 실패면 그 예외의 코드.
     private QuizGenerationFailureCode failureCode;
@@ -76,6 +78,10 @@ public class QuizGenerationJob {
     private GenerationSource source;
     // 폴더명 출처(DEV-567) — USER 는 AI 제목으로 덮어쓰지 않는다(수동 우선).
     private FolderNameOrigin nameOrigin;
+    // 잡 종류(DEV-634) — 재생성 잡은 파일이 없고 대상 폴더·근거 리포트를 가리킨다. 구 행·일반 생성은 GENERATE, 둘은 null.
+    private QuizGenerationMode mode;
+    private String targetFolderId;
+    private String sourceReportId;
 
     public static QuizGenerationJob start(String memberId, String folderName, List<JobFile> files) {
         return start(memberId, folderName, files, GenerationSource.FILE);
@@ -98,6 +104,17 @@ public class QuizGenerationJob {
         job.createdAt = Instant.now();
         job.source = source != null ? source : GenerationSource.FILE;
         job.nameOrigin = nameOrigin != null ? nameOrigin : FolderNameOrigin.AUTO;
+        job.mode = QuizGenerationMode.GENERATE;
+        return job;
+    }
+
+    // 약점 재생성 잡(DEV-634) — 파일 0건, 폴더명은 사용자 지정으로 간주(AI 제목 덮어쓰기 없음).
+    public static QuizGenerationJob startRegeneration(String memberId, String folderName,
+                                                      String targetFolderId, String sourceReportId) {
+        QuizGenerationJob job = start(memberId, folderName, List.of(), GenerationSource.FILE, FolderNameOrigin.USER);
+        job.mode = QuizGenerationMode.REGENERATE;
+        job.targetFolderId = targetFolderId;
+        job.sourceReportId = sourceReportId;
         return job;
     }
 
@@ -121,6 +138,16 @@ public class QuizGenerationJob {
                                                  QuizGenerationFailureCode failureCode, String errorMessage,
                                                  Instant createdAt, List<JobFile> files, GenerationSource source,
                                                  FolderNameOrigin nameOrigin) {
+        return reconstitute(id, memberId, folderName, status, progress, folderId, failureCode, errorMessage,
+                createdAt, files, source, nameOrigin, QuizGenerationMode.GENERATE, null, null);
+    }
+
+    public static QuizGenerationJob reconstitute(String id, String memberId, String folderName,
+                                                 QuizGenerationStatus status, int progress, String folderId,
+                                                 QuizGenerationFailureCode failureCode, String errorMessage,
+                                                 Instant createdAt, List<JobFile> files, GenerationSource source,
+                                                 FolderNameOrigin nameOrigin,
+                                                 QuizGenerationMode mode, String targetFolderId, String sourceReportId) {
         QuizGenerationJob job = new QuizGenerationJob();
         job.id = id;
         job.memberId = memberId;
@@ -136,6 +163,10 @@ public class QuizGenerationJob {
         job.source = source != null ? source : GenerationSource.FILE;
         // V12 이전 잡 행은 name_origin 컬럼이 null — USER 로 간주해 AI 제목으로 덮어쓰지 않는다(보수적).
         job.nameOrigin = nameOrigin != null ? nameOrigin : FolderNameOrigin.USER;
+        // V23 이전 잡 행은 mode 컬럼이 DEFAULT 'GENERATE' — null 방어만 한다.
+        job.mode = mode != null ? mode : QuizGenerationMode.GENERATE;
+        job.targetFolderId = targetFolderId;
+        job.sourceReportId = sourceReportId;
         return job;
     }
 
@@ -172,6 +203,15 @@ public class QuizGenerationJob {
         JobFile file = fileOf(fileId);
         file.progress = Math.max(file.progress, Math.min(percent, 100));
         refreshProgress();
+    }
+
+    // 파일 없는 잡(재생성)의 진행률 — refreshProgress 는 files.size() 로 나누므로 쓰지 않는다. 후퇴·95 초과 없음.
+    public void progressTo(int percent) {
+        this.progress = Math.max(this.progress, Math.min(percent, BEFORE_FOLDER_SAVED));
+    }
+
+    public boolean isRegeneration() {
+        return mode == QuizGenerationMode.REGENERATE;
     }
 
     private void refreshProgress() {
@@ -247,6 +287,9 @@ public class QuizGenerationJob {
     }
 
     public void succeed(String folderId) {
+        if (this.status != QuizGenerationStatus.SUCCEEDED) {
+            this.progressBeforeSuccess = this.progress;
+        }
         this.status = QuizGenerationStatus.SUCCEEDED;
         this.progress = 100;
         this.folderId = folderId;
@@ -256,7 +299,13 @@ public class QuizGenerationJob {
         fail(QuizGenerationFailureCode.UNKNOWN, errorMessage);
     }
 
+    // 메모리에서 succeed 한 뒤 커밋이 롤백돼 실패로 덮는 경우(재생성 교체 트랜잭션, DEV-634) — folderId 는 성공 시만이라는
+    // API 계약대로 비우고, 진행률은 성공 직전 값으로 되돌린다.
     public void fail(QuizGenerationFailureCode code, String errorMessage) {
+        if (this.status == QuizGenerationStatus.SUCCEEDED && progressBeforeSuccess != null) {
+            this.progress = progressBeforeSuccess;
+        }
+        this.folderId = null;
         this.status = QuizGenerationStatus.FAILED;
         this.failureCode = code;
         this.errorMessage = errorMessage;

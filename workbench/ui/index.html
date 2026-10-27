@@ -167,6 +167,33 @@
     <div id="e2e-todayList"></div>
   </div>
 
+  <!-- STEP 6.5 -->
+  <div class="card">
+    <h2>6.5단계 · 회독 풀이·리포트·재생성 (DEV-634) <span id="e2e-s65" class="badge">대기</span></h2>
+    <div class="row">
+      <input id="e2e-regenFolderId" type="text" class="w-24" placeholder="folderId — 5단계 성공 시 자동 채움, 직접 편집 가능">
+      <button id="e2e-btnFolderQuizzes" disabled>폴더 퀴즈 조회 (GET /api/quiz-folders/{id}/quizzes)</button>
+    </div>
+    <div class="row">
+      <button id="e2e-btnSolveAllGood" disabled>전체 정답으로 풀기</button>
+      <button id="e2e-btnSolveAllAgain" disabled>전체 오답으로 풀기</button>
+      <button id="e2e-btnReports" disabled>리포트 목록 (GET /api/reviews/reports?folderId=)</button>
+    </div>
+    <p class="muted">순서: 위 폴더의 퀴즈를 <strong>전부 풀면</strong>(보기 클릭 또는 전체 풀기) 한 바퀴가 끝나 <strong>리포트가 생성</strong>됩니다 →
+    리포트 목록에서 행 클릭 → <code>regenerate</code>가 <code>PREMIUM</code>/<code>FREE_TRIAL</code>이면 재생성 → <code>SUCCEEDED</code> 후 새 세트가 자동 조회됩니다 →
+    새 세트를 다시 풀면 2회독 리포트가 생깁니다. 무료 회원은 <code>LOCKED</code>일 때 <strong>무료 체험</strong>(<code>free-trial</code>)을 먼저 누르세요.
+    재생성 후 <strong>옛 세트(소프트 삭제된 quizId)로 attempt를 보내면 409</strong>가 나오는 것이 정상입니다. 푸시 도착은 실기기에서만 확인할 수 있습니다.</p>
+    <div id="e2e-regenQuizList"></div>
+    <div id="e2e-regenReportList"></div>
+    <div id="e2e-regenReportDetail"></div>
+    <div class="row">
+      <button id="e2e-btnFreeTrial" disabled>무료 체험 (POST …/free-trial)</button>
+      <button id="e2e-btnRegenerate" class="primary" disabled>약점 재생성 (POST …/regenerate → 202)</button>
+      <span id="e2e-regenTimer" class="muted"></span>
+    </div>
+    <div id="e2e-regenJobResult"></div>
+  </div>
+
   <!-- STEP 7 -->
   <div class="card">
     <h2>7단계 · 시험(Exam) 라이프사이클 <span id="e2e-s7" class="badge">대기</span></h2>

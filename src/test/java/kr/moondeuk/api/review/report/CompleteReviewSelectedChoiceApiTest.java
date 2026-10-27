@@ -68,6 +68,30 @@ class CompleteReviewSelectedChoiceApiTest extends AbstractApiIntegrationTest {
         assertThat(row.get("source")).isNull();
     }
 
+    @Test
+    void soft_delete된_퀴즈로_채점하면_409이고_review_log가_남지_않는다() throws Exception {
+        String token = login("sub-choice-deleted-quiz");
+        String quizId = seedDueCard(subjectOf(token));
+        jdbcTemplate.update("UPDATE quiz SET is_deleted = 1 WHERE quiz_id = ?", quizId);
+        Integer before = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM review_log WHERE quiz_id = ?", Integer.class, quizId);
+
+        mockMvc.perform(post("/api/reviews/cards/" + quizId + "/attempt")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"grade\":\"GOOD\",\"source\":\"APP\"}"))
+                .andExpect(status().isConflict());
+        mockMvc.perform(post("/api/reviews/cards/" + quizId + "/complete")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"grade\":\"GOOD\",\"source\":\"APP\"}"))
+                .andExpect(status().isConflict());
+
+        Integer after = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM review_log WHERE quiz_id = ?", Integer.class, quizId);
+        assertThat(after).isEqualTo(before);
+    }
+
     private String seedDueCard(String memberId) {
         QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1", "폴더",
                 List.of(new QuizCommand("q", "정답", List.of("정답", "오답보기2", "오답보기3", "오답보기4")))).folder();

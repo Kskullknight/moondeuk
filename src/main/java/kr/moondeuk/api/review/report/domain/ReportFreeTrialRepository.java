@@ -15,5 +15,11 @@ public interface ReportFreeTrialRepository {
      */
     boolean claim(String memberId, String reportId, Instant now);
 
+    /** 무료 1회 재생성을 이미 썼는가(regenerated_at IS NOT NULL, DEV-634). 체험 기록이 없으면 false. */
+    boolean regenerationUsed(String memberId);
+
+    /** 재생성 성공 시각 기록 — 성공했을 때만 호출한다. */
+    void markRegenerated(String memberId, Instant now);
+
     void deleteByMemberId(String memberId);
 }

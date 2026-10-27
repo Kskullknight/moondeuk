@@ -59,6 +59,16 @@ public class PostHogAnalytics {
                 "cycle_no", cycleNo));
     }
 
+    // 생성·재생성 완료 푸시(DEV-634) — reminder_sent 에 type=folder 로 싣는다. mode: GENERATE | REGENERATE
+    public void generationReadySent(String memberId, String folderId, String jobId, String mode) {
+        capture(memberId, "reminder_sent", Map.of(
+                "type", "folder",
+                "kind", "GENERATION_READY",
+                "folder_id", folderId,
+                "job_id", jobId,
+                "mode", mode));
+    }
+
     // 구독 전환 정본 — RevenueCat 웹훅 기준이라 클라이언트 이벤트와 달리 유실이 없다.
     // 클라이언트의 paywall_viewed → purchase_started 퍼널은 이 이벤트로 닫는다.
     // store_environment(SANDBOX/PRODUCTION)로 TestFlight·테스트 결제를 분석에서 거른다.

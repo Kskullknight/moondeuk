@@ -73,6 +73,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationMode;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationSucceededEvent;
 import static org.assertj.core.groups.Tuple.tuple;
 
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
@@ -148,6 +152,9 @@ class QuizGenerationServiceTest {
 
     // 기본은 동기 실행기 — 파일 팬아웃이 호출 스레드에서 순차로 돌아 기존 테스트가 실행 순서에 의존하지 않는다.
     // 폴더 제목 생성(DEV-567)도 기본은 비활성 — 제목 흐름은 폴더_제목_자동_생성 테스트만 켠다.
+    // 완료 사건 발행 기록(DEV-634) — 서비스가 ApplicationEventPublisher 로 낸 사건을 모은다
+    final List<Object> publishedEvents = new ArrayList<>();
+
     QuizGenerationService serviceWith(PostHogAnalytics analytics) {
         return serviceWith(new SyncTaskExecutor(), new LlmConcurrencyLimiter(8), analytics);
     }
@@ -159,13 +166,19 @@ class QuizGenerationServiceTest {
 
     QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, LlmConcurrencyLimiter limiter,
                                       PostHogAnalytics analytics, FolderTitleGenerator titleGenerator) {
+        return serviceWith(client, executor, limiter, analytics, titleGenerator, publishedEvents::add);
+    }
+
+    QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, LlmConcurrencyLimiter limiter,
+                                      PostHogAnalytics analytics, FolderTitleGenerator titleGenerator,
+                                      org.springframework.context.ApplicationEventPublisher publisher) {
         return new QuizGenerationService(
                 jobRepository, folderRepository, topicRepository, conceptRepository, contentRepository,
                 notionImageRepository, client,
                 new ReviewCardService(reviewCardRepository), analytics, billingService,
                 router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, stagedGenerator, meterRegistry,
                 mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace,
-                titleGenerator, MODELS, progressRepository, PROGRESS_SAVE_STEP);
+                titleGenerator, MODELS, progressRepository, publisher, PROGRESS_SAVE_STEP);
     }
 
     // 운영 역할별 모델 — 통째 생성은 generation, 폴더 제목은 folderTitle 로 호출된다 (DEV-596)
@@ -1310,6 +1323,54 @@ class QuizGenerationServiceTest {
     }
 
     @Nested
+    class 완료_사건_발행 {
+
+        @Test
+        void 성공하면_GENERATE_사건을_정확히_한_번_발행한다() {
+            llmClient.commands = List.of(mcq("q", "a"));
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(publishedEvents).containsExactly(new QuizGenerationSucceededEvent(
+                    saved.getId(), "member-1", saved.getFolderId(), saved.getFolderName(), QuizGenerationMode.GENERATE));
+        }
+
+        @Test
+        void 전_파일이_실패하면_발행하지_않는다() {
+            llmClient.error = new EmptyQuizSourceException();
+
+            generationService.generateAsync(job.getId());
+
+            assertThat(publishedEvents).isEmpty();
+        }
+
+        @Test
+        void 폴더_저장이_실패하면_발행하지_않는다() {
+            llmClient.commands = List.of(mcq("q", "a"));
+            folderRepository.error = new RuntimeException("폴더 저장 실패");
+
+            generationService.generateAsync(job.getId());
+
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(publishedEvents).isEmpty();
+        }
+
+        @Test
+        void 발행이_던져도_정산은_수행한다() {
+            llmClient.commands = List.of(mcq("q", "a"));
+            generationService = serviceWith(llmClient, new SyncTaskExecutor(), new LlmConcurrencyLimiter(8),
+                    new RecordingAnalytics(), titleGenerator(llmClient, false), event -> {
+                        throw new IllegalStateException("publish down");
+                    });
+
+            generationService.generateAsync(job.getId());
+
+            verify(billingService).settle(eq("member-1"), eq(job.getId()), anyInt());
+        }
+    }
+
+    @Nested
     class 애널리틱스_이벤트 {
 
         @Test
@@ -1527,6 +1588,11 @@ class QuizGenerationServiceTest {
         }
 
         @Override
+        public void deleteById(String jobId) {
+            store.remove(jobId);
+        }
+
+        @Override
         public Optional<QuizGenerationJob> findById(String jobId) {
             return Optional.ofNullable(store.get(jobId));
         }
@@ -1553,6 +1619,25 @@ class QuizGenerationServiceTest {
     }
 
     static class InMemoryFolderRepository implements QuizFolderRepository {
+
+        // DEV-634 재생성 상태 — 이 페이크는 쓰지 않는다.
+        @Override
+        public RegenerationState regenerationState(String folderId) {
+            return new RegenerationState(null, null);
+        }
+
+        @Override
+        public boolean claimRegeneration(String folderId, String jobId, java.time.Instant reportCompletedAt) {
+            return true;
+        }
+
+        @Override
+        public void releaseRegeneration(String folderId, String jobId) {
+        }
+
+        @Override
+        public void markRegenerated(String folderId, java.time.Instant now) {
+        }
 
         private final Map<String, QuizFolder> store = new HashMap<>();
         private final List<String> saveOrder;

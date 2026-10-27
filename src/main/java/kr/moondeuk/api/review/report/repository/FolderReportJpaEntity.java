@@ -33,6 +33,10 @@ class FolderReportJpaEntity {
     @Column(name = "read_at")
     Instant readAt;
 
+    // 회독 시작 때 폴더 regenerated_at 스냅샷 — 창 하한(DEV-634). NULL = 재생성 전에 시작한 회독
+    @Column(name = "regenerated_at")
+    Instant regeneratedAt;
+
     protected FolderReportJpaEntity() {
     }
 
@@ -44,10 +48,11 @@ class FolderReportJpaEntity {
         e.periodStart = r.getPeriodStart();
         e.completedAt = r.getCompletedAt();
         e.readAt = r.getReadAt();
+        e.regeneratedAt = r.getRegeneratedAt();
         return e;
     }
 
     FolderReport toReport() {
-        return FolderReport.reconstitute(id, folderId, cycleNo, periodStart, completedAt, readAt);
+        return FolderReport.reconstitute(id, folderId, cycleNo, periodStart, completedAt, readAt, regeneratedAt);
     }
 }

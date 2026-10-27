@@ -266,6 +266,36 @@ class FolderReportQueryApiTest extends ReportApiTestSupport {
     }
 
     @Test
+    void 재생성_뒤_완료된_리포트의_목록_집계는_상세와_같고_옛_리포트는_그대로다() throws Exception {
+        Seed seed = seedCompletedCycle("sub-report-list-regen");
+        // 1회독 완료(10-13) 뒤 옛 세트 풀이(q1·q4, 10-14) → 재생성(10-16) → 새 세트 풀이(q2·q3, 10-17) → 2회독 완료(10-20)
+        saveLog(seed.quizzes().get(0).getId(), Grade.GOOD, Instant.parse("2026-10-14T01:00:00Z"), null);
+        saveLog(seed.quizzes().get(3).getId(), Grade.GOOD, Instant.parse("2026-10-14T02:00:00Z"), null);
+        jdbcTemplate.update("UPDATE quiz_folder SET regenerated_at = ? WHERE folder_id = ?",
+                java.sql.Timestamp.from(Instant.parse("2026-10-16T00:00:00Z")), seed.folderId());
+        saveLog(seed.quizzes().get(1).getId(), Grade.GOOD, Instant.parse("2026-10-17T01:00:00Z"), null);
+        saveLog(seed.quizzes().get(2).getId(), Grade.GOOD, Instant.parse("2026-10-17T02:00:00Z"), null);
+        // 재생성 뒤 시작한 회독 — 트래커처럼 시작 때의 폴더 regenerated_at 을 스냅샷으로 남긴다
+        FolderReport second = FolderReport.start(seed.folderId(), 2, Instant.parse("2026-10-17T01:00:00Z"),
+                        Instant.parse("2026-10-16T00:00:00Z"))
+                .complete(Instant.parse("2026-10-20T00:00:00Z"));
+        folderReportRepository.save(second);
+
+        detail(seed.token(), second.getId())
+                .andExpect(jsonPath("$.totalCount").value(2))
+                .andExpect(jsonPath("$.correctCount").value(2));
+        mockMvc.perform(get("/api/reviews/reports").param("folderId", seed.folderId())
+                        .header("Authorization", "Bearer " + seed.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reports[0].cycleNo").value(2))
+                .andExpect(jsonPath("$.reports[0].totalCount").value(2))
+                .andExpect(jsonPath("$.reports[0].correctCount").value(2))
+                .andExpect(jsonPath("$.reports[1].cycleNo").value(1))
+                .andExpect(jsonPath("$.reports[1].totalCount").value(4))
+                .andExpect(jsonPath("$.reports[1].correctCount").value(3));
+    }
+
+    @Test
     void 상세_응답의_access는_FULL이다() throws Exception {
         Seed seed = seedCompletedCycle("sub-report-access");
 

@@ -48,7 +48,12 @@ import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotActiveException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotFoundException;
 import kr.moondeuk.api.review.report.exception.FolderReportAccessDeniedException;
 import kr.moondeuk.api.review.report.exception.FolderReportNotFoundException;
+import kr.moondeuk.api.review.report.exception.NoWeakConceptsException;
+import kr.moondeuk.api.review.report.exception.RegenerationInProgressException;
+import kr.moondeuk.api.review.report.exception.RegenerationPremiumRequiredException;
+import kr.moondeuk.api.review.report.exception.ReportAlreadyRegeneratedException;
 import kr.moondeuk.api.review.report.exception.ReportFreeTrialUsedException;
+import kr.moondeuk.api.review.report.exception.ReportNotLatestException;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunAccessDeniedException;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunNotFoundException;
 import org.springframework.http.HttpStatus;
@@ -257,6 +262,42 @@ public class GlobalExceptionHandler {
     public ProblemDetail handleReportFreeTrialUsed(ReportFreeTrialUsedException e) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
         problem.setProperty("code", "REPORT_FREE_TRIAL_USED");
+        return problem;
+    }
+
+    // 약점 재생성(DEV-634) — 409 넷과 403 하나. 앱은 code 로 분기한다.
+    @ExceptionHandler(ReportNotLatestException.class)
+    public ProblemDetail handleReportNotLatest(ReportNotLatestException e) {
+        return conflict(e.getMessage(), "REPORT_NOT_LATEST");
+    }
+
+    @ExceptionHandler(ReportAlreadyRegeneratedException.class)
+    public ProblemDetail handleReportAlreadyRegenerated(ReportAlreadyRegeneratedException e) {
+        return conflict(e.getMessage(), "REPORT_ALREADY_REGENERATED");
+    }
+
+    @ExceptionHandler(NoWeakConceptsException.class)
+    public ProblemDetail handleNoWeakConcepts(NoWeakConceptsException e) {
+        return conflict(e.getMessage(), "NO_WEAK_CONCEPTS");
+    }
+
+    @ExceptionHandler(RegenerationInProgressException.class)
+    public ProblemDetail handleRegenerationInProgress(RegenerationInProgressException e) {
+        ProblemDetail problem = conflict(e.getMessage(), "REGENERATION_IN_PROGRESS");
+        problem.setProperty("activeJobId", e.activeJobId());
+        return problem;
+    }
+
+    @ExceptionHandler(RegenerationPremiumRequiredException.class)
+    public ProblemDetail handleRegenerationPremiumRequired(RegenerationPremiumRequiredException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
+        problem.setProperty("code", "PREMIUM_REQUIRED");
+        return problem;
+    }
+
+    private static ProblemDetail conflict(String detail, String code) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, detail);
+        problem.setProperty("code", code);
         return problem;
     }
 

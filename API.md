@@ -714,7 +714,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | folderName | string \| null | 폴더 이름. **자동 명명 이미지 잡은 `SUCCEEDED` 시점에 생성 내용 기반 AI 제목으로 바뀐다**(DEV-567) — 완료 후에는 시작 응답의 이름 대신 이 값을 쓸 것. 사용자 지정·파일·노션 유래 이름은 그대로 유지 |
 | failedFiles | string[] | 생성에 실패한 파일 이름 목록(부분 실패 시 채워짐, 없으면 빈 배열) |
 | failedFileDetails | object[] | 실패 파일별 상세 — `{ fileName, failureCode, errorMessage }`(없으면 빈 배열) |
-| failureCode | `QuizGenerationFailureCode` \| null | **실패 사유 코드(클라이언트 분기용)** — `EMPTY_CONTENT` / `NOT_QUIZZABLE_SOURCE` / `CONCEPT_EXTRACTION_EMPTY` / `TRANSCRIPTION_EMPTY` / `PDF_PARSE_FAILED` / `PDF_PROCESSING_FAILED` / `SOURCE_UNAVAILABLE` / `AI_ERROR` / `INVALID_CHOICES` / `UNKNOWN`(아래 표). 전 파일이 같은 코드로 실패하면 그 코드, 갈리면 `UNKNOWN`(→ `failedFileDetails` 참조). 성공·진행 중과 V28 이전 실패 잡은 `null`. `errorMessage` 는 표시용 문장이라 분기에 쓰지 말 것 |
+| failureCode | `QuizGenerationFailureCode` \| null | **실패 사유 코드(클라이언트 분기용)** — `EMPTY_CONTENT` / `NOT_QUIZZABLE_SOURCE` / `CONCEPT_EXTRACTION_EMPTY` / `TRANSCRIPTION_EMPTY` / `PDF_PARSE_FAILED` / `PDF_PROCESSING_FAILED` / `SOURCE_UNAVAILABLE` / `AI_ERROR` / `INVALID_CHOICES` / `REGENERATION_EMPTY` / `UNKNOWN`(아래 표). 전 파일이 같은 코드로 실패하면 그 코드, 갈리면 `UNKNOWN`(→ `failedFileDetails` 참조). 성공·진행 중과 V28 이전 실패 잡은 `null`. `errorMessage` 는 표시용 문장이라 분기에 쓰지 말 것 |
 | errorMessage | string \| null | 실패 시 에러 메시지, 그 외 `null`. 전 파일이 같은 사유로 실패하면 그 사유가 그대로 담긴다 |
 
 `failureCode` 값 (아래 네 값은 재시도해도 결과가 같다 — 다른 자료 선택 안내. DEV-598에서 `EMPTY_CONTENT` 를 원인별로 나눴다)
@@ -725,6 +725,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | `NOT_QUIZZABLE_SOURCE` | 입력은 있으나 생성 모델이 출제를 거절함(빈 결과·거절 안내만 반환, 긴 문서는 모든 구간이 거절) |
 | `CONCEPT_EXTRACTION_EMPTY` | 자료에서 학습할 개념을 하나도 추출하지 못함 |
 | `TRANSCRIPTION_EMPTY` | PDF 전사 결과가 모두 빔(손글씨·저화질 스캔 등 글자를 읽을 수 없음) |
+| `REGENERATION_EMPTY` | 약점 재생성(DEV-634)에서 새 문항이 하나도 만들어지지 않음 — 폴더는 무손상이고 다시 시도할 수 있다(위 네 값과 달리 재시도 가능) |
 
 응답 예시 — 성공 (200)
 ```json
@@ -943,7 +944,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|
 | 403 | 해당 퀴즈 소유자가 아님 |
 | 404 | 퀴즈를 찾을 수 없음 |
-| 409 | 비활성·삭제된 카드 |
+| 409 | 비활성 카드, 또는 삭제(soft-delete)된 퀴즈 — 재생성으로 교체된 폴더의 옛 퀴즈 풀이 포함(DEV-634) |
 
 응답: body 없음 (204)
 
@@ -953,7 +954,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|
 | 403 | 해당 복습 카드 소유자가 아님 |
 | 404 | 복습 카드를 찾을 수 없음 |
-| 409 | 비활성·삭제된 카드이거나, 이미 채점되어 다음 주기를 기다리는 카드(due 미래) |
+| 409 | 비활성 카드이거나, 삭제(soft-delete)된 퀴즈(재생성으로 교체된 옛 퀴즈 포함 — DEV-634)이거나, 이미 채점되어 다음 주기를 기다리는 카드(due 미래) |
 
 `grade` 값 (`Grade`) — 회상 성공도(FSRS Rating, 사용자가 스스로 매기는 4단계)
 
@@ -1064,6 +1065,17 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | topics[] | | `TEASER` 면 빈 배열. 주제별 집계(정답률 낮은 순): `topicId`·`title`·`totalCount`·`correctCount`·`prevTotalCount`·`prevCorrectCount`(직전 회독, 첫 회독은 null). V18 이전 퀴즈(주제 없음)는 `topicId`·`title` null 한 묶음 |
 | quizResults[] | | `TEASER` 면 빈 배열. 기간 내 풀린 **전체** 퀴즈의 시험지 리뷰 카드 재료(주제 상세 전체/틀린 탭용) — `topicId`·`conceptId`·`name`·`definition`·`quizId`·`question`·`choices[]`(선지 전문)·`answerNumber`(0-based 정답 번호)·`selectedChoice`(내가 고른 보기, 미전송은 null)·`correct`(마지막 풀이 정답 여부)·`evidenceSentence`. 주제 막대와 같은 순서 |
 | previous | object | 직전 회독 요약 `{ cycleNo, totalCount, correctCount }` — 히어로 델타 계산용. 첫 회독은 null. `TEASER` 도 보낸다 |
+| regenerate | string | **약점 재생성 버튼 상태(DEV-634)** — `UNAVAILABLE` / `PREMIUM` / `FREE_TRIAL` / `LOCKED`. `FULL`·`TEASER` 모두 보낸다. 아래 "regenerate 값" 참고 |
+| regenerationJobId | string \| null | 이 리포트 폴더에서 **진행 중(PENDING/RUNNING)** 인 재생성 잡 ID, 없으면 null. 앱은 재진입 시 이 값이 있으면 `GET /api/reviews/jobs/{jobId}` 폴링을 이어간다 |
+
+`regenerate` 값 (`POST /api/reviews/reports/{reportId}/regenerate` 로 약점 맞춤 퀴즈를 다시 만들 수 있는가)
+
+| 값 | 의미 | 앱 동작 |
+|---|---|---|
+| `UNAVAILABLE` | 최신 리포트가 아니거나, 이미 재생성했거나, 약점 개념이 없음 | 버튼 **숨김**. 결제 유도 아님 |
+| `PREMIUM` | 프리미엄 회원이고 재생성 가능 | 버튼 노출 |
+| `FREE_TRIAL` | 무료 회원이 이 리포트로 무료 체험 중이고 재생성 체험을 아직 안 씀(계정당 1회 — 체험 기록이 회원당 한 행) | 버튼 노출 |
+| `LOCKED` | 재생성은 가능하지만 이 회원은 자격 없음(무료 · 체험 전/소진) | 잠긴 버튼 → 프리미엄 유도 |
 
 응답 예시 (200)
 ```json
@@ -1071,6 +1083,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
   "reportId": "r-2", "folderId": "f-1", "folderName": "생명과학 3단원", "cycleNo": 2,
   "periodStart": "2026-10-13T00:00:00Z", "completedAt": "2026-10-20T07:00:00Z", "readAt": null,
   "access": "FULL", "trialAvailable": false,
+  "regenerate": "PREMIUM", "regenerationJobId": null,
   "totalCount": 16, "correctCount": 11,
   "habit": { "solvedDays": 8, "periodDays": 9,
              "days": [{ "date": "2026-10-08", "solvedCount": 20 }, { "date": "2026-10-09", "solvedCount": 0 }] },
@@ -1095,6 +1108,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
   "reportId": "r-2", "folderId": "f-1", "folderName": "생명과학 3단원", "cycleNo": 2,
   "periodStart": "2026-10-13T00:00:00Z", "completedAt": "2026-10-20T07:00:00Z", "readAt": null,
   "access": "TEASER", "trialAvailable": true,
+  "regenerate": "LOCKED", "regenerationJobId": null,
   "totalCount": 16, "correctCount": 11, "habit": null,
   "topics": [], "quizResults": [],
   "previous": { "cycleNo": 1, "totalCount": 16, "correctCount": 9 }
@@ -1127,6 +1141,43 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 
 ---
 
+#### `POST /api/reviews/reports/{reportId}/regenerate` — 약점 맞춤 퀴즈 재생성
+**약점 기반 후속 퀴즈 재생성**(DEV-634) — 최신 완료 리포트에서 틀린 개념 위주로 그 폴더의 퀴즈를 **새로 만들어 교체**한다.
+폴더를 선점하고 비동기 잡을 시작해 **202** 를 돌려준다. 진행은 기존 `GET /api/reviews/jobs/{jobId}` 로 폴링한다.
+- 자격: 프리미엄, 또는 **이 리포트로 무료 체험 중**이면서 재생성 체험(계정당 1회)을 안 쓴 무료 회원. 버튼 노출은 상세의 `regenerate` 값으로 판단.
+- **크레딧은 차감하지 않는다.**
+- 폴더당 동시에 1건만 — 이미 진행 중이면 409. 성공하면 기존 퀴즈는 soft-delete 되고 새 퀴즈로 교체된다(같은 폴더 ID 유지).
+- 폴링 응답은 일반 생성 잡과 같다: 성공 시 `folderId` = 대상 폴더. 실패 시 `failureCode` 가 `REGENERATION_EMPTY`(새로 만든 퀴즈가 없음)일 수 있다. 실패하면 폴더 선점은 풀려 다시 시도할 수 있다.
+- 요청 본문 없음. 인증: **필요**. 성공 상태코드: **202**
+
+응답 필드 (`RegenerationStartedResponse`)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| jobId | string | `GET /api/reviews/jobs/{jobId}` 로 폴링할 잡 ID |
+| folderId | string | 교체되는 대상 폴더 ID |
+
+응답 예시 (202)
+```json
+{ "jobId": "j-9", "folderId": "f-1" }
+```
+
+주요 에러
+
+| 상태 | 상황 |
+|---|---|
+| 403 | 해당 리포트 소유자가 아님 |
+| 403 | `code=PREMIUM_REQUIRED` — 프리미엄도, 이 리포트의 미사용 무료 체험도 아님 |
+| 404 | 리포트가 없거나 아직 완료되지 않은 회독 |
+| 409 | `code=REPORT_NOT_LATEST` — 최신 리포트가 아님 |
+| 409 | `code=REPORT_ALREADY_REGENERATED` — 이 폴더의 이 회독 리포트로 이미 재생성함 |
+| 409 | `code=NO_WEAK_CONCEPTS` — 약점 개념이 없음 |
+| 409 | `code=REGENERATION_IN_PROGRESS` — 이미 진행 중. `activeJobId` 포함 — 그 잡을 이어서 폴링 |
+
+서버는 `REPORT_NOT_LATEST` → `REPORT_ALREADY_REGENERATED` → `PREMIUM_REQUIRED` → `NO_WEAK_CONCEPTS` → `REGENERATION_IN_PROGRESS` 순으로 검사한다(그래서 약점 개념이 없는 리포트의 무료 회원은 409 가 아니라 403).
+
+---
+
 #### 푸시: 회독 완료 알림 (서버 → 클라이언트)
 **회독 완료 푸시**(DEV-632) — 회독이 완료돼 리포트가 열리면 폴더 주인에게 알림을 **리포트당 1회** 보낸다.
 API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, Android `FCM` 토큰)로 오는 푸시 계약이다.
@@ -1141,6 +1192,25 @@ API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, A
 
 - iOS(APNs): `aps.alert` 밖 **최상위 커스텀 키**로 `type`·`folderId`·`reportId`.
 - Android(FCM): data-only 메시지의 `data` 에 `type`·`title`·`body`·`folderId`·`reportId` — 클라가 배너를 그린다(DEV-594).
+
+---
+
+#### 푸시: 퀴즈 생성·재생성 완료 알림 (서버 → 클라이언트)
+**퀴즈 준비 완료 푸시**(DEV-634) — 퀴즈 생성 잡(`GENERATE`) 또는 약점 재생성 잡(`REGENERATE`)이 **성공**하면 폴더 주인에게 보낸다
+(실패 시에는 보내지 않는다). 채널·수신거부 토글은 회독 완료 푸시와 같다(`PUT /api/push/reminder-setting` `enabled=false` 면 미발송).
+
+| 잡 | 제목 | 본문 |
+|---|---|---|
+| 생성(GENERATE) | `📝 {폴더명} 퀴즈 준비 완료!` | `지금 바로 첫 문제를 풀어보세요` |
+| 재생성(REGENERATE) | `🎯 {폴더명} 약점 맞춤 퀴즈 도착!` | `틀렸던 개념 위주로 새로 만들었어요. 한 바퀴 더 돌아볼까요?` |
+
+| 키 | 값 | 설명 |
+|---|---|---|
+| type | `folder` | 딥링크 라우팅 키. 탭하면 해당 **폴더(퀴즈)** 로 간다 |
+| folderId | string | 대상 폴더 ID |
+| jobId | string | 완료된 잡 ID |
+
+- iOS(APNs): `aps.alert` 밖 최상위 커스텀 키로 `type`·`folderId`·`jobId`. Android(FCM): data-only 메시지의 `data` 에 `type`·`title`·`body`·`folderId`·`jobId`.
 
 ---
 

@@ -6,6 +6,8 @@ import org.springframework.stereotype.Repository;
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -28,6 +30,18 @@ public class FolderReportQueryReader {
                                 String selectedChoice, Instant reviewedAt) {
     }
 
+    /** 기간 내 풀이(시간 오름차순)에서 퀴즈별 마지막 풀이만 남긴다 — 입력 순서(첫 등장 순)를 유지. */
+    public static Map<String, SolvedQuizRow> lastByQuiz(List<SolvedQuizRow> rows) {
+        Map<String, SolvedQuizRow> lastByQuiz = new LinkedHashMap<>();
+        rows.forEach(row -> lastByQuiz.put(row.quizId(), row));
+        return lastByQuiz;
+    }
+
+    /** 퀴즈별 마지막 풀이 중 개념이 있는 오답(AGAIN)이 하나라도 있는가 — 재생성할 약점 개념 존재 여부. */
+    public static boolean hasWeakConcept(Collection<SolvedQuizRow> lastByQuiz) {
+        return lastByQuiz.stream().anyMatch(row -> row.conceptId() != null && "AGAIN".equals(row.grade()));
+    }
+
     public String folderIdOfQuiz(String quizId) {
         @SuppressWarnings("unchecked")
         List<String> ids = entityManager
@@ -44,6 +58,35 @@ public class FolderReportQueryReader {
                 .setParameter("folderId", folderId)
                 .getSingleResult();
         return count.intValue();
+    }
+
+    /** 재생성 목표 문항 수 N(DEV-634) — 현재 폴더의 삭제 안 된·개념 있는 퀴즈 수. 개념 없는 구 퀴즈는 교체 대상이 아니라 빠진다. */
+    public int countCurrentConceptQuizzes(String folderId) {
+        Number count = (Number) entityManager
+                .createNativeQuery("SELECT COUNT(*) FROM quiz "
+                        + "WHERE folder_id = :folderId AND is_deleted = 0 AND concept_id IS NOT NULL")
+                .setParameter("folderId", folderId)
+                .getSingleResult();
+        return count.intValue();
+    }
+
+    /** 개념·채점 결과별 누적 회독 풀이 수(DEV-634 슬롯 배분 타이브레이크). */
+    public record ConceptGradeCount(String conceptId, String grade, long count) {
+    }
+
+    /** 폴더 개념별 누적 회독 풀이 수 — 전체 기간, 삭제 표시 퀴즈 포함(재생성 전 세트의 풀이도 그 개념의 이력이다). */
+    public List<ConceptGradeCount> conceptGradeCounts(String folderId) {
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager
+                .createNativeQuery("SELECT q.concept_id, rl.grade, COUNT(*) FROM review_log rl "
+                        + "JOIN quiz q ON q.quiz_id = rl.quiz_id "
+                        + "WHERE q.folder_id = :folderId AND q.concept_id IS NOT NULL AND rl.source IS NOT NULL "
+                        + "GROUP BY q.concept_id, rl.grade")
+                .setParameter("folderId", folderId)
+                .getResultList();
+        return rows.stream()
+                .map(row -> new ConceptGradeCount((String) row[0], (String) row[1], ((Number) row[2]).longValue()))
+                .toList();
     }
 
     /** after(exclusive) 이후 폴더의 가장 이른 회독 풀이 시각(DEV-659) — 각 회독의 periodStart.

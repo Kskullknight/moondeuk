@@ -42,6 +42,26 @@ public class ReportFreeTrialRepositoryImpl implements ReportFreeTrialRepository 
     }
 
     @Override
+    public boolean regenerationUsed(String memberId) {
+        Number used = (Number) entityManager
+                .createNativeQuery("SELECT COUNT(*) FROM report_free_trial "
+                        + "WHERE member_id = :memberId AND regenerated_at IS NOT NULL")
+                .setParameter("memberId", memberId)
+                .getSingleResult();
+        return used.longValue() > 0;
+    }
+
+    @Override
+    @Transactional
+    public void markRegenerated(String memberId, Instant now) {
+        // UTC 벽시계로 바인딩 — Timestamp.from 은 JVM 타임존으로 직렬화된다(FolderReportQueryReader 와 동일 규칙).
+        entityManager.createNativeQuery("UPDATE report_free_trial SET regenerated_at = :now WHERE member_id = :memberId")
+                .setParameter("now", java.time.LocalDateTime.ofInstant(now, java.time.ZoneOffset.UTC))
+                .setParameter("memberId", memberId)
+                .executeUpdate();
+    }
+
+    @Override
     @Transactional
     public void deleteByMemberId(String memberId) {
         entityManager.createNativeQuery("DELETE FROM report_free_trial WHERE member_id = :memberId")

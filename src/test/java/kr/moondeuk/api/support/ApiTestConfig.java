@@ -51,6 +51,14 @@ public class ApiTestConfig {
                 new kr.moondeuk.api.review.workbench.domain.TracedLlmCall("semantic", "unpriced-model", 500, 50, null));
     }
 
+    // 무료 체험 저장소 — 운영 구현에 위임하되 재생성 교체 트랜잭션 실패를 한 번 주입할 수 있다(DEV-634)
+    @Bean
+    @Primary
+    public FailableReportFreeTrialRepository failableReportFreeTrialRepository(
+            kr.moondeuk.api.review.report.repository.ReportFreeTrialRepositoryImpl delegate) {
+        return new FailableReportFreeTrialRepository(delegate);
+    }
+
     // 운영 빈 이름을 그대로 덮어쓴다 — allow-bean-definition-overriding=true 필요
     @Bean("sdkBedrockLlmClient")
     public LlmClient sdkBedrockLlmClient() {

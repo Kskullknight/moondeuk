@@ -37,8 +37,9 @@
   function renderTokens() {
     const li = loggedIn();
     setEnabled(["btnRefresh", "btnLogout", "btnConnList", "btnConnInit", "btnSync", "btnPages",
-      "connId", "searchQuery", "btnSearch", "btnToday", "btnExamList"], li);
+      "connId", "searchQuery", "btnSearch", "btnToday", "btnExamList", "btnFolderQuizzes", "btnSolveAllGood", "btnSolveAllAgain", "btnReports"], li);
     updateContentButtons(); updateReviewButton(); updateExamButtons();
+    if (!li) resetRegenState(); else updateRegenButtons();
     if (!li) { $("tokenInfo").textContent = "로그인 전"; setBadge("s1", "미완료"); setBadge("s15", "대기"); return; }
     const t = tokens();
     const p = decodeJwt(t.accessToken) || {};
@@ -364,8 +365,8 @@
       pollReviewJobs(r.json.jobs);
     } else { setBadge("s5", "실패 " + r.status, "err"); $("reviewResult").innerHTML = preBlock(r.text); }
   };
-  function renderReviewJobs(jobs) {
-    $("reviewResult").innerHTML = jobs.map(j => `
+  function renderReviewJobs(jobs, o = REVIEW_POLL) {
+    $(o.result).innerHTML = jobs.map(j => `
       <div class="q"><span class="qtype">${esc(j.status)}</span> <strong>job</strong> <code>${esc(j.jobId)}</code>
         <div class="muted">폴더: ${esc(j.folderName ?? "-")} · 진척도 ${j.progress ?? 0}%</div>
         ${j.folderId ? `<div class="ans">생성된 폴더 ID: ${esc(j.folderId)}</div>` : ""}
@@ -373,10 +374,12 @@
         ${j.errorMessage ? `<div class="err">오류: ${esc(j.errorMessage)}</div>` : ""}
       </div>`).join("");
   }
-  function pollReviewJobs(started) {
+  const REVIEW_POLL = { badge: "s5", result: "reviewResult", timer: "reviewTimer", regen: false };
+  const REGEN_POLL = { badge: "s65", result: "regenJobResult", timer: "regenTimer", regen: true };
+  function pollReviewJobs(started, o = REVIEW_POLL) {
     clearInterval(reviewPollHandle);
     const jobs = started.map(j => ({ ...j, progress: 0 }));
-    renderReviewJobs(jobs);
+    renderReviewJobs(jobs, o);
     const t0 = Date.now();
     reviewPollHandle = setInterval(async () => {
       let done = true;
@@ -387,13 +390,14 @@
         else { j.status = "FAILED"; j.errorMessage = "작업 조회 실패 " + r.status; }
         if (j.status !== "SUCCEEDED" && j.status !== "FAILED") done = false;
       }
-      $("reviewTimer").textContent = `경과 ${Math.round((Date.now() - t0) / 1000)}초 (텍스트 추출 + LLM 생성, 수십 초 걸릴 수 있음)`;
-      renderReviewJobs(jobs);
+      $(o.timer).textContent = `경과 ${Math.round((Date.now() - t0) / 1000)}초 (텍스트 추출 + LLM 생성, 수십 초 걸릴 수 있음)`;
+      renderReviewJobs(jobs, o);
       if (done) {
         clearInterval(reviewPollHandle);
         const ok = jobs.filter(j => j.status === "SUCCEEDED");
-        setBadge("s5", ok.length === jobs.length ? `성공 · ${ok.length}개 완료` : `완료 · 성공 ${ok.length}/${jobs.length}`, ok.length === jobs.length ? "ok" : "err");
-        $("reviewTimer").textContent = `완료: ${Math.round((Date.now() - t0) / 1000)}초`;
+        setBadge(o.badge, ok.length === jobs.length ? `성공 · ${ok.length}개 완료` : `완료 · 성공 ${ok.length}/${jobs.length}`, ok.length === jobs.length ? "ok" : "err");
+        $(o.timer).textContent = `완료: ${Math.round((Date.now() - t0) / 1000)}초`;
+        if (o.regen) { onRegenDone(jobs[0]); return; }
         addFolders(ok.map(j => j.folderId).filter(Boolean));   // 7단계 입력에 folderId 축적
       }
     }, 2000);
@@ -426,11 +430,159 @@
     });
   }
 
+  /* ---------- 6.5단계: 회독 풀이·리포트·재생성 (DEV-634) ---------- */
+  let regenQuizzes = [];        // 마지막으로 조회한 폴더 퀴즈
+  let regenReportId = null;     // 상세로 연 리포트
+  let regenDetail = null;
+  const regenFolder = () => $("regenFolderId").value.trim();
+  function updateRegenButtons() {
+    const li = loggedIn();
+    setEnabled(["btnFolderQuizzes", "btnSolveAllGood", "btnSolveAllAgain", "btnReports"], li && !!regenFolder());
+    const r = regenDetail && regenDetail.regenerate;
+    $("btnRegenerate").disabled = !(li && regenReportId && (r === "PREMIUM" || r === "FREE_TRIAL"));
+    $("btnFreeTrial").disabled = !(li && regenReportId && regenDetail && regenDetail.trialAvailable);
+  }
+  function resetRegenState() {
+    regenQuizzes = []; regenReportId = null; regenDetail = null;
+    $("regenQuizList").innerHTML = ""; $("regenReportList").innerHTML = ""; $("regenReportDetail").innerHTML = "";
+    updateRegenButtons();
+  }
+  $("regenFolderId").oninput = resetRegenState;
+  function errCode(r) { return r.json?.code || r.json?.detail || r.text || ""; }
+  function attemptLabel(r) { return r.status === 204 ? "204 기록됨" : `${r.status} ${errCode(r)}`; }
+  function attemptBody(q, choice) {
+    return choice == null ? { grade: "AGAIN", selectedChoice: null, source: "APP" }
+      : { grade: choice === q.answer ? "GOOD" : "AGAIN", selectedChoice: choice, source: "APP" };
+  }
+  function postAttempt(q, choice) {
+    return call("POST", "/api/reviews/cards/" + encodeURIComponent(q.quizId) + "/attempt", attemptBody(q, choice));
+  }
+  async function loadRegenQuizzes() {
+    setBadge("s65", "퀴즈 조회 중…", "wait");
+    const r = await call("GET", "/api/quiz-folders/" + encodeURIComponent(regenFolder()) + "/quizzes");
+    if (r.status === 200 && Array.isArray(r.json?.quizzes)) {
+      regenQuizzes = r.json.quizzes;
+      setBadge("s65", `퀴즈 ${regenQuizzes.length}개 · ${r.json.name ?? ""}`, "ok");
+      renderRegenQuizzes();
+      return true;
+    }
+    setBadge("s65", "퀴즈 조회 실패 " + r.status + " " + errCode(r), "err");
+    $("regenQuizList").innerHTML = preBlock(r.text);
+    return false;
+  }
+  function renderRegenQuizzes() {
+    if (!regenQuizzes.length) { $("regenQuizList").innerHTML = '<p class="muted">퀴즈 없음</p>'; return; }
+    $("regenQuizList").innerHTML = regenQuizzes.map((q, i) => `
+      <div class="q" data-i="${i}"><strong>${esc(q.question)}</strong>
+        <div class="ans">정답: ${esc(q.answer)}</div>
+        <div class="muted">quizId: ${esc(q.quizId)}${q.active === false ? " · 비활성" : ""}</div>
+        <div class="row">${(q.choices || []).map((c, k) => `<button data-c="${k}">${esc(c)}</button>`).join("")}
+          <button data-c="-1">모르겠어요</button><span class="badge attempt-badge">대기</span></div>
+      </div>`).join("");
+    $("regenQuizList").querySelectorAll(".q").forEach(card => {
+      const q = regenQuizzes[Number(card.dataset.i)], badge = card.querySelector(".attempt-badge");
+      card.querySelectorAll("[data-c]").forEach(btn => { btn.onclick = async () => {
+        const k = Number(btn.dataset.c), choice = k < 0 ? null : q.choices[k];
+        badge.textContent = "전송 중…"; badge.className = "badge attempt-badge wait";
+        const r = await postAttempt(q, choice);
+        badge.textContent = attemptLabel(r); badge.className = "badge attempt-badge " + (r.status === 204 ? "ok" : "err");
+      }; });
+    });
+  }
+  $("btnFolderQuizzes").onclick = loadRegenQuizzes;
+  async function solveAll(good) {
+    if (!(await loadRegenQuizzes())) return;   // 항상 최신 목록(폴더 변경·재생성 후 옛 quizId 방지)
+    let okCount = 0, fail = null;
+    const cards = $("regenQuizList").querySelectorAll(".q");
+    for (let i = 0; i < regenQuizzes.length; i++) {
+      const q = regenQuizzes[i], badge = cards[i]?.querySelector(".attempt-badge");
+      const choice = good ? q.answer : ((q.choices || []).find(c => c !== q.answer) ?? null);
+      setBadge("s65", `풀이 중 ${i + 1}/${regenQuizzes.length}`, "wait");
+      const r = await postAttempt(q, choice);
+      if (badge) { badge.textContent = attemptLabel(r); badge.className = "badge attempt-badge " + (r.status === 204 ? "ok" : "err"); }
+      if (r.status === 204) okCount++; else if (!fail) fail = `${r.status} ${errCode(r)}`;
+    }
+    setBadge("s65", `풀이 ${okCount}/${regenQuizzes.length} 기록` + (fail ? ` · 첫 실패 ${fail}` : " · 리포트 목록을 조회하세요"),
+      fail ? "err" : "ok");
+  }
+  $("btnSolveAllGood").onclick = () => solveAll(true);
+  $("btnSolveAllAgain").onclick = () => solveAll(false);
+  $("btnReports").onclick = async () => {
+    setBadge("s65", "리포트 조회 중…", "wait");
+    const r = await call("GET", "/api/reviews/reports?folderId=" + encodeURIComponent(regenFolder()));
+    if (r.status === 200 && Array.isArray(r.json?.reports)) {
+      setBadge("s65", `리포트 ${r.json.reports.length}개`, "ok");
+      renderRegenReports(r.json.reports);
+    } else { setBadge("s65", "리포트 조회 실패 " + r.status + " " + errCode(r), "err"); $("regenReportList").innerHTML = preBlock(r.text); }
+  };
+  function renderRegenReports(reports) {
+    if (!reports.length) { $("regenReportList").innerHTML = '<p class="muted">리포트 없음 (한 바퀴를 모두 풀어야 생성됩니다)</p>'; return; }
+    $("regenReportList").innerHTML = reports.map(rp => `
+      <div class="tree-root"><div class="tree-row regen-report" data-id="${esc(rp.reportId)}">
+        <span class="tree-toggle">·</span><span>📋</span>
+        <div><div class="title">${esc(rp.cycleNo)}회독 · ${esc(rp.correctCount)}/${esc(rp.totalCount)} 정답</div>
+          <div class="muted pid">${esc(rp.reportId)} · 완료 ${esc(rp.completedAt)} · ${esc(rp.folderName ?? "")}</div></div>
+      </div></div>`).join("");
+    $("regenReportList").querySelectorAll(".regen-report").forEach(el => { el.onclick = () => openRegenReport(el.dataset.id); });
+  }
+  async function openRegenReport(reportId) {
+    setBadge("s65", "리포트 상세 조회 중…", "wait");
+    const r = await call("GET", "/api/reviews/reports/" + encodeURIComponent(reportId));
+    if (r.status !== 200 || !r.json) {
+      setBadge("s65", "리포트 상세 실패 " + r.status + " " + errCode(r), "err");
+      $("regenReportDetail").innerHTML = preBlock(r.text); return;
+    }
+    regenReportId = reportId; regenDetail = r.json;
+    const d = r.json;
+    setBadge("s65", `리포트 ${reportId} · regenerate=${d.regenerate}`, "ok");
+    $("regenReportDetail").innerHTML = `
+      <div class="q"><strong>리포트 상세</strong> <code>${esc(reportId)}</code>
+        <div class="muted">access: ${esc(d.access)} · regenerate: <strong>${esc(d.regenerate)}</strong> ·
+          regenerationJobId: ${esc(d.regenerationJobId ?? "null")} · trialAvailable: ${esc(d.trialAvailable)}</div>
+        <div class="muted">정답 ${esc(d.correctCount)} / ${esc(d.totalCount)}</div>
+        ${(d.quizResults || []).map(x => `<div class="${x.correct ? "ans" : "err"}">${x.correct ? "O" : "X"} ${esc(x.question)}
+          <span class="muted">(선택: ${esc(x.selectedChoice ?? "모르겠어요")})</span></div>`).join("")}
+        <details><summary>원문 JSON</summary>${preBlock(r.text)}</details>
+      </div>`;
+    updateRegenButtons();
+  }
+  $("btnFreeTrial").onclick = async () => {
+    if (!regenReportId) return;
+    setBadge("s65", "무료 체험 해제 중…", "wait");
+    const r = await call("POST", "/api/reviews/reports/" + encodeURIComponent(regenReportId) + "/free-trial");
+    if (r.status === 200) { setBadge("s65", "무료 체험 적용됨 (200)", "ok"); await openRegenReport(regenReportId); }
+    else { setBadge("s65", "무료 체험 실패 " + r.status + " " + errCode(r), "err"); $("regenJobResult").innerHTML = preBlock(r.text); }
+  };
+  $("btnRegenerate").onclick = async () => {
+    if (!regenReportId) return;
+    setBadge("s65", "재생성 접수 중…", "wait");
+    const r = await call("POST", "/api/reviews/reports/" + encodeURIComponent(regenReportId) + "/regenerate");
+    if (r.status === 202 && r.json?.jobId) {
+      setBadge("s65", "202 접수됨 · 폴링 중", "wait");
+      pollReviewJobs([{ jobId: r.json.jobId, folderName: r.json.folderId }], REGEN_POLL);
+    } else {
+      // 4xx 는 ProblemDetail code(REPORT_NOT_LATEST 등)를 그대로 보여 에러 계약을 확인한다.
+      setBadge("s65", `실패 ${r.status} ${r.json?.code ?? ""}`, "err");
+      $("regenJobResult").innerHTML = preBlock(r.text);
+    }
+  };
+  async function onRegenDone(job) {
+    if (job?.status !== "SUCCEEDED") {
+      setBadge("s65", `재생성 실패 ${job?.failureCode ?? ""} ${job?.errorMessage ?? ""}`.trim(), "err");
+      updateRegenButtons(); return;
+    }
+    // 새 세트와 regenerate=UNAVAILABLE 을 다시 불러 보여 준다.
+    if (job.folderId) $("regenFolderId").value = job.folderId;
+    await loadRegenQuizzes();
+    if (regenReportId) await openRegenReport(regenReportId);
+  }
+
   /* ---------- 7단계: 시험 ---------- */
   function addFolders(ids) {
     ids.forEach(id => { if (!folders.includes(id)) folders.push(id); });
     if (folders.length) $("folderIdsInput").value = folders.join(", ");
-    updateExamButtons();
+    if (folders.length && !$("regenFolderId").value.trim()) $("regenFolderId").value = folders[0];
+    updateExamButtons(); updateRegenButtons();
   }
   function updateExamButtons() {
     const li = loggedIn();
