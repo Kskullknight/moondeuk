@@ -328,3 +328,38 @@ th { color: var(--muted); font-weight: 500; font-size: 12px; }
 #tab-track .tc-why { font-size: 12px; color: var(--bad); }
 #tab-track .tc-hist tr.sel td { background: #0f1115; }
 @media (max-width: 900px) { #tab-track .tc-head { display: none; } #tab-track .tc-row { grid-template-columns: 1fr; } }
+
+/* 재생성 테스트 탭 (regen.js) — 왼쪽 목록 230px 고정 + 오른쪽 작업 */
+.rg-layout { display: flex; gap: 14px; align-items: flex-start; }
+.rg-side { width: 230px; flex: none; }
+.rg-main { flex: 1 1 0; min-width: 0; }
+@media (max-width: 760px) { .rg-layout { flex-direction: column; } .rg-side { width: 100%; } }
+.rg-item { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 4px; cursor: pointer; font-size: 13px; }
+.rg-item:hover { border-color: var(--muted); }
+.rg-item.on { background: rgba(110, 168, 254, .18); border-color: var(--accent); }
+.rg-item small { display: block; color: var(--muted); font-size: 11px; }
+.rg-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rg-table th, .rg-table td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: middle; }
+.rg-table th { color: var(--muted); font-weight: 600; background: #0f1115; }
+.rg-cols { display: flex; gap: 10px; overflow-x: auto; align-items: flex-start; }
+.rg-col { flex: 1 0 260px; min-width: 260px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.rg-col h5 { margin: 0 0 2px; font-size: 13px; }
+.rg-q { border-top: 1px dashed var(--line); padding: 6px 0; cursor: pointer; font-size: 13px; }
+.rg-q small { display: block; color: var(--muted); font-size: 11px; }
+.rg-q .choices { display: none; margin: 4px 0 0; padding-left: 20px; font-size: 12px; color: var(--muted); }
+.rg-q.open .choices { display: block; }
+.rg-q .choices .rg-answer { color: var(--ok); }
+.rg-right { color: var(--ok); } .rg-wrong-t { color: var(--bad); }
+.rg-group { margin-top: 8px; }
+.rg-group-head { font-size: 12px; font-weight: 600; color: var(--accent); padding: 4px 0 2px; border-top: 1px solid var(--line); }
+.rg-group .rg-q { border-top: 1px dashed var(--line); padding-left: 8px; }
+.rg-grid { display: grid; gap: 0 10px; overflow-x: auto; align-items: start; }
+.rg-cell { min-width: 0; padding: 2px 6px; }
+.rg-colhead { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; }
+.rg-colhead h5 { margin: 0 0 2px; font-size: 13px; }
+.rg-toggles { white-space: nowrap; }
+.rg-check { display: inline-flex; align-items: center; gap: 3px; margin-right: 10px; font-size: 12px; cursor: pointer; }
+.rg-check input[type=checkbox] { accent-color: var(--bad); }
+.rg-table td.rg-question { font-size: 12px; color: var(--text); }
+.rg-table td:has(> .rg-check) { white-space: nowrap; }
+.rg-table tr.rg-first td { border-top: 2px solid var(--line); }

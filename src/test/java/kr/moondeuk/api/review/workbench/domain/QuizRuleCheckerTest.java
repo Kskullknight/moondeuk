@@ -59,9 +59,12 @@ class QuizRuleCheckerTest {
     }
 
     @Test
-    void A1_정답이_45자를_넘으면_위반이다() {
-        String longAnswer = "가".repeat(46);
-        assertThat(rulesOf(quiz("프로세스란?", longAnswer, "나", "다", "라"))).contains(QuizRule.A1);
+    void A1_정답이나_보기가_20자를_넘으면_위반이다() {
+        String twentyOne = "가".repeat(21);
+        String twenty = "가".repeat(20);
+        assertThat(rulesOf(quiz("프로세스란?", twentyOne, "나", "다", "라"))).contains(QuizRule.A1);
+        assertThat(rulesOf(quiz("프로세스란?", "가", twentyOne, "다", "라"))).as("오답 보기도 같은 상한").contains(QuizRule.A1);
+        assertThat(rulesOf(quiz("프로세스란?", twenty, "나", "다", "라"))).doesNotContain(QuizRule.A1);
     }
 
     @Test

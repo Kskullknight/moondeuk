@@ -16,6 +16,8 @@ public final class EvidenceLocator {
     static final double MATCH_RATIO = 0.8;
     // 정규화 후 이보다 짧은 조각은 어디에나 걸려 위치 근거가 못 된다
     static final int MIN_PIECE_CHARS = 6;
+    // 조각이 전부 짧을 때 근거 전체를 그대로 찾는 하한 — 한두 글자는 우연히 걸린다
+    static final int MIN_WHOLE_CHARS = 3;
 
     private EvidenceLocator() {
     }
@@ -31,8 +33,24 @@ public final class EvidenceLocator {
         Normalized text = Normalized.of(sentences);
         List<String> pieces = pieces(evidence);
         int total = pieces.stream().mapToInt(String::length).sum();
-        if (total == 0 || text.chars.isEmpty()) {
+        if (text.chars.isEmpty()) {
             return new Location(allPages(sentences), false);
+        }
+        if (total == 0) {
+            // 조각이 전부 MIN_PIECE_CHARS 미만(불릿 한 줄짜리 노트) — 근거 전체가 그대로 들어 있을 때만 일치. 부분 겹침은 안 본다
+            String whole = normalize(evidence == null ? "" : evidence);
+            int at = whole.length() < MIN_WHOLE_CHARS ? -1 : text.chars.indexOf(whole);
+            if (at < 0) {
+                return new Location(allPages(sentences), false);
+            }
+            TreeSet<Integer> pages = new TreeSet<>();
+            for (int i = at; i < at + whole.length(); i++) {
+                Integer page = FragmentSplitter.pageNumber(sentences.get(text.owner.get(i)).pageLabel());
+                if (page != null) {
+                    pages.add(page);
+                }
+            }
+            return new Location(List.copyOf(pages), true);
         }
         TreeSet<Integer> pages = new TreeSet<>();
         int found = 0;

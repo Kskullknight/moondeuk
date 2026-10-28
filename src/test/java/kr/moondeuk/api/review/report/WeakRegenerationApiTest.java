@@ -301,9 +301,9 @@ class WeakRegenerationApiTest extends WeakRegenerationApiTestSupport {
             assertThat(isDeleted(oldId)).as("옛 퀴즈 soft-delete: %s", oldId).isTrue();
         }
         assertThat(oldIds.stream().mapToInt(this::reviewLogCount).sum()).isEqualTo(oldLogs);
-        // 새 세트: 1 ≤ 개수 ≤ N(4), 전부 폴더 개념에 붙어 있다
+        // 새 세트: 1 ≤ 개수 ≤ 2W + 정상(=5, 상한 없음 — §F-1 개정), 전부 폴더 개념에 붙어 있다
         List<String> newIds = activeConceptQuizIds(seed.folderId());
-        assertThat(newIds).isNotEmpty().hasSizeLessThanOrEqualTo(4).doesNotContainAnyElementsOf(oldIds);
+        assertThat(newIds).isNotEmpty().hasSizeLessThanOrEqualTo(5).doesNotContainAnyElementsOf(oldIds);
         assertThat(countActiveQuizzes(seed.folderId())).isEqualTo(newIds.size());
         List<String> conceptIds = folderConceptIds(seed.folderId());
         for (String newId : newIds) {
@@ -315,7 +315,7 @@ class WeakRegenerationApiTest extends WeakRegenerationApiTestSupport {
     @Test
     void 개념_없는_구_퀴즈는_교체_대상이_아니라_그대로_남고_N에서도_빠진다() throws Exception {
         Seed seed = seedRegenerableCycle("sub-regen-legacy-null-concept");
-        String legacyId = seed.quizzes().get(3).getId(); // q4(정답) 개념을 뗀다 → N=3
+        String legacyId = seed.quizzes().get(3).getId(); // q4(정답) 개념을 뗀다 → N=3, 배분은 약점 2 + 정상 2 = 4
         jdbcTemplate.update("UPDATE quiz SET concept_id = NULL, topic_id = NULL WHERE quiz_id = ?", legacyId);
 
         regenerateAccepted(seed.token(), seed);
@@ -325,7 +325,7 @@ class WeakRegenerationApiTest extends WeakRegenerationApiTestSupport {
             assertThat(isDeleted(seed.quizzes().get(i).getId())).isTrue();
         }
         List<String> newIds = activeConceptQuizIds(seed.folderId());
-        assertThat(newIds).isNotEmpty().hasSizeLessThanOrEqualTo(3).doesNotContain(legacyId);
+        assertThat(newIds).isNotEmpty().hasSizeLessThanOrEqualTo(4).doesNotContain(legacyId);
         assertThat(countActiveQuizzes(seed.folderId())).isEqualTo(newIds.size() + 1);
     }
 

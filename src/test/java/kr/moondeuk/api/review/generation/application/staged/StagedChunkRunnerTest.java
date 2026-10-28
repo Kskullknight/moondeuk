@@ -181,9 +181,10 @@ class StagedChunkRunnerTest {
 
             ChunkOutcome outcome = runner.run(1, TEXT, SENTENCES, prompts, MODELS, null, 3, 1, null);
 
-            // 판정 번호는 청크 전체 문항 순서(1·2 = 묶음 1, 3 = 묶음 2). 묶음 1 은 개념 1 에 두 문항 → 점수 높은 2 만 유지
+            // 판정 번호는 청크 전체 문항 순서(1·2 = 묶음 1, 3 = 묶음 2). 묶음 1 은 개념 1 에 두 문항 → 점수 높은 2 만 유지.
+            // 묶음 2 의 문항 3 은 규칙 탈락이지만 개념 12 에 통과 문항이 없어 보충으로 유지된다(점수 상위 채움)
             assertThat(outcome.verdicts()).extracting(ChunkOutcome.FilterVerdict::quiz).containsExactly(1, 2, 3);
-            assertThat(outcome.verdicts()).extracting(ChunkOutcome.FilterVerdict::keep).containsExactly(false, true, false);
+            assertThat(outcome.verdicts()).extracting(ChunkOutcome.FilterVerdict::keep).containsExactly(false, true, true);
             assertThat(outcome.verdicts().get(0).overflow()).isTrue();
             assertThat(outcome.calls()).extracting(c -> c.kind())
                     .containsExactly("concept", "generate", "filter", "generate", "filter");
@@ -252,6 +253,64 @@ class StagedChunkRunnerTest {
 
             assertThat(outcome.status()).isEqualTo(ChunkStatus.COMPLETED);
             assertThat(promptsOf("quizzes_with_evidence")).hasSize(3);
+        }
+    }
+
+    @Nested
+    class 빈_개념_다시_채우기 {
+
+        private StagedChunkRunner refilling() {
+            LlmConcurrencyLimiter limiter = new LlmConcurrencyLimiter(8);
+            return new StagedChunkRunner(new ConceptStage(llmClient, limiter), new GenerateStage(llmClient, limiter),
+                    new FilterStage(llmClient, limiter), new RouteStage(llmClient, limiter, new SimpleMeterRegistry()),
+                    Runnable::run, true);
+        }
+
+        @Test
+        void 필터_뒤_문항이_없는_개념만_한_번_더_생성해_채운다() {
+            respond("concepts", conceptsJson(3));
+            // 1차: 개념 1만 문항이 남는다 → 2차는 개념 2·3 만(묶음 안 번호 1·2 로 다시 매김) 요청하고, 돌아온 1·2 는 2·3 으로 되돌린다
+            respond("quizzes_with_evidence", quizzesJson(1), quizzesJson(1, 2));
+
+            ChunkOutcome outcome = refilling().run(1, TEXT, SENTENCES, prompts, MODELS, null, 3, 1, null);
+
+            List<String> generates = promptsOf("quizzes_with_evidence");
+            assertThat(generates).hasSize(2);
+            assertThat(generates.get(1)).contains("[1] C2:").contains("[2] C3:").doesNotContain("C1:");
+            assertThat(outcome.kept()).extracting(ChunkOutcome.GeneratedQuiz::conceptIndex).containsExactly(1, 2, 3);
+            assertThat(promptsOf("quiz_filter")).hasSize(2);
+        }
+
+        @Test
+        void 다시_채워도_비는_개념은_그대로_두고_세_번째_호출은_없다() {
+            respond("concepts", conceptsJson(3));
+            respond("quizzes_with_evidence", quizzesJson(1), quizzesJson(1));
+
+            ChunkOutcome outcome = refilling().run(1, TEXT, SENTENCES, prompts, MODELS, null, 3, 1, null);
+
+            assertThat(promptsOf("quizzes_with_evidence")).hasSize(2);
+            assertThat(outcome.kept()).extracting(ChunkOutcome.GeneratedQuiz::conceptIndex).containsExactly(1, 2);
+            assertThat(outcome.status()).isEqualTo(ChunkStatus.COMPLETED);
+        }
+
+        @Test
+        void 모든_개념에_문항이_있으면_다시_생성하지_않는다() {
+            respond("concepts", conceptsJson(2));
+            respond("quizzes_with_evidence", quizzesJson(1, 2));
+
+            refilling().run(1, TEXT, SENTENCES, prompts, MODELS, null, 3, 1, null);
+
+            assertThat(promptsOf("quizzes_with_evidence")).hasSize(1);
+        }
+
+        @Test
+        void 기본_생성자는_다시_채우지_않는다() {
+            respond("concepts", conceptsJson(3));
+            respond("quizzes_with_evidence", quizzesJson(1));
+
+            runner.run(1, TEXT, SENTENCES, prompts, MODELS, null, 3, 1, null);
+
+            assertThat(promptsOf("quizzes_with_evidence")).hasSize(1);
         }
     }
 

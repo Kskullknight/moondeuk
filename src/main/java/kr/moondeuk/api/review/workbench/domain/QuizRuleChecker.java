@@ -15,7 +15,7 @@ import kr.moondeuk.api.review.workbench.domain.Violation.Source;
 public final class QuizRuleChecker {
 
     static final int MAX_QUESTION_CHARS = 55;
-    static final int MAX_ANSWER_CHARS = 45;
+    static final int MAX_CHOICE_CHARS = 20; // 정답·보기 공통 상한(공백·문장부호 포함)
     // Q3: 정규화 후 2자 이하 정답("커널"·"상태")은 다른 용어 안에 우연히 들어가므로 안 잰다
     static final int MIN_ANSWER_CHARS_FOR_LEAK = 3;
     // A7: 정답이 유일 최장이고 다음으로 긴 보기의 1.5배 이상이며 차이가 6자 이상일 때
@@ -42,8 +42,12 @@ public final class QuizRuleChecker {
         if (normalizedAnswer.length() >= MIN_ANSWER_CHARS_FOR_LEAK && leaksAnswer(question, answer)) {
             violations.add(code(QuizRule.Q3, "질문에 정답 \"" + answer + "\" 포함"));
         }
-        if (answer.length() > MAX_ANSWER_CHARS) {
+        if (answer.length() > MAX_CHOICE_CHARS) {
             violations.add(code(QuizRule.A1, "정답 " + answer.length() + "자"));
+        } else {
+            quiz.choices().stream().filter(choice -> choice != null && choice.strip().length() > MAX_CHOICE_CHARS)
+                    .findFirst().ifPresent(choice -> violations.add(code(QuizRule.A1,
+                            "보기 \"" + choice + "\" " + choice.strip().length() + "자")));
         }
         allOrNone(quiz.choices()).ifPresent(choice -> violations.add(code(QuizRule.A6, "보기 \"" + choice + "\"")));
         duplicated(quiz.choices()).ifPresent(reason -> violations.add(code(QuizRule.A6, reason)));

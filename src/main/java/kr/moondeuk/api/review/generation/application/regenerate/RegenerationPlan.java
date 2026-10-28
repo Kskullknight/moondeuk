@@ -10,11 +10,11 @@ import java.util.Map;
 /**
  * DEV-634 약점 재생성 계획 — {@link WeakConceptAnalyzer} 가 리포트 창의 풀이로 만들고 주제별로 생성기에 넘긴다.
  *
- * @param targetCount N — 재생성 직전 폴더의 활성·개념 있는 퀴즈 수
- * @param weakCount   W — 약점 개념 수(슬롯 0 으로 탈락한 개념 포함)
+ * @param targetCount N — 재생성 직전 폴더의 활성·개념 있는 퀴즈 수(기록·로그용 — 배분 상한이 아니다, §F-1 개정)
+ * @param weakCount   W — 약점 개념 수(VOCAB 약점 단어 포함)
  * @param weakSlots   약점 개념 배정 합(LLM 주제만)
  * @param normalSlots 정상 개념 배정 합(LLM 주제만)
- * @param vocabSeats  VOCAB 주제 자리 합(활성·개념 있는 퀴즈 수) — 배분기 밖, LLM 배분은 N − vocabSeats
+ * @param vocabSeats  VOCAB 주제 자리 합(활성·개념 있는 퀴즈 수) — 배분기 밖
  * @param topics      생성할 주제들(배정된 개념이 없는 주제는 빠진다, VOCAB 은 이전 문항이 있으면 남는다)
  */
 public record RegenerationPlan(int targetCount, int weakCount, int weakSlots, int normalSlots, int vocabSeats,

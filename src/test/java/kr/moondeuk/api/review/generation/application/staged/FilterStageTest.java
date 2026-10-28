@@ -25,6 +25,28 @@ import kr.moondeuk.api.support.StagedPromptsSupport;
 // 범위 밖 번호는 무시, 중복 번호는 첫 판정. 문항 0개면 호출 없음.
 class FilterStageTest {
 
+    @Nested
+    class 탈락_사유_집계 {
+        @Test
+        void 모델_탈락은_reason_머리의_규칙_ID로_세고_미매칭과_상한_초과는_따로_센다() {
+            List<FilterVerdict> verdicts = List.of(
+                    new FilterVerdict(1, true, "ok", 90),
+                    new FilterVerdict(2, false, "A1: 2번 보기 27자", 40),
+                    new FilterVerdict(3, false, "Q3, A5: 질문에 정답 …", 30),
+                    new FilterVerdict(4, false, "A1: 정답 23자", 35),
+                    new FilterVerdict(5, true, "ok", 80).asOverflow(),
+                    new FilterVerdict(6, true, "ok", 70).asUnmatched(),
+                    new FilterVerdict(7, false, "사유 없음", 10));
+
+            assertThat(FilterStage.rejectionSummary(verdicts)).isEqualTo("A1=2, Q3=1, A5=1, 기타=1, unmatched=1, overflow=1");
+        }
+
+        @Test
+        void 탈락이_없으면_빈_문자열이다() {
+            assertThat(FilterStage.rejectionSummary(List.of(new FilterVerdict(1, true, "ok", 90)))).isEmpty();
+        }
+    }
+
     private static final String MODEL = "test.generation-model";
     private static final String DOCUMENT = "TCP 는 연결형 프로토콜이다.";
     private static final List<Concept> CONCEPTS = List.of(new Concept(1, "TCP", "연결형"));
@@ -205,6 +227,63 @@ class FilterStageTest {
                     .containsExactly(tuple(1, false, false), tuple(2, true, false), tuple(3, false, true));
         }
 
+        // 통과 문항이 상한에 못 미치면 개념이 비지 않게 점수순으로 채운다: 규칙 위반(근거 일치) → 근거 미매칭 순
+        @Test
+        void 통과_문항이_모자라면_규칙_위반_문항을_점수순으로_채운다() {
+            respond("""
+                    {"verdicts":[{"quiz":1,"keep":false,"reason":"A5: x","score":40},
+                                 {"quiz":2,"keep":false,"reason":"Q3: y","score":70},
+                                 {"quiz":3,"keep":false,"reason":"A3: z","score":55}]}
+                    """);
+
+            FilterStage.Result result = stage.run(DOCUMENT, CONCEPTS, quizzes(3), prompts, MODEL, 1, 1);
+
+            assertThat(result.verdicts()).extracting(FilterVerdict::quiz, FilterVerdict::keep, FilterVerdict::reason)
+                    .containsExactly(tuple(1, false, "A5: x"), tuple(2, true, "보충(규칙 위반): Q3: y"),
+                            tuple(3, false, "A3: z"));
+        }
+
+        @Test
+        void 규칙_위반_문항이_근거_미매칭_문항보다_먼저_채워진다() {
+            // 문항 1: 통과지만 근거 미매칭(점수 99), 문항 2: 규칙 위반(근거 일치, 점수 30) — 상한 1 → 2 가 채워진다
+            respond("""
+                    {"verdicts":[{"quiz":1,"keep":true,"reason":"a","score":99},
+                                 {"quiz":2,"keep":false,"reason":"A5: b","score":30}]}
+                    """);
+            List<GeneratedQuiz> quizzes = List.of(quiz("질문 1", 1, false), quiz("질문 2", 1, true));
+
+            FilterStage.Result result = stage.run(DOCUMENT, CONCEPTS, quizzes, prompts, MODEL, 1, 1);
+
+            assertThat(result.verdicts()).extracting(FilterVerdict::quiz, FilterVerdict::keep, FilterVerdict::unmatched)
+                    .containsExactly(tuple(1, false, true), tuple(2, true, false));
+        }
+
+        @Test
+        void 근거_미매칭뿐이면_그것으로라도_채운다() {
+            respond("""
+                    {"verdicts":[{"quiz":1,"keep":true,"reason":"a","score":60},
+                                 {"quiz":2,"keep":true,"reason":"b","score":90}]}
+                    """);
+            List<GeneratedQuiz> quizzes = List.of(quiz("질문 1", 1, false), quiz("질문 2", 1, false));
+
+            FilterStage.Result result = stage.run(DOCUMENT, CONCEPTS, quizzes, prompts, MODEL, 1, 1);
+
+            assertThat(result.verdicts()).extracting(FilterVerdict::quiz, FilterVerdict::keep, FilterVerdict::unmatched,
+                            FilterVerdict::reason)
+                    .containsExactly(tuple(1, false, true, "a"), tuple(2, true, true, "보충(근거 미매칭): b"));
+        }
+
+        @Test
+        void 상한이_없으면_규칙_위반_문항은_채우지_않는다() {
+            respond("""
+                    {"verdicts":[{"quiz":1,"keep":false,"reason":"A5: x","score":90}]}
+                    """);
+
+            FilterStage.Result result = stage.run(DOCUMENT, CONCEPTS, quizzes(1), prompts, MODEL, 1, null);
+
+            assertThat(result.verdicts()).extracting(FilterVerdict::keep).containsExactly(false);
+        }
+
         @Test
         void 상한이_없으면_통과_문항을_전부_유지한다() {
             // given
@@ -267,7 +346,7 @@ class FilterStageTest {
         }
 
         @Test
-        void 전부_미매칭이면_개념을_포기하고_overflow_는_없다() {
+        void 전부_미매칭이면_점수_상위_문항을_보충으로_유지하고_overflow_는_없다() {
             // given
             respond("""
                     {"verdicts":[{"quiz":1,"keep":true,"reason":"a","score":95},
@@ -278,10 +357,10 @@ class FilterStageTest {
             // when
             FilterStage.Result result = stage.run(DOCUMENT, CONCEPTS, quizzes, prompts, MODEL, 1, 1);
 
-            // then — 탈락 문항을 되살려 채우지 않는다
+            // then — 개념이 비지 않게 점수 상위 1개를 보충(2026-10-27 결정, DEV-652 "포기" 정책 대체). 나머지는 미매칭 그대로
             assertThat(result.verdicts())
                     .extracting(FilterVerdict::keep, FilterVerdict::unmatched, FilterVerdict::overflow)
-                    .containsExactly(tuple(false, true, false), tuple(false, true, false));
+                    .containsExactly(tuple(true, true, false), tuple(false, true, false));
         }
 
         @Test

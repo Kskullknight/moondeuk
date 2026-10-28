@@ -32,11 +32,10 @@ import java.util.Set;
  *
  * <ul>
  *   <li>약점 = 창 안 퀴즈별 마지막 풀이가 AGAIN 인 개념(개념 없는 퀴즈 제외). 정상 = 폴더의 그 외 개념 전부(두 목록은 겹치지 않는다).</li>
- *   <li>N = 폴더의 활성·개념 있는 퀴즈 수. 타이브레이크는 개념별 누적 AGAIN·GOOD 수(전체 기간, 삭제 퀴즈 포함).</li>
+ *   <li>N = 폴더의 활성·개념 있는 퀴즈 수 — 기록·로그용. 배분은 상한 없이 약점 개념 2·정상 개념 1(§F-1 개정, 2026-10-27).
+ *       개념별 누적 AGAIN·GOOD 수(전체 기간, 삭제 퀴즈 포함)는 레코드에 실리지만 배분량을 바꾸지 않는다.</li>
  *   <li>학습 기록 = 약점 개념마다 창 안 마지막 AGAIN 풀이 1건(질문·당시 정답·고른 보기).</li>
- *   <li>배정 0 인 개념은 계획에서 빠진다 — 프롬프트에 올라가지 않는다(§4.2 탈락).</li>
- *   <li>VOCAB 주제는 자리 수(활성·개념 있는 퀴즈 수) 기반이라 배분기에서 빠진다 — LLM 개념은 N − VOCAB 자리 합을 나눠 받는다.
- *       VOCAB 약점 단어도 W 에는 센다.</li>
+ *   <li>VOCAB 주제는 자리 수(활성·개념 있는 퀴즈 수) 기반이라 배분기에서 빠진다. VOCAB 약점 단어도 W 에는 센다.</li>
  * </ul>
  * 폴더(QuizFolder)는 호출 측이 트랜잭션 안에서 읽어 넘긴다(lazy 컬렉션).
  */
@@ -96,7 +95,7 @@ public class WeakConceptAnalyzer {
             }
         }
 
-        // VOCAB 주제는 자리 수 기반 — 배분기에서 빠지고 N 에서 그 자리만큼 뺀 나머지를 LLM 개념에 배분한다(혼합 폴더 총량 ≤ N)
+        // VOCAB 주제는 자리 수 기반 — 배분기에서 빠진다(LLM 개념은 상한 없이 약점 2·정상 1)
         Set<String> vocabTopicIds = new LinkedHashSet<>();
         int vocabSeats = 0;
         for (Topic topic : topics) {
@@ -118,9 +117,9 @@ public class WeakConceptAnalyzer {
                 normal.add(new NormalConcept(concept.getId(), (int) pair[1]));
             }
         }
+        // N(targetCount)은 기록·로그용 — 배분에 상한을 두지 않는다(§F-1 개정: 약점 2·정상 1, 세트는 약점만큼 커진다)
         int targetCount = reader.countCurrentConceptQuizzes(folderId);
-        int llmTarget = Math.max(0, targetCount - vocabSeats);
-        Allocation allocation = WeakRegenerationAllocator.allocate(llmTarget, weak, normal, report.getId());
+        Allocation allocation = WeakRegenerationAllocator.allocate(weak, normal);
         Map<String, Integer> slots = allocation.slotsByConceptId();
 
         Map<String, LearningRecord> records = learningRecords(rows, weakIds, concepts);

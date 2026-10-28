@@ -56,15 +56,16 @@ class WeakConceptAnalyzerTest extends WeakRegenerationApiTestSupport {
     }
 
     @Test
-    void 슬롯_0_개념은_계획에서_빠진다() throws Exception {
-        Seed seed = seedRegenerableCycle("sub-analyzer-prune"); // N=4, W=1 → 정상 슬롯 2
+    void 정상_개념은_전부_1개씩_받아_계획에서_빠지지_않는다() throws Exception {
+        Seed seed = seedRegenerableCycle("sub-analyzer-prune"); // N=4, W=1 → 약점 2 + 정상 3 = 5(상한 없음)
 
         RegenerationPlan plan = analyze(seed);
 
-        assertThat(plan.normalSlots()).isEqualTo(2);
+        assertThat(plan.weakSlots()).isEqualTo(2);
+        assertThat(plan.normalSlots()).isEqualTo(3);
         List<Concept> normal = plan.topics().stream().flatMap(t -> t.normal().stream()).toList();
-        assertThat(normal).hasSize(2);
-        assertThat(names(normal)).isSubsetOf("개념A1", "개념B1", "개념B2");
+        assertThat(normal).hasSize(3);
+        assertThat(names(normal)).containsExactlyInAnyOrder("개념A1", "개념B1", "개념B2");
         for (TopicPlan topic : plan.topics()) {
             assertThat(topic.slots().values()).allSatisfy(slot -> assertThat(slot).isPositive());
         }
@@ -122,7 +123,9 @@ class WeakConceptAnalyzerTest extends WeakRegenerationApiTestSupport {
         assertThat(plan.targetCount()).isEqualTo(8);
         assertThat(plan.vocabSeats()).isEqualTo(4);
         assertThat(plan.weakCount()).as("VOCAB 약점 단어도 W 에 센다").isEqualTo(2);
-        assertThat(plan.weakSlots() + plan.normalSlots()).isLessThanOrEqualTo(4);
+        // LLM 개념 4개(L5~L8) 중 L6 약점 → 2 + 정상 3 = 5. VOCAB 자리(4)는 배분기 밖
+        assertThat(plan.weakSlots()).isEqualTo(2);
+        assertThat(plan.normalSlots()).isEqualTo(3);
         Set<String> vocabIds = new TreeSet<>(concepts.subList(0, 4).stream().map(Concept::getId).toList());
         for (TopicPlan topic : plan.topics()) {
             assertThat(topic.slots().keySet()).doesNotContainAnyElementsOf(vocabIds);
@@ -133,7 +136,7 @@ class WeakConceptAnalyzerTest extends WeakRegenerationApiTestSupport {
         assertThat(vocabPlan.records()).hasSize(1);
         TopicPlan factPlan = topic(plan, "사실");
         assertThat(names(factPlan.weak())).containsExactly("개념L6");
-        assertThat(factPlan.slots().values().stream().mapToInt(Integer::intValue).sum()).isLessThanOrEqualTo(4);
+        assertThat(factPlan.slots().values().stream().mapToInt(Integer::intValue).sum()).isEqualTo(5);
     }
 
     // Review Focus 3 — 문장으로 못 자르는 원문(빈 문자열·null)은 근거 위치만 못 찾을 뿐 생성은 계속한다

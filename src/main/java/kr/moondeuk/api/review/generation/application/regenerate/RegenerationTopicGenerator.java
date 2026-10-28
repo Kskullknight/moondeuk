@@ -36,7 +36,7 @@ import java.util.Map;
  * DEV-634 주제 하나의 재생성 — 저장된 원문(topic.source_text)과 개념으로 단계 생성의 생성 → 필터만 다시 돈다(전사·청킹·개념 단계 없음).
  *
  * <ul>
- *   <li>LLM 트랙: 약점 묶음(개념당 4문항 요청·필터 뒤 2개 유지, 학습 기록 suffix)과 정상 묶음(3문항 요청·1개 유지, 이전 문항 suffix)을
+ *   <li>LLM 트랙: 약점 묶음(개념당 6문항 요청·필터 뒤 2개 유지, 학습 기록 suffix)과 정상 묶음(3문항 요청·1개 유지, 이전 문항 suffix)을
  *       각각 부른다(비어 있으면 생략). 묶음은 {@link StagedChunkRunner#GENERATE_BATCH_CONCEPTS} 개씩 잘라 묶음마다 1..n 으로 다시
  *       번호를 매기고 그 묶음 개념의 기록만 suffix 에 싣는다 — 생성 프롬프트 [n] 과 suffix [n] 이 같은 개념을 가리킨다.</li>
  *   <li>돌아온 문항은 conceptIndex 로 개념에 붙이고(범위 밖·없음은 버림) 개념별로 배정(slots)만큼만 남긴다.</li>
@@ -48,10 +48,12 @@ import java.util.Map;
 @Component
 public class RegenerationTopicGenerator {
 
-    static final int WEAK_PER_CONCEPT = 4;
+    // 과생성은 유지 수의 3배 — 필터(규칙 판정·근거 매칭·개념당 상한)가 깎아도 유지 수를 채울 여유
+    static final int OVERGENERATION_FACTOR = 3;
     static final int WEAK_KEEP = 2;
-    static final int NORMAL_PER_CONCEPT = 3;
+    static final int WEAK_PER_CONCEPT = WEAK_KEEP * OVERGENERATION_FACTOR;
     static final int NORMAL_KEEP = 1;
+    static final int NORMAL_PER_CONCEPT = NORMAL_KEEP * OVERGENERATION_FACTOR;
 
     private final StagedChunkRunner chunkRunner;
     private final StagedPromptDefaults promptDefaults;

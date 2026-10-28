@@ -50,6 +50,24 @@
 | 7단계 · 시험 | 생성·목록·세션·답안 PATCH·제출·결과·재시작·삭제 |
 | 만능 요청 콘솔 | 전용 UI 없는 경로를 메서드·본문·인증 여부 골라 직접 호출 |
 
+### 재생성 테스트 (`regen.js`, 접두사 `rg-`) — DEV-634
+약점 기반 후속 퀴즈 재생성을 한 화면에서 반복한다. 왼쪽(목록) + 오른쪽(작업) 배치.
+
+| 카드 | 내용 |
+|------|------|
+| 로그인·프리미엄 | 토큰은 서버 워크플로우 탭과 **같은 키(`dev.e2e.tokens`) 공유** — 한 번 로그인하면 두 탭 모두. 401 이면 `refresh` 로 1회 재발급 후 재시도. 프리미엄 상태·켜기/끄기(dev 토글, 아래) |
+| 퀴즈 세트 | `GET /api/quiz-folders`(예시 폴더 제외). 파일 하나를 presign → S3 PUT → complete → `POST /api/reviews` → 잡 폴링으로 생성하면 목록 재조회·자동 선택 |
+| 회독·재생성 이력 | `GET /api/reviews/reports?folderId=` + 리포트 상세 전부 캐시. **재생성 판정** = 연속 리포트의 `quizResults` quizId 집합이 서로소(세트 교체) / 마지막 리포트는 dev 조회의 `regeneratedAt` 이 완료 이후. 둘 중 하나라도 TEASER 면 "프리미엄 필요". 진행 중 회독·재생성 잡도 표시 |
+| 현재 세트 | dev 조회의 활성 문항을 **주제 › 개념** 으로 묶은 표. 개념마다 오답 개수(기본 0)를 정하면 앞에서부터 그만큼 AGAIN(정답 아닌 첫 보기), 나머지 GOOD 으로 **문항 전부** `attempt`(첫 건 단독 → 동시 4건, 실패 1회 재시도, 시작 전 1초 대기). 개념 없는 문항은 입력 불가. 풀이 뒤 리포트 재조회(안 늘면 2초 뒤 재조회 → 마지막 문항 재attempt) |
+| 재생성 | 선택 리포트의 `regenerate`(PREMIUM/FREE_TRIAL/LOCKED/UNAVAILABLE)에 따라 무료 체험·재생성 버튼. 202 → `GET /api/reviews/jobs/{jobId}` 2초 폴링 → SUCCEEDED 면 세트·이력 재조회, 비교 쌍을 "기준 리포트 ↔ 새 세트"로 |
+| 비교 | 쌍 탭("N회독 세트 ↔ 재생성 #k", "세 열 모두"). 왼쪽 = 기준 리포트의 문항(정오답·고른 보기, 삭제돼도 리포트에 남음), 오른쪽 = 다음 회독 리포트 문항 또는 현재 활성 세트. 기준 리포트에서 오답이던 개념명에 "약점" 배지. 행 클릭 → 보기·정답 펼침 |
+
+- **프리미엄 토글은 로컬 DB 의 `member_subscription` 을 바꾼다** — 본인 행의 `expires_at` 을 +30일/−1초, `store=DEV_TOGGLE`. 무료 체험 카운터는 안 건드린다.
+  운영 차단 두 겹: `@DevApi`(`app.dev-api.enabled`) **+** `app.dev-api.premium-toggle.enabled`(기본 false, `application-dev.properties` 만 true). 프로퍼티를 끈 컨텍스트에서 404 를 테스트로 고정(`DevPremiumToggleDisabledApiTest`).
+- **개념이 있어야 돌아간다** — 개념별 표·약점 재생성은 `quiz.concept_id` 가 필요하다. `cluster` 생성 경로는 개념을 추출만 하고 저장하지 않으므로 로컬 `docker/.env` 의 `GENERATION_PIPELINE=staged`(dev 와 같음)로 생성한 폴더를 쓴다.
+  md 는 병합 상한 3000자 → 3청크 이상(약 7000자 이상)이어야 통째 생성으로 빠지지 않는다.
+- 서버가 재생성 세대 이력을 따로 저장하지 않으므로 이력·비교는 전부 리포트 상세로 복원한다(리포트당 재생성 1회라 1:1).
+
 ### 청킹 미리보기 (`previews.js`, 접두사 `pv-`)
 독립 로그인 + 형식별 파일 목록(`GET /api/dev/workbench/files?fileType=MD|PDF|TXT|DOC|DOCX`) + 카드 4개.
 
@@ -225,6 +243,7 @@ src/main/resources/devconsole/
 ├── sentence.js     # 문장 청킹 추적 탭 (IIFE)
 ├── staged.js       # 단계 파이프라인 탭 (IIFE)
 ├── rotation.js     # 회전 판정 탭 (IIFE)
+├── regen.js        # 재생성 테스트 탭 (IIFE, DEV-634)
 └── README.md
 ```
 
@@ -241,6 +260,7 @@ src/main/resources/devconsole/
   | 탭 | 키 |
   |----|----|
   | 서버 워크플로우 | `dev.e2e.tokens` |
+  | 재생성 테스트 | `dev.e2e.tokens` (서버 워크플로우와 공유 — 유일한 예외) |
   | 청킹 미리보기 | `dev.previews.tokens` |
   | 퀴즈 생성 테스트 | `dev.workbench.tokens`, `dev.workbench.model`, `dev.workbench.genModel` |
   | 문장 청킹 추적 | `dev.sentence.tokens`, `dev.sentence.opts` |
@@ -283,8 +303,11 @@ src/main/resources/devconsole/
 | `GET /api/dev/rotation/runs/{runId}/pages/{page}` | Bearer | 회전 판정(쪽 이미지 — 전후 비교·blob) |
 | `GET /api/dev/rotation/runs/{runId}/original` | Bearer | 회전 판정(원본 PDF — PDF 비교 왼쪽) |
 | `GET /api/dev/rotation/runs/{runId}/corrected` | Bearer | 회전 판정(보정 PDF — PDF 비교 오른쪽) |
+| `GET /api/dev/workbench/regen/folders/{folderId}` | Bearer | 재생성 테스트(폴더 상태 + 활성 문항·주제·개념, 403 타인 폴더) |
+| `GET /api/dev/workbench/regen/premium` | Bearer | 재생성 테스트(프리미엄 상태 — `premium-toggle` 프로퍼티까지 켜야 뜸) |
+| `PUT /api/dev/workbench/regen/premium` | Bearer | 재생성 테스트(프리미엄 켜기/끄기 — 본인 `member_subscription` 만 변경) |
 
-Swagger 는 dev 프로파일에서 그룹 `dev`(`/v3/api-docs/dev`)에 이 20개만, 그룹 `app` 에는 `/api/dev/**` 가 없다.
+Swagger 는 dev 프로파일에서 그룹 `dev`(`/v3/api-docs/dev`)에 이 23개만, 그룹 `app` 에는 `/api/dev/**` 가 없다.
 
 ## 트러블슈팅
 

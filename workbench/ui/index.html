@@ -19,6 +19,7 @@
     <button type="button" role="tab" data-tab="staged" aria-selected="false">단계 파이프라인</button>
     <button type="button" role="tab" data-tab="track" aria-selected="false">트랙 비교</button>
     <button type="button" role="tab" data-tab="rotation" aria-selected="false">회전 판정</button>
+    <button type="button" role="tab" data-tab="regen" aria-selected="false">재생성 테스트</button>
   </nav>
   <p class="muted note">탭은 서로 독립입니다 — 로그인·토큰·로그·파일 목록·설정을 공유하지 않으며, 각 탭이 <code>/api/dev/config</code>를 따로 읽습니다.
   이 페이지는 <code>app.dev-api.enabled=true</code>(dev 프로파일)에서만 서빙됩니다.</p>
@@ -865,6 +866,71 @@
   </div>
 </section>
 
+<!-- ========================= 탭 8: 재생성 테스트 (DEV-634) ========================= -->
+<section id="tab-regen" hidden>
+  <p class="muted">약점 기반 퀴즈 재생성을 한 화면에서 반복합니다: 세트 고르기 → 개념별 오답 개수로 모의 풀이(리포트) → 약점 재생성 → 이전/재생성 세트 비교.
+  토큰은 서버 워크플로우 탭과 공유합니다(<code>dev.e2e.tokens</code>). 재생성·생성은 실제 LLM 호출이라 크레딧이 듭니다.</p>
+
+  <div class="rg-layout">
+    <aside class="rg-side">
+      <div class="card">
+        <h2>로그인 <span id="rg-s1" class="badge">미완료</span></h2>
+        <div class="row"><div id="rg-gsi"></div></div>
+        <p id="rg-who" class="muted">로그인 전</p>
+        <div class="row">
+          <button id="rg-btnLogout" disabled>로그아웃</button>
+        </div>
+        <hr class="dashed">
+        <p class="muted">프리미엄 <span id="rg-premium" class="badge">-</span></p>
+        <div class="row">
+          <button id="rg-btnPremiumOn" class="small" disabled>프리미엄 켜기 (30일)</button>
+          <button id="rg-btnPremiumOff" class="small" disabled>끄기</button>
+        </div>
+        <p id="rg-premiumNote" class="muted"></p>
+      </div>
+
+      <div class="card">
+        <h2>퀴즈 세트 <span id="rg-genBadge" class="badge">대기</span></h2>
+        <div class="row">
+          <input id="rg-file" type="file" accept=".md,.markdown,.txt,.pdf">
+        </div>
+        <div class="row">
+          <button id="rg-btnGenerate" class="small primary" disabled>업로드 → 퀴즈 생성 (202)</button>
+          <span id="rg-genTimer" class="muted"></span>
+        </div>
+        <p class="muted">presign → S3 PUT → complete → <code>POST /api/reviews</code> → 잡 폴링. 끝나면 목록에 추가되고 자동 선택됩니다.</p>
+        <div id="rg-folderList"><p class="muted">로그인하면 표시됩니다</p></div>
+      </div>
+
+      <div class="card">
+        <h2>회독·재생성 이력</h2>
+        <div id="rg-historyList"><p class="muted">폴더를 고르면 표시됩니다</p></div>
+      </div>
+    </aside>
+
+    <div class="rg-main">
+      <div class="card">
+        <h2>현재 세트 <span id="rg-setBadge" class="badge">-</span></h2>
+        <div id="rg-set"><p class="muted">폴더를 고르면 표시됩니다</p></div>
+      </div>
+
+      <div class="card">
+        <h2>재생성 <span id="rg-regenBadge" class="badge">-</span></h2>
+        <div id="rg-regen"><p class="muted">리포트를 고르면 표시됩니다</p></div>
+      </div>
+
+      <div class="card">
+        <h2>비교 — 이전 ↔ 재생성</h2>
+        <div id="rg-compare"><p class="muted">재생성이 한 번 이상 된 폴더에서 표시됩니다</p></div>
+      </div>
+
+      <div class="card">
+        <h2>요청/응답 로그 <button id="rg-btnClearLog" class="small">비우기</button></h2>
+        <div id="rg-log"><p class="muted">아직 요청 없음</p></div>
+      </div>
+    </div>
+  </div>
+</section>
 </main>
 
 <script src="api.js"></script>
@@ -876,13 +942,14 @@
 <script src="staged.js"></script>
 <script src="trackcompare.js"></script>
 <script src="rotation.js"></script>
+<script src="regen.js"></script>
 <script>
-// 탭 전환기 — 일곱 <section>의 hidden만 토글하고, 보이게 된 탭에 `dev:tab-shown`을 알린다(GIS 재마운트용). 그 외 공유 없음.
+// 탭 전환기 — 여덟 <section>의 hidden만 토글하고, 보이게 된 탭에 `dev:tab-shown`을 알린다(GIS 재마운트용). 그 외 공유 없음.
 (function () {
   const buttons = document.querySelectorAll("nav.tabs [data-tab]");
   function show(tab) {
     buttons.forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
-    ["e2e", "previews", "workbench", "sentence", "staged", "track", "rotation"].forEach(t => { document.getElementById("tab-" + t).hidden = t !== tab; });
+    ["e2e", "previews", "workbench", "sentence", "staged", "track", "rotation", "regen"].forEach(t => { document.getElementById("tab-" + t).hidden = t !== tab; });
     window.scrollTo(0, 0); // 탭마다 문서 높이가 달라 스크롤 위치가 남으면 화면이 튄다
     document.dispatchEvent(new CustomEvent("dev:tab-shown", { detail: { tab } }));
   }

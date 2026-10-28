@@ -17,6 +17,27 @@ class EvidenceLocatorTest {
             new Fragment(2, 0, "p4", "스레드는 프로세스 안의 실행 흐름으로, 코드·데이터·파일을 공유한다."),
             new Fragment(3, 0, "p5", "문맥 교환 때 커널은 레지스터 값을 PCB 에 저장한다."));
 
+    // 불릿 한 줄짜리 노트는 정규화하면 6자 미만이라 조각이 전부 버려졌다 — 그대로 들어 있으면 일치로 친다(세계사 PDF 실측)
+    @Test
+    void 짧은_불릿_근거도_원문에_그대로_있으면_일치() {
+        List<Fragment> sentences = List.of(
+                new Fragment(0, 0, "p6", "## 옹정제"),
+                new Fragment(1, 0, "p6", "- 군기처(총아)"),
+                new Fragment(2, 0, "p7", "- 지정은제 확립"));
+
+        Location location = EvidenceLocator.locate("- 군기처(총아)", sentences);
+
+        assertThat(location.matched()).isTrue();
+        assertThat(location.pages()).containsExactly(6);
+    }
+
+    @Test
+    void 짧은_근거가_원문에_없으면_여전히_불일치() {
+        Location location = EvidenceLocator.locate("- 평화 5원칙", SENTENCES);
+
+        assertThat(location.matched()).isFalse();
+    }
+
     @Test
     void 근거가_문장에_그대로_있으면_그_문장의_쪽수() {
         // when

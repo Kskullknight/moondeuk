@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.DoubleAdder;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
@@ -51,21 +52,33 @@ public class StagedChunkRunner {
     private final FilterStage filterStage;
     private final RouteStage routeStage;
     private final Executor executor;
+    // 필터 뒤 문항이 하나도 안 남은 개념만 모아 한 번 더 생성 → 필터를 돌려 채운다(한 묶음당 1회). 운영 기본 켜짐,
+    // 테스트 프로퍼티는 꺼서 기존 호출 수 단언을 유지한다. 실측(세계사 PDF, 2026-10-27): 개념 62개 중 21개가 필터 탈락만으로 비었다
+    private final boolean refillEmptyConcepts;
 
-    // 테스트용 — 묶음을 호출 스레드에서 차례로 돈다
+    // 테스트용 — 묶음을 호출 스레드에서 차례로 돈다, 빈 개념 다시 채우기 없음
     public StagedChunkRunner(ConceptStage conceptStage, GenerateStage generateStage, FilterStage filterStage,
                              RouteStage routeStage) {
-        this(conceptStage, generateStage, filterStage, routeStage, Runnable::run);
+        this(conceptStage, generateStage, filterStage, routeStage, Runnable::run, false);
+    }
+
+    // 테스트용 — 실행기만 바꾼다, 빈 개념 다시 채우기 없음
+    public StagedChunkRunner(ConceptStage conceptStage, GenerateStage generateStage, FilterStage filterStage,
+                             RouteStage routeStage, Executor executor) {
+        this(conceptStage, generateStage, filterStage, routeStage, executor, false);
     }
 
     @Autowired
     public StagedChunkRunner(ConceptStage conceptStage, GenerateStage generateStage, FilterStage filterStage,
-                             RouteStage routeStage, @Qualifier("virtualTaskExecutor") Executor executor) {
+                             RouteStage routeStage, @Qualifier("virtualTaskExecutor") Executor executor,
+                             @Value("${app.review.generation.staged.refill-empty-concepts:true}")
+                             boolean refillEmptyConcepts) {
         this.conceptStage = conceptStage;
         this.generateStage = generateStage;
         this.filterStage = filterStage;
         this.routeStage = routeStage;
         this.executor = executor;
+        this.refillEmptyConcepts = refillEmptyConcepts;
     }
 
     // models.transcribe 는 쓰지 않는다. keepPerConcept 가 null 이면 필터 통과분 전부 유지. sentences 는 이 청크를 이룬 문장(쪽수 라벨 포함)
@@ -305,10 +318,78 @@ public class StagedChunkRunner {
                 calls.add(filter.call());
             }
             batchStep.run();
-            return new BatchResult(globalize(localQuizzes, offset), dropped, filter.verdicts(), calls, null);
+            List<FilterVerdict> verdicts = filter.verdicts();
+            if (refillEmptyConcepts) {
+                Refill refill = refillEmpty(text, sentences, local, localQuizzes, verdicts, prompts, models,
+                        quizzesPerConcept, keepPerConcept, excludedRules, ruleOverrides, index, calls);
+                localQuizzes = refill.quizzes();
+                verdicts = refill.verdicts();
+            }
+            return new BatchResult(globalize(localQuizzes, offset), dropped, verdicts, calls, null);
         } catch (Exception e) {
             return new BatchResult(globalize(localQuizzes, offset), dropped, List.of(), calls,
                     new BatchFailure(stage, e));
+        }
+    }
+
+    private record Refill(List<GeneratedQuiz> quizzes, List<FilterVerdict> verdicts) {
+    }
+
+    // 필터 뒤 유지 문항이 없는 개념만 모아(묶음 안 번호 1..k 로 다시 매김) 생성 → 필터를 한 번 더 돌리고, 결과의 개념 번호·문항 번호를
+    // 원래 묶음 번호 뒤에 잇는다. 다시 채워도 비는 개념은 그대로 둔다(세 번째 호출 없음). 재시도 호출의 예외는 1차 결과를 지키려 삼킨다
+    private Refill refillEmpty(String text, List<Fragment> sentences, List<Concept> local,
+                               List<GeneratedQuiz> quizzes, List<FilterVerdict> verdicts, StagedPrompts prompts,
+                               StagedModels models, int quizzesPerConcept, Integer keepPerConcept,
+                               Set<String> excludedRules, Map<String, String> ruleOverrides, int index,
+                               List<LlmCallRecord> calls) {
+        Set<Integer> covered = new java.util.HashSet<>();
+        for (FilterVerdict verdict : verdicts) {
+            if (verdict.keep()) {
+                Integer concept = quizzes.get(verdict.quiz() - 1).conceptIndex();
+                if (concept != null) {
+                    covered.add(concept);
+                }
+            }
+        }
+        List<Concept> empty = local.stream().filter(c -> !covered.contains(c.index())).toList();
+        if (empty.isEmpty()) {
+            return new Refill(quizzes, verdicts);
+        }
+        List<Concept> renumbered = new ArrayList<>(empty.size());
+        for (int i = 0; i < empty.size(); i++) {
+            renumbered.add(new Concept(i + 1, empty.get(i).name(), empty.get(i).definition()));
+        }
+        try {
+            GenerateStage.Result generation = generateStage.run(text, renumbered, prompts, models.generate(),
+                    quizzesPerConcept, index);
+            calls.add(generation.call());
+            List<GeneratedQuiz> extra = generation.quizzes().stream()
+                    .map(quiz -> quiz.located(EvidenceLocator.locate(quiz.evidence(), sentences)))
+                    .toList();
+            FilterStage.Result filter = filterStage.run(text, renumbered, extra, prompts, models.filter(), index,
+                    keepPerConcept, excludedRules, ruleOverrides);
+            if (filter.call() != null) {
+                calls.add(filter.call());
+            }
+            List<GeneratedQuiz> merged = new ArrayList<>(quizzes);
+            for (GeneratedQuiz quiz : extra) {
+                Integer mapped = quiz.conceptIndex() == null || quiz.conceptIndex() < 1
+                        || quiz.conceptIndex() > empty.size() ? null : empty.get(quiz.conceptIndex() - 1).index();
+                merged.add(new GeneratedQuiz(quiz.question(), quiz.answer(), quiz.choices(), mapped, quiz.negative(),
+                        quiz.evidence(), quiz.pages(), quiz.evidenceMatched()));
+            }
+            List<FilterVerdict> mergedVerdicts = new ArrayList<>(verdicts);
+            for (FilterVerdict verdict : filter.verdicts()) {
+                mergedVerdicts.add(renumber(verdict, quizzes.size()));
+            }
+            long recovered = filter.verdicts().stream().filter(FilterVerdict::keep).count();
+            log.info("단계 파이프라인 빈 개념 다시 채우기 [chunk={}, concepts={}, quizzes={}, kept={}]", index, empty.size(),
+                    extra.size(), recovered);
+            return new Refill(merged, mergedVerdicts);
+        } catch (Exception e) {
+            log.warn("단계 파이프라인 빈 개념 다시 채우기 실패 — 1차 결과 유지 [chunk={}, concepts={}, cause={}]", index,
+                    empty.size(), describe(e));
+            return new Refill(quizzes, verdicts);
         }
     }
 
