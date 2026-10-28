@@ -1,6 +1,7 @@
 package kr.moondeuk.api.shared.diagnostics;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -13,6 +14,7 @@ import javax.management.ObjectName;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryPoolMXBean;
 import java.lang.management.MemoryUsage;
+import java.util.List;
 
 /**
  * JVM 힙 클래스 히스토그램 주기 로거 — 운영 상주 힙 누수 추적용 진단 기능.
@@ -38,18 +40,26 @@ public class HeapHistogramScheduler {
 
     private final MBeanServer mBeanServer;
     private final int topLines;
+    private final List<OldGenAfterGcListener> listeners;
 
+    // 리스너는 선택 빈(힙 덤프 트리거 등, DEV-625) — 없으면 빈 목록
     @Autowired
-    public HeapHistogramScheduler(@Value("${app.diagnostics.heap-histogram.top-lines}") int topLines) {
-        this(ManagementFactory.getPlatformMBeanServer(), topLines);
+    public HeapHistogramScheduler(@Value("${app.diagnostics.heap-histogram.top-lines}") int topLines,
+                                  ObjectProvider<OldGenAfterGcListener> listeners) {
+        this(ManagementFactory.getPlatformMBeanServer(), topLines, listeners.orderedStream().toList());
     }
 
     HeapHistogramScheduler(MBeanServer mBeanServer, int topLines) {
+        this(mBeanServer, topLines, List.of());
+    }
+
+    HeapHistogramScheduler(MBeanServer mBeanServer, int topLines, List<OldGenAfterGcListener> listeners) {
         if (topLines <= 0) {
             throw new IllegalArgumentException("app.diagnostics.heap-histogram.top-lines 는 1 이상이어야 합니다: " + topLines);
         }
         this.mBeanServer = mBeanServer;
         this.topLines = topLines;
+        this.listeners = List.copyOf(listeners);
     }
 
     @Scheduled(fixedDelayString = "${app.diagnostics.heap-histogram.interval}",
@@ -61,10 +71,24 @@ public class HeapHistogramScheduler {
             String histogram = invoke("gcClassHistogram", new Object[]{NO_ARGS}, STRING_ARRAY_SIGNATURE);
             String heapInfo = invoke("gcHeapInfo", new Object[]{NO_ARGS}, STRING_ARRAY_SIGNATURE);
             long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+            long oldGenAfterGcMb = oldGenAfterGcMb();
             log.warn("힙 히스토그램 [oldGenAfterGcMB={}, elapsedMs={}, topLines={}]\n{}\n{}",
-                    oldGenAfterGcMb(), elapsedMs, topLines, topLines(histogram, topLines), heapInfo.strip());
+                    oldGenAfterGcMb, elapsedMs, topLines, topLines(histogram, topLines), heapInfo.strip());
+            notifyListeners(oldGenAfterGcMb);
         } catch (Exception e) {
             log.error("힙 히스토그램 실패", e);
+        }
+    }
+
+    // 히스토그램이 성공해 Full GC 직후 값을 쥔 경우에만 호출. 리스너 하나가 실패해도 나머지는 계속 부른다.
+    private void notifyListeners(long oldGenAfterGcMb) {
+        for (OldGenAfterGcListener listener : listeners) {
+            try {
+                listener.onOldGenAfterGc(oldGenAfterGcMb);
+            } catch (Exception e) {
+                log.error("힙 히스토그램 리스너 실패 [listener={}, oldGenAfterGcMB={}]",
+                        listener.getClass().getSimpleName(), oldGenAfterGcMb, e);
+            }
         }
     }
 
