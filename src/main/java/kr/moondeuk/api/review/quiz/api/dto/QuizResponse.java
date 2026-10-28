@@ -25,13 +25,16 @@ public record QuizResponse(
                 nullable = true)
         String sourceName,
         @Schema(description = "생성 원본 소스 종류(NOTION/FILE). 출처 미기록 퀴즈는 null", nullable = true)
-        SourceType sourceType) {
+        SourceType sourceType,
+        @Schema(description = "이 퀴즈가 나온 주제 ID — 리포트 상세 topics[].topicId 와 같은 값(DEV-680). "
+                + "주제 없는 퀴즈(V18 이전·수동 추가)는 null", nullable = true)
+        String topicId) {
 
     public static QuizResponse from(QuizDetail detail) {
         Quiz quiz = detail.quiz();
         return new QuizResponse(quiz.getId(), quiz.getQuestion(), quiz.getAnswer(),
                 quiz.getChoices(), quiz.isActive(), quiz.getUpdatedAt(),
                 detail.lastReviewedAt(), detail.dueAt(),
-                quiz.getSourceName(), quiz.getSourceType());
+                quiz.getSourceName(), quiz.getSourceType(), quiz.getTopicId());
     }
 }

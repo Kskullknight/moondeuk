@@ -771,7 +771,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].question | string | 문제 |
 | quizzes[].answer | string | 정답 |
 | quizzes[].dueAt | string(ISO-8601) | 다음 복습 예정 시각(Instant, UTC) |
-| quizzes[].sourceName | string \| null | 생성 원본 소스 이름(노션 페이지 제목/파일명, 생성 시점 스냅샷 — DEV-373). 출처 미기록 퀴즈(V18 이전 복수 소스 폴더)는 null |
+| quizzes[].sourceName | string \| null | 생성 원본 소스 이름(노션 페이지 제목/파일명, 생성 시점 스냅샷 — DEV-373). 출처 미기록 퀴즈(V18 이전 복수 소스 폴더, 2026-10-28 이전 약점 재생성 세트 — DEV-679 로 수정)는 null |
 | quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 null |
 | quizzes[].example | boolean | 가입 시 시드된 예시 폴더의 카드 여부(DEV-394). 클라이언트는 **잠금화면 큐에서만 제외**한다(홈·복습·모의고사는 일반과 동일 — DEV-379) |
 | quizzes[].choices | string[] | **객관식 보기(생성 시 저장된 `quiz_choices`, 저장 순서 그대로 — DEV-412)**. 정답 위치는 내려주지 않는다 — 클라이언트가 `answer` 문자열을 보기와 대조해 판정한다. 표시 셔플은 클라이언트 몫(quizId 기반 결정적 셔플) |
@@ -833,7 +833,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].quizId | string | 퀴즈 ID |
 | quizzes[].question | string | 문제 |
 | quizzes[].answer | string | 정답(보기 중 하나의 텍스트) |
-| quizzes[].sourceFileId | string \| null | 생성 원본 파일 ID — 회독 순환 큐의 파일 그룹핑 키(DEV-649). 출처 미기록 퀴즈면 `null` |
+| quizzes[].sourceFileId | string \| null | 생성 원본 파일 ID — 회독 순환 큐의 파일 그룹핑 키(DEV-649). 출처 미기록 퀴즈(V18 이전 복수 소스 폴더, 2026-10-28 이전 약점 재생성 세트 — DEV-679 로 수정)면 `null` |
 | quizzes[].sourceName | string \| null | 생성 원본 소스 이름. 출처 미기록 퀴즈면 `null` |
 | quizzes[].sourceType | `SourceType` \| null | 생성 원본 소스 타입. 출처 미기록 퀴즈면 `null` |
 | quizzes[].example | boolean | 예시 폴더의 퀴즈 여부 |
@@ -1147,6 +1147,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 - 자격: 프리미엄, 또는 **이 리포트로 무료 체험 중**이면서 재생성 체험(계정당 1회)을 안 쓴 무료 회원. 버튼 노출은 상세의 `regenerate` 값으로 판단.
 - **크레딧은 차감하지 않는다.**
 - 폴더당 동시에 1건만 — 이미 진행 중이면 409. 성공하면 기존 퀴즈는 soft-delete 되고 새 퀴즈로 교체된다(같은 폴더 ID 유지).
+- 새 퀴즈에도 출처(`sourceFileId`·`sourceName`·`sourceType`)가 붙는다(DEV-679) — 개념이 나온 주제의 원본 콘텐츠 기준이라 복수 파일 폴더는 주제마다 제 파일이 붙는다. 이름은 폴더 안 같은 파일의 기존 퀴즈 스냅샷을 잇고, 없으면 콘텐츠 행에서 읽는다(콘텐츠가 지워졌으면 `null`). `topicId` 는 리포트 `topics[].topicId` 와 같다(DEV-680).
 - 폴링 응답은 일반 생성 잡과 같다: 성공 시 `folderId` = 대상 폴더. 실패 시 `failureCode` 가 `REGENERATION_EMPTY`(새로 만든 퀴즈가 없음)일 수 있다. 실패하면 폴더 선점은 풀려 다시 시도할 수 있다.
 - 요청 본문 없음. 인증: **필요**. 성공 상태코드: **202**
 
@@ -1339,10 +1340,11 @@ API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, A
 | quizzes[].updatedAt | string(ISO-8601) | 마지막 수정 시각 |
 | quizzes[].lastReviewedAt | string(ISO-8601) \| null | **마지막으로 채점한 시각**. 아직 한 번도 복습하지 않았으면 `null` |
 | quizzes[].dueAt | string(ISO-8601) \| null | **다음 복습 예정 시각**(FSRS 계산값). 복습 카드가 없으면 `null` |
-| quizzes[].sourceName | string \| null | **생성 원본 소스 이름**(노션 페이지 제목/파일명, 생성 시점 스냅샷 — DEV-373). 출처 미기록 퀴즈(V18 이전 복수 소스 폴더)는 `null` |
+| quizzes[].sourceName | string \| null | **생성 원본 소스 이름**(노션 페이지 제목/파일명, 생성 시점 스냅샷 — DEV-373). 출처 미기록 퀴즈(V18 이전 복수 소스 폴더, 2026-10-28 이전 약점 재생성 세트 — DEV-679 로 수정)는 `null` |
 | quizzes[].sourceType | string \| null | 생성 원본 소스 종류 `NOTION` / `FILE`. 출처 미기록 퀴즈는 `null` |
+| quizzes[].topicId | string \| null | **이 퀴즈가 나온 주제 ID**(DEV-680) — 리포트 상세 `topics[].topicId` 와 같은 값이라 재생성 완료 확인창의 "어느 주제에서 몇 문항" 집계 키로 쓴다. 주제 없는 퀴즈(V18 이전·수동 추가)는 `null` |
 
-> `lastReviewedAt`·`dueAt` 은 복습 카드(`review_card`)에서 온다. 퀴즈는 생성·수동 추가 시점에 카드를 함께 받으므로 보통 `dueAt` 은 채워져 있고, `lastReviewedAt` 은 첫 채점 전까지 `null` 이다. 이 두 필드는 `QuizResponse` 를 쓰는 **모든 응답**(목록·단건·추가·수정)에 동일한 의미로 실린다. `sourceName`·`sourceType` 도 마찬가지로 `QuizResponse` 공통 — 폴더 이름과 무관한 **퀴즈별** 출처 스냅샷이라 폴더 개명·재구성에 영향받지 않는다.
+> `lastReviewedAt`·`dueAt` 은 복습 카드(`review_card`)에서 온다. 퀴즈는 생성·수동 추가 시점에 카드를 함께 받으므로 보통 `dueAt` 은 채워져 있고, `lastReviewedAt` 은 첫 채점 전까지 `null` 이다. 이 두 필드는 `QuizResponse` 를 쓰는 **모든 응답**(목록·단건·추가·수정)에 동일한 의미로 실린다. `sourceName`·`sourceType` 도 마찬가지로 `QuizResponse` 공통 — 폴더 이름과 무관한 **퀴즈별** 출처 스냅샷이라 폴더 개명·재구성에 영향받지 않는다. `topicId` 도 `QuizResponse` 공통이다 — 단건·추가·수정 응답에도 실린다.
 
 응답 예시 (200)
 ```json
@@ -1354,7 +1356,7 @@ API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, A
       "choices": ["도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계"],
       "active": true, "updatedAt": "2026-07-23T09:00:00Z",
       "lastReviewedAt": "2026-07-25T09:00:00Z", "dueAt": "2026-07-29T09:00:00Z",
-      "sourceName": "스프링 정리.md", "sourceType": "FILE" }
+      "sourceName": "스프링 정리.md", "sourceType": "FILE", "topicId": "t-1" }
   ]
 }
 ```
@@ -1381,7 +1383,7 @@ API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, A
   "choices": ["도메인 주도 설계", "데이터 주도 설계", "절차 지향 설계", "관점 지향 설계"],
   "active": true, "updatedAt": "2026-07-23T09:00:00Z",
   "lastReviewedAt": null, "dueAt": "2026-07-29T09:00:00Z",
-  "sourceName": "스프링 정리.md", "sourceType": "FILE" }
+  "sourceName": "스프링 정리.md", "sourceType": "FILE", "topicId": "t-1" }
 ```
 
 주요 에러

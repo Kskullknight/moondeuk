@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.generation.application.regenerate;
 import kr.moondeuk.api.push.application.PushRescheduler;
 import kr.moondeuk.api.review.generation.application.regenerate.RegenerationPlan.TopicPlan;
 import kr.moondeuk.api.review.generation.application.regenerate.RegenerationPlan.TopicResult;
+import kr.moondeuk.api.review.generation.application.regenerate.RegenerationSourceResolver.Source;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationMode;
@@ -29,6 +30,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -55,6 +57,7 @@ public class QuizRegenerationRunner {
     private final QuizGenerationJobRepository jobRepository;
     private final WeakConceptAnalyzer analyzer;
     private final RegenerationTopicGenerator generator;
+    private final RegenerationSourceResolver sourceResolver;
     private final RegenerationCommitter committer;
     private final QuizFolderRepository quizFolderRepository;
     private final FolderReportRepository folderReportRepository;
@@ -66,7 +69,8 @@ public class QuizRegenerationRunner {
     private final TransactionTemplate readTransaction;
 
     public QuizRegenerationRunner(QuizGenerationJobRepository jobRepository, WeakConceptAnalyzer analyzer,
-                                  RegenerationTopicGenerator generator, RegenerationCommitter committer,
+                                  RegenerationTopicGenerator generator, RegenerationSourceResolver sourceResolver,
+                                  RegenerationCommitter committer,
                                   QuizFolderRepository quizFolderRepository,
                                   FolderReportRepository folderReportRepository,
                                   ReportFreeTrialRepository freeTrialRepository, ReportAccessPolicy accessPolicy,
@@ -76,6 +80,7 @@ public class QuizRegenerationRunner {
         this.jobRepository = jobRepository;
         this.analyzer = analyzer;
         this.generator = generator;
+        this.sourceResolver = sourceResolver;
         this.committer = committer;
         this.quizFolderRepository = quizFolderRepository;
         this.folderReportRepository = folderReportRepository;
@@ -119,10 +124,13 @@ public class QuizRegenerationRunner {
                     .orElseThrow(() -> new IllegalStateException("재생성 기준 리포트가 없습니다: " + job.getSourceReportId()));
             List<FolderReport> history = folderReportRepository.findAllByFolderId(folderId);
             plan = analyzer.analyze(folder, report, history);
+            // 재생성 퀴즈의 출처(DEV-679) — 주제의 file_id 로 기존 퀴즈 스냅샷·콘텐츠 행에서 찾아 생성 결과에 태깅한다
+            Map<String, Source> sources = sourceResolver.resolve(folder,
+                    plan.topics().stream().map(TopicPlan::topic).toList());
             job.progressTo(PROGRESS_PLANNED);
             jobRepository.save(job);
 
-            List<TopicResult> results = generateTopics(job, plan, report.getId());
+            List<TopicResult> results = generateTopics(job, plan, sources, report.getId());
             List<QuizCommand> quizzes = new ArrayList<>();
             List<Concept> newConcepts = new ArrayList<>();
             for (TopicResult result : results) {
@@ -172,18 +180,25 @@ public class QuizRegenerationRunner {
 
     // 주제마다 가상 스레드로 생성 — 하나라도 예외면 join 이 CompletionException 으로 던진다(호출 측이 원인을 꺼낸다).
     // 주제가 끝날 때마다 진행률을 올려 저장한다(잡 잠금 안 — 동시에 끝난 주제끼리 저장이 겹치지 않게)
-    private List<TopicResult> generateTopics(QuizGenerationJob job, RegenerationPlan plan, String seed) {
+    private List<TopicResult> generateTopics(QuizGenerationJob job, RegenerationPlan plan,
+                                             Map<String, Source> sources, String seed) {
         List<TopicPlan> topics = plan.topics();
         AtomicInteger done = new AtomicInteger();
         List<CompletableFuture<TopicResult>> futures = topics.stream()
                 .map(topic -> CompletableFuture
-                        .supplyAsync(() -> generator.generate(topic, seed), executor)
+                        .supplyAsync(() -> withSource(generator.generate(topic, seed),
+                                sources.get(topic.topic().getFileId())), executor)
                         .thenApply(result -> {
                             reportProgress(job, done.incrementAndGet(), topics.size());
                             return result;
                         }))
                 .toList();
         return futures.stream().map(CompletableFuture::join).toList();
+    }
+
+    // 주제의 파일 출처를 그 주제 문항 전부에 태깅한다 — 출처를 못 찾은 파일(콘텐츠 삭제 등)은 그대로 둔다
+    private static TopicResult withSource(TopicResult result, Source source) {
+        return new TopicResult(RegenerationSourceResolver.tag(result.quizzes(), source), result.newConcepts());
     }
 
     private void reportProgress(QuizGenerationJob job, int done, int total) {
