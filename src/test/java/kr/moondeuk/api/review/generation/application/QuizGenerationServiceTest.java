@@ -68,6 +68,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -1322,6 +1323,104 @@ class QuizGenerationServiceTest {
         }
     }
 
+    // 메모리 부족 등 Error(DEV-623) — Exception 만 잡던 경계를 지나쳐 잡이 RUNNING·미환불로 남던 문제.
+    // 잡은 FAILED(또는 부분 성공)로 정리하고 정산한 뒤 Error 를 다시 던져 JVM 미처리 예외 경로는 유지한다
+    @Nested
+    class 치명적_오류 {
+
+        Content broken;
+        Content ok;
+        QuizGenerationJob chargedJob;
+
+        @BeforeEach
+        void stagedTwoFileJob() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            broken = contentRepository.save(Content.create(
+                    "file-oom", "member-1", "큰 스캔.pdf", FileType.PDF, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/member-1/scan.pdf"));
+            ok = contentRepository.save(Content.create(
+                    "file-ok", "member-1", "노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/member-1/ok.md"));
+            chargedJob = jobRepository.save(QuizGenerationJob.start("member-1", "OOM 폴더",
+                    List.of(new QuizGenerationJob.JobFile(broken.getId(), broken.getName(), 3),
+                            new QuizGenerationJob.JobFile(ok.getId(), ok.getName(), 2))));
+        }
+
+        private StagedGeneration oneQuiz(String question) {
+            return new StagedGeneration(List.of(StagedGeneration.Topic.of(1, "제목", "목표", "<<<PAGE 1>>>\n청크",
+                    List.of(new Concept(1, "프로세스", "실행 중인 프로그램")),
+                    List.of(new GeneratedQuiz(question, "답", List.of("답", "오답1", "오답2", "오답3"), 1,
+                            false, "근거", List.of(1), true)))));
+        }
+
+        @Test
+        void 파일_하나가_메모리_부족이면_그_파일만_실패_환불하고_다른_파일_문항은_살린_뒤_다시_던진다() {
+            OutOfMemoryError oom = new OutOfMemoryError("Java heap space");
+            when(stagedGenerator.generate(any(), any())).thenAnswer(call -> {
+                if (((Content) call.getArgument(0)).getId().equals("file-oom")) {
+                    throw oom;
+                }
+                return oneQuiz("노트 문항");
+            });
+
+            assertThatThrownBy(() -> generationService.generateAsync(chargedJob.getId())).isSameAs(oom);
+
+            QuizGenerationJob saved = jobRepository.findById(chargedJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.failedFileDetails())
+                    .extracting(QuizGenerationJob.FailedFile::fileName, QuizGenerationJob.FailedFile::failureCode)
+                    .containsExactly(tuple("큰 스캔.pdf", QuizGenerationFailureCode.UNKNOWN));
+            assertThat(saved.failedFileDetails().get(0).errorMessage()).doesNotContain("Java heap space");
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getQuizzes())
+                    .extracting(Quiz::getQuestion).containsExactly("노트 문항");
+            verify(billingService).settle("member-1", chargedJob.getId(), 3);
+        }
+
+        @Test
+        void 모든_파일이_메모리_부족이면_잡은_FAILED이고_전액_환불한_뒤_다시_던진다() {
+            when(stagedGenerator.generate(any(), any())).thenThrow(new OutOfMemoryError("Java heap space"));
+
+            assertThatThrownBy(() -> generationService.generateAsync(chargedJob.getId()))
+                    .isInstanceOf(OutOfMemoryError.class);
+
+            QuizGenerationJob saved = jobRepository.findById(chargedJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(saved.getFailureCode()).isEqualTo(QuizGenerationFailureCode.UNKNOWN);
+            verify(billingService).settle("member-1", chargedJob.getId(), 5);
+        }
+
+        @Test
+        void 폴더_생성_단계에서_메모리_부족이면_잡은_FAILED이고_전액_환불한_뒤_다시_던진다() {
+            when(stagedGenerator.generate(any(), any())).thenReturn(oneQuiz("문항"));
+            folderRepository.fatal = new OutOfMemoryError("Java heap space");
+
+            assertThatThrownBy(() -> generationService.generateAsync(chargedJob.getId()))
+                    .isInstanceOf(OutOfMemoryError.class);
+
+            QuizGenerationJob saved = jobRepository.findById(chargedJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(saved.getErrorMessage()).doesNotContain("Java heap space");
+            verify(billingService).settle("member-1", chargedJob.getId(), 5);
+        }
+
+        @Test
+        void 파일_경계_밖에서_터져도_RUNNING으로_남기지_않고_FAILED_전액_환불을_한_번만_한다() {
+            when(stagedGenerator.generate(any(), any())).thenReturn(oneQuiz("문항"));
+            // 1번째 save = RUNNING 전이, 2번째 = 첫 파일 결과 반영 — 여기서 터지면 파일 경계 밖이다
+            jobRepository.saveError = new OutOfMemoryError("Java heap space");
+            jobRepository.saveErrorAt = 2;
+
+            assertThatThrownBy(() -> generationService.generateAsync(chargedJob.getId()))
+                    .isInstanceOf(OutOfMemoryError.class);
+
+            QuizGenerationJob saved = jobRepository.findById(chargedJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            verify(billingService).settle("member-1", chargedJob.getId(), 5);
+            org.mockito.Mockito.verifyNoMoreInteractions(billingService);
+        }
+    }
+
     @Nested
     class 완료_사건_발행 {
 
@@ -1579,9 +1678,16 @@ class QuizGenerationServiceTest {
 
         private final Map<String, QuizGenerationJob> store = new ConcurrentHashMap<>();
         final List<Integer> progressHistory = new CopyOnWriteArrayList<>();
+        // 지정하면 saveErrorAt 번째 save 에서 한 번만 이 Error 를 던진다 — 파일 경계 밖 치명 오류 재현용(DEV-623)
+        Error saveError;
+        int saveErrorAt;
+        private final AtomicInteger saveCount = new AtomicInteger();
 
         @Override
         public QuizGenerationJob save(QuizGenerationJob job) {
+            if (saveError != null && saveCount.incrementAndGet() == saveErrorAt) {
+                throw saveError;
+            }
             store.put(job.getId(), job);
             progressHistory.add(job.getProgress());
             return job;
@@ -1652,11 +1758,16 @@ class QuizGenerationServiceTest {
 
         // 지정하면 save가 해당 예외를 던진다 — 폴더 생성 단계의 인프라 실패 재현용
         RuntimeException error;
+        // 폴더 생성 단계의 치명 오류(OOM 등) 재현용(DEV-623)
+        Error fatal;
 
         @Override
         public QuizFolder save(QuizFolder folder) {
             if (error != null) {
                 throw error;
+            }
+            if (fatal != null) {
+                throw fatal;
             }
             saveOrder.add("folder");
             store.put(folder.getId(), folder);
