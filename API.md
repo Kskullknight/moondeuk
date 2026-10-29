@@ -1240,12 +1240,15 @@ API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, A
 | folders[].progress | int | **진척도(0~100, DEV-412)** — `Σ min(max_stability / 7, 1) / quizCount × 100`. "일주일 뒤에도 90% 이상 확률로 기억나는 상태(S ≥ 7)에 도달한 적 있는 퀴즈"의 부분 점수 평균. `max_stability` 는 카드의 역대 최고 stability 라 `AGAIN` 을 받아도 **내려가지 않는다**(단조 증가 — 학습 진도 달성 지표). 미복습 퀴즈는 분자 0, 분모에는 포함. 목표값 7은 서버 상수(`FolderProgress.TARGET_STABILITY_DAYS`) |
 | folders[].example | boolean | **가입 시 시드된 예시 폴더 여부(DEV-394)** — 신규 회원 첫 로그인 때 "문득 사용법" 폴더(5문항, 즉시 due 카드 포함)가 자동 생성된다. 삭제·비활성화는 일반 폴더와 동일하고 재로그인·복구 시 재시드되지 않는다. 클라이언트는 이 플래그의 카드를 **잠금화면 큐에서만 제외**한다(DEV-379) |
 | folders[].updatedAt | string(ISO-8601) | 마지막 수정 시각 |
+| folders[].cycleNo | int | **현재 회독 번호(DEV-682)** — 진행 중 회독이 있으면 그 번호, 없으면 마지막 완료 회독 + 1, 리포트가 없으면 1 |
+| folders[].cycleSolvedCount | int | **이번 회독에 푼 서로 다른 퀴즈 수(DEV-682)** — 회독 완료 판정과 같은 창(직전 회독 완료 시각·폴더 재생성 시각 중 늦은 쪽 이후, exclusive)의 회독 풀이(`/attempt`)만 센다. 같은 퀴즈를 여러 번 풀어도 1, 삭제된 퀴즈 제외, 구채점(`/complete`) 제외. `quizCount` 에 도달하면 회독 완료 |
+| folders[].lastSolvedAt | string(ISO-8601) \| null | **마지막 풀이 시각(DEV-682)** — 회독 풀이·복습 채점(구채점 포함) 중 가장 최근. 푼 적 없으면 null |
 
 응답 예시 (200)
 ```json
 {
   "folders": [
-    { "folderId": "folder-1", "name": "스프링 노트", "active": true, "quizCount": 12, "progress": 42, "example": false, "updatedAt": "2026-07-23T09:00:00Z" }
+    { "folderId": "folder-1", "name": "스프링 노트", "active": true, "quizCount": 12, "progress": 42, "example": false, "updatedAt": "2026-07-23T09:00:00Z", "cycleNo": 2, "cycleSolvedCount": 5, "lastSolvedAt": "2026-07-23T08:30:00Z" }
   ]
 }
 ```
@@ -1253,13 +1256,13 @@ API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, A
 ---
 
 #### GET /api/quiz-folders/{folderId}
-퀴즈 폴더 **하나의 요약**을 반환한다 — 목록 항목과 동일 스키마(folderId·name·active·quizCount·progress·example·updatedAt). 진척도 집계를 해당 폴더 범위로만 수행해 목록 조회보다 가볍다. 폴더 1개의 이름·진척도만 필요한 화면(폴더 상세·퀴즈 상세·복습 세션)용. (DEV-401)
+퀴즈 폴더 **하나의 요약**을 반환한다 — 목록 항목과 동일 스키마(folderId·name·active·quizCount·progress·example·updatedAt·cycleNo·cycleSolvedCount·lastSolvedAt). 진척도 집계를 해당 폴더 범위로만 수행해 목록 조회보다 가볍다. 폴더 1개의 이름·진척도만 필요한 화면(폴더 상세·퀴즈 상세·복습 세션)용. (DEV-401)
 - 인증: **필요**
 - 성공 상태코드: **200**
 
 응답 예시 (200)
 ```json
-{ "folderId": "folder-1", "name": "스프링 노트", "active": true, "quizCount": 12, "progress": 42, "example": false, "updatedAt": "2026-07-23T09:00:00Z" }
+{ "folderId": "folder-1", "name": "스프링 노트", "active": true, "quizCount": 12, "progress": 42, "example": false, "updatedAt": "2026-07-23T09:00:00Z", "cycleNo": 2, "cycleSolvedCount": 5, "lastSolvedAt": "2026-07-23T08:30:00Z" }
 ```
 
 주요 에러

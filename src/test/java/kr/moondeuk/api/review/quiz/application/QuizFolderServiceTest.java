@@ -21,7 +21,8 @@ class QuizFolderServiceTest {
 
     InMemoryQuizFolderRepository folderRepository = new InMemoryQuizFolderRepository();
     FakeFolderProgressReader progressReader = new FakeFolderProgressReader();
-    QuizFolderService folderService = new QuizFolderService(folderRepository, progressReader);
+    QuizFolderService folderService = new QuizFolderService(folderRepository, progressReader,
+            folderIds -> Map.of());
 
     private QuizFolder savedFolder(String memberId) {
         QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1", "원래 이름",

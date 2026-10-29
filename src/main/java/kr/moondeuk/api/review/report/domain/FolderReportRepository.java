@@ -1,6 +1,7 @@
 package kr.moondeuk.api.review.report.domain;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -22,6 +23,9 @@ public interface FolderReportRepository {
 
     /** 폴더의 획독 기록을 cycle_no 내림차순으로. */
     List<FolderReport> findAllByFolderId(String folderId);
+
+    /** 여러 폴더의 획독 기록을 한 번에(폴더 목록 회독 진척, DEV-682) — 폴더별 cycle_no 내림차순. */
+    List<FolderReport> findAllByFolderIdIn(Collection<String> folderIds);
 
     /** 진행 중 획독(completed_at IS NULL)만 지운다(DEV-634 재생성 — 완료 행은 보존). @return 지운 행 수 */
     int deleteInProgress(String folderId);

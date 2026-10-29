@@ -63,8 +63,7 @@ public class FolderReportTracker {
         // 경쟁(DEV-634): 이전 호출이 폴더 상태(재생성 전)를 읽은 뒤 재생성이 커밋되고, 그 호출이 낡은 스냅샷으로 진행 중 행을
         // 넣을 수 있다. 재생성 커밋은 진행 중 행을 지우므로 최신 재생성보다 이른 스냅샷의 진행 중 행은 그 이전에 만들어진 낡은 행이다
         // — 창 하한이 옛 세트 풀이를 삼키니 지우고 새 스냅샷으로 다시 시작한다.
-        if (existing != null && regeneratedAt != null
-                && (existing.getRegeneratedAt() == null || existing.getRegeneratedAt().isBefore(regeneratedAt))) {
+        if (existing != null && existing.isStaleAgainst(regeneratedAt)) {
             folderReportRepository.deleteInProgress(folderId);
             history = folderReportRepository.findAllByFolderId(folderId);
             existing = null;
@@ -92,12 +91,9 @@ public class FolderReportTracker {
     // 폴더의 재생성 시각을 회독 행에 스냅샷으로 남긴다 — 옛 세트 풀이가 새 회독으로 새지 않게 하한을 올리고(DEV-634),
     // 이후 재생성이 또 일어나도 이 회독의 창은 그대로다.
     private FolderReport startNextCycle(String folderId, List<FolderReport> history, Instant regeneratedAt) {
-        int nextCycleNo = history.isEmpty() ? 1 : history.get(0).getCycleNo() + 1;
-        Instant previousCompletedAt = history.isEmpty() ? Instant.EPOCH : history.get(0).getCompletedAt();
-        if (regeneratedAt != null && regeneratedAt.isAfter(previousCompletedAt)) {
-            previousCompletedAt = regeneratedAt;
-        }
-        Instant periodStart = reader.firstSolvedAfter(folderId, previousCompletedAt).orElse(null);
+        int nextCycleNo = FolderReport.nextCycleNo(history);
+        Instant periodStart = reader.firstSolvedAfter(folderId, FolderReport.nextCycleWindowFrom(history, regeneratedAt))
+                .orElse(null);
         if (periodStart == null) {
             return null;
         }

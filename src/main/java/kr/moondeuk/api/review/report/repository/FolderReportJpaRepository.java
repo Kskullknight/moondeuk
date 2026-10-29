@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -14,6 +15,8 @@ interface FolderReportJpaRepository extends JpaRepository<FolderReportJpaEntity,
     Optional<FolderReportJpaEntity> findByFolderIdAndCompletedAtIsNull(String folderId);
 
     List<FolderReportJpaEntity> findAllByFolderIdOrderByCycleNoDesc(String folderId);
+
+    List<FolderReportJpaEntity> findAllByFolderIdInOrderByCycleNoDesc(Collection<String> folderIds);
 
     @Modifying
     @Query("UPDATE FolderReportJpaEntity r SET r.completedAt = :completedAt "

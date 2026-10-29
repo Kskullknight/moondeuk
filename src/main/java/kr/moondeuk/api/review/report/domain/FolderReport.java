@@ -57,6 +57,41 @@ public class FolderReport {
         return completedAt == null;
     }
 
+    /** 지금 폴더의 회독 번호와 창 하한(exclusive). 회독 완료 판정(FolderReportTracker)과 같은 규칙(DEV-682) —
+     *  진행 중 회독이 유효하면 그 창, 없거나 낡았으면 판정이 다음에 시작할 회독의 창. */
+    public record CurrentCycle(int cycleNo, Instant windowFrom) {
+    }
+
+    /** folderHistory 는 같은 폴더의 리포트들, folderRegeneratedAt 은 폴더의 현재 regenerated_at(없으면 null). */
+    public static CurrentCycle currentCycle(List<FolderReport> folderHistory, Instant folderRegeneratedAt) {
+        FolderReport inProgress = folderHistory.stream().filter(FolderReport::isInProgress).findFirst().orElse(null);
+        if (inProgress != null && !inProgress.isStaleAgainst(folderRegeneratedAt)) {
+            return new CurrentCycle(inProgress.cycleNo, inProgress.windowFrom(folderHistory));
+        }
+        List<FolderReport> completed = folderHistory.stream().filter(report -> !report.isInProgress()).toList();
+        return new CurrentCycle(nextCycleNo(completed), nextCycleWindowFrom(completed, folderRegeneratedAt));
+    }
+
+    /** 진행 중 회독이 최신 재생성보다 이른 스냅샷으로 시작했는가 — 재생성이 지웠어야 할 낡은 행(DEV-634 경쟁). */
+    public boolean isStaleAgainst(Instant folderRegeneratedAt) {
+        return folderRegeneratedAt != null
+                && (regeneratedAt == null || regeneratedAt.isBefore(folderRegeneratedAt));
+    }
+
+    /** completedHistory = 진행 중 행이 없는 cycle_no 내림차순 기록. */
+    public static int nextCycleNo(List<FolderReport> completedHistory) {
+        return completedHistory.isEmpty() ? 1 : completedHistory.get(0).cycleNo + 1;
+    }
+
+    /** 다음 회독 창 하한 — 직전 완료 시각(첫 회독은 EPOCH)과 폴더 재생성 시각 중 늦은 쪽. 시작 뒤 windowFrom 과 같은 값이다. */
+    public static Instant nextCycleWindowFrom(List<FolderReport> completedHistory, Instant folderRegeneratedAt) {
+        Instant previousCompletedAt = completedHistory.isEmpty() ? Instant.EPOCH : completedHistory.get(0).completedAt;
+        if (folderRegeneratedAt != null && folderRegeneratedAt.isAfter(previousCompletedAt)) {
+            return folderRegeneratedAt;
+        }
+        return previousCompletedAt;
+    }
+
     /**
      * 완료 판정·집계 윈도의 하한(exclusive, reviewed_at > from). folderHistory 는 같은 폴더의 리포트들.
      * periodStart(그 회독의 첫 회독 풀이 시각, DEV-659)가 아니라 직전 완료 시각에 묶는다 — 첫 풀이들이 동시에

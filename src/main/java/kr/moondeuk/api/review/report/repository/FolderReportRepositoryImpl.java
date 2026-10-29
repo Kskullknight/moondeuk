@@ -6,6 +6,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -43,6 +44,15 @@ public class FolderReportRepositoryImpl implements FolderReportRepository {
     @Override
     public List<FolderReport> findAllByFolderId(String folderId) {
         return jpa.findAllByFolderIdOrderByCycleNoDesc(folderId).stream().map(FolderReportJpaEntity::toReport).toList();
+    }
+
+    @Override
+    public List<FolderReport> findAllByFolderIdIn(Collection<String> folderIds) {
+        if (folderIds.isEmpty()) {
+            return List.of();
+        }
+        return jpa.findAllByFolderIdInOrderByCycleNoDesc(folderIds).stream().map(FolderReportJpaEntity::toReport)
+                .toList();
     }
 
     @Override

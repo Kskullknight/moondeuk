@@ -122,6 +122,59 @@ public class FolderReportQueryReader {
         return count.intValue();
     }
 
+    /** 퀴즈별 마지막 회독 풀이 시각(DEV-682) — 폴더마다 창 하한이 달라 SQL 대신 호출부가 하한과 비교한다. */
+    public record LastCycleSolve(String folderId, String quizId, Instant lastSolvedAt) {
+    }
+
+    /** 여러 폴더의 (삭제 안 된) 퀴즈별 마지막 회독 풀이 — countSolvedSince 와 같은 기준을 한 쿼리로.
+     *  "창 하한 이후 1회 이상 풀림" ⇔ "마지막 풀이 > 하한" 이라 폴더별 하한을 몰라도 한 번에 읽는다. */
+    public List<LastCycleSolve> lastCycleSolvesByQuiz(Collection<String> folderIds) {
+        if (folderIds.isEmpty()) {
+            return List.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager
+                .createNativeQuery("SELECT q.folder_id, rl.quiz_id, MAX(rl.reviewed_at) FROM review_log rl "
+                        + "JOIN quiz q ON q.quiz_id = rl.quiz_id "
+                        + "WHERE q.folder_id IN (:folderIds) AND q.is_deleted = 0 AND rl.source IS NOT NULL "
+                        + "GROUP BY q.folder_id, rl.quiz_id")
+                .setParameter("folderIds", folderIds)
+                .getResultList();
+        return rows.stream()
+                .map(row -> new LastCycleSolve((String) row[0], (String) row[1], toInstant(row[2])))
+                .toList();
+    }
+
+    /** 폴더별 마지막 풀이 시각(DEV-682) — 회독 풀이·구채점(source IS NULL)을 가리지 않고, 삭제 표시 퀴즈도 포함한다
+     *  (그 시각에 풀었다는 사실은 퀴즈가 지워져도 바뀌지 않는다). 풀이가 없는 폴더는 빠진다. */
+    public Map<String, Instant> lastSolvedAtByFolder(Collection<String> folderIds) {
+        if (folderIds.isEmpty()) {
+            return Map.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager
+                .createNativeQuery("SELECT q.folder_id, MAX(rl.reviewed_at) FROM review_log rl "
+                        + "JOIN quiz q ON q.quiz_id = rl.quiz_id "
+                        + "WHERE q.folder_id IN (:folderIds) GROUP BY q.folder_id")
+                .setParameter("folderIds", folderIds)
+                .getResultList();
+        return rows.stream().collect(Collectors.toMap(row -> (String) row[0], row -> toInstant(row[1])));
+    }
+
+    /** 폴더별 현재 regenerated_at(DEV-682) — 재생성된 적 없는 폴더는 빠진다. */
+    public Map<String, Instant> regeneratedAtByFolder(Collection<String> folderIds) {
+        if (folderIds.isEmpty()) {
+            return Map.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager
+                .createNativeQuery("SELECT folder_id, regenerated_at FROM quiz_folder "
+                        + "WHERE folder_id IN (:folderIds) AND regenerated_at IS NOT NULL")
+                .setParameter("folderIds", folderIds)
+                .getResultList();
+        return rows.stream().collect(Collectors.toMap(row -> (String) row[0], row -> toInstant(row[1])));
+    }
+
     /** 기간 내 회독 풀이 전부(시간 오름차순) — 서비스가 퀴즈별 마지막 풀이만 남겨 집계한다.
      *  구채점(source IS NULL) 제외는 countSolvedSince 와 같은 기준(DEV-649). */
     public List<SolvedQuizRow> solvedInWindow(String folderId, Instant from, Instant to) {
