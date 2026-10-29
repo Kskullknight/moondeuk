@@ -2,6 +2,7 @@ package kr.moondeuk.api.review.report.repository;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
+import kr.moondeuk.api.review.quiz.repository.EvidencePagesConverter;
 import org.springframework.stereotype.Repository;
 
 import java.sql.Timestamp;
@@ -24,10 +25,12 @@ public class FolderReportQueryReader {
     @PersistenceContext
     private EntityManager entityManager;
 
-    /** 한 퀴즈의 기간 내 풀이 1건 — 마지막 풀이가 정답 여부를 정하므로 호출부가 최신만 남긴다. */
+    /** 한 퀴즈의 기간 내 풀이 1건 — 마지막 풀이가 정답 여부를 정하므로 호출부가 최신만 남긴다.
+     *  evidencePages·sourceName(DEV-676)은 quiz 저장값 그대로 — 쪽수는 null(정보 없음)/빈 목록(쪽 개념 없는 자료)/목록. */
     public record SolvedQuizRow(String quizId, String topicId, String conceptId, String question,
                                 int answerNumber, String evidenceSentence, String grade,
-                                String selectedChoice, Instant reviewedAt) {
+                                String selectedChoice, Instant reviewedAt,
+                                List<Integer> evidencePages, String sourceName) {
     }
 
     /** 기간 내 풀이(시간 오름차순)에서 퀴즈별 마지막 풀이만 남긴다 — 입력 순서(첫 등장 순)를 유지. */
@@ -125,7 +128,8 @@ public class FolderReportQueryReader {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager
                 .createNativeQuery("SELECT rl.quiz_id, q.topic_id, q.concept_id, q.question, "
-                        + "q.answer_number, q.evidence_sentence, rl.grade, rl.selected_choice, rl.reviewed_at "
+                        + "q.answer_number, q.evidence_sentence, rl.grade, rl.selected_choice, rl.reviewed_at, "
+                        + "q.evidence_pages, q.source_name "
                         + "FROM review_log rl JOIN quiz q ON q.quiz_id = rl.quiz_id "
                         + "WHERE q.folder_id = :folderId AND rl.source IS NOT NULL "
                         + "AND rl.reviewed_at > :from AND rl.reviewed_at <= :to "
@@ -137,7 +141,8 @@ public class FolderReportQueryReader {
         return rows.stream().map(row -> new SolvedQuizRow(
                         (String) row[0], (String) row[1], (String) row[2], (String) row[3],
                         ((Number) row[4]).intValue(), (String) row[5], (String) row[6],
-                        (String) row[7], toInstant(row[8])))
+                        (String) row[7], toInstant(row[8]),
+                        EvidencePagesConverter.toPages((String) row[9]), (String) row[10]))
                 .toList();
     }
 

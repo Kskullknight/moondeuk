@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -80,6 +81,24 @@ class FolderReportQueryApiTest extends ReportApiTestSupport {
                 .andExpect(jsonPath("$.quizResults[1].selectedChoice").value(wrongChoiceOf(wrong)))
                 .andExpect(jsonPath("$.quizResults[1].evidenceSentence").value("근거2"))
                 .andExpect(jsonPath("$.quizResults[0].correct").value(true));
+    }
+
+    @Test
+    void 퀴즈_결과에_근거_쪽수와_출처_파일_이름이_실린다() throws Exception {
+        Seed seed = seedCompletedCycle("sub-report-evidence");
+        // 저장값 세 경우(DEV-628): "3,4" = 3·4쪽, "" = 쪽 개념 없는 자료(md·txt), NULL = 쪽 정보 없는 퀴즈(도입 전)
+        jdbcTemplate.update("UPDATE quiz SET evidence_pages = '3,4' WHERE quiz_id = ?", seed.quizzes().get(0).getId());
+        jdbcTemplate.update("UPDATE quiz SET evidence_pages = '' WHERE quiz_id = ?", seed.quizzes().get(1).getId());
+
+        // 주제A(질문1·2) → 주제B(질문3·4) 순
+        detail(seed.token(), seed.reportId())
+                .andExpect(jsonPath("$.quizResults[0].question").value("질문1"))
+                .andExpect(jsonPath("$.quizResults[0].evidencePages").value(contains(3, 4)))
+                .andExpect(jsonPath("$.quizResults[0].sourceName").value("소스"))
+                .andExpect(jsonPath("$.quizResults[1].evidencePages").isArray())
+                .andExpect(jsonPath("$.quizResults[1].evidencePages", hasSize(0)))
+                .andExpect(jsonPath("$.quizResults[2].evidencePages").value(nullValue()))
+                .andExpect(jsonPath("$.quizResults[2].sourceName").value("소스"));
     }
 
     @Test

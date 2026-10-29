@@ -1063,7 +1063,9 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | habit.solvedDays·habit.periodDays | int | 회독 기간(KST 날짜) 중 이 폴더를 풀었던 날 수 / 기간 전체 일수 — "9일 중 8일을 풀었어요" |
 | habit.days[] | `{date, solvedCount}` | 기간의 모든 KST 날짜(`yyyy-MM-dd`, 오름차순, 안 푼 날은 0)와 그날 회독 풀이 수(재풀이 포함) — 인트로 습관 격자 |
 | topics[] | | `TEASER` 면 빈 배열. 주제별 집계(정답률 낮은 순): `topicId`·`title`·`totalCount`·`correctCount`·`prevTotalCount`·`prevCorrectCount`(직전 회독, 첫 회독은 null). V18 이전 퀴즈(주제 없음)는 `topicId`·`title` null 한 묶음 |
-| quizResults[] | | `TEASER` 면 빈 배열. 기간 내 풀린 **전체** 퀴즈의 시험지 리뷰 카드 재료(주제 상세 전체/틀린 탭용) — `topicId`·`conceptId`·`name`·`definition`·`quizId`·`question`·`choices[]`(선지 전문)·`answerNumber`(0-based 정답 번호)·`selectedChoice`(내가 고른 보기, 미전송은 null)·`correct`(마지막 풀이 정답 여부)·`evidenceSentence`. 주제 막대와 같은 순서 |
+| quizResults[] | | `TEASER` 면 빈 배열. 기간 내 풀린 **전체** 퀴즈의 시험지 리뷰 카드 재료(주제 상세 전체/틀린 탭용) — `topicId`·`conceptId`·`name`·`definition`·`quizId`·`question`·`choices[]`(선지 전문)·`answerNumber`(0-based 정답 번호)·`selectedChoice`(내가 고른 보기, 미전송은 null)·`correct`(마지막 풀이 정답 여부)·`evidenceSentence`·`evidencePages`·`sourceName`. 주제 막대와 같은 순서 |
+| quizResults[].evidencePages | int[] \| null | **근거 문장이 있는 쪽수(오름차순, DEV-676)** — 저장값(`quiz.evidence_pages`, DEV-628) 그대로. `null` = 쪽 정보 자체가 없는 퀴즈(DEV-628 이전·단계 파이프라인 외 경로), `[]` = 쪽 개념이 없는 자료(md·txt·노션), `[3, 4]` = 3쪽·4쪽. 앱 표시 예: 근거 문장 아래 `3강_프로세스.pdf · 3–4쪽`, 쪽 정보 없으면 파일 이름만, 둘 다 없으면 문장만 |
+| quizResults[].sourceName | string \| null | 문항의 **출처 파일 이름**(`quiz.source_name`). 문제집 하나가 여러 파일로 만들어질 수 있어 쪽수와 함께 보낸다. 없으면 null. 맥에서 올린 파일은 한글이 자모 분리(NFD)된 채일 수 있다(새 이름 DEV-674·기존 이름 DEV-675 에서 정리) |
 | previous | object | 직전 회독 요약 `{ cycleNo, totalCount, correctCount }` — 히어로 델타 계산용. 첫 회독은 null. `TEASER` 도 보낸다 |
 | regenerate | string | **약점 재생성 버튼 상태(DEV-634)** — `UNAVAILABLE` / `PREMIUM` / `FREE_TRIAL` / `LOCKED`. `FULL`·`TEASER` 모두 보낸다. 아래 "regenerate 값" 참고 |
 | regenerationJobId | string \| null | 이 리포트 폴더에서 **진행 중(PENDING/RUNNING)** 인 재생성 잡 ID, 없으면 null. 앱은 재진입 시 이 값이 있으면 `GET /api/reviews/jobs/{jobId}` 폴링을 이어간다 |
@@ -1096,7 +1098,8 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
       "quizId": "q-3", "question": "명반응이 일어나는 장소는?",
       "choices": ["틸라코이드 막", "스트로마", "미토콘드리아 내막", "세포질"],
       "answerNumber": 0, "selectedChoice": "스트로마", "correct": false,
-      "evidenceSentence": "명반응은 틸라코이드 막에서 일어난다." }
+      "evidenceSentence": "명반응은 틸라코이드 막에서 일어난다.",
+      "evidencePages": [3, 4], "sourceName": "3강_광합성.pdf" }
   ],
   "previous": { "cycleNo": 1, "totalCount": 16, "correctCount": 9 }
 }

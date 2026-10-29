@@ -297,7 +297,8 @@ public class FolderReportQueryService {
                             concept == null ? null : concept.getDefinition(),
                             row.quizId(), row.question(),
                             choices.getOrDefault(row.quizId(), List.of()),
-                            row.answerNumber(), row.selectedChoice(), isCorrect(row), row.evidenceSentence());
+                            row.answerNumber(), row.selectedChoice(), isCorrect(row), row.evidenceSentence(),
+                            row.evidencePages(), row.sourceName());
                 })
                 .toList();
     }

@@ -54,7 +54,12 @@ public record FolderReportDetailResponse(
             + " (주제 상세의 전체/틀린 탭용)")
     public record QuizResult(String topicId, String conceptId, String name, String definition,
                              String quizId, String question, List<String> choices, int answerNumber,
-                             String selectedChoice, boolean correct, String evidenceSentence) {
+                             String selectedChoice, boolean correct, String evidenceSentence,
+                             @Schema(description = "근거가 있는 쪽수(오름차순, DEV-676). null=쪽 정보 없는 퀴즈(DEV-628 이전),"
+                                     + " []=쪽 개념 없는 자료(md·txt·노션), [3,4]=3·4쪽", nullable = true)
+                             List<Integer> evidencePages,
+                             @Schema(description = "문항의 출처 파일 이름. 없으면 null", nullable = true)
+                             String sourceName) {
     }
 
     @Schema(description = "직전 회독 요약 — 히어로 델타 계산용, 첫 회독은 null")
