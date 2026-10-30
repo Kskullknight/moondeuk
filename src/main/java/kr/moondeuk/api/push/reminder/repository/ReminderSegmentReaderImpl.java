@@ -80,6 +80,17 @@ public class ReminderSegmentReaderImpl implements ReminderSegmentReader {
                 .toList();
     }
 
+    @Override
+    @SuppressWarnings("unchecked")
+    public List<String> findBroadcastTargets() {
+        return em.createNativeQuery(
+                        "SELECT m.member_id FROM member m "
+                                + "WHERE m.deleted_at IS NULL "
+                                + "AND " + REMINDER_ENABLED
+                                + "AND " + ALERT_TOKEN_EXISTS)
+                .getResultList();
+    }
+
     /** Hibernate 6 는 MySQL TIMESTAMP 집계를 LocalDateTime 으로 돌려준다(dev 실측 ClassCastException, 2026-10-02). */
     private static Instant toInstant(Object value) {
         if (value instanceof Timestamp timestamp) {

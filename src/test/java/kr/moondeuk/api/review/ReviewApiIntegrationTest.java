@@ -244,88 +244,46 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
-        void 입력_토큰_상한을_넘는_파일이_있으면_400과_에러_코드_파일ID_기준값_초과값을_반환한다() throws Exception {
-            // given — 테스트 프로파일은 local(JTokkit) 계산: 한글은 자당 1토큰 이상이라 상한 100,000을 확실히 넘긴다
+        void 토큰이_큰_파일은_상한_거절_대신_토큰_비례_크레딧이_차감되고_잔액_부족이면_403이다() throws Exception {
+            // given — 2026-10 개편: 토큰 상한 거절(LLM_INPUT_TOKEN_EXCEEDED) 철폐, 잔액이 곧 상한.
+            // 업로드 때 40만 토큰(40크레딧)이 저장된 파일 — 가입 보너스(30)로는 부족해 403 INSUFFICIENT_CREDIT, 잡 없음.
             String accessToken = login("sub-review-token-limit");
             String memberId = subjectOf(accessToken);
             String small = seedFile(memberId, "작은 노트");
-            String huge = seedFile(memberId, "거대 노트",
-                    "가나다라마바사 ".repeat(40_000).getBytes(StandardCharsets.UTF_8));
+            String huge = seedFile(memberId, "거대 노트", "# 노트".getBytes(StandardCharsets.UTF_8), 400_000);
 
-            // when & then — 하나만 넘어도 요청 전체 거부, 잡 없음
+            // when & then — 거대 파일이어도 400 거절이 아니라 크레딧 부족(403)으로 떨어진다
             mockMvc.perform(post("/api/reviews")
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
                                     {"folders": [{"fileIds": ["%s", "%s"]}]}
                                     """.formatted(small, huge)))
-                    .andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.code").value("LLM_INPUT_TOKEN_EXCEEDED"))
-                    .andExpect(jsonPath("$.fileId").value(huge))
-                    .andExpect(jsonPath("$.limit").value(100000))
-                    .andExpect(jsonPath("$.actual", org.hamcrest.Matchers.greaterThan(100000)));
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("INSUFFICIENT_CREDIT"))
+                    .andExpect(jsonPath("$.requested").value(41));
         }
 
+        // 저장값이 없는 파일(배포 전 업로드)은 요청 때 재어 저장한 뒤 그 값으로 접수한다 — 구버전 앱이
+        // 409 를 "노션 연동 필요"로 오해해 같은 파일로 무한 재시도하던 경로를 없앤다(2.0 하위호환).
         @Test
-        void 생성을_시작하면_파일에_LLM_입력_토큰_수가_기록된다() throws Exception {
+        void 토큰이_저장되지_않은_파일은_요청_때_재어_저장하고_접수한다() throws Exception {
             // given
-            String accessToken = login("sub-review-token-record");
+            String accessToken = login("sub-review-tokens-missing");
             String memberId = subjectOf(accessToken);
-            String file = seedFile(memberId, "토큰 노트");
+            String measured = seedFile(memberId, "새 노트");
+            String unmeasured = seedUnmeasuredFile(memberId, "옛 노트");
 
-            // when
+            // when & then
             mockMvc.perform(post("/api/reviews")
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
-                                    {"folders": [{"fileIds": ["%s"]}]}
-                                    """.formatted(file)))
+                                    {"folders": [{"fileIds": ["%s", "%s"]}]}
+                                    """.formatted(measured, unmeasured)))
                     .andExpect(status().isAccepted());
 
-            // then
-            assertThat(contentRepository.findById(file).orElseThrow().getLlmInputTokens()).isPositive();
-        }
-
-        @Test
-        void 입력_토큰_상한을_넘어_거부돼도_LLM_입력_토큰_수는_커밋된다() throws Exception {
-            // given — 요청 경로에 트랜잭션이 없어도 기록이 거부 예외와 함께 롤백되지 않는지 본다
-            String accessToken = login("sub-review-token-record-reject");
-            String memberId = subjectOf(accessToken);
-            String huge = seedFile(memberId, "거대 노트",
-                    "가나다라마바사 ".repeat(40_000).getBytes(StandardCharsets.UTF_8));
-
-            // when
-            mockMvc.perform(post("/api/reviews")
-                            .header("Authorization", "Bearer " + accessToken)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .content("""
-                                    {"folders": [{"fileIds": ["%s"]}]}
-                                    """.formatted(huge)))
-                    .andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.code").value("LLM_INPUT_TOKEN_EXCEEDED"));
-
-            // then
-            assertThat(contentRepository.findById(huge).orElseThrow().getLlmInputTokens()).isGreaterThan(100_000);
-        }
-
-        @Test
-        void 읽을_수_없는_파일이_있으면_400과_SOURCE_PARSE_FAILED_파일_정보를_반환한다() throws Exception {
-            // given — 토큰 계산기(local)가 strict UTF-8로 해석하는 텍스트 문서에 잘못된 바이트를 심는다
-            String accessToken = login("sub-review-parse");
-            String memberId = subjectOf(accessToken);
-            String broken = seedFile(memberId, "깨진 노트", new byte[]{(byte) 0xFF, (byte) 0xFE, (byte) 0xC3, 0x28});
-
-            // when & then — 잡 생성 전 거부
-            mockMvc.perform(post("/api/reviews")
-                            .header("Authorization", "Bearer " + accessToken)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .content("""
-                                    {"folders": [{"fileIds": ["%s"]}]}
-                                    """.formatted(broken)))
-                    .andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.code").value("SOURCE_PARSE_FAILED"))
-                    .andExpect(jsonPath("$.fileId").value(broken))
-                    .andExpect(jsonPath("$.fileName").value("깨진 노트"));
+            assertThat(contentRepository.findById(unmeasured).orElseThrow().getLlmInputTokens()).isNotNull();
         }
 
         @Test
@@ -866,6 +824,21 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
     }
 
     String seedFile(String memberId, String name, byte[] bytes) {
+        return seedFile(memberId, name, bytes, 1_000);
+    }
+
+    // 업로드(complete·노션 가져오기) 때 토큰이 재어 저장된 파일 — 생성 요청은 이 값으로만 과금한다(DEV-645).
+    String seedFile(String memberId, String name, byte[] bytes, int llmInputTokens) {
+        String id = seedUnmeasuredFile(memberId, name, bytes);
+        contentRepository.updateLlmInputTokens(id, llmInputTokens);
+        return id;
+    }
+
+    String seedUnmeasuredFile(String memberId, String name) {
+        return seedUnmeasuredFile(memberId, name, "# 노트\n\n내용".getBytes(StandardCharsets.UTF_8));
+    }
+
+    String seedUnmeasuredFile(String memberId, String name, byte[] bytes) {
         String url = "https://test-bucket.s3.us-east-1.amazonaws.com/notion/" + memberId + "/"
                 + UUID.randomUUID() + ".md";
         s3ContentReader.register(url, bytes);

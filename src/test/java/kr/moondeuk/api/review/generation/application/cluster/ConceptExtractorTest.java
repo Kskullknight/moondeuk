@@ -20,7 +20,7 @@ import org.mockito.ArgumentCaptor;
 import kr.moondeuk.api.review.generation.application.dto.ConceptExtraction;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import org.springframework.core.task.SyncTaskExecutor;
 import kr.moondeuk.api.support.ClusterPrompts;
 
@@ -30,7 +30,7 @@ class ConceptExtractorTest {
 
     private static ConceptExtractor extractor(LlmClient llmClient, int maxInputTokens) {
         return new ConceptExtractor(llmClient, ClusterPrompts.realProvider(), new SyncTaskExecutor(),
-                new BedrockConcurrencyLimiter(8), maxInputTokens);
+                new LlmConcurrencyLimiter(8), maxInputTokens);
     }
 
     @Test
@@ -109,10 +109,10 @@ class ConceptExtractorTest {
     void fitsExtraction은_추출_프롬프트_포함_추정_토큰이_마진_이하일_때만_true다() {
         LlmClient llmClient = mock(LlmClient.class);
         ConceptExtractor small = new ConceptExtractor(llmClient, ClusterPrompts.realProvider(), new SyncTaskExecutor(),
-                new BedrockConcurrencyLimiter(8), 50);
+                new LlmConcurrencyLimiter(8), 50);
         assertThat(small.fitsExtraction(List.of(Chunk.of("짧은 글")))).isFalse(); // 프롬프트 오버헤드만으로 50 초과
         ConceptExtractor large = new ConceptExtractor(llmClient, ClusterPrompts.realProvider(), new SyncTaskExecutor(),
-                new BedrockConcurrencyLimiter(8), 100_000);
+                new LlmConcurrencyLimiter(8), 100_000);
         assertThat(large.fitsExtraction(List.of(Chunk.of("짧은 글")))).isTrue();
     }
 }

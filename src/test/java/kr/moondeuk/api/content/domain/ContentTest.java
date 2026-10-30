@@ -35,6 +35,18 @@ class ContentTest {
             // then
             assertThat(content.getName()).isEqualTo("a_b_c_note.md");
         }
+
+        @Test
+        void create하면_자모_분리형_NFD_이름이_완성형_NFC로_정규화되어_저장된다() {
+            // given — macOS 파일명은 자모가 분리된 NFD("류성" = 5코드포인트)로 올라온다
+            String nfdName = "\u1105\u1172\u1109\u1165\u11BC.pdf";
+
+            // when
+            Content content = Content.create("content-1", "member-1", nfdName, FileType.PDF, 42L, "https://s3/x.pdf");
+
+            // then — 완성형 "류성"(2코드포인트)으로 저장된다
+            assertThat(content.getName()).isEqualTo("\uB958\uC131.pdf");
+        }
     }
 
     @Nested
@@ -48,6 +60,19 @@ class ContentTest {
 
             // then
             assertThat(content.getName()).isEqualTo("CS/네트워크");
+        }
+
+        @Test
+        void createFromNotion하면_NFD_제목이_NFC로_정규화되되_경로_문자는_그대로_보존된다() {
+            // given
+            String nfdTitle = "CS/\u1105\u1172\u1109\u1165\u11BC";
+
+            // when
+            Content content = Content.createFromNotion("content-1", "member-1", nfdTitle, FileType.MD,
+                    42L, "https://s3/page.md", "notion-page-1");
+
+            // then
+            assertThat(content.getName()).isEqualTo("CS/\uB958\uC131");
         }
 
         @Test
@@ -201,6 +226,20 @@ class ContentTest {
 
             // then
             assertThat(key).isEqualTo("member/m1/file/c1-note.md");
+        }
+
+        @Test
+        void NFD_이름으로_만든_key는_NFC_이름으로_만든_key와_같다() {
+            // given — presign·complete 가 각각 계산하는 key 가 정규형과 무관하게 일치해야 한다
+            String nfdName = "c1-\u1105\u1172\u1109\u1165\u11BC";
+            String nfcName = "c1-\uB958\uC131";
+
+            // when
+            String nfdKey = Content.generateKey("m1", FileSource.FILE, nfdName, FileType.PDF);
+            String nfcKey = Content.generateKey("m1", FileSource.FILE, nfcName, FileType.PDF);
+
+            // then
+            assertThat(nfdKey).isEqualTo(nfcKey).isEqualTo("member/m1/file/c1-\uB958\uC131.pdf");
         }
 
         @Test

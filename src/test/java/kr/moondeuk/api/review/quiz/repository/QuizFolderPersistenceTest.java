@@ -72,6 +72,51 @@ class QuizFolderPersistenceTest extends AbstractPersistenceTest {
         }
 
         @Test
+        void 퀴즈의_리포트_메타가_저장되고_조회된다() {
+            // DEV-626: withReportMeta → withSource → draftToQuiz 경로로 topic_id·concept_id·evidence_sentence 가
+            // 왕복한다(withSource 가 메타를 떨어뜨리지 않음). 미태깅 커맨드와 V18 이전 행은 null.
+            String longSentence = "근".repeat(20_000); // TEXT 상한(65,535바이트) 안의 긴 근거 문장
+            QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1",
+                    "리포트 폴더", List.of(
+                            new QuizCommand("q1", "a1", List.of("a1", "b", "c", "d"))
+                                    .withReportMeta("topic-1", "concept-1", longSentence, List.of(3, 4))
+                                    .withSource("file-1", "노트.pdf", SourceType.FILE),
+                            new QuizCommand("q2", "a2", List.of("a2", "b", "c", "d")))).folder();
+            folderRepository.save(folder);
+            em.flush();
+            em.clear();
+
+            QuizFolder found = folderRepository.findById(folder.getId()).orElseThrow();
+
+            Quiz tagged = found.getQuiz(folder.getQuizzes().get(0).getId()).orElseThrow();
+            assertThat(tagged.getTopicId()).isEqualTo("topic-1");
+            assertThat(tagged.getConceptId()).isEqualTo("concept-1");
+            assertThat(tagged.getEvidenceSentence()).isEqualTo(longSentence);
+            assertThat(tagged.getEvidencePages()).containsExactly(3, 4);
+            assertThat(tagged.getSourceName()).isEqualTo("노트.pdf");
+            Quiz untagged = found.getQuiz(folder.getQuizzes().get(1).getId()).orElseThrow();
+            assertThat(untagged.getTopicId()).isNull();
+            assertThat(untagged.getConceptId()).isNull();
+            assertThat(untagged.getEvidenceSentence()).isNull();
+            assertThat(untagged.getEvidencePages()).isNull();
+        }
+
+        @Test
+        void 쪽_정보가_없는_근거는_빈_목록으로_왕복한다() {
+            // DEV-628: md·txt 단계 경로는 쪽수가 없다 — 메타 없음(null)과 구분해 빈 목록으로 저장·복원한다
+            QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1",
+                    "md 폴더", List.of(new QuizCommand("q1", "a1", List.of("a1", "b", "c", "d"))
+                            .withReportMeta("topic-1", "concept-1", "근거", List.of()))).folder();
+            folderRepository.save(folder);
+            em.flush();
+            em.clear();
+
+            Quiz quiz = folderRepository.findById(folder.getId()).orElseThrow().getQuizzes().get(0);
+
+            assertThat(quiz.getEvidencePages()).isNotNull().isEmpty();
+        }
+
+        @Test
         void 조회한_폴더는_도메인_상태가_온전히_복원된다() {
             // given
             QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1",

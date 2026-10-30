@@ -4,6 +4,7 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import java.text.Normalizer;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -40,8 +41,14 @@ public class Content {
     private static final Pattern UNSAFE_NAME_CHARS = Pattern.compile("[^\\p{L}\\p{N} \\-_.()]");
 
     private static String sanitizeName(String name) {
-        String sanitized = UNSAFE_NAME_CHARS.matcher(name).replaceAll("_").strip();
+        String sanitized = UNSAFE_NAME_CHARS.matcher(toNfc(name)).replaceAll("_").strip();
         return sanitized.isEmpty() ? "untitled" : sanitized;
+    }
+
+    // macOS 파일명은 자모 분리형(NFD)으로 올라와 완성형(NFC) 검색어와 바이트가 달라 LIKE·equals 에 걸리지 않는다(DEV-674).
+    // 보이는 글자는 같으므로 저장·key 는 NFC 로 고정한다.
+    public static String toNfc(String name) {
+        return Normalizer.normalize(name, Normalizer.Form.NFC);
     }
 
 
@@ -50,10 +57,11 @@ public class Content {
         return newContent(contentId, memberId, sanitizeName(name), fileType, fileSize, url);
     }
 
-    // 노션 제목은 key에 쓰이지 않으므로(페이지 ID 사용) 표시용 원본을 그대로 보존한다 (DEV-293 결정 유지)
+    // 노션 제목은 key에 쓰이지 않으므로(페이지 ID 사용) 표시용 원본을 그대로 보존한다 (DEV-293 결정 유지).
+    // 정규형만 NFC 로 맞춘다 — 보이는 글자는 바뀌지 않는다.
     public static Content createFromNotion(String contentId, String memberId, String name, FileType fileType,
                                            long fileSize, String url, String notionPageId) {
-        Content content = newContent(contentId, memberId, name, fileType, fileSize, url);
+        Content content = newContent(contentId, memberId, toNfc(name), fileType, fileSize, url);
         content.notionPageId = notionPageId;
         return content;
     }

@@ -37,7 +37,7 @@ class SegmentSummarizerTest {
 
     private SegmentSummarizer summarizer(int maxInputTokens) {
         return new SegmentSummarizer(llmClient, StackedSummaryPrompts.realProvider(), new SyncTaskExecutor(),
-                new kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter(8), maxInputTokens, 0.5);
+                new kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter(8), maxInputTokens, 0.5);
     }
 
     @Test

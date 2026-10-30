@@ -16,7 +16,7 @@ import org.springframework.core.task.SyncTaskExecutor;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.review.generation.application.dto.PdfSplitPreviewResult;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceDocument;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceArtifact;
@@ -43,7 +43,7 @@ class SlicedPdfQuizGeneratorTest {
 
     private SlicedPdfQuizGenerator generator(int budget) {
         return new SlicedPdfQuizGenerator(slicing, store, llmClient, StackedSummaryPrompts.realProvider(),
-                new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8),
+                new SyncTaskExecutor(), new LlmConcurrencyLimiter(8),
                 new GenerationModels("gen-model", "title-model"), budget, 4_718_592L, 100);
     }
 

@@ -5,6 +5,8 @@ import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
 import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.review.generation.application.cluster.ClusterFileQuizGenerator;
+import kr.moondeuk.api.review.generation.application.staged.StagedProgress;
+import kr.moondeuk.api.review.generation.application.staged.StagedQuizGenerator;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.InvalidQuizChoicesException;
 import kr.moondeuk.api.content.repository.ContentRepository;
@@ -18,19 +20,29 @@ import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationMode;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationSucceededEvent;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration;
+import kr.moondeuk.api.review.topic.domain.Concept;
+import kr.moondeuk.api.review.topic.domain.ConceptRepository;
+import kr.moondeuk.api.review.topic.domain.Topic;
+import kr.moondeuk.api.review.topic.domain.TopicRepository;
+import kr.moondeuk.api.review.generation.repository.QuizGenerationJobProgressRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmFileTrace;
 import kr.moondeuk.api.push.application.PushRescheduler;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
@@ -43,6 +55,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.MDC;
 
@@ -53,9 +67,15 @@ import org.slf4j.MDC;
 public class QuizGenerationService {
 
     static final String MDC_JOB_ID = "jobId";
+    // 치명 오류(Error) 실패 문구(DEV-623) — 메모리 부족은 따로 구분해 DB 에서 사유를 찾을 수 있게 한다
+    // (OOM 직후엔 로그 송신 스레드가 죽어 로그가 끊길 수 있다)
+    static final String OUT_OF_MEMORY_MESSAGE = "서버 메모리가 부족해 생성하지 못했습니다. 잠시 후 다시 시도해 주세요.";
+    static final String FATAL_ERROR_MESSAGE = "서버 오류로 생성하지 못했습니다. 잠시 후 다시 시도해 주세요.";
 
     private final QuizGenerationJobRepository jobRepository;
     private final QuizFolderRepository folderRepository;
+    private final TopicRepository topicRepository;
+    private final ConceptRepository conceptRepository;
     private final ContentRepository contentRepository;
     private final NotionImageRepository notionImageRepository;
     private final LlmClient llmClient;
@@ -72,15 +92,22 @@ public class QuizGenerationService {
     private final ClusterFileQuizGenerator clusterGenerator;
     private final SlicedPdfQuizGenerator pdfGenerator;
     private final PdfTranscribeQuizGenerator pdfTranscribeGenerator;
+    private final StagedQuizGenerator stagedGenerator;
     private final MeterRegistry meterRegistry;
     private final PushRescheduler pushRescheduler;
     private final TaskExecutor executor;
-    private final BedrockConcurrencyLimiter limiter;
+    private final LlmConcurrencyLimiter limiter;
     private final LlmFileTrace fileTrace;
     private final FolderTitleGenerator titleGenerator;
+    // 진행률 전용 저장(DEV-655) — 마지막 저장값보다 progressSaveStep 이상 오를 때만 쓴다
+    private final QuizGenerationJobProgressRepository progressRepository;
+    private final ApplicationEventPublisher eventPublisher;
+    private final int progressSaveStep;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
+                                 TopicRepository topicRepository,
+                                 ConceptRepository conceptRepository,
                                  ContentRepository contentRepository,
                                  NotionImageRepository notionImageRepository,
                                  LlmClient llmClient,
@@ -91,15 +118,22 @@ public class QuizGenerationService {
                                  ClusterFileQuizGenerator clusterGenerator,
                                  SlicedPdfQuizGenerator pdfGenerator,
                                  PdfTranscribeQuizGenerator pdfTranscribeGenerator,
+                                 StagedQuizGenerator stagedGenerator,
                                  MeterRegistry meterRegistry,
                                  PushRescheduler pushRescheduler,
                                  @Qualifier("virtualTaskExecutor") TaskExecutor executor,
-                                 BedrockConcurrencyLimiter limiter,
+                                 LlmConcurrencyLimiter limiter,
                                  LlmFileTrace fileTrace,
                                  FolderTitleGenerator titleGenerator,
-                                 GenerationModels models) {
+                                 GenerationModels models,
+                                 QuizGenerationJobProgressRepository progressRepository,
+                                 ApplicationEventPublisher eventPublisher,
+                                 @Value("${app.review.generation.progress.save-step}") int progressSaveStep) {
         this.jobRepository = jobRepository;
+        this.eventPublisher = eventPublisher;
         this.folderRepository = folderRepository;
+        this.topicRepository = topicRepository;
+        this.conceptRepository = conceptRepository;
         this.contentRepository = contentRepository;
         this.notionImageRepository = notionImageRepository;
         this.llmClient = llmClient;
@@ -110,6 +144,7 @@ public class QuizGenerationService {
         this.clusterGenerator = clusterGenerator;
         this.pdfGenerator = pdfGenerator;
         this.pdfTranscribeGenerator = pdfTranscribeGenerator;
+        this.stagedGenerator = stagedGenerator;
         this.meterRegistry = meterRegistry;
         this.pushRescheduler = pushRescheduler;
         this.executor = executor;
@@ -117,6 +152,8 @@ public class QuizGenerationService {
         this.fileTrace = fileTrace;
         this.titleGenerator = titleGenerator;
         this.models = models;
+        this.progressRepository = progressRepository;
+        this.progressSaveStep = progressSaveStep;
         Gauge.builder("quiz.generation.jobs.active", activeJobs, AtomicInteger::get)
                 .description("진행 중인 퀴즈 생성 잡 수").register(meterRegistry);
     }
@@ -140,9 +177,19 @@ public class QuizGenerationService {
             log.warn("생성 대상 잡이 사라졌습니다: {}", jobId);
             return;
         }
+        AtomicBoolean settled = new AtomicBoolean();
         activeJobs.incrementAndGet();
         try {
-            generateJob(job, startNanos);
+            generateJob(job, startNanos, settled);
+        } catch (Throwable e) {
+            // 파일 Future 밖에서 난 오류는 join 이 CompletionException 으로 감싼다 — 원인으로 사유를 정하고,
+            // 정리 뒤 Error 는 벗겨서 던진다. @Async 미처리 예외 핸들러·Sentry 가 원래 Error 를 받는다(DEV-623)
+            Throwable cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+            settleIfUnsettled(job, settled, cause);
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw e;
         } finally {
             activeJobs.decrementAndGet();
             recordJobDuration(job, startNanos);
@@ -162,25 +209,83 @@ public class QuizGenerationService {
                 .record(Duration.ofNanos(System.nanoTime() - startNanos));
     }
 
-    private void generateJob(QuizGenerationJob job, long startNanos) {
+    // 잡 안전망(DEV-623) — 파일·폴더 경계 밖으로 무엇이 새도(OOM 등 Error 포함) 잡을 RUNNING·미환불로 남기지 않는다.
+    // 예전엔 재기동 복구(SyncRecoveryRunner)까지 RUNNING 이었다(10/12 잡 32시간). 이미 정산한 잡은 건드리지 않아
+    // 이중 환불이 없고, 정리 자체가 실패해도 원래 오류를 가리지 않는다(suppressed 로 붙인다).
+    private void settleIfUnsettled(QuizGenerationJob job, AtomicBoolean settled, Throwable cause) {
+        if (settled.get()) {
+            return;
+        }
+        log.error("퀴즈 생성 잡 비정상 종료 — 실패로 정리하고 정산한다: {}", job.getId(), cause);
+        try {
+            boolean failedHere = false;
+            synchronized (job) {
+                if (job.getStatus() == QuizGenerationStatus.PENDING
+                        || job.getStatus() == QuizGenerationStatus.RUNNING) {
+                    job.fail(QuizGenerationFailureCode.from(cause), failureMessageOf(cause));
+                    failedHere = true;
+                }
+                jobRepository.save(job);
+            }
+            if (failedHere) {
+                recordFailure(job);
+            }
+            settle(job, refundOf(job), settled);
+        } catch (Throwable cleanup) {
+            cause.addSuppressed(cleanup);
+            log.error("퀴즈 생성 잡 실패 정리 실패: {}", job.getId(), cleanup);
+        }
+    }
+
+    // 정산은 잡당 한 번 — 호출 전에 표시해 정산이 던져도 안전망이 다시 환불하지 않는다
+    private void settle(QuizGenerationJob job, int refundCredits, AtomicBoolean settled) {
+        settled.set(true);
+        generationBillingService.settle(job.getMemberId(), job.getId(), refundCredits);
+    }
+
+    // 성공이면 실패 파일분만, 아니면 선차감 전량
+    private static int refundOf(QuizGenerationJob job) {
+        return job.getStatus() == QuizGenerationStatus.SUCCEEDED ? job.refundableCredits() : job.totalCredits();
+    }
+
+    // 실패 문구 — 사용자에게 표시된다. Error 는 원문("Java heap space") 대신 고정 문구(위 상수)로 남긴다(DEV-623)
+    private static String failureMessageOf(Throwable e) {
+        if (e instanceof OutOfMemoryError) {
+            return OUT_OF_MEMORY_MESSAGE;
+        }
+        if (e instanceof Error) {
+            return FATAL_ERROR_MESSAGE;
+        }
+        return e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.";
+    }
+
+    private void generateJob(QuizGenerationJob job, long startNanos, AtomicBoolean settled) {
         String jobId = job.getId();
         job.run();
         jobRepository.save(job);
 
         // 파일별로 독립 시도 — 하나가 실패해도 나머지는 계속 (부분 실패 정책).
         // 파일들은 가상 스레드로 동시에 처리한다 — 폴더 생성 시간이 파일 시간의 합이 아니라 가장 느린 파일 하나가 된다.
-        // 동시 실행 상한은 따로 두지 않고 LLM 리프 호출의 BedrockConcurrencyLimiter 하나로 묶는다(2026-09-30 결정).
+        // 동시 실행 상한은 따로 두지 않고 LLM 리프 호출의 LlmConcurrencyLimiter 하나로 묶는다(2026-09-30 결정).
         // 각 파일 결과는 끝나는 즉시 잡에 반영·저장돼 폴링하는 앱이 progress 를 실시간으로 본다.
         // join 은 파일 순서대로 — 어느 파일이 먼저 끝나든 폴더 문항 순서·소스 태깅은 순차 처리와 같다.
+        // 진행률 마지막 저장값(DEV-655) — 전용 저장과 파일 종료 저장이 함께 갱신한다(job 잠금 안)
+        AtomicInteger savedProgress = new AtomicInteger(job.getProgress());
         List<CompletableFuture<FileOutcome>> futures = job.getFiles().stream()
                 .map(file -> CompletableFuture
-                        .supplyAsync(() -> processFile(job, file), executor)
+                        .supplyAsync(() -> processFile(job, file, savedProgress), executor)
                         .thenApply(outcome -> {
-                            applyOutcome(job, outcome);
+                            applyOutcome(job, outcome, savedProgress);
                             return outcome;
                         }))
                 .toList();
         List<FileOutcome> outcomes = futures.stream().map(CompletableFuture::join).toList();
+        // 파일 경계에서 받은 Error(OOM 등) — 잡 정리·정산을 끝낸 뒤 다시 던진다(DEV-623)
+        Error fatal = outcomes.stream()
+                .map(FileOutcome::failure)
+                .filter(Error.class::isInstance)
+                .map(Error.class::cast)
+                .findFirst().orElse(null);
 
         boolean anyNotion = false;
         List<QuizCommand> commands = new ArrayList<>();
@@ -201,7 +306,8 @@ public class QuizGenerationService {
             job.fail(job.overallFailureCode(), overallFailureMessage(job));
             jobRepository.save(job);
             recordFailure(job);
-            generationBillingService.settle(job.getMemberId(), job.getId(), job.getFiles().size(), 0);
+            settle(job, job.totalCredits(), settled);
+            throwIfFatal(fatal);
             return;
         }
 
@@ -221,6 +327,9 @@ public class QuizGenerationService {
             }
             QuizFolder folder = QuizFolder.create(job.getMemberId(), job.getFolderName(),
                     sources, commands).folder();
+            // 주제·개념을 폴더(퀴즈)보다 먼저 저장한다 — 퀴즈가 topic_id·concept_id 를 가리킨다. 폴더 저장이 실패하면
+            // 읽히지 않는 고아 주제만 남지만, 반대 순서면 없는 주제를 가리키는 퀴즈가 남는다(DEV-627, 트랜잭션 없음은 기존과 같다)
+            saveTopics(folder.getId(), outcomes);
             folderRepository.save(folder);
             reviewCardService.initializeCards(
                     folder.getQuizzes().stream().map(Quiz::getId).toList(), Instant.now());
@@ -232,29 +341,50 @@ public class QuizGenerationService {
                     durationSeconds, sourceType);
             // 새 카드는 즉시 due — 앱이 죽어 있어도 다음 발사 틱에 푸시로 잠금화면을 깨운다 (DEV-528)
             pushRescheduler.scheduleImmediate(job.getMemberId());
-        } catch (Exception e) {
+        } catch (Throwable e) {
             log.error("퀴즈 폴더 생성 실패: {}", jobId, e);
-            job.fail(QuizGenerationFailureCode.from(e),
-                    e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
+            job.fail(QuizGenerationFailureCode.from(e), failureMessageOf(e));
             recordFailure(job);
+            if (fatal == null && e instanceof Error error) {
+                fatal = error;
+            }
         }
         jobRepository.save(job);
-        // 정산 — 실패 파일분을 차감된 버킷으로 환불한다. 잡 상태 저장 후 수행해
-        // 정산 실패가 잡 결과를 깨지 않게 한다.
-        generationBillingService.settle(job.getMemberId(), job.getId(), job.getFiles().size(),
-                job.getStatus() == QuizGenerationStatus.SUCCEEDED ? job.succeededFileIds().size() : 0);
+        // 완료 문구 푸시(DEV-634) — 성공이 저장된 뒤 한 번만 알린다
+        // 푸시는 부가 기능이다 — 발행이 던져도 아래 정산을 건너뛰지 않게 삼킨다
+        if (job.getStatus() == QuizGenerationStatus.SUCCEEDED) {
+            try {
+                eventPublisher.publishEvent(new QuizGenerationSucceededEvent(job.getId(), job.getMemberId(),
+                        job.getFolderId(), job.getFolderName(), QuizGenerationMode.GENERATE));
+            } catch (Exception e) {
+                log.error("생성 완료 사건 발행 실패: jobId={}", job.getId(), e);
+            }
+        }
+        // 정산 — 실패 파일분 크레딧을 차감된 버킷으로 환불한다. 잡 상태 저장 후 수행해
+        // 정산 실패가 잡 결과를 깨지 않게 한다. 폴더 생성 실패(전체 실패)면 전량 환불.
+        settle(job, refundOf(job), settled);
+        throwIfFatal(fatal);
+    }
+
+    private static void throwIfFatal(Error fatal) {
+        if (fatal != null) {
+            throw fatal;
+        }
     }
 
     // 파일 하나의 처리 결과. 실패도 예외가 아니라 값으로 돌려준다 — Future 안에서 예외가 나면 CompletionException 으로
     // 감싸여 thenApply 콜백(잡 반영)을 건너뛰기 때문에, 부분 실패 정책을 지키려면 여기서 받아 둬야 한다.
-    private record FileOutcome(String fileId, Content content, List<QuizCommand> commands, Exception failure) {
+    // topics 는 단계 경로(STAGED)의 청크=주제 구조 — 다른 경로는 빈 목록(DEV-627)
+    // failure 는 Throwable — 파일 하나의 OOM 등 Error 도 그 파일 실패로 받아 다른 파일 결과를 살린다(DEV-623)
+    private record FileOutcome(String fileId, Content content, List<QuizCommand> commands,
+                               List<StagedGeneration.Topic> topics, Throwable failure) {
 
-        static FileOutcome success(Content content, List<QuizCommand> commands) {
-            return new FileOutcome(content.getId(), content, commands, null);
+        static FileOutcome success(Content content, RouteResult result) {
+            return new FileOutcome(content.getId(), content, result.commands(), result.topics(), null);
         }
 
-        static FileOutcome failure(String fileId, Exception failure) {
-            return new FileOutcome(fileId, null, List.of(), failure);
+        static FileOutcome failure(String fileId, Throwable failure) {
+            return new FileOutcome(fileId, null, List.of(), List.of(), failure);
         }
 
         boolean succeeded() {
@@ -266,12 +396,33 @@ public class QuizGenerationService {
     // 가상 스레드에서 실행되지만 mdcTaskDecorator 가 제출 시점의 jobId 를 복사해 로그 문맥은 유지된다.
     // 파일 하나의 LLM 호출(개념 추출·요약·전사·문제 생성)을 Langfuse 트레이스 하나로 묶는다 — 파일별 비용·실패를
     // 한곳에서 본다(DEV-583). 실패는 아래에서 삼켜 FileOutcome 으로 돌려주므로 트레이스에는 따로 실패 코드를 남긴다.
-    private FileOutcome processFile(QuizGenerationJob job, QuizGenerationJob.JobFile file) {
+    private FileOutcome processFile(QuizGenerationJob job, QuizGenerationJob.JobFile file,
+                                    AtomicInteger savedProgress) {
+        StagedProgress progress = new StagedProgress(
+                percent -> reportProgress(job, file.getFileId(), percent, savedProgress));
         return fileTrace.inFileTrace(job.getId(), job.getMemberId(), file.getFileId(),
-                () -> generateFile(job.getId(), file));
+                () -> generateFile(job.getId(), file, progress));
     }
 
-    private FileOutcome generateFile(String jobId, QuizGenerationJob.JobFile file) {
+    // 파일 진행률 신호를 잡에 반영하고, 마지막 저장값보다 progressSaveStep 이상 오르면 진행률만 저장한다(DEV-655).
+    // 저장 실패는 진행률 표시만 늦을 뿐이라 생성을 멈추지 않는다 — 파일 종료 저장(applyOutcome)이 이어서 따라잡는다
+    private void reportProgress(QuizGenerationJob job, String fileId, int percent, AtomicInteger savedProgress) {
+        synchronized (job) {
+            job.fileProgressed(fileId, percent);
+            int progress = job.getProgress();
+            if (progress - savedProgress.get() < progressSaveStep) {
+                return;
+            }
+            try {
+                progressRepository.raiseProgress(job.getId(), progress);
+                savedProgress.set(progress);
+            } catch (RuntimeException e) {
+                log.warn("잡 진행률 저장 실패 [job={}, progress={}]", job.getId(), progress, e);
+            }
+        }
+    }
+
+    private FileOutcome generateFile(String jobId, QuizGenerationJob.JobFile file, StagedProgress progress) {
         long startNanos = System.nanoTime();
         String routeTag = "unknown";
         String fileTypeTag = "unknown";
@@ -288,12 +439,13 @@ public class QuizGenerationService {
             fileTrace.tagRoute(route.name(), content.getFileType().name());
             log.info("퀴즈 생성 경로 [job={}, file={}, type={}, route={}]", jobId, file.getFileId(),
                     content.getFileType(), route);
-            List<QuizCommand> commands = generateByRoute(route, content).stream()
+            RouteResult generated = generateByRoute(route, content, progress);
+            List<QuizCommand> commands = generated.commands().stream()
                     .map(command -> command.withSource(content.getId(), content.getName(), sourceTypeOf(content)))
                     .toList();
             recordFileDuration(startNanos, "succeeded", routeTag, fileTypeTag);
-            return FileOutcome.success(content, commands);
-        } catch (Exception e) {
+            return FileOutcome.success(content, new RouteResult(commands, generated.topics()));
+        } catch (Throwable e) {
             log.error("파일 퀴즈 생성 실패: job={}, file={}", jobId, file.getFileId(), e);
             fileTrace.tagFailure(QuizGenerationFailureCode.from(e).name());
             recordFileDuration(startNanos, "failed", routeTag, fileTypeTag);
@@ -314,16 +466,16 @@ public class QuizGenerationService {
 
     // 파일 결과를 잡에 반영하고 저장한다. 여러 가상 스레드가 같은 잡 객체를 바꾸고 저장하므로 잡 객체로 직렬화한다 —
     // 저장이 findById 후 갱신이라 락 없이는 늦게 저장한 스레드가 먼저 반영된 파일 결과를 덮어쓴다.
-    private void applyOutcome(QuizGenerationJob job, FileOutcome outcome) {
+    private void applyOutcome(QuizGenerationJob job, FileOutcome outcome, AtomicInteger savedProgress) {
         synchronized (job) {
             if (outcome.succeeded()) {
                 job.fileSucceeded(outcome.fileId());
             } else {
-                Exception e = outcome.failure();
-                job.fileFailed(outcome.fileId(), QuizGenerationFailureCode.from(e),
-                        e.getMessage() != null ? e.getMessage() : "퀴즈 생성에 실패했습니다.");
+                Throwable e = outcome.failure();
+                job.fileFailed(outcome.fileId(), QuizGenerationFailureCode.from(e), failureMessageOf(e));
             }
             jobRepository.save(job);
+            savedProgress.set(job.getProgress());
         }
     }
 
@@ -348,19 +500,58 @@ public class QuizGenerationService {
     // 라우터가 정한 경로로 파일 하나의 커맨드를 만든다 — 예외는 파일 실패 정책이 받는다 (DEV-422)
     // 세마포어는 LLM 리프 호출에서만 잡는다. 파일 처리 전체를 감싸면 안에서 다시 퍼밋을 잡는 CLUSTER·PDF 경로와
     // 중첩되어 바깥이 퍼밋을 전부 쥔 채 안쪽을 기다리는 데드락이 난다. WHOLE_FILE 은 리프가 이 호출 자체라 여기서 잡는다.
-    private List<QuizCommand> generateByRoute(GenerationRoute route, Content content) {
+    // 진행률은 단계 경로만 신호를 보낸다 — 다른 경로는 파일 종료 때만 오른다 (DEV-655)
+    private RouteResult generateByRoute(GenerationRoute route, Content content, StagedProgress progress) {
         return switch (route) {
-            case WHOLE_FILE -> limiter.run(() -> llmClient.generateQuizCommands(models.generation(), quizSource(content), ""));
+            case WHOLE_FILE -> RouteResult.of(limiter.run(() -> llmClient.generateQuizCommands(models.generation(),
+                    quizSource(content), "")));
             case CLUSTER -> {
                 logDroppedNotionImages(content);
-                yield clusterGenerator.generate(content);
+                yield RouteResult.of(clusterGenerator.generate(content));
             }
-            case PDF_SLICES -> pdfGenerator.generate(content);
-            case PDF_TRANSCRIBE -> pdfTranscribeGenerator.generate(content);
+            case PDF_SLICES -> RouteResult.of(pdfGenerator.generate(content));
+            case PDF_TRANSCRIBE -> RouteResult.of(pdfTranscribeGenerator.generate(content));
+            // 단계 경로만 청크=주제 구조를 함께 돌려준다 — 퀴즈는 주제·개념 ID 를 태깅한 채 펼쳐지고, 구조는 폴더와 함께 저장된다
+            case STAGED -> {
+                logDroppedNotionImages(content);
+                StagedGeneration generation = stagedGenerator.generate(content, progress);
+                yield new RouteResult(generation.quizzes(), generation.topics());
+            }
         };
     }
 
-    // 클러스터 경로는 텍스트만 태우므로 노션에서 이관한 이미지는 버려진다(이미지→텍스트 정규화는 후속 티켓).
+    // 경로 하나의 생성 결과 — 커맨드와(단계 경로만) 주제 구조
+    private record RouteResult(List<QuizCommand> commands, List<StagedGeneration.Topic> topics) {
+        static RouteResult of(List<QuizCommand> commands) {
+            return new RouteResult(commands, List.of());
+        }
+    }
+
+    // 단계 경로의 청크=topic, 개념=concept 저장(DEV-626 스키마). ID 는 생성기가 미리 정한 것 — 퀴즈가 이미 그 ID 를 가리킨다.
+    // 지식 유형은 트랙 라우터(DEV-630) 전까지 FACT 고정. 주제가 없는 잡(다른 경로)은 아무것도 쓰지 않는다
+    private void saveTopics(String folderId, List<FileOutcome> outcomes) {
+        Instant now = Instant.now();
+        List<Topic> topics = new ArrayList<>();
+        List<Concept> concepts = new ArrayList<>();
+        for (FileOutcome outcome : outcomes) {
+            for (StagedGeneration.Topic topic : outcome.topics()) {
+                topics.add(Topic.createWithId(topic.id(), folderId, outcome.fileId(), topic.seq(), topic.title(),
+                        topic.sourceText(), topic.knowledgeType(), now));
+                for (StagedGeneration.TopicConcept concept : topic.concepts()) {
+                    concepts.add(Concept.createWithId(concept.id(), topic.id(), concept.name(), concept.definition(),
+                            now));
+                }
+            }
+        }
+        if (topics.isEmpty()) {
+            return;
+        }
+        topicRepository.saveAll(topics);
+        conceptRepository.saveAll(concepts);
+        log.info("단계 주제 저장 [folder={}, topics={}, concepts={}]", folderId, topics.size(), concepts.size());
+    }
+
+    // 클러스터·단계 경로는 텍스트만 태우므로 노션에서 이관한 이미지는 버려진다(이미지→텍스트 정규화는 후속 티켓).
     // 몇 장이 빠졌는지 남겨 "노션 문서인데 문항이 부실하다"는 제보를 추적할 수 있게 한다 (DEV-422)
     private void logDroppedNotionImages(Content content) {
         if (!content.isFromNotion()) {

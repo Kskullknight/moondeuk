@@ -15,6 +15,8 @@ import kr.moondeuk.api.credit.domain.repository.MemberCreditRepository;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
+import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -35,8 +37,8 @@ class SyncRecoveryRunnerTest {
     private static GenerationBillingService billingServiceWith(InMemoryCreditRepository creditRepo,
                                                                InMemoryTransactionRepository txRepo) {
         SubscriptionService subscriptionService = mock(SubscriptionService.class);
-        // 구독 중 — 구독 크레딧이 차감 시점 안전망에 소멸되지 않는다
-        when(subscriptionService.isPremium(org.mockito.ArgumentMatchers.anyString())).thenReturn(true);
+        // 무료 회원 — 프리미엄은 무차감(2026-10 개편)이라 선차감·환불 흐름을 보려면 무료여야 한다
+        when(subscriptionService.isPremium(org.mockito.ArgumentMatchers.anyString())).thenReturn(false);
         CreditService creditService = new CreditService(creditRepo, txRepo);
         return new GenerationBillingService(subscriptionService, creditService);
     }
@@ -54,7 +56,7 @@ class SyncRecoveryRunnerTest {
             NotionConnection idle = repository.save(
                     NotionConnection.connect("member-1", "ws-2", "워크스페이스2", "bot-2", "token-2"));
             GenerationBillingService billing = billingServiceWith(new InMemoryCreditRepository(), new InMemoryTransactionRepository());
-            SyncRecoveryRunner runner = new SyncRecoveryRunner(repository, new InMemoryJobRepository(), billing);
+            SyncRecoveryRunner runner = new SyncRecoveryRunner(repository, new InMemoryJobRepository(), billing, new NoOpFolderRepository());
 
             // when
             runner.recover();
@@ -73,7 +75,7 @@ class SyncRecoveryRunnerTest {
             running.run();
             jobRepository.save(running);
             GenerationBillingService billing = billingServiceWith(new InMemoryCreditRepository(), new InMemoryTransactionRepository());
-            SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing);
+            SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing, new NoOpFolderRepository());
 
             // when
             runner.recover();
@@ -102,11 +104,11 @@ class SyncRecoveryRunnerTest {
             GenerationBillingService billing = billingServiceWith(creditRepo, txRepo);
             billing.charge("member-1", List.of(new JobCharge(job.getId(), 3)));
             assertThat(creditRepo.balancesOf("member-1")).isEqualTo(new CreditBalances(0, 3));
-            SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing);
+            SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing, new NoOpFolderRepository());
 
-            // when — 재기동 복구가 두 번 돌아도(정산 후 bulk-fail 전에 다시 죽은 경우)
+            // when — 재기동 복구가 두 번 돌아도(정산 후 bulk-fail 전에 다시 죽은 경우) — 전량(3크레딧) 재정산
             runner.recover();
-            billing.settle("member-1", job.getId(), 3, 0);
+            billing.settle("member-1", job.getId(), 3);
 
             // then — 잡 FAILED 정리
             assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
@@ -130,7 +132,7 @@ class SyncRecoveryRunnerTest {
             jobRepository.save(legacyJob);
 
             GenerationBillingService billing = billingServiceWith(creditRepo, txRepo);
-            SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing);
+            SyncRecoveryRunner runner = new SyncRecoveryRunner(new InMemoryConnectionRepository(), jobRepository, billing, new NoOpFolderRepository());
 
             // when
             runner.recover();
@@ -139,6 +141,47 @@ class SyncRecoveryRunnerTest {
             assertThat(creditRepo.balancesOf("member-1")).isEqualTo(new CreditBalances(0, 5));
             assertThat(txRepo.countByType(CreditTransactionType.GENERATION_REFUND)).isZero();
             assertThat(legacyJob.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+        }
+    }
+
+    // 재생성 선점 해제만 쓰는 대역 — 이 테스트의 잡은 전부 GENERATE 라 호출되지 않는다
+    static class NoOpFolderRepository implements QuizFolderRepository {
+
+        @Override
+        public QuizFolder save(QuizFolder folder) {
+            return folder;
+        }
+
+        @Override
+        public Optional<QuizFolder> findById(String folderId) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<QuizFolder> findAllByMemberId(String memberId) {
+            return List.of();
+        }
+
+        @Override
+        public void delete(QuizFolder folder) {
+        }
+
+        @Override
+        public RegenerationState regenerationState(String folderId) {
+            return new RegenerationState(null, null);
+        }
+
+        @Override
+        public boolean claimRegeneration(String folderId, String jobId, java.time.Instant reportCompletedAt) {
+            return false;
+        }
+
+        @Override
+        public void releaseRegeneration(String folderId, String jobId) {
+        }
+
+        @Override
+        public void markRegenerated(String folderId, java.time.Instant now) {
         }
     }
 
@@ -153,13 +196,35 @@ class SyncRecoveryRunnerTest {
         }
 
         @Override
+        public void deleteById(String jobId) {
+            store.remove(jobId);
+        }
+
+        @Override
         public Optional<QuizGenerationJob> findById(String jobId) {
             return Optional.ofNullable(store.get(jobId));
         }
 
         @Override
+        public int countFilesStartedSince(String memberId, java.time.Instant since) {
+            return store.values().stream()
+                    .filter(job -> job.getMemberId().equals(memberId))
+                    .mapToInt(job -> job.getFiles().size())
+                    .sum();
+        }
+
+        @Override
         public List<QuizGenerationJob> findAllUnfinished() {
             return store.values().stream()
+                    .filter(QuizGenerationJob::isUnfinished)
+                    .toList();
+        }
+
+        // 진행 중 동일 요청 중복 방지용 — 그 회원의 PENDING·RUNNING 잡
+        @Override
+        public List<QuizGenerationJob> findAllUnfinishedByMemberId(String memberId) {
+            return store.values().stream()
+                    .filter(job -> job.getMemberId().equals(memberId))
                     .filter(QuizGenerationJob::isUnfinished)
                     .toList();
         }

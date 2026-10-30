@@ -38,12 +38,12 @@ public class RestClientAppleAuthClient implements AppleAuthClient {
     }
 
     @Override
-    public Optional<String> exchangeRefreshToken(String authorizationCode) {
+    public Optional<String> exchangeRefreshToken(String authorizationCode, String clientId) {
         if (!isConfigured()) {
             return Optional.empty();
         }
         try {
-            MultiValueMap<String, String> form = baseForm();
+            MultiValueMap<String, String> form = baseForm(clientId);
             form.add("grant_type", "authorization_code");
             form.add("code", authorizationCode);
             JsonNode body = restClient.post()
@@ -61,12 +61,12 @@ public class RestClientAppleAuthClient implements AppleAuthClient {
     }
 
     @Override
-    public void revoke(String refreshToken) {
+    public void revoke(String refreshToken, String clientId) {
         if (!isConfigured()) {
             return;
         }
         try {
-            MultiValueMap<String, String> form = baseForm();
+            MultiValueMap<String, String> form = baseForm(clientId);
             form.add("token", refreshToken);
             form.add("token_type_hint", "refresh_token");
             restClient.post()
@@ -84,10 +84,12 @@ public class RestClientAppleAuthClient implements AppleAuthClient {
         return apple.revoke() != null && apple.revoke().isConfigured();
     }
 
-    private MultiValueMap<String, String> baseForm() {
+    // 애플은 code·refresh token 을 발급한 client_id 로만 교환·revoke 를 받는다 — 웹 로그인 코드는 서비스 ID 여야 한다
+    private MultiValueMap<String, String> baseForm(String clientId) {
+        String effectiveClientId = clientId != null ? clientId : apple.primaryClientId();
         MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
-        form.add("client_id", apple.primaryClientId());
-        form.add("client_secret", clientSecretGenerator.generate());
+        form.add("client_id", effectiveClientId);
+        form.add("client_secret", clientSecretGenerator.generate(effectiveClientId));
         return form;
     }
 }

@@ -57,11 +57,18 @@ public class AuthService {
     @Transactional
     public LoginResult login(LoginProvider provider, String idToken, String agreedTermsVersion,
                              String appleAuthorizationCode) {
+        return login(provider, idToken, agreedTermsVersion, appleAuthorizationCode, null);
+    }
+
+    // nonce: 애플 웹 로그인(Android, DEV-677)이 보내는 nonce 원문 — 검증은 프로바이더별 검증기가 한다
+    @Transactional
+    public LoginResult login(LoginProvider provider, String idToken, String agreedTermsVersion,
+                             String appleAuthorizationCode, String nonce) {
         IdTokenVerifier verifier = verifiers.get(provider);
         if (verifier == null) {
             throw new UnsupportedLoginProviderException(provider);
         }
-        VerifiedIdToken verified = verifier.verify(idToken);
+        VerifiedIdToken verified = verifier.verify(idToken, nonce);
 
         Member member = memberRepository
                 .findByProviderAndExternalSubject(provider, verified.subject())
@@ -69,7 +76,7 @@ public class AuthService {
                 .orElseGet(() -> registerNewMember(provider, verified, agreedTermsVersion));
 
         if (provider == LoginProvider.APPLE && appleAuthorizationCode != null) {
-            archiveAppleRefreshToken(member, appleAuthorizationCode);
+            archiveAppleRefreshToken(member, appleAuthorizationCode, verified.clientId());
         }
 
         return new LoginResult(
@@ -96,10 +103,11 @@ public class AuthService {
     }
 
     // authorization code는 5분 만료라 로그인 시점에만 교환 가능 — 탈퇴 시 애플 연결 해제에 쓴다 (DEV-448)
-    private void archiveAppleRefreshToken(Member member, String authorizationCode) {
-        appleAuthClient.exchangeRefreshToken(authorizationCode)
+    // 교환·revoke 는 토큰이 발급된 client_id 로 해야 해 함께 보관한다 (DEV-677)
+    private void archiveAppleRefreshToken(Member member, String authorizationCode, String clientId) {
+        appleAuthClient.exchangeRefreshToken(authorizationCode, clientId)
                 .ifPresent(refreshToken -> appleCredentialRepository.save(
-                        AppleCredential.archive(member.getMemberId(), refreshToken)));
+                        AppleCredential.archive(member.getMemberId(), refreshToken, clientId)));
     }
 
     private Member syncEmail(Member member, VerifiedIdToken verified) {

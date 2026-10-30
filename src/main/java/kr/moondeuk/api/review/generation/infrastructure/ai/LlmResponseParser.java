@@ -33,6 +33,7 @@ public class LlmResponseParser {
     static final int CHOICE_COUNT = 4;
     // 전사 페이지 구분자(DEV-597) — 모델이 아니라 파서가 전사됨 페이지 앞마다 붙인다
     static final String PAGE_DELIMITER = "<<<PAGE>>>";
+    private static final Pattern PAGE_SPLIT = Pattern.compile("(?m)^" + Pattern.quote(PAGE_DELIMITER) + "[ \\t]*\\r?\\n?");
     private static final Set<String> TRANSCRIPTION_STATES = Set.of("SUCCESS", "UNREADABLE", "NO_CONTENT");
     // "content" 키 뒤 문자열 값 — 닫는 따옴표 또는 입력 끝(절단)까지. 끝에 홀로 남은 \ 도 잡아 trimDanglingEscape 가 처리한다.
     // 값 본문은 `[^"\\]*+(?:\\.[^"\\]*+)*+` 꼴(unrolled loop + possessive) — `(?:[^"\\]|\\.)*` 는 Java 정규식이 글자마다 재귀해
@@ -124,8 +125,30 @@ public class LlmResponseParser {
 
     // 전사(DEV-597) 결과 — text 는 전사됨 페이지를 구분자와 함께 이은 학습 소스, 나머지는 관측(로그·스팬 태그)용 개수.
     // pageCount 는 응답 항목 수(폴백이면 뽑아낸 content 값 수), fallback 은 JSON 이 깨졌거나 최상위 구조가 어긋나 content 만 뽑았는지.
+    // pages 는 text 에 이어 붙인 전사됨 페이지와 그 응답 위치 — 워크벤치가 창 시작 페이지에 더해 실제 쪽수를 붙인다(text 는 그대로).
     public record ParsedTranscription(String text, int pageCount, int unreadableCount, int noContentCount,
-                                      int emptySuccessCount, int invalidCount, boolean fallback) {
+                                      int emptySuccessCount, int invalidCount, boolean fallback,
+                                      List<TranscribedPage> pages) {
+        public ParsedTranscription {
+            pages = pages == null ? List.of() : List.copyOf(pages);
+        }
+
+        public static ParsedTranscription empty() {
+            return new ParsedTranscription("", 0, 0, 0, 0, 0, false, List.of());
+        }
+    }
+
+    // 전사됨 페이지 하나 — position 은 첨부 PDF 안 1-base 페이지 번호. 응답 항목에 page 가 있고 믿을 만하면 그 값, 아니면 응답 pages 배열
+    // 안 위치(판독 불가·빈 페이지 항목도 센다 — 모델이 항목 자체를 빼먹으면 밀린다). 폴백이면 뽑아낸 content 값 순서
+    public record TranscribedPage(int position, String content) {
+    }
+
+    // 워크벤치 전사 결과 — pages 는 전사됨 페이지, entries 는 응답 항목 수(판독 불가·빈 페이지 포함, 모르면 -1). 첨부한 페이지 수보다
+    // entries 가 적으면 모델이 페이지를 통째로 건너뛴 것이라 쪽수를 믿을 수 없다(호출자가 쪽별로 다시 전사한다)
+    public record TranscribedDocument(List<TranscribedPage> pages, int entries) {
+        public TranscribedDocument {
+            pages = pages == null ? List.of() : List.copyOf(pages);
+        }
     }
 
     // 전사(DEV-597) JSON {pages:[{state, content}]} → 전사됨(SUCCESS) 페이지만 PAGE_DELIMITER 를 붙여 빈 줄로 잇는다.
@@ -143,12 +166,17 @@ public class LlmResponseParser {
             return fallbackTranscription(json, finishReason, "structure");
         }
 
-        List<String> contents = new ArrayList<>();
+        List<TranscribedPage> contents = new ArrayList<>();
         int unreadable = 0;
         int noContent = 0;
         int emptySuccess = 0;
         int invalid = 0;
+        int position = 0;
+        List<Integer> declared = new ArrayList<>();
         for (JsonNode page : pages) {
+            position++;
+            JsonNode number = page.get("page");
+            declared.add(number != null && number.isIntegralNumber() ? number.intValue() : null);
             JsonNode state = page.get("state");
             JsonNode content = page.get("content");
             if (!page.isObject() || state == null || !state.isTextual() || !TRANSCRIPTION_STATES.contains(state.asText())
@@ -163,7 +191,7 @@ public class LlmResponseParser {
                     if (content.asText().isBlank()) {
                         emptySuccess++;
                     } else {
-                        contents.add(content.asText());
+                        contents.add(new TranscribedPage(position, content.asText()));
                     }
                 }
             }
@@ -181,31 +209,61 @@ public class LlmResponseParser {
             log.warn("전사 응답 항목 구조 위반 제외 [invalid={}, pages={}]", invalid, pages.size());
         }
         return new ParsedTranscription(joinPages(contents), pages.size(), unreadable, noContent, emptySuccess,
-                invalid, false);
+                invalid, false, withDeclaredPages(contents, declared));
     }
 
     // 폴백 — "content" 키 뒤 문자열 값을 전부 뽑는다(닫는 따옴표 없이 끝난 마지막 값 포함). state 는 짝짓지 않는다:
     // 전사됨이 아니면 content 를 빈 문자열로 내도록 지시하므로 빈 값을 버리는 것으로 갈음한다. 원문은 로그에 남기지 않는다(NFR-06).
     private ParsedTranscription fallbackTranscription(String json, String finishReason, String cause) {
         Matcher matcher = TRANSCRIPTION_CONTENT.matcher(json);
-        List<String> contents = new ArrayList<>();
+        List<TranscribedPage> contents = new ArrayList<>();
         int extracted = 0;
         while (matcher.find()) {
             extracted++;
             String content = unescapeJsonString(trimDanglingEscape(matcher.group(1)));
             if (!content.isBlank()) {
-                contents.add(content);
+                contents.add(new TranscribedPage(extracted, content));
             }
         }
         log.warn("전사 응답 JSON 파싱 실패, content 추출 폴백 [사유: {}, 중단 사유: {}, 응답 길이: {}, 추출 수: {}]",
                 cause, finishReason, json.length(), extracted);
-        return new ParsedTranscription(joinPages(contents), extracted, 0, 0, 0, 0, true);
+        return new ParsedTranscription(joinPages(contents), extracted, 0, 0, 0, 0, true, contents);
     }
 
-    private static String joinPages(List<String> contents) {
+    private static String joinPages(List<TranscribedPage> contents) {
         return contents.stream()
-                .map(content -> PAGE_DELIMITER + "\n" + content)
+                .map(page -> PAGE_DELIMITER + "\n" + page.content())
                 .collect(Collectors.joining("\n\n"));
+    }
+
+    // 항목마다 page(첨부 PDF 안 번호, TRANSCRIPTION_PAGED_SCHEMA)가 있으면 위치 대신 그 번호를 쓴다 — 모델이 빈 페이지 항목을 빼먹어도
+    // 쪽수가 밀리지 않는다. 하나라도 없거나 1 미만이거나 증가하지 않으면 믿지 않고 응답 위치를 그대로 쓴다
+    private static List<TranscribedPage> withDeclaredPages(List<TranscribedPage> contents, List<Integer> declared) {
+        int previous = 0;
+        for (Integer page : declared) {
+            if (page == null || page <= previous) {
+                return contents;
+            }
+            previous = page;
+        }
+        return contents.stream()
+                .map(page -> new TranscribedPage(declared.get(page.position() - 1), page.content()))
+                .toList();
+    }
+
+    // transcribeDocument 결과(text)를 다시 페이지로 — 구분자 순서를 위치로 쓴다(빠진 페이지 위치는 알 수 없다). 구분자가 없으면
+    // 전체가 1쪽. LlmClient 기본 구현(전사본만 돌려주는 클라이언트)용
+    public static List<TranscribedPage> pagesOf(String text) {
+        if (text == null || text.isBlank()) {
+            return List.of();
+        }
+        List<TranscribedPage> pages = new ArrayList<>();
+        for (String part : PAGE_SPLIT.split(text, -1)) {
+            if (!part.isBlank()) {
+                pages.add(new TranscribedPage(pages.size() + 1, part.strip()));
+            }
+        }
+        return List.copyOf(pages);
     }
 
     // 잘린 값이 미완성 이스케이프(홀로 남은 역슬래시 또는 16진 4자리가 덜 온 유니코드 이스케이프)로 끝나면 그 조각만 잘라낸다

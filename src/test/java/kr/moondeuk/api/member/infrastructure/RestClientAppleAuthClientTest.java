@@ -72,7 +72,7 @@ class RestClientAppleAuthClientTest {
 
     @Test
     void authorization_code를_refresh_token으로_교환한다() {
-        Optional<String> token = client.exchangeRefreshToken("auth-code-123");
+        Optional<String> token = client.exchangeRefreshToken("auth-code-123", null);
 
         assertThat(token).contains("apple-refresh-token");
         assertThat(tokenRequestBody.get())
@@ -86,12 +86,12 @@ class RestClientAppleAuthClientTest {
     void 교환_실패시_빈값을_반환하고_예외를_던지지_않는다() {
         tokenStatus.set(400);
 
-        assertThat(client.exchangeRefreshToken("bad-code")).isEmpty();
+        assertThat(client.exchangeRefreshToken("bad-code", null)).isEmpty();
     }
 
     @Test
     void refresh_token을_revoke한다() {
-        client.revoke("stored-refresh-token");
+        client.revoke("stored-refresh-token", null);
 
         assertThat(revokeRequestBody.get())
                 .contains("token=stored-refresh-token")
@@ -100,20 +100,35 @@ class RestClientAppleAuthClientTest {
     }
 
     @Test
+    void 웹_서비스_ID로_발급된_코드는_서비스_ID로_교환한다() {
+        // 애플은 code 를 발급한 client_id 로만 교환을 받는다 — 웹 로그인 코드를 번들 ID 로 보내면 invalid_client (DEV-677)
+        client.exchangeRefreshToken("web-code", "kr.moondeuk.signin");
+
+        assertThat(tokenRequestBody.get()).contains("client_id=kr.moondeuk.signin");
+    }
+
+    @Test
+    void 웹_서비스_ID로_보관된_토큰은_서비스_ID로_revoke한다() {
+        client.revoke("web-refresh-token", "kr.moondeuk.signin");
+
+        assertThat(revokeRequestBody.get()).contains("client_id=kr.moondeuk.signin");
+    }
+
+    @Test
     void 키_미설정이면_교환은_빈값_revoke는_무동작이다() {
         RestClientAppleAuthClient unconfigured = new RestClientAppleAuthClient(
                 new AppleClientSecretGenerator(properties(null)), properties(null), baseUrl);
 
         revokeRequestBody.set(null);
-        assertThat(unconfigured.exchangeRefreshToken("auth-code")).isEmpty();
-        unconfigured.revoke("token");
+        assertThat(unconfigured.exchangeRefreshToken("auth-code", null)).isEmpty();
+        unconfigured.revoke("token", null);
         assertThat(revokeRequestBody.get()).isNull();
     }
 
     static AuthProperties properties(AuthProperties.AppleRevokeProperties revoke) {
         return new AuthProperties(
                 null,
-                new AuthProperties.AppleProperties(List.of("kr.moondeuk.app"), null, revoke),
+                new AuthProperties.AppleProperties(List.of("kr.moondeuk.app"), null, null, revoke),
                 null, null, null);
     }
 

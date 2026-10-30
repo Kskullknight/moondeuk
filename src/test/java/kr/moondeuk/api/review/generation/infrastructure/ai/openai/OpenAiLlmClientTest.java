@@ -17,6 +17,7 @@ import kr.moondeuk.api.review.generation.application.dto.SegmentImportance;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.exception.OpenAiApiException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.GenerationRetry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata;
@@ -59,6 +60,8 @@ class OpenAiLlmClientTest {
     static final AtomicInteger slowRequests = new AtomicInteger();
     // 요청별 상태 코드 큐 — 비어 있으면 status 를 쓴다. 재시도(첫 요청 429 → 다음 200)를 흉내 낸다
     static final Deque<Integer> statusQueue = new ConcurrentLinkedDeque<>();
+    // 오류 응답에 실을 Retry-After 헤더 — null 이면 보내지 않는다 (DEV-610)
+    static final AtomicReference<String> retryAfterHeader = new AtomicReference<>();
     // 노션 이미지 첨부 상한 — 운영 ImageDeliveryConfig 기본과 같은 20장 (Bedrock 과 같은 상한을 공유)
     static final kr.moondeuk.api.content.domain.ImageDeliveryLimits LIMITS =
             new kr.moondeuk.api.content.domain.ImageDeliveryLimits(8000, 3_932_160L, 20);
@@ -84,6 +87,10 @@ class OpenAiLlmClientTest {
             lastBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             lastAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
             Integer queued = statusQueue.pollFirst();
+            String retryAfter = retryAfterHeader.get();
+            if (retryAfter != null) {
+                exchange.getResponseHeaders().add("Retry-After", retryAfter);
+            }
             respond(exchange, queued != null ? queued : status.get(),
                     responseBody.get().getBytes(StandardCharsets.UTF_8));
         });
@@ -133,14 +140,16 @@ class OpenAiLlmClientTest {
     }
 
     @AfterAll
-    static void stopServer() {
+    static void stopServer() throws IOException {
         server.stop(0);
+        OpenAiTestRestClients.closeAll();
     }
 
     @BeforeEach
     void setUp() {
         status.set(200);
         statusQueue.clear();
+        retryAfterHeader.set(null);
         slowRequests.set(0);
         lastBody.set(null);
         lastAuth.set(null);
@@ -160,13 +169,13 @@ class OpenAiLlmClientTest {
         return client("test-key", false, "low", retry);
     }
 
-    // RestClient 는 운영과 같은 OpenAiConfig(JDK HttpClient)로 만든다 — 기본 빌더는 클래스패스의 Apache HttpClient 5 를 골라
+    // RestClient 는 운영과 같은 OpenAiConfig 조립(Apache 풀, 자동 재시도 끔)으로 만든다 — 기본 빌더는 Apache 자동 재시도가 켜져
     // 429 를 스스로 1초 뒤 재요청하므로(HttpRequestRetryExec) GenerationRetry 검증이 가려진다
     private OpenAiLlmClient client(String apiKey, boolean captureContent, String reasoningEffort,
                                    GenerationRetry retry) {
         OpenAiProperties properties = new OpenAiProperties(apiKey, baseUrl, Duration.ofSeconds(5),
-                Duration.ofSeconds(5), 16384, reasoningEffort);
-        return new OpenAiLlmClient(new OpenAiConfig().openAiRestClient(properties), properties,
+                Duration.ofSeconds(5), 16384, reasoningEffort, null);
+        return new OpenAiLlmClient(OpenAiTestRestClients.create(properties), properties,
                 promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, captureContent, LIMITS, retry);
     }
 
@@ -330,6 +339,30 @@ class OpenAiLlmClientTest {
         assertThatThrownBy(() -> client().generateQuizCommandsFromMarkdown("openai:gpt-6.1-sol", "  \n", null))
                 .isInstanceOf(EmptyQuizSourceException.class);
         assertThat(requests.get()).isEqualTo(before);
+    }
+
+    @Test
+    void HTTP_429_의_Retry_After_헤더를_예외에_담는다() {
+        status.set(429);
+        retryAfterHeader.set("7");
+        responseBody.set("""
+                {"error": {"message": "Rate limit reached", "type": "rate_limit_error", "code": "rate_limit_exceeded"}}
+                """);
+
+        assertThatThrownBy(() -> client().summarize("openai:gpt-6-luna", "sys", "usr", 100))
+                .isInstanceOfSatisfying(OpenAiApiException.class,
+                        e -> assertThat(e.retryAfter()).contains(Duration.ofSeconds(7)));
+    }
+
+    @Test
+    void Retry_After_가_없으면_예외의_retryAfter_도_비어_있다() {
+        status.set(503);
+        responseBody.set("""
+                {"error": {"message": "overloaded", "type": "server_error", "code": "server_error"}}
+                """);
+
+        assertThatThrownBy(() -> client().summarize("openai:gpt-6-luna", "sys", "usr", 100))
+                .isInstanceOfSatisfying(OpenAiApiException.class, e -> assertThat(e.retryAfter()).isEmpty());
     }
 
     @Test
@@ -556,6 +589,28 @@ class OpenAiLlmClientTest {
     }
 
     @Test
+    void 구조화_호출은_넘긴_스키마_이름과_출력_상한으로_요청하고_응답_JSON_을_그대로_돌려준다() throws Exception {
+        responseBody.set(completed("{\"groups\":[{\"name\":\"PCB\",\"definition\":\"d\",\"members\":[1,3]}]}", 10, 20, 0));
+
+        String json = client().completeStructured("openai:gpt-6-luna", "sys", "usr", "concept_merge",
+                LlmSchemas.CONCEPT_MERGE_SCHEMA, 777);
+
+        assertThat(json).isEqualTo("{\"groups\":[{\"name\":\"PCB\",\"definition\":\"d\",\"members\":[1,3]}]}");
+        assertThat(body().get("text").get("format").get("name").asText()).isEqualTo("concept_merge");
+        assertThat(body().get("text").get("format").get("strict").asBoolean()).isTrue();
+        assertThat(body().get("max_output_tokens").asInt()).isEqualTo(777);
+    }
+
+    @Test
+    void 구조화_호출_응답에_텍스트가_없으면_종료_사유를_담은_파싱_예외() {
+        responseBody.set(incomplete("", "max_output_tokens"));
+
+        assertThatThrownBy(() -> client(NO_RETRY).completeStructured("openai:gpt-6-luna", "sys", "usr", "x",
+                LlmSchemas.CONCEPT_MERGE_SCHEMA, 10))
+                .isInstanceOf(QuizJsonParseException.class);
+    }
+
+    @Test
     void capture_content가_켜지면_prompt와_completion을_스팬에_남긴다() {
         responseBody.set(completed("요약문", 3, 4, 0));
 
@@ -620,12 +675,12 @@ class OpenAiLlmClientTest {
                 .count()).isEqualTo(0);
     }
 
-    // 읽기 타임아웃 0.3초짜리 클라이언트를 느린 스텁 경로(slow-body·slow-headers)에 붙인다 — 운영과 같은 OpenAiConfig(JDK HttpClient)
+    // 읽기 타임아웃 0.3초짜리 클라이언트를 느린 스텁 경로(slow-body·slow-headers)에 붙인다 — 운영과 같은 OpenAiConfig 조립(헤더 대기·본문 읽기 모두 readTimeout)
     private OpenAiLlmClient slowClient(String path, GenerationRetry retry) {
         String slowBase = baseUrl.replace("/v1", "/" + path);
         OpenAiProperties properties = new OpenAiProperties("test-key", slowBase, Duration.ofSeconds(5),
-                Duration.ofMillis(300), 16384, "low");
-        return new OpenAiLlmClient(new OpenAiConfig().openAiRestClient(properties), properties,
+                Duration.ofMillis(300), 16384, "low", null);
+        return new OpenAiLlmClient(OpenAiTestRestClients.create(properties), properties,
                 promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, false, LIMITS, retry);
     }
 

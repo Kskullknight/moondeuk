@@ -191,8 +191,10 @@ class CreditServiceTest {
         verify(creditRepository, never()).add(any(), any(), anyInt());
     }
 
+    // 2026-10 개편 — 프리미엄은 무차감이라 SPEND 행이 없는 환불이 정상 경로다(경고가 아니라 조용히 끝난다).
+    // 구독 크레딧 지급(renewSubscription)·소멸(expireSubscription)은 개편으로 삭제됐다.
     @Test
-    @DisplayName("환불 — 차감 내역이 없는 잡·0 이하 수량은 아무것도 하지 않는다")
+    @DisplayName("환불 — 차감 내역이 없는 잡(프리미엄 무차감 포함)·0 이하 수량은 아무것도 하지 않는다")
     void refundJob_noSpendsOrNothingToRefund_noop() {
         when(transactionRepository.findAllByTypeAndRefId(CreditTransactionType.GENERATION_SPEND, "job:j1"))
                 .thenReturn(List.of());
@@ -202,64 +204,6 @@ class CreditServiceTest {
 
         verify(transactionRepository, never()).tryRecord(any());
         verify(creditRepository, never()).add(any(), any(), anyInt());
-    }
-
-    @Test
-    @DisplayName("구독 지급 — 미사용 구독 크레딧을 먼저 소멸시키고 새 기간분을 지급한다(이월 없음)")
-    void renewSubscription_expiresRemainingThenGrants() {
-        when(creditRepository.lockBalances("m1")).thenReturn(new CreditBalances(4, 7));
-        when(transactionRepository.tryRecord(any())).thenReturn(true);
-
-        boolean granted = creditService.renewSubscription("m1", "rc:evt-1", 10);
-
-        assertThat(granted).isTrue();
-        ArgumentCaptor<CreditTransaction> captor = ArgumentCaptor.forClass(CreditTransaction.class);
-        verify(transactionRepository, org.mockito.Mockito.times(2)).tryRecord(captor.capture());
-        assertThat(captor.getAllValues()).extracting(CreditTransaction::getType, CreditTransaction::getAmount)
-                .containsExactly(
-                        tuple(CreditTransactionType.SUBSCRIPTION_EXPIRE, -4),
-                        tuple(CreditTransactionType.SUBSCRIPTION_GRANT, 10));
-        verify(creditRepository).add("m1", CreditBucket.SUBSCRIPTION, -4);
-        verify(creditRepository).add("m1", CreditBucket.SUBSCRIPTION, 10);
-    }
-
-    @Test
-    @DisplayName("구독 지급 — 이미 지급된 이벤트면 소멸도 지급도 하지 않는다")
-    void renewSubscription_duplicate_noop() {
-        when(transactionRepository.isRecorded(
-                CreditTransactionType.SUBSCRIPTION_GRANT, "rc:evt-1", CreditBucket.SUBSCRIPTION)).thenReturn(true);
-
-        boolean granted = creditService.renewSubscription("m1", "rc:evt-1", 10);
-
-        assertThat(granted).isFalse();
-        verify(transactionRepository, never()).tryRecord(any());
-        verify(creditRepository, never()).add(any(), any(), anyInt());
-    }
-
-    @Test
-    @DisplayName("구독 소멸 — 남은 구독 크레딧 전부를 내리고 소멸량을 돌려준다. 유효기간 없는 크레딧은 그대로")
-    void expireSubscription_clearsSubscriptionOnly() {
-        when(creditRepository.lockBalances("m1")).thenReturn(new CreditBalances(6, 7));
-        when(transactionRepository.tryRecord(any())).thenReturn(true);
-
-        assertThat(creditService.expireSubscription("m1", "rc:evt-2")).isEqualTo(6);
-
-        verify(creditRepository).add("m1", CreditBucket.SUBSCRIPTION, -6);
-        verify(creditRepository, never()).add(any(), org.mockito.ArgumentMatchers.eq(CreditBucket.PURCHASED), anyInt());
-    }
-
-    @Test
-    @DisplayName("구독 소멸 — 남은 게 없으면 원장도 남기지 않는다. refId 없는 안전망 소멸은 멱등 검사 없이 기록한다")
-    void expireSubscription_emptyOrSafetyNet() {
-        when(creditRepository.lockBalances("empty")).thenReturn(new CreditBalances(0, 7));
-        when(creditRepository.lockBalances("stale")).thenReturn(new CreditBalances(2, 0));
-
-        assertThat(creditService.expireSubscription("empty", "rc:evt-3")).isZero();
-        assertThat(creditService.expireSubscription("stale", null)).isEqualTo(2);
-
-        verify(transactionRepository, never()).tryRecord(any());
-        assertThat(recorded()).extracting(CreditTransaction::getMemberId, CreditTransaction::getAmount)
-                .containsExactly(tuple("stale", -2));
     }
 
     private void givenSpends(String jobId, int subscription, int purchased) {

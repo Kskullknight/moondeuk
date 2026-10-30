@@ -5,6 +5,7 @@ package kr.moondeuk.api.review.generation.application;
 //  CLUSTER: 청킹→임베딩→클러스터별 생성
 //  PDF_SLICES: 페이지 슬라이스별 통째 호출
 //  PDF_TRANSCRIBE: 페이지 창을 텍스트로 변환한 뒤 클러스터 경로
+//  STAGED: 전 형식 단계 파이프라인 — 전사(pdf·ppt·doc·docx) 또는 원문(md·txt) → 문장 청킹 → 청크별 개념·생성·필터 (DEV-627)
 public enum GenerationRoute {
-    WHOLE_FILE, CLUSTER, PDF_SLICES, PDF_TRANSCRIBE
+    WHOLE_FILE, CLUSTER, PDF_SLICES, PDF_TRANSCRIBE, STAGED
 }

@@ -50,14 +50,14 @@ class ClusterGenerationApiIntegrationTest extends AbstractApiIntegrationTest {
     @Autowired
     private kr.moondeuk.api.review.generation.application.cluster.ConceptExtractor conceptExtractor;
 
-    @Autowired
-    private kr.moondeuk.api.review.generation.application.LlmInputTokenPolicy tokenPolicy;
+    @org.springframework.beans.factory.annotation.Value("${app.ai.llm.max-input-tokens}")
+    private int clusterExtractDefaultMaxTokens;
 
     @Test
-    void 개념_추출_상한은_기본적으로_요청_토큰_게이트와_같다() {
-        // 게이트는 통과했는데 개념 추출에서 넘쳐 잡이 실패하는 구간이 생기지 않게 한다 (2026-09-18: 게이트 200k·추출 100k)
+    void 개념_추출_상한은_기본적으로_공용_토큰_상한_설정값을_따른다() {
+        // 2026-10 개편으로 요청 게이트는 철폐됐지만, 설정값은 cluster 추출 상한의 기본값으로 남는다
         assertThat(org.springframework.test.util.ReflectionTestUtils.getField(conceptExtractor, "maxInputTokens"))
-                .isEqualTo(tokenPolicy.maxInputTokens());
+                .isEqualTo(clusterExtractDefaultMaxTokens);
     }
 
     @Autowired
@@ -121,6 +121,7 @@ class ClusterGenerationApiIntegrationTest extends AbstractApiIntegrationTest {
                 + "\n\n## 셋째\n\n" + "정리 ".repeat(300)).getBytes(StandardCharsets.UTF_8));
         Content content = contentRepository.save(
                 Content.create("md-cluster-1", memberId, "notes.md", FileType.MD, 1L, url));
+        contentRepository.updateLlmInputTokens(content.getId(), 1_000); // 업로드 때 저장되는 토큰(DEV-645)
 
         // when
         startAndFinish(accessToken, content.getId());
@@ -149,6 +150,7 @@ class ClusterGenerationApiIntegrationTest extends AbstractApiIntegrationTest {
         }
         Content content = contentRepository.save(
                 Content.create("pdf-transcribe-1", memberId, "deck.pdf", FileType.PDF, 1L, url));
+        contentRepository.updateLlmInputTokens(content.getId(), 1_000); // 업로드 때 저장되는 토큰(DEV-645)
 
         // when — 최초 생성
         startAndFinish(accessToken, content.getId());

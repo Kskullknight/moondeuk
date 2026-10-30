@@ -14,7 +14,7 @@ import org.springframework.stereotype.Component;
 import kr.moondeuk.api.review.generation.application.dto.ConceptExtraction;
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.domain.TokenEstimator;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.ClusterPromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -37,13 +37,13 @@ public class ConceptExtractor {
     private final LlmClient llmClient;
     private final ClusterPromptProvider promptProvider;
     private final TaskExecutor executor;
-    private final BedrockConcurrencyLimiter limiter;
+    private final LlmConcurrencyLimiter limiter;
     private final int maxInputTokens;
 
     public ConceptExtractor(LlmClient llmClient,
                             ClusterPromptProvider promptProvider,
                             @Qualifier("virtualTaskExecutor") TaskExecutor executor,
-                            BedrockConcurrencyLimiter limiter,
+                            LlmConcurrencyLimiter limiter,
                             @Value("${app.review.generation.cluster.extract-max-input-tokens}") int maxInputTokens) {
         this.llmClient = llmClient;
         this.promptProvider = promptProvider;

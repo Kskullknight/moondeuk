@@ -21,6 +21,7 @@ import java.util.List;
 
 // 애플 토큰 교환·revoke 호출에 쓰는 client_secret(ES256 JWT) 서명기.
 // 키는 개발자 포털의 Sign in with Apple 키(.p8)이며 호출 시점마다 짧은 만료로 발급한다.
+// sub 는 호출하는 client_id — 웹 서비스 ID 는 대표 App ID 에 묶여 있어 같은 키로 서명한다 (DEV-677).
 @Component
 public class AppleClientSecretGenerator {
 
@@ -33,12 +34,12 @@ public class AppleClientSecretGenerator {
         this.apple = properties.apple();
     }
 
-    public String generate() {
+    public String generate(String clientId) {
         AuthProperties.AppleRevokeProperties revoke = apple.revoke();
         Instant now = Instant.now();
         JWTClaimsSet claims = new JWTClaimsSet.Builder()
                 .issuer(revoke.teamId())
-                .subject(apple.primaryClientId())
+                .subject(clientId)
                 .audience(List.of(APPLE_AUDIENCE))
                 .issueTime(Date.from(now))
                 .expirationTime(Date.from(now.plus(EXPIRY)))

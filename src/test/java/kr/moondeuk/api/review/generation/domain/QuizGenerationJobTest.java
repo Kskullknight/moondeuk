@@ -51,7 +51,7 @@ class QuizGenerationJobTest {
         }
 
         @Test
-        void 파일_성공_시_진행률이_갱신된다() {
+        void 파일_성공_시_진행률이_폴더_저장_전_상한_95로_갱신된다() {
             // given
             QuizGenerationJob job = job();
             job.run();
@@ -60,7 +60,7 @@ class QuizGenerationJobTest {
             job.fileSucceeded("file-1");
 
             // then
-            assertThat(job.getProgress()).isEqualTo(100);
+            assertThat(job.getProgress()).isEqualTo(95);
         }
 
         @Test
@@ -93,6 +93,23 @@ class QuizGenerationJobTest {
             assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
             assertThat(job.getErrorMessage()).isEqualTo("노션 연결이 해제되었습니다.");
             assertThat(job.getFolderId()).isNull();
+        }
+
+        @Test
+        void 성공_표시_뒤_실패로_덮으면_folderId는_비고_진행률은_성공_직전으로_돌아간다() {
+            // given — 재생성 교체 트랜잭션 안에서 succeed 했지만 커밋이 롤백됐다(DEV-634)
+            QuizGenerationJob job = QuizGenerationJob.startRegeneration("member-1", "폴더", "folder-1", "report-1");
+            job.run();
+            job.progressTo(95);
+            job.succeed("folder-1");
+
+            // when
+            job.fail(QuizGenerationFailureCode.UNKNOWN, "교체 실패");
+
+            // then — API 계약: folderId 는 성공 시만
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(job.getFolderId()).isNull();
+            assertThat(job.getProgress()).isEqualTo(95);
         }
 
         @Test
@@ -153,6 +170,95 @@ class QuizGenerationJobTest {
             // when & then
             assertThatThrownBy(() -> job.fileSucceeded("ghost"))
                     .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    // 잡 진행률 = max(이전, ⌊95 × 파일 진행률 평균⌋), 끝난 파일은 100 으로 친다. 100 은 폴더 저장(succeed)에서만 (DEV-655)
+    @Nested
+    class 파일_진행률 {
+
+        QuizGenerationJob twoFiles() {
+            QuizGenerationJob job = QuizGenerationJob.start("member-1", "노트",
+                    List.of(new QuizGenerationJob.JobFile("file-1", "a.pdf"),
+                            new QuizGenerationJob.JobFile("file-2", "b.md")));
+            job.run();
+            return job;
+        }
+
+        @Test
+        void 파일_진행률_평균에_95를_곱해_내림한다() {
+            // given
+            QuizGenerationJob job = twoFiles();
+
+            // when
+            job.fileProgressed("file-1", 50);
+
+            // then — 95 × 50 / 200 = 23.75
+            assertThat(job.getProgress()).isEqualTo(23);
+        }
+
+        @Test
+        void 끝난_파일은_100으로_계산한다() {
+            // given
+            QuizGenerationJob job = twoFiles();
+            job.fileProgressed("file-2", 40);
+
+            // when
+            job.fileFailed("file-1", "실패");
+
+            // then — 95 × (100 + 40) / 200 = 66.5
+            assertThat(job.getProgress()).isEqualTo(66);
+        }
+
+        @Test
+        void 낮은_파일_진행률이_와도_잡_진행률은_줄지_않는다() {
+            // given
+            QuizGenerationJob job = twoFiles();
+            job.fileProgressed("file-1", 60);
+
+            // when
+            job.fileProgressed("file-1", 30);
+
+            // then — 95 × 60 / 200 = 28.5
+            assertThat(job.getProgress()).isEqualTo(28);
+        }
+
+        @Test
+        void 끝난_파일에_늦게_온_진행률은_무시한다() {
+            // given
+            QuizGenerationJob job = twoFiles();
+            job.fileSucceeded("file-1");
+
+            // when
+            job.fileProgressed("file-1", 10);
+
+            // then — 95 × 100 / 200 = 47.5
+            assertThat(job.getProgress()).isEqualTo(47);
+        }
+
+        @Test
+        void 모든_파일이_100이어도_폴더_저장_전에는_95다() {
+            // given
+            QuizGenerationJob job = job();
+            job.run();
+
+            // when
+            job.fileProgressed("file-1", 100);
+
+            // then
+            assertThat(job.getProgress()).isEqualTo(95);
+        }
+
+        @Test
+        void 상한_100을_넘는_진행률은_100으로_본다() {
+            // given
+            QuizGenerationJob job = twoFiles();
+
+            // when
+            job.fileProgressed("file-1", 150);
+
+            // then — 95 × 100 / 200 = 47.5
+            assertThat(job.getProgress()).isEqualTo(47);
         }
     }
 

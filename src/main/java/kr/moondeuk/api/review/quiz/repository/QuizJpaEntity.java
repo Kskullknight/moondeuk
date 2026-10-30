@@ -2,6 +2,7 @@ package kr.moondeuk.api.review.quiz.repository;
 
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -61,6 +62,21 @@ public class QuizJpaEntity {
     @Column(name = "source_type", length = 20)
     SourceType sourceType;
 
+    // 리포트 메타(DEV-626, V18) — 생성 시점에만 채우고 수정 경로(updateFrom)는 건드리지 않는다. 그 외 경로·기존 행은 null.
+    @Column(name = "topic_id", length = 36)
+    String topicId;
+
+    @Column(name = "concept_id", length = 36)
+    String conceptId;
+
+    @Column(name = "evidence_sentence", columnDefinition = "TEXT")
+    String evidenceSentence;
+
+    // 근거 쪽수(DEV-628, V19) — 오름차순 쪽수를 쉼표로 이은 문자열("3,4"). 빈 목록은 "" 로 저장해 NULL(메타 없음)과 구분한다
+    @Convert(converter = EvidencePagesConverter.class)
+    @Column(name = "evidence_pages", length = 1000)
+    List<Integer> evidencePages;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
 
@@ -72,6 +88,7 @@ public class QuizJpaEntity {
 
     QuizJpaEntity(String id, String question, List<String> choices, int answerNumber,
                   boolean active, String sourceFileId, String sourceName, SourceType sourceType,
+                  String topicId, String conceptId, String evidenceSentence, List<Integer> evidencePages,
                   Instant createdAt, Instant updatedAt) {
         this.id = id;
         this.question = question;
@@ -82,6 +99,10 @@ public class QuizJpaEntity {
         this.sourceFileId = sourceFileId;
         this.sourceName = sourceName;
         this.sourceType = sourceType;
+        this.topicId = topicId;
+        this.conceptId = conceptId;
+        this.evidenceSentence = evidenceSentence;
+        this.evidencePages = evidencePages;
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
     }
@@ -89,13 +110,15 @@ public class QuizJpaEntity {
     static QuizJpaEntity from(Quiz quiz) {
         return new QuizJpaEntity(quiz.getId(), quiz.getQuestion(), quiz.getChoices(), quiz.getAnswerNumber(),
                 quiz.isActive(), quiz.getSourceFileId(), quiz.getSourceName(), quiz.getSourceType(),
+                quiz.getTopicId(), quiz.getConceptId(), quiz.getEvidenceSentence(), quiz.getEvidencePages(),
                 quiz.getCreatedAt(), quiz.getUpdatedAt());
     }
 
     // folderId는 FK를 소유한 폴더 엔티티가 넘겨준다
     Quiz toQuiz(String folderId) {
         return Quiz.reconstitute(id, folderId, question, choices, answerNumber, active,
-                sourceFileId, sourceName, sourceType, createdAt, updatedAt);
+                sourceFileId, sourceName, sourceType, topicId, conceptId, evidenceSentence, evidencePages,
+                createdAt, updatedAt);
     }
 
     /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. 보기는 정답 수정으로 내용이 바뀔 수 있다(DEV-340). */

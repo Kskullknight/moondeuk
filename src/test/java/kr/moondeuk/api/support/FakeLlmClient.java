@@ -97,6 +97,42 @@ public class FakeLlmClient implements LlmClient {
         return extraction;
     }
 
+    // 구조화 JSON 호출(워크벤치 개념 실험) — 스키마 이름별 등록 응답, 없으면 빈 객체. 호출 순서·프롬프트를 기록한다
+    public final java.util.Map<String, java.util.Deque<String>> structuredResponses =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    public final List<Integer> structuredMaxOutputTokens =
+            java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    // 스키마 이름별 예외 큐 — 비어 있지 않으면 응답 대신 하나씩 꺼내 던진다(DEV-630 route 재시도 검증)
+    public final java.util.Map<String, java.util.Deque<RuntimeException>> structuredErrors =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    public final List<String> structuredPrompts = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    // 구조화 호출의 시스템 프롬프트(호출 순) — 단계 파이프라인이 요청 시스템 프롬프트를 그대로 쓰는지 검증
+    public final List<String> structuredSystemPrompts =
+            java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    // 구조화 호출의 스키마(호출 순) — 단계 파이프라인이 운영 스키마 대신 전용 스키마를 쓰는지 검증
+    public final List<String> structuredSchemas = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+
+    @Override
+    public String completeStructured(String modelId, String systemPrompt, String userPrompt, String schemaName,
+                                     String schemaJson, int maxOutputTokens) {
+        structuredPrompts.add(schemaName + "\n" + userPrompt);
+        structuredSystemPrompts.add(systemPrompt);
+        structuredSchemas.add(schemaJson);
+        structuredMaxOutputTokens.add(maxOutputTokens);
+        if (error != null) {
+            throw error;
+        }
+        java.util.Deque<RuntimeException> errors = structuredErrors.get(schemaName);
+        if (errors != null && !errors.isEmpty()) {
+            throw errors.pollFirst();
+        }
+        java.util.Deque<String> queue = structuredResponses.get(schemaName);
+        if (queue == null || queue.isEmpty()) {
+            return "{}";
+        }
+        return queue.size() == 1 ? queue.peekFirst() : queue.pollFirst();
+    }
+
     // PDF 텍스트 변환(DEV-422) — URL 별 등록 텍스트, 없으면 URL 을 새긴 기본 텍스트. 호출 순서·프롬프트를 기록한다
     public final java.util.Map<String, String> transcripts = new java.util.concurrent.ConcurrentHashMap<>();
     public final List<String> transcribedUrls = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
@@ -117,6 +153,23 @@ public class FakeLlmClient implements LlmClient {
             throw error;
         }
         return transcripts.getOrDefault(documentUrl, "변환 텍스트 (" + documentUrl + ")");
+    }
+
+    // 워크벤치 전사(쪽 단위) — URL 별 등록 결과(응답 항목 수 포함)가 있으면 그것을, 없으면 기본 구현(전사본을 구분자로 나눔, 항목 수 -1)
+    public final java.util.Map<String, kr.moondeuk.api.review.generation.infrastructure.ai.LlmResponseParser.TranscribedDocument>
+            transcribedDocuments = new java.util.concurrent.ConcurrentHashMap<>();
+
+    @Override
+    public kr.moondeuk.api.review.generation.infrastructure.ai.LlmResponseParser.TranscribedDocument transcribeDocumentPages(
+            String modelId, String documentUrl, String systemPrompt, String userPrompt, int maxOutputTokens) {
+        var registered = transcribedDocuments.get(documentUrl);
+        if (registered == null) {
+            return LlmClient.super.transcribeDocumentPages(modelId, documentUrl, systemPrompt, userPrompt,
+                    maxOutputTokens);
+        }
+        transcribedUrls.add(documentUrl);
+        transcribeUserPrompts.add(userPrompt);
+        return registered;
     }
 
     // 폴더 제목 생성(DEV-567) — 지정한 제목을 돌려주고 호출 모델·프롬프트를 기록한다

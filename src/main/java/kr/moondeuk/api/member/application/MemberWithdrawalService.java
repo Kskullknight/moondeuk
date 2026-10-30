@@ -35,7 +35,7 @@ public class MemberWithdrawalService {
     private void revokeAppleConnection(String memberId) {
         appleCredentialRepository.findByMemberId(memberId)
                 .ifPresent(credential -> {
-                    appleAuthClient.revoke(credential.getRefreshToken());
+                    appleAuthClient.revoke(credential.getRefreshToken(), credential.getClientId());
                     appleCredentialRepository.deleteByMemberId(memberId);
                 });
     }

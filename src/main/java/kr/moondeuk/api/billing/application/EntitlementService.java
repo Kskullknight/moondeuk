@@ -12,14 +12,11 @@ public class EntitlementService {
 
     private final SubscriptionService subscriptionService;
     private final CreditService creditService;
-    private final BillingProperties properties;
 
     public Entitlement getEntitlement(String memberId) {
-        return new Entitlement(subscriptionService.isPremium(memberId), creditService.balances(memberId),
-                properties.subscription().monthlyCredits());
+        return new Entitlement(subscriptionService.isPremium(memberId), creditService.balances(memberId));
     }
 
-    // monthlyCredits: 결제 주기당 구독 크레딧 지급량 — 구버전 클라이언트용 월쿼터 게이지(limit)를 만드는 데만 쓴다
-    public record Entitlement(boolean premium, CreditBalances credit, int monthlyCredits) {
+    public record Entitlement(boolean premium, CreditBalances credit) {
     }
 }

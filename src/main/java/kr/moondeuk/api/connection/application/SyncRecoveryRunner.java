@@ -4,6 +4,7 @@ import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.connection.repository.NotionConnectionRepository;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
+import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -21,6 +22,7 @@ public class SyncRecoveryRunner {
     private final NotionConnectionRepository connectionRepository;
     private final QuizGenerationJobRepository jobRepository;
     private final GenerationBillingService generationBillingService;
+    private final QuizFolderRepository quizFolderRepository;
 
     @EventListener(ApplicationReadyEvent.class)
     public void recover() {
@@ -34,15 +36,20 @@ public class SyncRecoveryRunner {
         List<QuizGenerationJob> unfinished = jobRepository.findAllUnfinished();
         for (QuizGenerationJob job : unfinished) {
             try {
-                generationBillingService.settle(
-                        job.getMemberId(),
-                        job.getId(),
-                        job.getFiles().size(),
-                        0 // 재기동으로 중단된 잡 — 성공 파일 없음, 전량 환불
-                );
+                // 재기동으로 중단된 잡 — 성공 파일 없음, 선차감 크레딧 전량 환불
+                generationBillingService.settle(job.getMemberId(), job.getId(), job.totalCredits());
             } catch (Exception e) {
                 log.warn("잡 {} 크레딧 정산 실패 — 복구는 계속됩니다. (memberId={})",
                         job.getId(), job.getMemberId(), e);
+            }
+            if (job.isRegeneration() && job.getTargetFolderId() != null) {
+                // 중단된 재생성 잡의 폴더 선점을 푼다(DEV-634) — 교체는 한 트랜잭션이라 폴더 자체는 손대지 않았다
+                try {
+                    quizFolderRepository.releaseRegeneration(job.getTargetFolderId(), job.getId());
+                } catch (Exception e) {
+                    log.warn("잡 {} 재생성 선점 해제 실패 — 복구는 계속됩니다. (folderId={})",
+                            job.getId(), job.getTargetFolderId(), e);
+                }
             }
         }
 

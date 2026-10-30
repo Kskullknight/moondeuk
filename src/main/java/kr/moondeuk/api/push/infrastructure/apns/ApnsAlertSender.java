@@ -54,14 +54,19 @@ public class ApnsAlertSender implements ReminderSender {
         return configured;
     }
 
+    static Map<String, Object> payload(ReminderMessage message) {
+        Map<String, Object> payload = new java.util.HashMap<>(message.extras());
+        payload.put("aps", Map.of(
+                "alert", Map.of("title", message.title(), "body", message.body()),
+                "sound", "default"));
+        payload.put("type", message.deeplinkType());
+        return payload;
+    }
+
     @Override
     public boolean send(PushToken token, ReminderMessage message) {
         try {
-            String payload = objectMapper.writeValueAsString(Map.of(
-                    "aps", Map.of(
-                            "alert", Map.of("title", message.title(), "body", message.body()),
-                            "sound", "default"),
-                    "type", message.deeplinkType()));
+            String payload = objectMapper.writeValueAsString(payload(message));
             HttpRequest request = HttpRequest.newBuilder(URI.create(host + "/3/device/" + token.token()))
                     .header("authorization", "bearer " + jwtSigner.currentJwt())
                     .header("apns-topic", topic)

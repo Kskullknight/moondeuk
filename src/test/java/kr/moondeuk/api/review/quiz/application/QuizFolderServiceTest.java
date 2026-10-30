@@ -21,7 +21,8 @@ class QuizFolderServiceTest {
 
     InMemoryQuizFolderRepository folderRepository = new InMemoryQuizFolderRepository();
     FakeFolderProgressReader progressReader = new FakeFolderProgressReader();
-    QuizFolderService folderService = new QuizFolderService(folderRepository, progressReader);
+    QuizFolderService folderService = new QuizFolderService(folderRepository, progressReader,
+            folderIds -> Map.of());
 
     private QuizFolder savedFolder(String memberId) {
         QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1", "원래 이름",
@@ -259,6 +260,25 @@ class QuizFolderServiceTest {
     }
 
     static class InMemoryQuizFolderRepository implements QuizFolderRepository {
+
+        // DEV-634 재생성 상태 — 이 페이크는 쓰지 않는다.
+        @Override
+        public RegenerationState regenerationState(String folderId) {
+            return new RegenerationState(null, null);
+        }
+
+        @Override
+        public boolean claimRegeneration(String folderId, String jobId, java.time.Instant reportCompletedAt) {
+            return true;
+        }
+
+        @Override
+        public void releaseRegeneration(String folderId, String jobId) {
+        }
+
+        @Override
+        public void markRegenerated(String folderId, java.time.Instant now) {
+        }
 
         final Map<String, QuizFolder> store = new HashMap<>();
 

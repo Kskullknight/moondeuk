@@ -14,9 +14,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
-// 생성 재화 원장(DEV-518). 잔액은 두 버킷 — SUBSCRIPTION(구독 크레딧: 결제 주기마다 지급·이월 없음)과
-// PURCHASED(팩·가입·초대: 유효기간 없음). 차감은 구독 크레딧 먼저(약관 제5조의2③), 환불은 차감된 버킷으로 되돌린다.
-// 구독 기간 판단은 billing(member_subscription.expires_at)의 몫 — 이 모듈은 지급·소멸 명령만 받는다.
+// 생성 재화 원장(DEV-518). 잔액은 두 버킷 — SUBSCRIPTION(구독 크레딧)과 PURCHASED(팩·가입·초대: 유효기간 없음).
+// 2026-10 개편으로 구독은 무제한 무차감이 되어 SUBSCRIPTION 버킷은 신규 지급이 없다(V15가 잔액을 영구로 이관).
+// 버킷 분기 로직은 과거 원장과의 정합을 위해 유지한다 — 전환 후에는 자연히 PURCHASED 로만 흐른다.
+// 차감은 구독 크레딧 먼저(약관 제5조의2③), 환불은 차감된 버킷으로 되돌린다.
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -27,8 +28,8 @@ public class CreditService {
     private final MemberCreditRepository creditRepository;
     private final CreditTransactionRepository transactionRepository;
 
-    // 잡 1건의 과금 단위 — 파일당 1크레딧
-    public record JobCharge(String jobId, int fileCount) {
+    // 잡 1건의 과금 단위 — 토큰 비례 크레딧(2026-10 개편: 파일당 ⌈토큰÷1만⌉, 환산은 CreditPricing).
+    public record JobCharge(String jobId, int credits) {
     }
 
     // 유효기간 없는 크레딧 적립(가입·초대·팩) — (type, refId, bucket)가 멱등 키. 이벤트 재발행·웹훅 재전송에도
@@ -75,7 +76,7 @@ public class CreditService {
     // 잡마다 버킷별 SPEND 행(refId = job:{id})을 남긴다 — 환불이 이 행을 되읽어 왔던 버킷으로 돌려준다.
     @Transactional
     public void spendForJobs(String memberId, List<JobCharge> charges) {
-        int requested = charges.stream().mapToInt(JobCharge::fileCount).sum();
+        int requested = charges.stream().mapToInt(JobCharge::credits).sum();
         CreditBalances balances = creditRepository.lockBalances(memberId);
         if (balances.spendable() < requested) {
             throw new InsufficientCreditException(balances.spendable(), requested);
@@ -86,69 +87,35 @@ public class CreditService {
         }
         int subscriptionLeft = fromSubscription;
         for (JobCharge charge : charges) {
-            int subscriptionPart = Math.min(subscriptionLeft, charge.fileCount());
+            int subscriptionPart = Math.min(subscriptionLeft, charge.credits());
             subscriptionLeft -= subscriptionPart;
             recordSpend(memberId, charge.jobId(), CreditBucket.SUBSCRIPTION, subscriptionPart);
-            recordSpend(memberId, charge.jobId(), CreditBucket.PURCHASED, charge.fileCount() - subscriptionPart);
+            recordSpend(memberId, charge.jobId(), CreditBucket.PURCHASED, charge.credits() - subscriptionPart);
         }
     }
 
-    // 잡의 선차감분 중 fileCount 만큼 환불 — SPEND 행을 되읽어 차감된 버킷으로 돌려준다. 부분 환불은
+    // 잡의 선차감분 중 credits 만큼 환불 — SPEND 행을 되읽어 차감된 버킷으로 돌려준다. 부분 환불은
     // 유효기간 없는 크레딧부터 채운다(성공분이 구독 크레딧을 먼저 쓴 것으로 정산 — 차감 순서와 같은 원칙).
     // (GENERATION_REFUND, job:{id}, bucket)이 멱등 키라 재기동 복구와 겹쳐도 이중 환불되지 않는다.
     // 정산 전에 구독이 갱신됐으면 구독분은 새 기간 잔액에 얹힌다(드문 경계 — 회원에게 유리한 쪽).
+    // 프리미엄 잡은 애초에 차감이 없어 SPEND 행이 없다 — 정상 경로라 조용히 끝낸다(무차감 개편, 2026-10).
     @Transactional
-    public void refundJob(String memberId, String jobId, int fileCount) {
-        if (fileCount <= 0) {
+    public void refundJob(String memberId, String jobId, int credits) {
+        if (credits <= 0) {
             return;
         }
         String refId = JOB_REF_PREFIX + jobId;
         List<CreditTransaction> spends =
                 transactionRepository.findAllByTypeAndRefId(CreditTransactionType.GENERATION_SPEND, refId);
         if (spends.isEmpty()) {
-            log.warn("환불할 차감 내역이 없습니다: member={}, job={}, files={}", memberId, jobId, fileCount);
+            log.info("환불할 차감 내역이 없습니다(프리미엄 무차감 잡이면 정상): member={}, job={}, credits={}",
+                    memberId, jobId, credits);
             return;
         }
-        int toPurchased = Math.min(fileCount, spentFrom(spends, CreditBucket.PURCHASED));
-        int toSubscription = Math.min(fileCount - toPurchased, spentFrom(spends, CreditBucket.SUBSCRIPTION));
+        int toPurchased = Math.min(credits, spentFrom(spends, CreditBucket.PURCHASED));
+        int toSubscription = Math.min(credits - toPurchased, spentFrom(spends, CreditBucket.SUBSCRIPTION));
         refundTo(memberId, refId, CreditBucket.PURCHASED, toPurchased);
         refundTo(memberId, refId, CreditBucket.SUBSCRIPTION, toSubscription);
-    }
-
-    // 구독 결제(최초·갱신) 지급 — 미사용 구독 크레딧을 먼저 소멸시키고(이월 없음) 새 기간분을 지급한다.
-    // refId(웹훅 이벤트)가 멱등 키 — 이미 지급된 이벤트면 소멸도 하지 않고 false.
-    @Transactional
-    public boolean renewSubscription(String memberId, String refId, int amount) {
-        if (transactionRepository.isRecorded(
-                CreditTransactionType.SUBSCRIPTION_GRANT, refId, CreditBucket.SUBSCRIPTION)) {
-            return false;
-        }
-        expireSubscription(memberId, refId);
-        if (!transactionRepository.tryRecord(CreditTransaction.of(
-                memberId, amount, CreditTransactionType.SUBSCRIPTION_GRANT, CreditBucket.SUBSCRIPTION, refId))) {
-            return false;
-        }
-        creditRepository.add(memberId, CreditBucket.SUBSCRIPTION, amount);
-        return true;
-    }
-
-    // 구독 크레딧 소멸 — 남은 구독 잔액 전부를 0으로. 소멸시킨 양을 돌려준다(없으면 0).
-    // refId 는 웹훅 이벤트면 "rc:{id}", 차감 시점 안전망(만료 웹훅 누락 방어)이면 null.
-    @Transactional
-    public int expireSubscription(String memberId, String refId) {
-        int remaining = creditRepository.lockBalances(memberId).subscription();
-        if (remaining <= 0) {
-            return 0;
-        }
-        CreditTransaction expiry = CreditTransaction.of(memberId, -remaining,
-                CreditTransactionType.SUBSCRIPTION_EXPIRE, CreditBucket.SUBSCRIPTION, refId);
-        if (refId == null) {
-            transactionRepository.record(expiry);
-        } else if (!transactionRepository.tryRecord(expiry)) {
-            return 0;
-        }
-        creditRepository.add(memberId, CreditBucket.SUBSCRIPTION, -remaining);
-        return remaining;
     }
 
     public CreditBalances balances(String memberId) {

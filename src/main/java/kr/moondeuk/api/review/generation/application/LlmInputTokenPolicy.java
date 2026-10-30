@@ -4,51 +4,39 @@ import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.dto.TokenCountPreview;
 import kr.moondeuk.api.review.generation.exception.LlmDocumentSizeLimitExceededException;
-import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
 import kr.moondeuk.api.review.generation.exception.SourceParseException;
 import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-// LLM 입력 토큰 상한 정책(DEV-447): 퀴즈 생성 시작 시 파일별 입력 토큰(system 프롬프트+문서+이미지)이
-// 상한을 넘으면 거부한다. 업로드 바이트 상한(UploadLimitPolicy)과 독립된 축이다.
+// LLM 입력 토큰 측정(DEV-447 → 2026-10 개편): 퀴즈 생성 시작 시 파일별 입력 토큰(system 프롬프트+문서+이미지)을
+// 재서 기록하고 돌려준다. 토큰 비례 과금(CreditPricing)의 분모가 이 값이다.
+// 종전의 상한 거절(LLM_INPUT_TOKEN_EXCEEDED)은 철폐됐다 — 토큰 비례 과금에선 잔액이 곧 상한이고,
+// 프리미엄은 무제한이다. 초대형 파일은 생성 단계에서 실패할 수 있고 그 경우 실패 파일분이 환불된다.
 // 계산은 미리보기 서비스와 같은 조립을 쓰고(이중 조립 방지), 계산 실패(TokenCountException)는 삼키지 않는다 —
-// 계산 못 하면 생성도 못 한다(fail-closed). 계산 서비스를 주입받으므로 domain이 아닌 application에 둔다.
-// 기준값은 설정으로만 주입한다 — 0 이하로 잘못 주입되면 전 생성이 거부되므로 부팅 시점에 실패시킨다.
+// 계산 못 하면 과금도 못 하므로 생성도 못 한다(fail-closed).
 // 재는 것은 호출 시점의 S3 객체다. 잡 실행 전 재업로드로 내용이 바뀌는 간극(TOCTOU)은 수용한다 —
 // 재업로드도 같은 업로드 바이트 상한을 통과한 내용이라 폭발적 초과는 불가능하다.
-// 바이트 상한도 같이 본다(DEV-422): 이 정책은 통째(WHOLE_FILE) 경로 파일에만 걸리고, 통째 전송은 Bedrock Converse
-// 문서당 한도(4.5MB)를 받으므로 토큰과 별개로 문서 바이트도 검사한다. 업로드 한도(30MB)와 독립된 축이다.
-// 잰 토큰 수는 판정 전에 파일에 기록한다(DEV-606) — 통과·거부 모두, 숫자가 없는 계산 실패만 빼고. 기록 실패는 삼키지 않는다.
-// 측정(수 초) 중 같은 노션 페이지를 다시 가져오면 이전 내용의 값이 새 내용 행에 남을 수 있다 — 재가져오기는 S3 키를
-// 그대로 두고 객체만 덮어써 URL·크기로는 구분할 수 없다. 드물고 다음 생성 요청 때 고쳐지므로 위 TOCTOU 와 같이 수용한다.
+// 바이트 상한은 유지한다(DEV-422): 통째(WHOLE_FILE) 경로는 Bedrock Converse 문서당 한도(4.5MB)를 받는
+// 기술 제약이라 과금 정책과 무관하게 검사한다. 업로드 한도(30MB)와 독립된 축이다.
+// 잰 토큰 수는 파일에 기록한다(DEV-606) — 기록 실패는 삼키지 않는다.
 @Component
 public class LlmInputTokenPolicy {
 
     private final TokenCountPreviewService tokenCountPreviewService;
     private final ContentRepository contentRepository;
-    private final int maxInputTokens;
     private final long maxDocumentBytes;
 
     public LlmInputTokenPolicy(TokenCountPreviewService tokenCountPreviewService,
                                ContentRepository contentRepository,
-                               @Value("${app.ai.llm.max-input-tokens}") int maxInputTokens,
                                @Value("${app.ai.llm.max-document-bytes}") long maxDocumentBytes) {
-        if (maxInputTokens <= 0) {
-            throw new IllegalArgumentException("app.ai.llm.max-input-tokens는 1 이상이어야 합니다: " + maxInputTokens);
-        }
         if (maxDocumentBytes <= 0) {
             throw new IllegalArgumentException(
                     "app.ai.llm.max-document-bytes는 1 이상이어야 합니다: " + maxDocumentBytes);
         }
         this.tokenCountPreviewService = tokenCountPreviewService;
         this.contentRepository = contentRepository;
-        this.maxInputTokens = maxInputTokens;
         this.maxDocumentBytes = maxDocumentBytes;
-    }
-
-    public int maxInputTokens() {
-        return maxInputTokens;
     }
 
     public long maxDocumentBytes() {
@@ -63,12 +51,11 @@ public class LlmInputTokenPolicy {
         }
     }
 
-    // 상한과 같은 값은 허용 — 초과는 strict >. 소유권 검증은 호출자 책임.
+    // 입력 토큰을 재서 파일에 기록하고 돌려준다. 소유권 검증은 호출자 책임.
     // 문서 해석 실패(INVALID_MEDIA)만 파일 문제로 바꿔 던진다 — provider 장애·미지원 입력은 우리/외부 문제라 그대로 둔다.
-    // provider 가 "너무 길다"며 계산을 거절(INPUT_TOO_LONG)하면 상한과 비교하지 않고 무조건 상한 초과로 본다 —
-    // 계산조차 거절된 입력은 모델에도 못 넣는다(DEV-552). actual 은 거절 응답의 토큰 수(+이미지 토큰)다.
-    // 문서 전체 토큰 상한(DEV-447)은 경로와 무관하게 전 파일에 적용된다(2026-09-14 결정).
-    public void check(Content content) {
+    // provider 가 계산을 거절(INPUT_TOO_LONG)하면 거절 응답의 토큰 수를 그대로 쓴다(DEV-552) — 모델 한계를 넘는
+    // 입력이라 생성은 실패할 공산이 크지만, 시도 여부는 정책이 아니라 사용자의 몫이고 실패 시 환불된다.
+    public int measure(Content content) {
         TokenCountPreview count;
         try {
             count = tokenCountPreviewService.countGenerationInput(content);
@@ -78,13 +65,11 @@ public class LlmInputTokenPolicy {
             }
             if (e.failureType() == TokenCountException.FailureType.INPUT_TOO_LONG) {
                 contentRepository.updateLlmInputTokens(content.getId(), e.inputTokens());
-                throw new LlmInputTokenLimitExceededException(content.getId(), e.inputTokens(), maxInputTokens);
+                return e.inputTokens();
             }
             throw e;
         }
         contentRepository.updateLlmInputTokens(content.getId(), count.totalTokens());
-        if (count.totalTokens() > maxInputTokens) {
-            throw new LlmInputTokenLimitExceededException(content.getId(), count.totalTokens(), maxInputTokens);
-        }
+        return count.totalTokens();
     }
 }

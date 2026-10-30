@@ -52,6 +52,7 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
 
     protected static final String CLIENT_ID = "test-client-id.apps.googleusercontent.com";
     protected static final String APPLE_BUNDLE_ID = "com.moondeuk.app";
+    protected static final String APPLE_SERVICE_ID = "kr.moondeuk.signin";
     protected static final RSAKey GOOGLE_KEY = generateKey("google-kid");
     protected static final RSAKey APPLE_KEY = generateKey("apple-kid");
     protected static final HttpServer JWKS_SERVER = startJwksServer();
@@ -142,24 +143,37 @@ public abstract class AbstractApiIntegrationTest extends AbstractIntegrationTest
     }
 
     protected static String appleIdToken(String subject, String email) {
-        return signedIdToken(APPLE_KEY, "https://appleid.apple.com", APPLE_BUNDLE_ID, subject, email);
+        return signedIdToken(APPLE_KEY, "https://appleid.apple.com", APPLE_BUNDLE_ID, subject, email, null);
+    }
+
+    // 애플 웹 로그인(Android, DEV-677) 토큰 — aud 가 서비스 ID, nonce 는 앱이 인가 요청에 넣은 값(원문의 sha256 hex)
+    protected static String appleWebIdToken(String subject, String email, String nonce) {
+        return signedIdToken(APPLE_KEY, "https://appleid.apple.com", APPLE_SERVICE_ID, subject, email, nonce);
     }
 
     private static String signedIdToken(RSAKey key, String issuer, String audience,
                                         String subject, String email) {
+        return signedIdToken(key, issuer, audience, subject, email, null);
+    }
+
+    private static String signedIdToken(RSAKey key, String issuer, String audience,
+                                        String subject, String email, String nonce) {
         try {
             Instant now = Instant.now();
+            JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder()
+                    .issuer(issuer)
+                    .audience(audience)
+                    .subject(subject)
+                    .claim("email", email)
+                    .claim("email_verified", true)
+                    .issueTime(Date.from(now))
+                    .expirationTime(Date.from(now.plusSeconds(3600)));
+            if (nonce != null) {
+                claims.claim("nonce", nonce);
+            }
             SignedJWT jwt = new SignedJWT(
                     new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(key.getKeyID()).build(),
-                    new JWTClaimsSet.Builder()
-                            .issuer(issuer)
-                            .audience(audience)
-                            .subject(subject)
-                            .claim("email", email)
-                            .claim("email_verified", true)
-                            .issueTime(Date.from(now))
-                            .expirationTime(Date.from(now.plusSeconds(3600)))
-                            .build());
+                    claims.build());
             jwt.sign(new RSASSASigner(key));
             return jwt.serialize();
         } catch (Exception e) {

@@ -211,6 +211,22 @@ public class SdkBedrockLlmClient implements LlmClient {
     @Override
     public String transcribeDocument(String transcribeModelId, String documentUrl, String systemPrompt,
                                      String userPrompt, int maxOutputTokens) {
+        return transcribe(transcribeModelId, documentUrl, systemPrompt, userPrompt, maxOutputTokens,
+                LlmSchemas.TRANSCRIPTION_SCHEMA).text();
+    }
+
+    @Override
+    public LlmResponseParser.TranscribedDocument transcribeDocumentPages(String transcribeModelId, String documentUrl,
+                                                                        String systemPrompt, String userPrompt,
+                                                                        int maxOutputTokens) {
+        LlmResponseParser.ParsedTranscription parsed = transcribe(transcribeModelId, documentUrl, systemPrompt,
+                userPrompt, maxOutputTokens, LlmSchemas.TRANSCRIPTION_PAGED_SCHEMA);
+        return new LlmResponseParser.TranscribedDocument(parsed.pages(), parsed.pageCount());
+    }
+
+    private LlmResponseParser.ParsedTranscription transcribe(String transcribeModelId, String documentUrl,
+                                                             String systemPrompt, String userPrompt,
+                                                             int maxOutputTokens, String schemaJson) {
         Span span = tracer.spanBuilder("chat " + transcribeModelId).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
@@ -243,7 +259,7 @@ public class SdkBedrockLlmClient implements LlmClient {
                                     .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
                                             .name("transcription")
                                             .description("PDF 페이지별 전사 상태와 내용")
-                                            .schema(LlmSchemas.TRANSCRIPTION_SCHEMA)))))
+                                            .schema(schemaJson)))))
                             .inferenceConfig(config -> config.maxTokens(maxOutputTokens)));
                 } catch (AwsServiceException e) {
                     log.error("Bedrock 전사 호출 실패 [{} / HTTP {} / model={}]", awsErrorCode(e),
@@ -268,11 +284,11 @@ public class SdkBedrockLlmClient implements LlmClient {
                 span.setAttribute("gen_ai.completion", text);
             }
             if (text.isEmpty()) {
-                return text;
+                return LlmResponseParser.ParsedTranscription.empty();
             }
             LlmResponseParser.ParsedTranscription parsed = parser.parseTranscription(text, response.stopReasonAsString());
             tagTranscription(span, parsed);
-            return parsed.text();
+            return parsed;
         } catch (RuntimeException e) {
             span.recordException(e);
             span.setStatus(StatusCode.ERROR);
@@ -471,6 +487,68 @@ public class SdkBedrockLlmClient implements LlmClient {
                 }
                 tagUsage(span, response, generationModelId);
                 return extractConcepts(response, span);
+            });
+        } catch (RuntimeException e) {
+            span.recordException(e);
+            span.setStatus(StatusCode.ERROR);
+            span.setAttribute("error.type", e.getClass().getSimpleName());
+            throw e;
+        } finally {
+            span.end();
+        }
+    }
+
+    // 워크벤치 개념 단위 실험 — 호출자가 고른 JSON 스키마로 강제한 응답 본문을 그대로 돌려준다(파싱은 호출자).
+    // 다른 구조화 호출과 달리 출력 상한을 호출별로 받는다 — 문항 수가 개념 수 × 3 으로 커질 수 있어 전역 maxTokens 에 묶지 않는다.
+    @Override
+    public String completeStructured(String modelId, String systemPrompt, String userPrompt, String schemaName,
+                                     String schemaJson, int maxOutputTokens) {
+        Span span = tracer.spanBuilder("chat " + modelId).startSpan();
+        metadata.tagWorkbench(span);
+        try (Scope ignored = span.makeCurrent()) {
+            span.setAttribute("gen_ai.system", "aws.bedrock");
+            metadata.tagDefaults(span);
+            span.setAttribute("gen_ai.operation.name", "chat");
+            span.setAttribute("gen_ai.request.model", modelId);
+            span.setAttribute("gen_ai.request.max_tokens", maxOutputTokens);
+            if (captureContent) {
+                span.setAttribute("gen_ai.prompt", systemPrompt + "\n\n" + userPrompt);
+            }
+            return retry.run("complete_structured", () -> {
+                ConverseResponse response;
+                try {
+                    response = bedrockClient.converse(request -> request
+                            .modelId(modelId)
+                            .system(SystemContentBlock.fromText(systemPrompt))
+                            .messages(Message.builder()
+                                    .role(ConversationRole.USER)
+                                    .content(ContentBlock.fromText(userPrompt))
+                                    .build())
+                            .outputConfig(output -> output.textFormat(format -> format
+                                    .type(OutputFormatType.JSON_SCHEMA)
+                                    .structure(OutputFormatStructure.fromJsonSchema(schema -> schema
+                                            .name(schemaName)
+                                            .description("구조화 응답: " + schemaName)
+                                            .schema(schemaJson)))))
+                            .inferenceConfig(config -> config.maxTokens(maxOutputTokens)));
+                } catch (AwsServiceException e) {
+                    log.error("Bedrock 구조화 호출 실패 [schema={}, {} / HTTP {}]", schemaName, awsErrorCode(e),
+                            e.statusCode(), e);
+                    throw new BedrockApiException(awsErrorCode(e), e.statusCode(), e);
+                } catch (SdkClientException e) {
+                    log.error("Bedrock 연결 실패: {}", e.getMessage(), e);
+                    throw new BedrockApiException(e);
+                }
+                tagUsage(span, response, modelId);
+                String json = response.output().message().content().stream()
+                        .map(ContentBlock::text)
+                        .filter(text -> text != null && !text.isBlank())
+                        .findFirst()
+                        .orElseThrow(() -> new QuizJsonParseException(response.stopReasonAsString(), null));
+                if (captureContent) {
+                    span.setAttribute("gen_ai.completion", json);
+                }
+                return json;
             });
         } catch (RuntimeException e) {
             span.recordException(e);

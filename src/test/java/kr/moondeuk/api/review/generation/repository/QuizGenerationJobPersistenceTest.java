@@ -123,4 +123,60 @@ class QuizGenerationJobPersistenceTest extends AbstractPersistenceTest {
         assertThat(jobRepository.findById(succeeded.getId()).orElseThrow().getStatus())
                 .isEqualTo(QuizGenerationStatus.SUCCEEDED);
     }
+
+    @Test
+    void REGENERATE_잡은_mode_target_source가_저장되고_되읽힌다() {
+        // DEV-634 — 파일 없는 잡. 일반 잡은 GENERATE·null 로 왕복한다.
+        QuizGenerationJob regen = QuizGenerationJob.startRegeneration("member-1", "내 폴더", "folder-1", "report-1");
+        QuizGenerationJob plain = QuizGenerationJob.start("member-1", "파일 노트",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-1", "파일 노트")));
+        regen.progressTo(40);
+        jobRepository.save(regen);
+        jobRepository.save(plain);
+
+        QuizGenerationJob loaded = jobRepository.findById(regen.getId()).orElseThrow();
+        assertThat(loaded.getMode()).isEqualTo(kr.moondeuk.api.review.generation.domain.QuizGenerationMode.REGENERATE);
+        assertThat(loaded.isRegeneration()).isTrue();
+        assertThat(loaded.getTargetFolderId()).isEqualTo("folder-1");
+        assertThat(loaded.getSourceReportId()).isEqualTo("report-1");
+        assertThat(loaded.getFiles()).isEmpty();
+        assertThat(loaded.getProgress()).isEqualTo(40);
+        QuizGenerationJob loadedPlain = jobRepository.findById(plain.getId()).orElseThrow();
+        assertThat(loadedPlain.isRegeneration()).isFalse();
+        assertThat(loadedPlain.getTargetFolderId()).isNull();
+    }
+
+    @Test
+    void 회원의_진행_중_잡만_파일_목록과_함께_조회한다() {
+        // 2.0 호환 — 진행 중 동일 요청 중복 방지. 그 회원의 PENDING·RUNNING 만, 판정에 쓰는 파일 목록까지 복원돼야 한다.
+        QuizGenerationJob pending = jobRepository.save(QuizGenerationJob.start("member-1", "A",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-1", "1주차", 2),
+                        new QuizGenerationJob.JobFile("file-2", "2주차", 1))));
+        QuizGenerationJob running = QuizGenerationJob.start("member-1", "B",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-3", "3주차")));
+        running.run();
+        jobRepository.save(running);
+        QuizGenerationJob succeeded = QuizGenerationJob.start("member-1", "C",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-4", "4주차")));
+        succeeded.run();
+        succeeded.fileSucceeded("file-4");
+        succeeded.succeed("folder-1");
+        jobRepository.save(succeeded);
+        QuizGenerationJob failed = QuizGenerationJob.start("member-1", "D",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-5", "5주차")));
+        failed.fail("실패");
+        jobRepository.save(failed);
+        jobRepository.save(QuizGenerationJob.start("member-2", "남의 잡",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-1", "1주차"))));
+
+        java.util.List<QuizGenerationJob> found = jobRepository.findAllUnfinishedByMemberId("member-1");
+
+        assertThat(found).extracting(QuizGenerationJob::getId)
+                .containsExactlyInAnyOrder(pending.getId(), running.getId());
+        QuizGenerationJob loadedPending = found.stream()
+                .filter(j -> j.getId().equals(pending.getId())).findFirst().orElseThrow();
+        assertThat(loadedPending.getFiles()).extracting(QuizGenerationJob.JobFile::getFileId)
+                .containsExactly("file-1", "file-2");
+        assertThat(jobRepository.findAllUnfinishedByMemberId("member-3")).isEmpty();
+    }
 }

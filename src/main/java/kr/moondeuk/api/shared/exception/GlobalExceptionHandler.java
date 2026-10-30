@@ -19,7 +19,7 @@ import kr.moondeuk.api.invite.exception.RedeemWindowExpiredException;
 import kr.moondeuk.api.invite.exception.SelfInviteException;
 import kr.moondeuk.api.review.generation.exception.ContentAccessDeniedException;
 import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
-import kr.moondeuk.api.review.generation.exception.LlmInputTokenLimitExceededException;
+import kr.moondeuk.api.review.generation.exception.FairUseExceededException;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.exception.SourceParseException;
@@ -45,6 +45,14 @@ import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAccessDeniedExcepti
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardAlreadyReviewedException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotActiveException;
 import kr.moondeuk.api.review.reviewcard.exception.ReviewCardNotFoundException;
+import kr.moondeuk.api.review.report.exception.FolderReportAccessDeniedException;
+import kr.moondeuk.api.review.report.exception.FolderReportNotFoundException;
+import kr.moondeuk.api.review.report.exception.NoWeakConceptsException;
+import kr.moondeuk.api.review.report.exception.RegenerationInProgressException;
+import kr.moondeuk.api.review.report.exception.RegenerationPremiumRequiredException;
+import kr.moondeuk.api.review.report.exception.ReportAlreadyRegeneratedException;
+import kr.moondeuk.api.review.report.exception.ReportFreeTrialUsedException;
+import kr.moondeuk.api.review.report.exception.ReportNotLatestException;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunAccessDeniedException;
 import kr.moondeuk.api.review.workbench.exception.WorkbenchRunNotFoundException;
 import org.springframework.http.HttpStatus;
@@ -92,15 +100,15 @@ public class GlobalExceptionHandler {
         return problem;
     }
 
-    // LLM 입력 토큰 상한 초과(DEV-447) — 업로드 바이트 상한(SOURCE_SIZE_EXCEEDED)과 별개 계약.
-    // 클라이언트가 "문서 분량" 안내와 해당 파일만 뺀 재요청을 조립할 수 있게 fileId·limit·actual을 내린다.
-    @ExceptionHandler(LlmInputTokenLimitExceededException.class)
-    public ProblemDetail handleLlmInputTokenExceeded(LlmInputTokenLimitExceededException e) {
-        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage());
-        problem.setProperty("code", "LLM_INPUT_TOKEN_EXCEEDED");
-        problem.setProperty("fileId", e.fileId());
-        problem.setProperty("limit", e.limitTokens());
-        problem.setProperty("actual", e.actualTokens());
+    // 일일 공정사용 초과(2026-10 개편) — 토큰 상한 철폐 후 유일한 생성량 가드. 정상 사용자는 닿지 않는
+    // 스크립트성 남용 방어선이라 429 로 구분한다. 클라이언트 안내용으로 한도·금일 사용량을 내린다.
+    @ExceptionHandler(FairUseExceededException.class)
+    public ProblemDetail handleFairUseExceeded(FairUseExceededException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS, e.getMessage());
+        problem.setProperty("code", "FAIR_USE_EXCEEDED");
+        problem.setProperty("limit", e.limit());
+        problem.setProperty("used", e.used());
+        problem.setProperty("requested", e.requested());
         return problem;
     }
 
@@ -127,7 +135,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler({ConnectionAccessDeniedException.class, QuizFolderAccessDeniedException.class,
             ContentAccessDeniedException.class, ReviewCardAccessDeniedException.class,
-            WorkbenchRunAccessDeniedException.class})
+            WorkbenchRunAccessDeniedException.class, FolderReportAccessDeniedException.class})
     public ProblemDetail handleForbidden(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
     }
@@ -136,7 +144,7 @@ public class GlobalExceptionHandler {
             QuizGenerationJobNotFoundException.class, QuizFolderNotFoundException.class,
             QuizNotFoundException.class, ContentNotFoundException.class,
             ReviewCardNotFoundException.class, MemberNotFoundException.class,
-            WorkbenchRunNotFoundException.class})
+            WorkbenchRunNotFoundException.class, FolderReportNotFoundException.class})
     public ProblemDetail handleNotFound(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
     }
@@ -245,6 +253,50 @@ public class GlobalExceptionHandler {
         problem.setProperty("code", "SOURCE_PARSE_FAILED");
         problem.setProperty("fileId", e.fileId());
         problem.setProperty("fileName", e.fileName());
+        return problem;
+    }
+
+    // 무료 체험을 이미 다른 리포트에 썼다(DEV-671 후속) — 앱은 체험 버튼을 접고 상세를 다시 불러 '프리미엄으로 열기'로 바꾼다.
+    @ExceptionHandler(ReportFreeTrialUsedException.class)
+    public ProblemDetail handleReportFreeTrialUsed(ReportFreeTrialUsedException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+        problem.setProperty("code", "REPORT_FREE_TRIAL_USED");
+        return problem;
+    }
+
+    // 약점 재생성(DEV-634) — 409 넷과 403 하나. 앱은 code 로 분기한다.
+    @ExceptionHandler(ReportNotLatestException.class)
+    public ProblemDetail handleReportNotLatest(ReportNotLatestException e) {
+        return conflict(e.getMessage(), "REPORT_NOT_LATEST");
+    }
+
+    @ExceptionHandler(ReportAlreadyRegeneratedException.class)
+    public ProblemDetail handleReportAlreadyRegenerated(ReportAlreadyRegeneratedException e) {
+        return conflict(e.getMessage(), "REPORT_ALREADY_REGENERATED");
+    }
+
+    @ExceptionHandler(NoWeakConceptsException.class)
+    public ProblemDetail handleNoWeakConcepts(NoWeakConceptsException e) {
+        return conflict(e.getMessage(), "NO_WEAK_CONCEPTS");
+    }
+
+    @ExceptionHandler(RegenerationInProgressException.class)
+    public ProblemDetail handleRegenerationInProgress(RegenerationInProgressException e) {
+        ProblemDetail problem = conflict(e.getMessage(), "REGENERATION_IN_PROGRESS");
+        problem.setProperty("activeJobId", e.activeJobId());
+        return problem;
+    }
+
+    @ExceptionHandler(RegenerationPremiumRequiredException.class)
+    public ProblemDetail handleRegenerationPremiumRequired(RegenerationPremiumRequiredException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
+        problem.setProperty("code", "PREMIUM_REQUIRED");
+        return problem;
+    }
+
+    private static ProblemDetail conflict(String detail, String code) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, detail);
+        problem.setProperty("code", code);
         return problem;
     }
 

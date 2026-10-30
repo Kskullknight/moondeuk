@@ -5,7 +5,8 @@ import org.springframework.stereotype.Component;
 
 import kr.moondeuk.api.content.domain.Content;
 
-// 생성 경로 선택(DEV-422): app.review.generation.pipeline 이 v4 면 전부 통째(WHOLE_FILE), cluster 면 확장자별 분할 경로.
+// 생성 경로 선택(DEV-422): app.review.generation.pipeline 이 v4 면 전부 통째(WHOLE_FILE), cluster 면 확장자별 분할 경로,
+// staged 면 형식과 무관하게 단계 파이프라인(STAGED, DEV-627 — 2.0 주제·개념 구조).
 // 설정값 "v4" 는 infra tfvars 와 맞물린 외부 계약이라 그대로 두고, 코드 안의 경로 이름만 WHOLE_FILE 로 부른다.
 // doc·docx 는 이미지 처리가 정해지기 전까지 통째 유지. 값은 기동 시점에 검증한다(오타로 조용히 v4 가 되지 않게).
 // pdf·ppt·pptx 는 텍스트 변환 기능(transcribe.enabled)이 켜져 있으면 PDF_TRANSCRIBE, 꺼져 있으면 기존 PDF_SLICES로 보낸다 —
@@ -13,23 +14,29 @@ import kr.moondeuk.api.content.domain.Content;
 @Component
 public class GenerationRouter {
 
-    private final boolean cluster;
+    private enum Pipeline { V4, CLUSTER, STAGED }
+
+    private final Pipeline pipeline;
     private final boolean transcribe;
 
     public GenerationRouter(@Value("${app.review.generation.pipeline}") String pipeline,
                             @Value("${app.review.generation.pdf.transcribe.enabled}") boolean transcribe) {
-        switch (pipeline) {
-            case "v4" -> this.cluster = false;
-            case "cluster" -> this.cluster = true;
+        this.pipeline = switch (pipeline) {
+            case "v4" -> Pipeline.V4;
+            case "cluster" -> Pipeline.CLUSTER;
+            case "staged" -> Pipeline.STAGED;
             default -> throw new IllegalArgumentException(
-                    "app.review.generation.pipeline은 v4 또는 cluster 여야 합니다: " + pipeline);
-        }
+                    "app.review.generation.pipeline은 v4·cluster·staged 중 하나여야 합니다: " + pipeline);
+        };
         this.transcribe = transcribe;
     }
 
     public GenerationRoute route(Content content) {
-        if (!cluster) {
+        if (pipeline == Pipeline.V4) {
             return GenerationRoute.WHOLE_FILE;
+        }
+        if (pipeline == Pipeline.STAGED) {
+            return GenerationRoute.STAGED;
         }
         return switch (content.getFileType()) {
             case MD, TXT -> GenerationRoute.CLUSTER;

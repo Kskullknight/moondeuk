@@ -17,6 +17,11 @@ import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.cluster.ClusterFileQuizGenerator;
+import kr.moondeuk.api.review.generation.application.staged.StagedProgress;
+import kr.moondeuk.api.review.generation.application.staged.StagedQuizGenerator;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
+import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration;
+import kr.moondeuk.api.review.generation.exception.ConceptExtractionEmptyException;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
@@ -29,12 +34,13 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
 import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
+import kr.moondeuk.api.review.generation.repository.QuizGenerationJobProgressRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.content.domain.ImageType;
 import kr.moondeuk.api.content.domain.NotionImage;
 import kr.moondeuk.api.content.repository.NotionImageRepository;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.FolderTitlePromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmFileTrace;
@@ -62,16 +68,35 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationMode;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationSucceededEvent;
 import static org.assertj.core.groups.Tuple.tuple;
+
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
+import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration;
+import kr.moondeuk.api.review.generation.domain.staged.StagedGeneration.TopicConcept;
+import kr.moondeuk.api.review.topic.domain.ConceptRepository;
+import kr.moondeuk.api.review.topic.domain.KnowledgeType;
+import kr.moondeuk.api.review.topic.domain.Topic;
+import kr.moondeuk.api.review.topic.domain.TopicRepository;
 
 class QuizGenerationServiceTest {
 
     InMemoryJobRepository jobRepository;
+    RecordingProgressRepository progressRepository;
     InMemoryFolderRepository folderRepository;
+    InMemoryTopicRepository topicRepository;
+    InMemoryConceptRepository conceptRepository;
+    // 폴더·주제·개념 저장 호출 순서 — 퀴즈가 주제를 가리키므로 주제·개념이 폴더보다 먼저 저장돼야 한다
+    List<String> saveOrder;
     InMemoryContentRepository contentRepository;
     StubLlmClient llmClient;
     InMemoryNotionImageRepository notionImageRepository;
@@ -80,10 +105,12 @@ class QuizGenerationServiceTest {
     ClusterFileQuizGenerator clusterGenerator;
     SlicedPdfQuizGenerator pdfGenerator;
     PdfTranscribeQuizGenerator pdfTranscribeGenerator;
+    StagedQuizGenerator stagedGenerator;
     SimpleMeterRegistry meterRegistry;
     InMemorySpanExporter spanExporter;
     Tracer spanTracer;
     LlmFileTrace fileTrace;
+    GenerationBillingService billingService;
     QuizGenerationService generationService;
 
     Content content;
@@ -92,7 +119,11 @@ class QuizGenerationServiceTest {
     @BeforeEach
     void setUp() {
         jobRepository = new InMemoryJobRepository();
-        folderRepository = new InMemoryFolderRepository();
+        progressRepository = new RecordingProgressRepository();
+        saveOrder = new ArrayList<>();
+        folderRepository = new InMemoryFolderRepository(saveOrder);
+        topicRepository = new InMemoryTopicRepository(saveOrder);
+        conceptRepository = new InMemoryConceptRepository(saveOrder);
         contentRepository = new InMemoryContentRepository();
         llmClient = new StubLlmClient();
         notionImageRepository = new InMemoryNotionImageRepository();
@@ -101,6 +132,7 @@ class QuizGenerationServiceTest {
         clusterGenerator = mock(ClusterFileQuizGenerator.class);
         pdfGenerator = mock(SlicedPdfQuizGenerator.class);
         pdfTranscribeGenerator = mock(PdfTranscribeQuizGenerator.class);
+        stagedGenerator = mock(StagedQuizGenerator.class);
         meterRegistry = new SimpleMeterRegistry();
         spanExporter = InMemorySpanExporter.create();
         spanTracer = SdkTracerProvider.builder()
@@ -108,6 +140,7 @@ class QuizGenerationServiceTest {
                 .build()
                 .get("test");
         fileTrace = new LlmFileTrace(spanTracer);
+        billingService = mock(GenerationBillingService.class);
         generationService = serviceWith(new RecordingAnalytics());
 
         content = contentRepository.save(Content.create(
@@ -120,27 +153,39 @@ class QuizGenerationServiceTest {
 
     // 기본은 동기 실행기 — 파일 팬아웃이 호출 스레드에서 순차로 돌아 기존 테스트가 실행 순서에 의존하지 않는다.
     // 폴더 제목 생성(DEV-567)도 기본은 비활성 — 제목 흐름은 폴더_제목_자동_생성 테스트만 켠다.
+    // 완료 사건 발행 기록(DEV-634) — 서비스가 ApplicationEventPublisher 로 낸 사건을 모은다
+    final List<Object> publishedEvents = new ArrayList<>();
+
     QuizGenerationService serviceWith(PostHogAnalytics analytics) {
-        return serviceWith(new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8), analytics);
+        return serviceWith(new SyncTaskExecutor(), new LlmConcurrencyLimiter(8), analytics);
     }
 
-    QuizGenerationService serviceWith(TaskExecutor executor, BedrockConcurrencyLimiter limiter,
+    QuizGenerationService serviceWith(TaskExecutor executor, LlmConcurrencyLimiter limiter,
                                       PostHogAnalytics analytics) {
         return serviceWith(llmClient, executor, limiter, analytics, titleGenerator(llmClient, false));
     }
 
-    QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter,
+    QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, LlmConcurrencyLimiter limiter,
                                       PostHogAnalytics analytics, FolderTitleGenerator titleGenerator) {
+        return serviceWith(client, executor, limiter, analytics, titleGenerator, publishedEvents::add);
+    }
+
+    QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, LlmConcurrencyLimiter limiter,
+                                      PostHogAnalytics analytics, FolderTitleGenerator titleGenerator,
+                                      org.springframework.context.ApplicationEventPublisher publisher) {
         return new QuizGenerationService(
-                jobRepository, folderRepository, contentRepository, notionImageRepository, client,
-                new ReviewCardService(reviewCardRepository), analytics, mock(GenerationBillingService.class),
-                router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, meterRegistry,
+                jobRepository, folderRepository, topicRepository, conceptRepository, contentRepository,
+                notionImageRepository, client,
+                new ReviewCardService(reviewCardRepository), analytics, billingService,
+                router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, stagedGenerator, meterRegistry,
                 mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace,
-                titleGenerator, MODELS);
+                titleGenerator, MODELS, progressRepository, publisher, PROGRESS_SAVE_STEP);
     }
 
     // 운영 역할별 모델 — 통째 생성은 generation, 폴더 제목은 folderTitle 로 호출된다 (DEV-596)
     static final GenerationModels MODELS = new GenerationModels("gen-model", "title-model");
+    // 진행률 전용 저장 간격(DEV-655) — 운영 기본값과 같은 5%p
+    static final int PROGRESS_SAVE_STEP = 5;
 
     FolderTitleGenerator titleGenerator(LlmClient client, boolean enabled) {
         return new FolderTitleGenerator(client,
@@ -148,7 +193,7 @@ class QuizGenerationServiceTest {
                         new ClassPathResource("prompts/folder-title-system.st"),
                         new ClassPathResource("prompts/folder-title-user.st")),
                 new FolderNamingPolicy(255, "제목 없음"),
-                new BedrockConcurrencyLimiter(8), meterRegistry, enabled, MODELS);
+                new LlmConcurrencyLimiter(8), meterRegistry, enabled, MODELS);
     }
 
     // 운영과 같은 가상 스레드 실행기 — 파일 팬아웃이 실제로 병렬인지 검증할 때만 쓴다
@@ -286,6 +331,229 @@ class QuizGenerationServiceTest {
             assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
             assertThat(saved.getFailureCode()).isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT);
         }
+
+        // DEV-627: staged 모드는 형식과 무관하게 단계 생성기 결과를 펼쳐 저장한다
+        private StagedGeneration staged(String... questions) {
+            List<GeneratedQuiz> quizzes = new ArrayList<>();
+            for (int i = 0; i < questions.length; i++) {
+                // 문항은 개념 1·2 를 번갈아 묻는다
+                quizzes.add(new GeneratedQuiz(questions[i], "답", List.of("답", "오답1", "오답2", "오답3"), i % 2 + 1,
+                        false, "근거", List.of(1), true));
+            }
+            return new StagedGeneration(List.of(StagedGeneration.Topic.of(1, "제목", "목표", "<<<PAGE 1>>>\n청크",
+                    List.of(new Concept(1, "프로세스", "실행 중인 프로그램"), new Concept(2, "스레드", "실행 단위")),
+                    quizzes)));
+        }
+
+        @Test
+        void staged_저장_시_토픽의_지식_유형을_저장한다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            StagedGeneration.Topic base = staged("문항 1").topics().get(0);
+            StagedGeneration.Topic rule = StagedGeneration.Topic.of(1, base.title(), "목표", base.sourceText(),
+                    List.of(new Concept(1, "프로세스", "실행 중인 프로그램")), base.quizzes(), KnowledgeType.RULE);
+            when(stagedGenerator.generate(any(), any())).thenReturn(new StagedGeneration(List.of(rule)));
+
+            generationService.generateAsync(job.getId());
+
+            assertThat(topicRepository.saved).singleElement()
+                    .satisfies(topic -> assertThat(topic.getKnowledgeType()).isEqualTo(KnowledgeType.RULE));
+        }
+
+        @Test
+        void staged_모드는_주제와_개념을_폴더_ID로_저장하고_퀴즈가_그것을_가리킨다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            StagedGeneration generation = staged("문항 1", "문항 2");
+            when(stagedGenerator.generate(any(), any())).thenReturn(generation);
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            StagedGeneration.Topic expected = generation.topics().get(0);
+            // 주제 — 생성기가 미리 정한 ID 그대로, 폴더·파일·순서·제목·원문, 지식 유형은 생성기가 정하지 않으면 FACT
+            assertThat(topicRepository.saved).hasSize(1);
+            Topic topic = topicRepository.saved.get(0);
+            assertThat(topic.getId()).isEqualTo(expected.id());
+            assertThat(topic.getFolderId()).isEqualTo(saved.getFolderId());
+            assertThat(topic.getFileId()).isEqualTo(content.getId());
+            assertThat(topic.getSeq()).isEqualTo(1);
+            assertThat(topic.getTitle()).isEqualTo("제목");
+            assertThat(topic.getSourceText()).isEqualTo("<<<PAGE 1>>>\n청크");
+            assertThat(topic.getKnowledgeType()).isEqualTo(KnowledgeType.FACT);
+            assertThat(topic.getCreatedAt()).isNotNull();
+            // 개념 — 주제 ID 로, 생성기가 정한 ID 그대로
+            assertThat(conceptRepository.saved)
+                    .extracting(c -> c.getId(), c -> c.getTopicId(), c -> c.getName(), c -> c.getDefinition())
+                    .containsExactly(
+                            tuple(expected.concepts().get(0).id(), expected.id(), "프로세스", "실행 중인 프로그램"),
+                            tuple(expected.concepts().get(1).id(), expected.id(), "스레드", "실행 단위"));
+            // 퀴즈 — 주제·개념을 가리키고 근거 문장·쪽수를 가진다(DEV-628)
+            List<Quiz> quizzes = folderRepository.findById(saved.getFolderId()).orElseThrow().getQuizzes();
+            assertThat(quizzes).extracting(Quiz::getTopicId).containsOnly(expected.id());
+            assertThat(quizzes).extracting(Quiz::getConceptId)
+                    .containsExactly(expected.concepts().get(0).id(), expected.concepts().get(1).id());
+            assertThat(quizzes).extracting(Quiz::getEvidenceSentence).containsOnly("근거");
+            assertThat(quizzes).extracting(Quiz::getEvidencePages).containsOnly(List.of(1));
+            // 주제·개념이 폴더(퀴즈)보다 먼저 저장된다
+            assertThat(saveOrder).containsExactly("topic", "concept", "folder");
+        }
+
+        @Test
+        void staged_모드_파일마다_주제가_그_파일_ID로_저장된다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            Content pdf = contentRepository.save(Content.create("file-2", "member-1", "강의.pdf", FileType.PDF, 9L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/member-1/deck.pdf"));
+            QuizGenerationJob twoFiles = jobRepository.save(QuizGenerationJob.start("member-1", "묶음",
+                    List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
+                            new QuizGenerationJob.JobFile(pdf.getId(), pdf.getName()))));
+            when(stagedGenerator.generate(any(), any())).thenAnswer(call -> staged("문항"));
+
+            generationService.generateAsync(twoFiles.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(twoFiles.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(topicRepository.saved).extracting(Topic::getFileId, Topic::getFolderId)
+                    .containsExactly(tuple(content.getId(), saved.getFolderId()),
+                            tuple(pdf.getId(), saved.getFolderId()));
+        }
+
+        @Test
+        void 다른_경로는_주제를_저장하지_않는다() {
+            router = new GenerationRouter("cluster", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            when(clusterGenerator.generate(any())).thenReturn(List.of(new QuizCommand("질문", "답",
+                    List.of("답", "오답1", "오답2", "오답3"))));
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(topicRepository.saved).isEmpty();
+            assertThat(conceptRepository.saved).isEmpty();
+            assertThat(saveOrder).containsExactly("folder");
+        }
+
+        @Test
+        void 주제_저장이_실패하면_폴더를_만들지_않고_잡이_실패한다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            when(stagedGenerator.generate(any(), any())).thenReturn(staged("문항"));
+            topicRepository.error = new RuntimeException("db down");
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(folderRepository.count()).isZero();
+            assertThat(conceptRepository.saved).isEmpty();
+        }
+
+        @Test
+        void staged_모드는_단계_생성기로_만들고_출처를_태깅한다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            when(stagedGenerator.generate(any(), any())).thenReturn(staged("단계 문항 1", "단계 문항 2"));
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            List<Quiz> quizzes = folderRepository.findById(saved.getFolderId()).orElseThrow().getQuizzes();
+            assertThat(quizzes).extracting(Quiz::getQuestion).containsExactly("단계 문항 1", "단계 문항 2");
+            assertThat(quizzes).extracting(Quiz::getSourceFileId).containsOnly(content.getId());
+            verifyNoInteractions(clusterGenerator, pdfGenerator, pdfTranscribeGenerator);
+            Timer fileTimer = meterRegistry.find("quiz.generation.file").tag("route", "STAGED").timer();
+            assertThat(fileTimer).isNotNull();
+        }
+
+        @Test
+        void staged_모드_파일_하나_실패는_다른_파일을_막지_않는다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            Content pdf = contentRepository.save(Content.create("file-2", "member-1", "강의.pdf", FileType.PDF, 9L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/member-1/deck.pdf"));
+            QuizGenerationJob twoFiles = jobRepository.save(QuizGenerationJob.start("member-1", "묶음",
+                    List.of(new QuizGenerationJob.JobFile(content.getId(), content.getName()),
+                            new QuizGenerationJob.JobFile(pdf.getId(), pdf.getName()))));
+            when(stagedGenerator.generate(any(), any())).thenAnswer(call -> {
+                if (((Content) call.getArgument(0)).getId().equals("file-2")) {
+                    throw new ConceptExtractionEmptyException();
+                }
+                return staged("노트 문항");
+            });
+
+            generationService.generateAsync(twoFiles.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(twoFiles.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.failedFileDetails()).extracting(QuizGenerationJob.FailedFile::failureCode)
+                    .containsExactly(QuizGenerationFailureCode.CONCEPT_EXTRACTION_EMPTY);
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getQuizzes())
+                    .extracting(Quiz::getQuestion).containsExactly("노트 문항");
+        }
+
+        @Test
+        void staged_모드_전부_실패하면_사유_코드가_그대로_내려간다() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            when(stagedGenerator.generate(any(), any())).thenThrow(new EmptyQuizSourceException());
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(saved.getFailureCode()).isEqualTo(QuizGenerationFailureCode.EMPTY_CONTENT);
+        }
+
+        // 진행률(DEV-655) — 단계 신호로 오른 잡 진행률을 마지막 저장값보다 5%p 이상 오를 때만 전용 경로로 저장한다
+        @Test
+        void staged_모드는_단계_신호로_오른_잡_진행률을_5퍼센트포인트마다_전용_경로로_저장한다() {
+            // given
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            when(stagedGenerator.generate(any(), any())).thenAnswer(call -> {
+                StagedProgress progress = call.getArgument(1);
+                progress.prepared();      // 파일 45 → 잡 42: 저장
+                progress.chunked(10);     // 파일 50 → 잡 47: +5 저장
+                progress.stepsDone(1);    // 파일 51 → 잡 48: +1 이라 저장 안 함
+                progress.stepsDone(5);    // 파일 60 → 잡 57: +10 저장
+                progress.stepsDone(24);   // 파일 100 → 잡 95: 저장
+                return staged("문항");
+            });
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(progressRepository.raised).containsExactly(42, 47, 57, 95);
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.getProgress()).isEqualTo(100);
+        }
+
+        @Test
+        void 진행률_저장이_실패해도_생성은_계속된다() {
+            // given
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            progressRepository.fail = true;
+            when(stagedGenerator.generate(any(), any())).thenAnswer(call -> {
+                StagedProgress progress = call.getArgument(1);
+                progress.prepared();
+                progress.chunked(1);
+                return staged("문항");
+            });
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(jobRepository.findById(job.getId()).orElseThrow().getStatus())
+                    .isEqualTo(QuizGenerationStatus.SUCCEEDED);
+        }
     }
 
     // 잡 실행 중 MDC에 jobId를 심어 로그(구조화 필드)와 Sentry 이벤트(태그)가 "어느 잡"인지 알 수 있게 한다.
@@ -405,13 +673,13 @@ class QuizGenerationServiceTest {
         }
 
         @Test
-        void 파일을_처리할_때마다_progress가_파일_비율로_오른다() {
+        void 파일을_처리할_때마다_progress가_폴더_저장_전_상한_95_안에서_오른다() {
             QuizGenerationJob multiJob = QuizGenerationJob.start("m", "폴더",
                     List.of(new QuizGenerationJob.JobFile("f1", "a"), new QuizGenerationJob.JobFile("f2", "b")));
             multiJob.fileSucceeded("f1");
-            assertThat(multiJob.getProgress()).isEqualTo(50);
+            assertThat(multiJob.getProgress()).isEqualTo(47);
             multiJob.fileFailed("f2", "err");
-            assertThat(multiJob.getProgress()).isEqualTo(100);
+            assertThat(multiJob.getProgress()).isEqualTo(95);
             assertThat(multiJob.failedFileNames()).containsExactly("b");
             assertThat(multiJob.hasAnySucceededFile()).isTrue();
             assertThat(multiJob.succeededFileIds()).containsExactly("f1");
@@ -512,7 +780,7 @@ class QuizGenerationServiceTest {
                 }
                 return List.of(mcq(source.documentUrl(), "정답"));
             });
-            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new LlmConcurrencyLimiter(8));
 
             parallel.generateAsync(twoFileJob.getId());
 
@@ -535,7 +803,7 @@ class QuizGenerationServiceTest {
                 bDone.countDown();
                 return b;
             });
-            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new LlmConcurrencyLimiter(8));
 
             parallel.generateAsync(twoFileJob.getId());
 
@@ -544,7 +812,7 @@ class QuizGenerationServiceTest {
                     .containsExactly(tuple("A 질문", fileA.getId()), tuple("B 질문", fileB.getId()));
         }
 
-        // A 가 끝나고 B 가 아직 도는 중에 잡을 조회하면 progress 50 이 이미 저장되어 있어야 한다
+        // A 가 끝나고 B 가 아직 도는 중에 잡을 조회하면 progress 47(95 × 1/2) 이 이미 저장되어 있어야 한다
         @Test
         void 먼저_끝난_파일은_나머지가_도는_중에도_잡_progress에_반영된다() throws Exception {
             CountDownLatch bEntered = new CountDownLatch(1);
@@ -558,18 +826,18 @@ class QuizGenerationServiceTest {
                 }
                 return List.of(mcq(source.documentUrl(), "정답"));
             });
-            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new LlmConcurrencyLimiter(8));
 
             Thread jobThread = new Thread(() -> parallel.generateAsync(twoFileJob.getId()));
             jobThread.start();
             try {
                 assertThat(bEntered.await(WAIT_SECONDS, TimeUnit.SECONDS)).as("B 가 LLM 에 진입").isTrue();
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
-                while (jobRepository.findById(twoFileJob.getId()).orElseThrow().getProgress() < 50
+                while (jobRepository.findById(twoFileJob.getId()).orElseThrow().getProgress() < 47
                         && System.nanoTime() < deadline) {
                     Thread.sleep(10);
                 }
-                assertThat(jobRepository.findById(twoFileJob.getId()).orElseThrow().getProgress()).isEqualTo(50);
+                assertThat(jobRepository.findById(twoFileJob.getId()).orElseThrow().getProgress()).isEqualTo(47);
                 assertThat(twoFileJob.getStatus()).isEqualTo(QuizGenerationStatus.RUNNING);
             } finally {
                 releaseB.countDown();
@@ -587,7 +855,7 @@ class QuizGenerationServiceTest {
                 }
                 return List.of(mcq("B 질문", "B 정답"));
             });
-            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(8));
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new LlmConcurrencyLimiter(8));
 
             parallel.generateAsync(twoFileJob.getId());
 
@@ -615,7 +883,7 @@ class QuizGenerationServiceTest {
                 }
                 return List.of(mcq(source.documentUrl(), "정답"));
             });
-            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new BedrockConcurrencyLimiter(1));
+            QuizGenerationService parallel = serviceWith(gate, virtualThreads(), new LlmConcurrencyLimiter(1));
 
             parallel.generateAsync(twoFileJob.getId());
 
@@ -623,7 +891,7 @@ class QuizGenerationServiceTest {
             assertThat(maxInFlight.get()).as("동시에 나간 LLM 호출 수").isEqualTo(1);
         }
 
-        QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter) {
+        QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, LlmConcurrencyLimiter limiter) {
             return QuizGenerationServiceTest.this.serviceWith(client, executor, limiter,
                     new RecordingAnalytics(), titleGenerator(client, false));
         }
@@ -685,7 +953,7 @@ class QuizGenerationServiceTest {
         void 파일마다_LLM_호출이_그_파일의_트레이스_하나로_묶인다() {
             // given
             QuizGenerationService service = serviceWith(spanningClient(), virtualThreads(),
-                    new BedrockConcurrencyLimiter(8));
+                    new LlmConcurrencyLimiter(8));
 
             // when
             service.generateAsync(twoFileJob.getId());
@@ -705,7 +973,7 @@ class QuizGenerationServiceTest {
         void 파일_트레이스에_잡은_세션_회원은_사용자_경로는_트레이스_이름으로_남는다() {
             // given
             QuizGenerationService service = serviceWith(spanningClient(), new SyncTaskExecutor(),
-                    new BedrockConcurrencyLimiter(8));
+                    new LlmConcurrencyLimiter(8));
 
             // when
             service.generateAsync(twoFileJob.getId());
@@ -728,7 +996,7 @@ class QuizGenerationServiceTest {
                 return List.of(mcq(source.documentUrl(), "정답"));
             });
             QuizGenerationService service = serviceWith(failingB, new SyncTaskExecutor(),
-                    new BedrockConcurrencyLimiter(8));
+                    new LlmConcurrencyLimiter(8));
 
             // when
             service.generateAsync(twoFileJob.getId());
@@ -752,7 +1020,7 @@ class QuizGenerationServiceTest {
             // given — 생성 요청 때 측정된 값(A만 있음)
             contentRepository.updateLlmInputTokens(fileA.getId(), 13_000);
             QuizGenerationService service = serviceWith(spanningClient(), new SyncTaskExecutor(),
-                    new BedrockConcurrencyLimiter(8));
+                    new LlmConcurrencyLimiter(8));
 
             // when
             service.generateAsync(twoFileJob.getId());
@@ -769,7 +1037,7 @@ class QuizGenerationServiceTest {
             router = mock(GenerationRouter.class);
             when(router.route(any())).thenThrow(new IllegalStateException("라우팅 실패"));
             QuizGenerationService service = serviceWith(spanningClient(), new SyncTaskExecutor(),
-                    new BedrockConcurrencyLimiter(8));
+                    new LlmConcurrencyLimiter(8));
 
             // when
             service.generateAsync(twoFileJob.getId());
@@ -780,7 +1048,7 @@ class QuizGenerationServiceTest {
             assertThat(llmInputTokensOf(fileSpan)).isEqualTo(13_000L);
         }
 
-        QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, BedrockConcurrencyLimiter limiter) {
+        QuizGenerationService serviceWith(LlmClient client, TaskExecutor executor, LlmConcurrencyLimiter limiter) {
             return QuizGenerationServiceTest.this.serviceWith(client, executor, limiter,
                     new RecordingAnalytics(), titleGenerator(client, false));
         }
@@ -793,7 +1061,7 @@ class QuizGenerationServiceTest {
 
         @BeforeEach
         void enableTitleGeneration() {
-            generationService = serviceWith(llmClient, new SyncTaskExecutor(), new BedrockConcurrencyLimiter(8),
+            generationService = serviceWith(llmClient, new SyncTaskExecutor(), new LlmConcurrencyLimiter(8),
                     new RecordingAnalytics(), titleGenerator(llmClient, true));
             llmClient.commands = List.of(mcq("라운드 로빈이란?", "답"));
             // AI 제목 적용 대상 — 자동 명명 + 이미지 소스(2026-10-01 이미지 한정 결정).
@@ -1002,6 +1270,205 @@ class QuizGenerationServiceTest {
         }
     }
 
+    // 2026-10 개편 — 정산 환불은 파일 수가 아니라 잡 파일에 스냅샷된 크레딧으로 계산한다.
+    @Nested
+    class 크레딧_정산 {
+
+        Content fail;
+        Content ok;
+        QuizGenerationJob chargedJob;
+
+        @BeforeEach
+        void chargedTwoFileJob() {
+            // 토큰 비례 차감 스냅샷 — 첫 파일 3크레딧, 두 번째 파일 2크레딧(총 5 선차감 가정)
+            fail = contentRepository.save(Content.create(
+                    "file-fail", "member-1", "실패 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/fail.md"));
+            ok = contentRepository.save(Content.create(
+                    "file-ok", "member-1", "성공 노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/notion/member-1/ok.md"));
+            chargedJob = jobRepository.save(QuizGenerationJob.start("member-1", "정산 폴더",
+                    List.of(new QuizGenerationJob.JobFile(fail.getId(), fail.getName(), 3),
+                            new QuizGenerationJob.JobFile(ok.getId(), ok.getName(), 2))));
+        }
+
+        @Test
+        void 부분_실패_잡은_실패_파일의_크레딧_스냅샷만_환불한다() {
+            llmClient.commands = List.of(mcq("q", "a"));
+            llmClient.failOnce = true; // 첫 파일(3크레딧)만 실패
+
+            generationService.generateAsync(chargedJob.getId());
+
+            assertThat(chargedJob.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            verify(billingService).settle("member-1", chargedJob.getId(), 3);
+        }
+
+        @Test
+        void 전_파일_성공이면_환불_0으로_정산한다() {
+            llmClient.commands = List.of(mcq("q", "a"));
+
+            generationService.generateAsync(chargedJob.getId());
+
+            verify(billingService).settle("member-1", chargedJob.getId(), 0);
+        }
+
+        @Test
+        void 전_파일_실패_잡은_선차감_전량을_환불한다() {
+            llmClient.error = new EmptyQuizSourceException();
+
+            generationService.generateAsync(chargedJob.getId());
+
+            assertThat(chargedJob.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            verify(billingService).settle("member-1", chargedJob.getId(), 5);
+        }
+    }
+
+    // 메모리 부족 등 Error(DEV-623) — Exception 만 잡던 경계를 지나쳐 잡이 RUNNING·미환불로 남던 문제.
+    // 잡은 FAILED(또는 부분 성공)로 정리하고 정산한 뒤 Error 를 다시 던져 JVM 미처리 예외 경로는 유지한다
+    @Nested
+    class 치명적_오류 {
+
+        Content broken;
+        Content ok;
+        QuizGenerationJob chargedJob;
+
+        @BeforeEach
+        void stagedTwoFileJob() {
+            router = new GenerationRouter("staged", true);
+            generationService = serviceWith(new RecordingAnalytics());
+            broken = contentRepository.save(Content.create(
+                    "file-oom", "member-1", "큰 스캔.pdf", FileType.PDF, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/member-1/scan.pdf"));
+            ok = contentRepository.save(Content.create(
+                    "file-ok", "member-1", "노트", FileType.MD, 10L,
+                    "https://test-bucket.s3.us-east-1.amazonaws.com/member-1/ok.md"));
+            chargedJob = jobRepository.save(QuizGenerationJob.start("member-1", "OOM 폴더",
+                    List.of(new QuizGenerationJob.JobFile(broken.getId(), broken.getName(), 3),
+                            new QuizGenerationJob.JobFile(ok.getId(), ok.getName(), 2))));
+        }
+
+        private StagedGeneration oneQuiz(String question) {
+            return new StagedGeneration(List.of(StagedGeneration.Topic.of(1, "제목", "목표", "<<<PAGE 1>>>\n청크",
+                    List.of(new Concept(1, "프로세스", "실행 중인 프로그램")),
+                    List.of(new GeneratedQuiz(question, "답", List.of("답", "오답1", "오답2", "오답3"), 1,
+                            false, "근거", List.of(1), true)))));
+        }
+
+        @Test
+        void 파일_하나가_메모리_부족이면_그_파일만_실패_환불하고_다른_파일_문항은_살린_뒤_다시_던진다() {
+            OutOfMemoryError oom = new OutOfMemoryError("Java heap space");
+            when(stagedGenerator.generate(any(), any())).thenAnswer(call -> {
+                if (((Content) call.getArgument(0)).getId().equals("file-oom")) {
+                    throw oom;
+                }
+                return oneQuiz("노트 문항");
+            });
+
+            assertThatThrownBy(() -> generationService.generateAsync(chargedJob.getId())).isSameAs(oom);
+
+            QuizGenerationJob saved = jobRepository.findById(chargedJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(saved.failedFileDetails())
+                    .extracting(QuizGenerationJob.FailedFile::fileName, QuizGenerationJob.FailedFile::failureCode)
+                    .containsExactly(tuple("큰 스캔.pdf", QuizGenerationFailureCode.UNKNOWN));
+            assertThat(saved.failedFileDetails().get(0).errorMessage()).doesNotContain("Java heap space");
+            assertThat(folderRepository.findById(saved.getFolderId()).orElseThrow().getQuizzes())
+                    .extracting(Quiz::getQuestion).containsExactly("노트 문항");
+            verify(billingService).settle("member-1", chargedJob.getId(), 3);
+        }
+
+        @Test
+        void 모든_파일이_메모리_부족이면_잡은_FAILED이고_전액_환불한_뒤_다시_던진다() {
+            when(stagedGenerator.generate(any(), any())).thenThrow(new OutOfMemoryError("Java heap space"));
+
+            assertThatThrownBy(() -> generationService.generateAsync(chargedJob.getId()))
+                    .isInstanceOf(OutOfMemoryError.class);
+
+            QuizGenerationJob saved = jobRepository.findById(chargedJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(saved.getFailureCode()).isEqualTo(QuizGenerationFailureCode.UNKNOWN);
+            verify(billingService).settle("member-1", chargedJob.getId(), 5);
+        }
+
+        @Test
+        void 폴더_생성_단계에서_메모리_부족이면_잡은_FAILED이고_전액_환불한_뒤_다시_던진다() {
+            when(stagedGenerator.generate(any(), any())).thenReturn(oneQuiz("문항"));
+            folderRepository.fatal = new OutOfMemoryError("Java heap space");
+
+            assertThatThrownBy(() -> generationService.generateAsync(chargedJob.getId()))
+                    .isInstanceOf(OutOfMemoryError.class);
+
+            QuizGenerationJob saved = jobRepository.findById(chargedJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(saved.getErrorMessage()).doesNotContain("Java heap space");
+            verify(billingService).settle("member-1", chargedJob.getId(), 5);
+        }
+
+        @Test
+        void 파일_경계_밖에서_터져도_RUNNING으로_남기지_않고_FAILED_전액_환불을_한_번만_한다() {
+            when(stagedGenerator.generate(any(), any())).thenReturn(oneQuiz("문항"));
+            // 1번째 save = RUNNING 전이, 2번째 = 첫 파일 결과 반영 — 여기서 터지면 파일 경계 밖이다
+            jobRepository.saveError = new OutOfMemoryError("Java heap space");
+            jobRepository.saveErrorAt = 2;
+
+            assertThatThrownBy(() -> generationService.generateAsync(chargedJob.getId()))
+                    .isInstanceOf(OutOfMemoryError.class);
+
+            QuizGenerationJob saved = jobRepository.findById(chargedJob.getId()).orElseThrow();
+            assertThat(saved.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            verify(billingService).settle("member-1", chargedJob.getId(), 5);
+            org.mockito.Mockito.verifyNoMoreInteractions(billingService);
+        }
+    }
+
+    @Nested
+    class 완료_사건_발행 {
+
+        @Test
+        void 성공하면_GENERATE_사건을_정확히_한_번_발행한다() {
+            llmClient.commands = List.of(mcq("q", "a"));
+
+            generationService.generateAsync(job.getId());
+
+            QuizGenerationJob saved = jobRepository.findById(job.getId()).orElseThrow();
+            assertThat(publishedEvents).containsExactly(new QuizGenerationSucceededEvent(
+                    saved.getId(), "member-1", saved.getFolderId(), saved.getFolderName(), QuizGenerationMode.GENERATE));
+        }
+
+        @Test
+        void 전_파일이_실패하면_발행하지_않는다() {
+            llmClient.error = new EmptyQuizSourceException();
+
+            generationService.generateAsync(job.getId());
+
+            assertThat(publishedEvents).isEmpty();
+        }
+
+        @Test
+        void 폴더_저장이_실패하면_발행하지_않는다() {
+            llmClient.commands = List.of(mcq("q", "a"));
+            folderRepository.error = new RuntimeException("폴더 저장 실패");
+
+            generationService.generateAsync(job.getId());
+
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(publishedEvents).isEmpty();
+        }
+
+        @Test
+        void 발행이_던져도_정산은_수행한다() {
+            llmClient.commands = List.of(mcq("q", "a"));
+            generationService = serviceWith(llmClient, new SyncTaskExecutor(), new LlmConcurrencyLimiter(8),
+                    new RecordingAnalytics(), titleGenerator(llmClient, false), event -> {
+                        throw new IllegalStateException("publish down");
+                    });
+
+            generationService.generateAsync(job.getId());
+
+            verify(billingService).settle(eq("member-1"), eq(job.getId()), anyInt());
+        }
+    }
+
     @Nested
     class 애널리틱스_이벤트 {
 
@@ -1192,16 +1659,43 @@ class QuizGenerationServiceTest {
         }
     }
 
+    // 진행률 전용 저장 기록(DEV-655) — fail 이면 DB 장애처럼 던진다
+    static class RecordingProgressRepository implements QuizGenerationJobProgressRepository {
+
+        final List<Integer> raised = new CopyOnWriteArrayList<>();
+        volatile boolean fail;
+
+        @Override
+        public void raiseProgress(String jobId, int progress) {
+            if (fail) {
+                throw new IllegalStateException("db down");
+            }
+            raised.add(progress);
+        }
+    }
+
     static class InMemoryJobRepository implements QuizGenerationJobRepository {
 
         private final Map<String, QuizGenerationJob> store = new ConcurrentHashMap<>();
         final List<Integer> progressHistory = new CopyOnWriteArrayList<>();
+        // 지정하면 saveErrorAt 번째 save 에서 한 번만 이 Error 를 던진다 — 파일 경계 밖 치명 오류 재현용(DEV-623)
+        Error saveError;
+        int saveErrorAt;
+        private final AtomicInteger saveCount = new AtomicInteger();
 
         @Override
         public QuizGenerationJob save(QuizGenerationJob job) {
+            if (saveError != null && saveCount.incrementAndGet() == saveErrorAt) {
+                throw saveError;
+            }
             store.put(job.getId(), job);
             progressHistory.add(job.getProgress());
             return job;
+        }
+
+        @Override
+        public void deleteById(String jobId) {
+            store.remove(jobId);
         }
 
         @Override
@@ -1210,8 +1704,25 @@ class QuizGenerationServiceTest {
         }
 
         @Override
+        public int countFilesStartedSince(String memberId, java.time.Instant since) {
+            return store.values().stream()
+                    .filter(job -> job.getMemberId().equals(memberId))
+                    .mapToInt(job -> job.getFiles().size())
+                    .sum();
+        }
+
+        @Override
         public List<QuizGenerationJob> findAllUnfinished() {
             return store.values().stream()
+                    .filter(QuizGenerationJob::isUnfinished)
+                    .toList();
+        }
+
+        // 진행 중 동일 요청 중복 방지용 — 그 회원의 PENDING·RUNNING 잡
+        @Override
+        public List<QuizGenerationJob> findAllUnfinishedByMemberId(String memberId) {
+            return store.values().stream()
+                    .filter(job -> job.getMemberId().equals(memberId))
                     .filter(QuizGenerationJob::isUnfinished)
                     .toList();
         }
@@ -1224,16 +1735,50 @@ class QuizGenerationServiceTest {
 
     static class InMemoryFolderRepository implements QuizFolderRepository {
 
+        // DEV-634 재생성 상태 — 이 페이크는 쓰지 않는다.
+        @Override
+        public RegenerationState regenerationState(String folderId) {
+            return new RegenerationState(null, null);
+        }
+
+        @Override
+        public boolean claimRegeneration(String folderId, String jobId, java.time.Instant reportCompletedAt) {
+            return true;
+        }
+
+        @Override
+        public void releaseRegeneration(String folderId, String jobId) {
+        }
+
+        @Override
+        public void markRegenerated(String folderId, java.time.Instant now) {
+        }
+
         private final Map<String, QuizFolder> store = new HashMap<>();
+        private final List<String> saveOrder;
+
+        InMemoryFolderRepository(List<String> saveOrder) {
+            this.saveOrder = saveOrder;
+        }
+
+        InMemoryFolderRepository() {
+            this(new ArrayList<>());
+        }
 
         // 지정하면 save가 해당 예외를 던진다 — 폴더 생성 단계의 인프라 실패 재현용
         RuntimeException error;
+        // 폴더 생성 단계의 치명 오류(OOM 등) 재현용(DEV-623)
+        Error fatal;
 
         @Override
         public QuizFolder save(QuizFolder folder) {
             if (error != null) {
                 throw error;
             }
+            if (fatal != null) {
+                throw fatal;
+            }
+            saveOrder.add("folder");
             store.put(folder.getId(), folder);
             return folder;
         }
@@ -1257,6 +1802,71 @@ class QuizGenerationServiceTest {
 
         int count() {
             return store.size();
+        }
+    }
+
+    static class InMemoryTopicRepository implements TopicRepository {
+
+        final List<Topic> saved = new ArrayList<>();
+        private final List<String> saveOrder;
+        // 지정하면 saveAll 이 해당 예외를 던진다 — 주제 저장 단계의 인프라 실패 재현용
+        RuntimeException error;
+
+        InMemoryTopicRepository(List<String> saveOrder) {
+            this.saveOrder = saveOrder;
+        }
+
+        @Override
+        public List<Topic> saveAll(List<Topic> topics) {
+            if (error != null) {
+                throw error;
+            }
+            saveOrder.add("topic");
+            saved.addAll(topics);
+            return topics;
+        }
+
+        @Override
+        public List<Topic> findAllByFolderId(String folderId) {
+            return saved.stream().filter(topic -> topic.getFolderId().equals(folderId)).toList();
+        }
+
+        @Override
+        public List<String> findIdsByFolderIdIn(List<String> folderIds) {
+            return saved.stream().filter(topic -> folderIds.contains(topic.getFolderId())).map(Topic::getId).toList();
+        }
+
+        @Override
+        public void deleteAllByFolderIdIn(List<String> folderIds) {
+            saved.removeIf(topic -> folderIds.contains(topic.getFolderId()));
+        }
+    }
+
+    static class InMemoryConceptRepository implements ConceptRepository {
+
+        final List<kr.moondeuk.api.review.topic.domain.Concept> saved = new ArrayList<>();
+        private final List<String> saveOrder;
+
+        InMemoryConceptRepository(List<String> saveOrder) {
+            this.saveOrder = saveOrder;
+        }
+
+        @Override
+        public List<kr.moondeuk.api.review.topic.domain.Concept> saveAll(
+                List<kr.moondeuk.api.review.topic.domain.Concept> concepts) {
+            saveOrder.add("concept");
+            saved.addAll(concepts);
+            return concepts;
+        }
+
+        @Override
+        public List<kr.moondeuk.api.review.topic.domain.Concept> findAllByTopicIdIn(List<String> topicIds) {
+            return saved.stream().filter(concept -> topicIds.contains(concept.getTopicId())).toList();
+        }
+
+        @Override
+        public void deleteAllByTopicIdIn(List<String> topicIds) {
+            saved.removeIf(concept -> topicIds.contains(concept.getTopicId()));
         }
     }
 
@@ -1412,6 +2022,12 @@ class QuizGenerationServiceTest {
         @Override
         public kr.moondeuk.api.review.generation.application.dto.ConceptExtraction extractConcepts(
                 String generationModelId, String systemPrompt, String userPrompt) {
+            throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
+        }
+
+        @Override
+        public String completeStructured(String modelId, String systemPrompt, String userPrompt, String schemaName,
+                                         String schemaJson, int maxOutputTokens) {
             throw new UnsupportedOperationException("v4 경로 테스트에서는 사용하지 않는다");
         }
 

@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.domain;
 
+import kr.moondeuk.api.content.exception.SourceConversionException;
 import kr.moondeuk.api.review.generation.exception.AiResponseException;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
 import kr.moondeuk.api.review.generation.exception.ConceptExtractionEmptyException;
@@ -35,7 +36,7 @@ public enum QuizGenerationFailureCode {
     CONCEPT_EXTRACTION_EMPTY,
     /** 모든 창의 전사 결과가 빔(손글씨·저화질 스캔 등) — 재시도 무의미, 다른 자료 선택 안내. */
     TRANSCRIPTION_EMPTY,
-    /** PDF 자체를 읽을 수 없음(손상·암호화 등) — 파일 교체 필요. */
+    /** PDF 자체를 읽을 수 없음(손상·암호화 등), 또는 doc·docx 를 PDF 로 렌더하지 못함 — 파일 교체 필요. */
     PDF_PARSE_FAILED,
     /** PDF 처리 과정(슬라이스·저장) 실패 — 재시도 가능. */
     PDF_PROCESSING_FAILED,
@@ -45,6 +46,8 @@ public enum QuizGenerationFailureCode {
     AI_ERROR,
     /** 생성 결과의 객관식 보기가 정책에 맞지 않음(폴더 단계) — 재시도 가능. */
     INVALID_CHOICES,
+    /** 재생성 결과가 0문항(DEV-634) — 기존 폴더는 그대로 두고 재시도 가능. */
+    REGENERATION_EMPTY,
     /** 그 외 — 재시도 가능. */
     UNKNOWN;
 
@@ -54,7 +57,7 @@ public enum QuizGenerationFailureCode {
         if (e instanceof NotQuizzableSourceException) return NOT_QUIZZABLE_SOURCE;
         if (e instanceof ConceptExtractionEmptyException) return CONCEPT_EXTRACTION_EMPTY;
         if (e instanceof TranscriptionEmptyException) return TRANSCRIPTION_EMPTY;
-        if (e instanceof PdfParseException) return PDF_PARSE_FAILED;
+        if (e instanceof PdfParseException || e instanceof SourceConversionException) return PDF_PARSE_FAILED;
         if (e instanceof PdfProcessingException) return PDF_PROCESSING_FAILED;
         if (e instanceof ContentNotFoundException || e instanceof ContentAccessDeniedException
                 || e instanceof S3DownloadException) return SOURCE_UNAVAILABLE;

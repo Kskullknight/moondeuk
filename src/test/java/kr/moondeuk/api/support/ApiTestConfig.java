@@ -51,10 +51,25 @@ public class ApiTestConfig {
                 new kr.moondeuk.api.review.workbench.domain.TracedLlmCall("semantic", "unpriced-model", 500, 50, null));
     }
 
+    // 무료 체험 저장소 — 운영 구현에 위임하되 재생성 교체 트랜잭션 실패를 한 번 주입할 수 있다(DEV-634)
+    @Bean
+    @Primary
+    public FailableReportFreeTrialRepository failableReportFreeTrialRepository(
+            kr.moondeuk.api.review.report.repository.ReportFreeTrialRepositoryImpl delegate) {
+        return new FailableReportFreeTrialRepository(delegate);
+    }
+
     // 운영 빈 이름을 그대로 덮어쓴다 — allow-bean-definition-overriding=true 필요
     @Bean("sdkBedrockLlmClient")
     public LlmClient sdkBedrockLlmClient() {
         return new FakeLlmClient();
+    }
+
+    // 회전 판정(워크벤치) — 실 OpenAI Decisions 호출 금지. 운영 빈(OpenAiDecisionClient)보다 우선한다
+    @Bean
+    @Primary
+    public FakeDecisionClient fakeDecisionClient() {
+        return new FakeDecisionClient();
     }
 
     // 적층 실험(DEV-415)의 경계 판정용 임베딩 — 실 Titan 호출 금지, 항상 같은 벡터를 반환해
@@ -70,13 +85,13 @@ public class ApiTestConfig {
     // (운영에선 primary가 없어 주입 지점의 파라미터 이름 s3ContentReader로 BedrockConfig 빈이 선택된다).
     @Bean
     @Primary
-    public FakeS3ContentReader fakeS3ContentReader() {
-        return new FakeS3ContentReader();
+    public FakeS3ContentReader fakeS3ContentReader(FakeS3ContentWriter fakeS3ContentWriter) {
+        return new FakeS3ContentReader(fakeS3ContentWriter);
     }
 
     @Bean
     @Primary
-    public S3ContentWriter fakeS3ContentWriter() {
+    public FakeS3ContentWriter fakeS3ContentWriter() {
         return new FakeS3ContentWriter();
     }
 
@@ -124,5 +139,21 @@ public class ApiTestConfig {
     @Primary
     public RemoteImageDownloader fakeRemoteImageDownloader() {
         return new FakeRemoteImageDownloader();
+    }
+
+    // 브로드캐스트 푸시(DEV-619) — 실 FCM/APNS 호출 없이 발송을 기록한다
+    // (운영 센더는 키 미설정으로 ready=false, 이 빈이 유일한 ready 센더가 된다.
+    //  기존 리마인더 cron은 test application.properties에서 "-"로 꺼 둔다)
+    @Bean
+    public RecordingReminderSender recordingReminderSender() {
+        return new RecordingReminderSender();
+    }
+
+    // 브로드캐스트 푸시(DEV-619) — reminder_sent 계측 발행을 기록한다
+    // (PostHog 클라이언트 부재 시 운영 빈은 no-op이라 관찰 불가 — @Primary로 대체)
+    @Bean
+    @Primary
+    public RecordingPostHogAnalytics recordingPostHogAnalytics() {
+        return new RecordingPostHogAnalytics();
     }
 }

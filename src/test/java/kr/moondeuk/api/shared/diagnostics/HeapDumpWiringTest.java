@@ -35,6 +35,7 @@ class HeapDumpWiringTest {
                     "app.diagnostics.heap-histogram.top-lines=40",
                     "app.diagnostics.heap-dump.live-set-step-mb=50",
                     "app.diagnostics.heap-dump.live-set-max-dumps=6",
+                    "app.diagnostics.heap-dump.fixed-max-dumps=100",
                     "app.diagnostics.heap-dump.s3-key-prefix=diagnostics/heap-dumps",
                     "app.diagnostics.heap-dump.work-dir=/tmp/heap-dumps-test");
 
@@ -96,6 +97,27 @@ class HeapDumpWiringTest {
                         HeapHistogramScheduler scheduler = ctx.getBean(HeapHistogramScheduler.class);
                         assertThat(scheduler).extracting("listeners").asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.LIST)
                                 .singleElement().isInstanceOf(HeapDumpTrigger.class);
+                    });
+        }
+
+        @Test
+        void fixed_interval_이_없으면_고정_주기_덤프를_예약하지_않는다() {
+            runner.withPropertyValues("app.diagnostics.heap-dump.enabled=true", "app.diagnostics.heap-dump.startup-delay=",
+                            "app.diagnostics.heap-dump.fixed-interval=")
+                    .run(ctx -> {
+                        assertThat(ctx).hasSingleBean(HeapDumpTrigger.class);
+                        verify(taskScheduler, never()).scheduleWithFixedDelay(any(Runnable.class), any(Instant.class), any(Duration.class));
+                    });
+        }
+
+        @Test
+        void fixed_interval_이_ISO_기간이면_그_주기로_고정_주기_덤프를_예약한다() {
+            runner.withPropertyValues("app.diagnostics.heap-dump.enabled=true", "app.diagnostics.heap-dump.startup-delay=",
+                            "app.diagnostics.heap-dump.fixed-interval=PT1M")
+                    .run(ctx -> {
+                        assertThat(ctx).hasSingleBean(HeapDumpTrigger.class);
+                        verify(taskScheduler).scheduleWithFixedDelay(any(Runnable.class), any(Instant.class),
+                                org.mockito.ArgumentMatchers.eq(Duration.ofMinutes(1)));
                     });
         }
     }

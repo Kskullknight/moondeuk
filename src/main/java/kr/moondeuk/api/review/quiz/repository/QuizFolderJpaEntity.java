@@ -136,6 +136,10 @@ public class QuizFolderJpaEntity {
         quizzes.forEach(QuizJpaEntity::markDeleted);
     }
 
+    public String getId() {
+        return id;
+    }
+
     public List<QuizJpaEntity> getQuizzes() {
         return quizzes;
     }

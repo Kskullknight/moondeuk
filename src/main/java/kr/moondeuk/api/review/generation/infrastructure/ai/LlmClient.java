@@ -32,6 +32,22 @@ public interface LlmClient {
     String transcribeDocument(String modelId, String documentUrl, String systemPrompt, String userPrompt,
                               int maxOutputTokens);
 
+    // 전사(워크벤치 단계 파이프라인) — transcribeDocument 와 같은 호출이되 전사됨 페이지를 응답 위치와 함께 돌려준다. 호출자가 창의
+    // 시작 페이지에 위치를 더해 실제 쪽수를 붙인다. 기본 구현은 전사본을 구분자로 다시 나눠 순서를 위치로 쓴다(빠진 페이지는 모름) —
+    // 벤더 클라이언트는 응답 위치를 그대로 쓰도록 재정의한다. 운영 경로는 transcribeDocument 만 쓴다.
+    default LlmResponseParser.TranscribedDocument transcribeDocumentPages(String modelId, String documentUrl,
+                                                                         String systemPrompt, String userPrompt,
+                                                                         int maxOutputTokens) {
+        return new LlmResponseParser.TranscribedDocument(LlmResponseParser.pagesOf(transcribeDocument(modelId,
+                documentUrl, systemPrompt, userPrompt, maxOutputTokens)), -1);
+    }
+
     // 폴더 제목 생성(DEV-567) — 퀴즈 질문 목록에서 자료 주제 제목 하나를 구조화 출력으로 받는다.
     String generateFolderTitle(String modelId, String systemPrompt, String userPrompt);
+
+    // 벤더 공용 구조화 JSON 1회 호출(워크벤치 개념 단위 실험) — 주어진 JSON 스키마(LlmSchemas 상수)로 강제한 응답 본문을
+    // 그대로 돌려준다. 파싱은 호출자가 한다 — 운영 생성 경로의 스키마·파서를 건드리지 않고 실험용 스키마를 바꿔 끼우기 위함.
+    // 텍스트 블록이 없으면(출력 상한 절단 등) QuizJsonParseException. 재시도·동시성 제한은 다른 호출과 같다.
+    String completeStructured(String modelId, String systemPrompt, String userPrompt, String schemaName,
+                              String schemaJson, int maxOutputTokens);
 }

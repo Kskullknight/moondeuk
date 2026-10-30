@@ -518,6 +518,31 @@ class WorkbenchRunServiceTest {
     }
 
     @Test
+    void 메모리에_없는_실행은_저장_파일에서_되살려_등록하고_소유자가_없는_파일은_없는_것으로_본다() {
+        // given — 레지스트리는 비어 있고 파일 저장소에만 있는 실행
+        WorkbenchRunService service = service(pipeline("one", ctx -> new PipelineResult(List.of(), List.of(), List.of(), Map.of())));
+        WorkbenchRun saved = WorkbenchRun.start("old-run", MEMBER, FILE, "model", List.of("one"), 1,
+                java.time.Instant.parse("2026-10-14T00:00:00Z"));
+        when(fileStore.load("old-run")).thenReturn(java.util.Optional.of(saved));
+        when(fileStore.load("no-owner")).thenReturn(java.util.Optional.of(
+                new WorkbenchRun("no-owner", null, FILE, "model", List.of(), List.of(), 0, Map.of(), null, null, null,
+                        kr.moondeuk.api.review.workbench.domain.RunStatus.COMPLETED, Map.of(), Map.of(), Map.of(),
+                        Map.of(), java.time.Instant.EPOCH, null, null, null)));
+
+        // when
+        WorkbenchRun loaded = service.get(MEMBER, "old-run");
+
+        // then — 되살린 실행은 레지스트리에 등록돼 다음 조회는 파일을 다시 읽지 않는다. 다른 회원·소유자 없는 파일은 거부
+        assertThat(loaded.runId()).isEqualTo("old-run");
+        assertThat(registry.find("old-run")).isPresent();
+        service.get(MEMBER, "old-run");
+        verify(fileStore, times(1)).load("old-run");
+        assertThatThrownBy(() -> service.get("other", "old-run")).isInstanceOf(WorkbenchRunAccessDeniedException.class);
+        assertThatThrownBy(() -> service.get(MEMBER, "no-owner")).isInstanceOf(WorkbenchRunNotFoundException.class);
+        assertThatThrownBy(() -> service.get(MEMBER, "ghost")).isInstanceOf(WorkbenchRunNotFoundException.class);
+    }
+
+    @Test
     void 채점은_실행에_있는_슬롯_문항만_받아_저장하고_파일에도_남긴다() {
         // given — ok 파이프라인이 문항 2개를 낸다
         QuizPipeline two = pipeline("two", ctx -> new PipelineResult(
@@ -528,10 +553,10 @@ class WorkbenchRunServiceTest {
         WorkbenchRun run = service.start(MEMBER, FILE, List.of("two"), "model", Map.of());
 
         // when
-        WorkbenchRun graded = service.grade(MEMBER, run.runId(), Map.of("two", Map.of("0", "PASS", "1", "FAIL")));
+        WorkbenchRun graded = service.grade(MEMBER, run.runId(), Map.of("two", Map.of("0", "PASS", "1", "MISMATCH")));
 
-        // then
-        assertThat(graded.grades().get("two")).containsEntry("0", "PASS").containsEntry("1", "FAIL");
+        // then — MISMATCH(개념 불일치)도 PASS·FAIL 과 같이 저장되는 판정값
+        assertThat(graded.grades().get("two")).containsEntry("0", "PASS").containsEntry("1", "MISMATCH");
         assertThat(registry.find(run.runId()).orElseThrow().grades()).isEqualTo(graded.grades());
         verify(fileStore, times(2)).save(any());
         // 없는 슬롯·범위 밖 인덱스·PASS/FAIL 외 값은 거부
@@ -543,6 +568,29 @@ class WorkbenchRunServiceTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> service.grade("other", run.runId(), Map.of()))
                 .isInstanceOf(WorkbenchRunAccessDeniedException.class);
+    }
+
+    @Test
+    void 제거_문항은_r_인덱스_키로_잘못_제거_라벨만_받는다() {
+        // given — 유지 문항 1개, 제거 문항 1개(meta.removedQuizzes)
+        QuizPipeline verified = pipeline("verified", ctx -> new PipelineResult(
+                List.of(new PipelineResult.GeneratedQuiz("q1", "a", List.of("a", "b", "c", "d"), null)),
+                List.of(), List.of(), Map.of("removedQuizzes", List.of(Map.of("index", 1, "question", "q2")))));
+        WorkbenchRunService service = service(verified);
+        WorkbenchRun run = service.start(MEMBER, FILE, List.of("verified"), "model", Map.of());
+
+        // when
+        WorkbenchRun graded = service.grade(MEMBER, run.runId(),
+                Map.of("verified", Map.of("0", "PASS", "r0", "WRONG_REMOVAL")));
+
+        // then — 제거 문항 라벨은 removedQuizzes 범위 안에서 WRONG_REMOVAL 만, 유지 문항 키에는 못 쓴다
+        assertThat(graded.grades().get("verified")).containsEntry("0", "PASS").containsEntry("r0", "WRONG_REMOVAL");
+        assertThatThrownBy(() -> service.grade(MEMBER, run.runId(), Map.of("verified", Map.of("r1", "WRONG_REMOVAL"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.grade(MEMBER, run.runId(), Map.of("verified", Map.of("r0", "PASS"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.grade(MEMBER, run.runId(), Map.of("verified", Map.of("0", "WRONG_REMOVAL"))))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

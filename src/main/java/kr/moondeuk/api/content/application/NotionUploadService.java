@@ -1,6 +1,7 @@
 package kr.moondeuk.api.content.application;
 
 import kr.moondeuk.api.connection.application.NotionPageContentReader;
+import kr.moondeuk.api.content.application.dto.UploadedContent;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileSource;
 import kr.moondeuk.api.content.domain.FileType;
@@ -10,6 +11,8 @@ import kr.moondeuk.api.content.exception.NotionPageSizeLimitExceededException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.notion.NotionImageRelocator;
 import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.credit.application.CreditPricing;
+import kr.moondeuk.api.review.generation.application.LlmInputTokenPolicy;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -22,6 +25,7 @@ import java.util.List;
 // 노션 페이지 마크다운을 서버가 가져와 S3에 저장하고 file 레코드로 추적한다.
 // review는 여기서 만든 fileId를 소비해 문제를 생성한다(업로드 책임은 content 소유).
 // 클라이언트 직접 업로드(presign/complete)는 FileUploadService가 맡는다.
+// 가져온 페이지의 LLM 입력 토큰을 재어 기록하고 크레딧으로 안내한다(DEV-645) — 생성 요청은 이 값으로만 과금한다.
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -36,10 +40,14 @@ public class NotionUploadService {
     private final UploadLimitPolicy uploadLimitPolicy;
     private final NotionImageRelocator notionImageRelocator;
     private final NotionUploadRecorder notionUploadRecorder;
+    private final LlmInputTokenPolicy tokenPolicy;
+    private final CreditPricing pricing;
 
     // 노션 페이지를 서버가 직접 fetch해 마크다운으로 S3에 저장한다.
     // 이미 올린 페이지면 같은 키에 덮어쓰고 기존 file 레코드를 갱신한다(페이지당 객체·레코드 1개 유지).
-    public Content uploadNotionPage(String memberId, String connectionId, String notionPageId) {
+    // 토큰은 기록 뒤에 잰다 — 이미지 토큰을 세려면 notion_image 행이 있어야 한다. 측정이 실패하면 가져오기 실패로
+    // 전파하고 레코드는 토큰 없이 남는다(재가져오기가 다시 잰다 — 그전 생성 요청은 409).
+    public UploadedContent uploadNotionPage(String memberId, String connectionId, String notionPageId) {
         // TODO: 노션 페이지가 서버의 힙에 저장됨
         try {
             NotionPageContentReader.NotionPageContent page = notionPageContentReader.fetchPageMarkdown(memberId, connectionId, notionPageId);
@@ -76,17 +84,23 @@ public class NotionUploadService {
                 // 승자의 이미지 행·객체는 건드리지 않는다(고아는 다음 업로드에서 다시 정리된다).
                 Content existing = contentRepository.findByMemberIdAndNotionPageId(memberId, notionPageId)
                         .orElseThrow(() -> e);
+                UploadedContent uploaded = measured(existing);
                 analytics.notionImportCompleted(memberId);
-                return existing;
+                return uploaded;
             }
 
             deleteStaleImages(recorded.staleKeys());
+            UploadedContent uploaded = measured(recorded.content());
             analytics.notionImportCompleted(memberId);
-            return recorded.content();
+            return uploaded;
         } catch (RuntimeException e) {
             analytics.notionImportFailed(memberId, NotionImportFailureReason.of(e));
             throw e;
         }
+    }
+
+    private UploadedContent measured(Content content) {
+        return new UploadedContent(content, pricing.creditsFor(tokenPolicy.measure(content)));
     }
 
     // 커밋 후 best-effort 정리 — 실패는 warn만 남긴다. 고아는 다음 업로드에서 차집합으로 다시 잡힌다.

@@ -2,7 +2,7 @@ package kr.moondeuk.api.review.workbench.application;
 
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.domain.TokenEstimator;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.infrastructure.ai.StackedSummaryPromptProvider;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
@@ -28,14 +28,14 @@ public class SegmentSummarizer {
     private final LlmClient llmClient;
     private final StackedSummaryPromptProvider promptProvider;
     private final TaskExecutor executor;
-    private final BedrockConcurrencyLimiter limiter;
+    private final LlmConcurrencyLimiter limiter;
     private final int maxInputTokens;
     private final double summaryTargetRatio;
 
     public SegmentSummarizer(LlmClient llmClient,
                              StackedSummaryPromptProvider promptProvider,
                              @Qualifier("virtualTaskExecutor") TaskExecutor executor,
-                             BedrockConcurrencyLimiter limiter,
+                             LlmConcurrencyLimiter limiter,
                              @Value("${stacked.max-input-tokens:100000}") int maxInputTokens,
                              @Value("${stacked.summary.target-ratio:0.4}") double summaryTargetRatio) {
         this.llmClient = llmClient;

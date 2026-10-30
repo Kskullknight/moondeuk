@@ -37,17 +37,21 @@ public class FcmNotificationSender implements ReminderSender {
         return client.ready();
     }
 
+    static Map<String, Object> message(PushToken token, ReminderMessage message) {
+        Map<String, String> data = new java.util.HashMap<>(message.extras());
+        data.put("type", message.deeplinkType());
+        data.put("title", message.title());
+        data.put("body", message.body());
+        return Map.of("message", Map.of(
+                "token", token.token(),
+                "android", Map.of("priority", "HIGH"),
+                "data", data));
+    }
+
     @Override
     public boolean send(PushToken token, ReminderMessage message) {
         try {
-            HttpResponse<String> response = client.post(Map.of("message", Map.of(
-                    "token", token.token(),
-                    "android", Map.of("priority", "HIGH"),
-                    "data", Map.of(
-                            "type", message.deeplinkType(),
-                            "title", message.title(),
-                            "body", message.body())
-            )));
+            HttpResponse<String> response = client.post(message(token, message));
             if (response.statusCode() == 200) {
                 return true;
             }

@@ -2,7 +2,7 @@ package kr.moondeuk.api.review.generation.application;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kr.moondeuk.api.review.generation.domain.FolderNamingPolicy;
-import kr.moondeuk.api.review.generation.infrastructure.ai.BedrockConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.FolderTitlePromptProvider;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.support.FakeLlmClient;
@@ -26,7 +26,7 @@ class FolderTitleGeneratorTest {
                 new ClassPathResource("prompts/folder-title-user.st"));
         FolderNamingPolicy namingPolicy = new FolderNamingPolicy(maxLength, "제목 없음");
         return new FolderTitleGenerator(llmClient, prompts, namingPolicy,
-                new BedrockConcurrencyLimiter(8), meterRegistry, enabled,
+                new LlmConcurrencyLimiter(8), meterRegistry, enabled,
                 new GenerationModels("gen-model", "title-model"));
     }
 

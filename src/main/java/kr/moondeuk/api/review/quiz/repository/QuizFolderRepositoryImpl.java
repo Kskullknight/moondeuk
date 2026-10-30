@@ -5,6 +5,10 @@ import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -60,6 +64,45 @@ public class QuizFolderRepositoryImpl implements QuizFolderRepository {
             folderEntity.markDeleted();
             jpa.save(folderEntity);
         });
+    }
+
+    @Override
+    public RegenerationState regenerationState(String folderId) {
+        List<Object[]> rows = jpa.findRegenerationState(folderId);
+        if (rows.isEmpty()) {
+            return new RegenerationState(null, null);
+        }
+        Object[] row = rows.get(0);
+        return new RegenerationState(row[0] == null ? null : toInstant(row[0]), (String) row[1]);
+    }
+
+    @Override
+    @Transactional
+    public boolean claimRegeneration(String folderId, String jobId, Instant reportCompletedAt) {
+        // 비교 기준도 UTC 벽시계 — markRegenerated 와 같은 직렬화
+        return jpa.claimRegeneration(folderId, jobId,
+                LocalDateTime.ofInstant(reportCompletedAt, ZoneOffset.UTC)) == 1;
+    }
+
+    @Override
+    @Transactional
+    public void releaseRegeneration(String folderId, String jobId) {
+        jpa.releaseRegeneration(folderId, jobId);
+    }
+
+    @Override
+    @Transactional
+    public void markRegenerated(String folderId, Instant now) {
+        // 저장값은 UTC 벽시계 — Timestamp.from 은 JVM 타임존으로 직렬화돼 KST 에서 쉬프트된다.
+        jpa.markRegenerated(folderId, LocalDateTime.ofInstant(now, ZoneOffset.UTC));
+    }
+
+    // Hibernate 6 네이티브 쿼리는 timestamp 컬럼을 UTC 벽시계(LocalDateTime)로 돌려준다.
+    private static Instant toInstant(Object column) {
+        if (column instanceof Timestamp timestamp) {
+            return timestamp.toInstant();
+        }
+        return ((LocalDateTime) column).toInstant(ZoneOffset.UTC);
     }
 
     // 퀴즈 컬렉션을 도메인 상태에 맞춰 in-place 반영한다(수정·삭제·추가).

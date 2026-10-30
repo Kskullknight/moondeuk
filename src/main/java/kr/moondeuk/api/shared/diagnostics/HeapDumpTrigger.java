@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.ScheduledFuture;
 
 /**
  * 상주 힙(live set) 증가를 따라가며 힙 덤프를 뜨는 트리거(DEV-625).
@@ -24,6 +25,8 @@ import java.time.Instant;
  *    "그 사이에 자란 객체"만 추려진다. 상한 횟수에 닿으면 멈춘다(0 이면 이 경로 끔).
  *    히스토그램이 꺼져 있으면({@code HEAP_HISTOGRAM_ENABLED=false}) 이 경로는 동작하지 않는다.
  * 2) 기동 후 지연: {@code HEAP_DUMP_STARTUP_DELAY} 가 있으면 그 시간 뒤 무조건 1회(베이스라인 비교용). 비우면 없음. 상한에 안 센다.
+ * 3) 고정 주기: {@code HEAP_DUMP_FIXED_INTERVAL} 이 있으면 기동 후 한 주기 뒤부터 조건 없이 주기마다 1회, 상한 횟수까지. dev 전용 —
+ *    덤프마다 JVM 이 멈추므로 운영에선 켜지 않는다. 직전 덤프가 끝난 뒤부터 주기를 재서(고정 지연) 덤프가 겹치지 않는다. 비우면 없음.
  *
  * 실패한 단계는 재시도하지 않는다 — 덤프마다 Full GC 와 수 초~수십 초 정지가 따르므로 매시간 반복하면 운영 영향이 크다.
  * 실패해도 기준점은 옮겨 다음 단계로 넘어가고, 원인(IAM·디스크)을 고친 뒤 재배포하면 처음부터 다시 시작한다.
@@ -35,17 +38,22 @@ import java.time.Instant;
 public class HeapDumpTrigger implements OldGenAfterGcListener {
 
     static final String REASON_STARTUP = "startup";
+    static final String REASON_FIXED_PREFIX = "fixed-";
 
     private final HeapDumpUploader uploader;
     private final TaskScheduler taskScheduler;
     private final long liveSetStepMb;
     private final int liveSetMaxDumps;
     private final @Nullable Duration startupDelay;
+    private final @Nullable Duration fixedInterval;
+    private final int fixedMaxDumps;
 
     // 스케줄러 단일 스레드에서만 바뀌지만 방어적으로 동기화한다
     private @Nullable Long baselineMb;
     private boolean candidate;
     private int dumps;
+    private int fixedDumps;
+    private @Nullable ScheduledFuture<?> fixedSchedule;
 
     // startup-delay 는 비우면 null(기동 덤프 없음) — Boot 의 String→Duration 변환이 빈 문자열을 null 로 돌린다
     @Autowired
@@ -53,18 +61,33 @@ public class HeapDumpTrigger implements OldGenAfterGcListener {
                            TaskScheduler taskScheduler,
                            @Value("${app.diagnostics.heap-dump.live-set-step-mb}") long liveSetStepMb,
                            @Value("${app.diagnostics.heap-dump.live-set-max-dumps}") int liveSetMaxDumps,
-                           @Value("${app.diagnostics.heap-dump.startup-delay:#{null}}") @Nullable Duration startupDelay) {
+                           @Value("${app.diagnostics.heap-dump.startup-delay:#{null}}") @Nullable Duration startupDelay,
+                           @Value("${app.diagnostics.heap-dump.fixed-interval:#{null}}") @Nullable Duration fixedInterval,
+                           @Value("${app.diagnostics.heap-dump.fixed-max-dumps}") int fixedMaxDumps) {
         if (liveSetStepMb <= 0) {
             throw new IllegalArgumentException("app.diagnostics.heap-dump.live-set-step-mb 는 1 이상이어야 합니다: " + liveSetStepMb);
         }
         if (liveSetMaxDumps < 0) {
             throw new IllegalArgumentException("app.diagnostics.heap-dump.live-set-max-dumps 는 0 이상이어야 합니다: " + liveSetMaxDumps);
         }
+        if (fixedInterval != null && !fixedInterval.isPositive()) {
+            throw new IllegalArgumentException("app.diagnostics.heap-dump.fixed-interval 은 0 보다 커야 합니다: " + fixedInterval);
+        }
+        if (fixedMaxDumps < 0) {
+            throw new IllegalArgumentException("app.diagnostics.heap-dump.fixed-max-dumps 는 0 이상이어야 합니다: " + fixedMaxDumps);
+        }
         this.uploader = uploader;
         this.taskScheduler = taskScheduler;
         this.liveSetStepMb = liveSetStepMb;
         this.liveSetMaxDumps = liveSetMaxDumps;
         this.startupDelay = startupDelay;
+        this.fixedInterval = fixedInterval;
+        this.fixedMaxDumps = fixedMaxDumps;
+    }
+
+    HeapDumpTrigger(HeapDumpUploader uploader, TaskScheduler taskScheduler, long liveSetStepMb, int liveSetMaxDumps,
+                    @Nullable Duration startupDelay) {
+        this(uploader, taskScheduler, liveSetStepMb, liveSetMaxDumps, startupDelay, null, 0);
     }
 
     /** 현재 기준점(MB). 첫 측정 전엔 null. 배선·상태 검증용. */
@@ -92,6 +115,36 @@ public class HeapDumpTrigger implements OldGenAfterGcListener {
         }
         taskScheduler.schedule(() -> dump(REASON_STARTUP), Instant.now().plus(startupDelay));
         log.warn("힙 덤프 기동 후 1회 예약 [startupDelay={}]", startupDelay);
+    }
+
+    @PostConstruct
+    void scheduleFixedIntervalDumps() {
+        if (fixedInterval == null || fixedMaxDumps == 0) {
+            return;
+        }
+        ScheduledFuture<?> schedule = taskScheduler.scheduleWithFixedDelay(this::fixedDump, Instant.now().plus(fixedInterval), fixedInterval);
+        synchronized (this) {
+            fixedSchedule = schedule;
+        }
+        log.warn("힙 덤프 고정 주기 예약 [interval={}, maxDumps={}]", fixedInterval, fixedMaxDumps);
+    }
+
+    private void fixedDump() {
+        String reason;
+        synchronized (this) {
+            if (fixedDumps >= fixedMaxDumps) {          // 취소 전에 이미 큐에 오른 실행
+                return;
+            }
+            fixedDumps++;
+            reason = REASON_FIXED_PREFIX + fixedDumps;
+        }
+        dump(reason);
+        synchronized (this) {
+            if (fixedDumps >= fixedMaxDumps && fixedSchedule != null) {
+                fixedSchedule.cancel(false);        // 마지막 덤프 뒤 바로 멈춘다
+                log.warn("힙 덤프 고정 주기 종료 [dumps={}/{}]", fixedDumps, fixedMaxDumps);
+            }
+        }
     }
 
     @Override

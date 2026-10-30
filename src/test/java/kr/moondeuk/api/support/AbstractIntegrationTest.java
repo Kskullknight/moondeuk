@@ -30,9 +30,9 @@ public abstract class AbstractIntegrationTest {
      * 컨텍스트별 커넥션 풀 상한. 기본 2 — 여러 캐시 컨텍스트가 단일 컨테이너의
      * max_connections(기본 151)를 고갈시키지 않도록 작게 제한한다.
      *
-     * <p>동시성 테스트({@code AbstractConcurrencyIntegrationTest})만 6으로 올린다.
-     * @DynamicPropertySource 는 리프 클래스부터 실행돼 같은 키를 서브클래스에서 재등록해도
-     * 이 클래스 등록이 마지막에 덮어쓰므로, 키 대신 값을 필드로 열어 오버라이드한다.
+     * <p>@DynamicPropertySource 는 리프 클래스부터 실행돼 같은 키를 서브클래스에서 재등록해도
+     * 이 클래스 등록이 마지막에 덮어쓰므로, 올려야 하는 테스트는 키 대신 이 필드를 바꿔 오버라이드한다
+     * (DEV-609 이후 동시성 테스트도 2 를 그대로 쓴다).
      */
     protected static volatile int maxPoolSize = 2;
 

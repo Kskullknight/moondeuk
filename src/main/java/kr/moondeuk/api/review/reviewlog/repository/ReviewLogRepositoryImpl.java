@@ -21,6 +21,6 @@ public class ReviewLogRepositoryImpl implements ReviewLogRepository {
 
     private static ReviewLogJpaEntity toEntity(ReviewLog l) {
         return new ReviewLogJpaEntity(l.getId(), l.getQuizId(), l.getGrade(),
-                l.getOverdueDays(), l.getReviewedAt());
+                l.getOverdueDays(), l.getReviewedAt(), l.getSelectedChoice(), l.getSource());
     }
 }

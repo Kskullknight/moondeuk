@@ -1,6 +1,7 @@
 package kr.moondeuk.api.content.application;
 
 import kr.moondeuk.api.content.application.dto.PresignedUpload;
+import kr.moondeuk.api.content.application.dto.UploadedContent;
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileSource;
 import kr.moondeuk.api.content.domain.FileType;
@@ -11,8 +12,10 @@ import kr.moondeuk.api.content.exception.SourceConversionException;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
 import kr.moondeuk.api.content.infrastructure.S3.S3ObjectReader;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
-import kr.moondeuk.api.content.infrastructure.office.SlidePdfRenderer;
+import kr.moondeuk.api.content.infrastructure.office.OfficePdfRenderer;
 import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.credit.application.CreditPricing;
+import kr.moondeuk.api.review.generation.application.LlmInputTokenPolicy;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import lombok.RequiredArgsConstructor;
@@ -25,6 +28,7 @@ import java.util.UUID;
 // 클라이언트가 S3에 직접 올리는 파일(MD/PDF/TXT/DOC/DOCX/PPT/PPTX)의 업로드 경로: presign 발급 → S3 PUT → complete 확정.
 // DB 저장은 complete 시점에만 일어난다. 노션 페이지 업로드는 NotionUploadService가 맡는다.
 // ppt·pptx는 complete에서 원본을 읽어 슬라이드 렌더링 PDF로 바꿔 저장하고 Content는 그 PDF를 가리킨다(DEV-475).
+// complete는 저장한 파일의 LLM 입력 토큰을 재어 기록하고 크레딧으로 안내한다(DEV-645) — 생성 요청은 이 값으로만 과금한다.
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -38,8 +42,10 @@ public class FileUploadService {
     private final UploadLimitPolicy uploadLimitPolicy;
     private final S3ObjectReader objectReader;
     private final S3ContentWriter contentWriter;
-    private final SlidePdfRenderer slidePdfRenderer;
+    private final OfficePdfRenderer slidePdfRenderer;
     private final MeterRegistry meterRegistry;
+    private final LlmInputTokenPolicy tokenPolicy;
+    private final CreditPricing pricing;
 
     // 클라이언트 직접 업로드용 프리사인드 PUT URL을 발급한다. 이 시점엔 DB에 저장하지 않는다.
     // fileSize는 필수 — 한도 초과 파일은 업로드 전에 거부한다.
@@ -67,8 +73,9 @@ public class FileUploadService {
         return new PresignedUpload(contentId, uploadUrl, UPLOAD_URL_EXPIRY.toSeconds());
     }
 
-    // 클라이언트가 S3에 올린 뒤 호출. S3에 실제로 있는지 확인하고 있으면 file 레코드를 생성한다.
-    public Content completeUpload(String memberId, String contentId, String fileName) {
+    // 클라이언트가 S3에 올린 뒤 호출. S3에 실제로 있는지 확인하고 있으면 file 레코드를 생성한 뒤 토큰을 잰다.
+    // 측정 실패(손상 파일 400·provider 장애 502)는 업로드 실패로 전파한다 — 토큰 없는 파일은 생성 요청에서 과금할 수 없다.
+    public UploadedContent completeUpload(String memberId, String contentId, String fileName) {
         FileType fileType = FileType.from(fileName);
         String baseName = fileName.substring(0, fileName.lastIndexOf('.'));
 
@@ -88,14 +95,12 @@ public class FileUploadService {
             throw new FileSizeLimitExceededException(uploaded.size(), uploadLimitPolicy.getMaxSourceSizeBytes());
         }
 
-        if (fileType.isSlideDeck()) {
-            return contentRepository.save(convertSlidesToPdf(memberId, contentId, fileName, fileType, key, baseName));
-        }
+        Content saved = fileType.isSlideDeck()
+                ? contentRepository.save(convertSlidesToPdf(memberId, contentId, fileName, fileType, key, baseName))
+                : contentRepository.save(Content.create(contentId, memberId, fileName, fileType,
+                        uploaded.size(), uploaded.url()));
 
-        Content content = Content.create(contentId, memberId, fileName, fileType,
-                uploaded.size(), uploaded.url());
-
-        return contentRepository.save(content);
+        return new UploadedContent(saved, pricing.creditsFor(tokenPolicy.measure(saved)));
     }
 
     // ppt·pptx: 원본(검증 통과분)을 읽어 슬라이드 렌더링 PDF로 만들고 .pdf 키에 저장한다. 원본 객체는 남긴다.
@@ -107,7 +112,7 @@ public class FileUploadService {
         String outcome = "success";
         try {
             byte[] original = objectReader.read(originalKey);
-            SlidePdfRenderer.RenderedPdf pdf;
+            OfficePdfRenderer.RenderedPdf pdf;
             try {
                 pdf = slidePdfRenderer.render(fileType, original);
             } catch (SourceConversionException e) {

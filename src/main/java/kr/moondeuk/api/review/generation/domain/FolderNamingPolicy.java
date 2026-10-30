@@ -4,11 +4,14 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.text.BreakIterator;
+import java.text.Normalizer;
 import java.time.LocalDate;
 import java.util.Locale;
 
 // 퀴즈 폴더 이름 규칙(DEV-293):
-// trim → (파일 유래만) 마지막 확장자 제거 → 빈 이름 기본값 대체 → 상한 잘라냄.
+// NFC 정규화 → trim → (파일 유래만) 마지막 확장자 제거 → 빈 이름 기본값 대체 → 상한 잘라냄.
+// NFC 가 먼저다 — macOS 파일명은 자모 분리형(NFD)으로 올라와 LIKE·equals 에 걸리지 않고(DEV-674),
+// 상한(UTF-16 길이)도 완성형 기준으로 재야 한다.
 // 업로드 허용 타입이 제한되어 파일명에는 항상 확장자가 있다고 보고,
 // 화이트리스트 없이 마지막 점 뒤를 제거한다.
 // 상한 절단은 자소(grapheme) 경계에서만 일어난다 —
@@ -26,15 +29,19 @@ public class FolderNamingPolicy {
     }
 
     public String fromUserInput(String name) {
-        return truncate(name.trim());
+        return truncate(toNfc(name).trim());
     }
 
     public String fromFileName(String fileName) {
-        return fileName == null ? normalize(null) : normalize(stripLastExtension(fileName.trim()));
+        return fileName == null ? normalize(null) : normalize(stripLastExtension(toNfc(fileName).trim()));
     }
 
     public String fromNotionTitle(String title) {
-        return normalize(title);
+        return title == null ? normalize(null) : normalize(toNfc(title));
+    }
+
+    private static String toNfc(String name) {
+        return Normalizer.normalize(name, Normalizer.Form.NFC);
     }
 
     // 이미지(스캔 PDF) 묶음의 임시 이름(DEV-567) — "MM/dd 사진 문제집". 클라가 아닌 서버가 짓는다.

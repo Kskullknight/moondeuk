@@ -16,12 +16,14 @@ import org.springframework.scheduling.TaskScheduler;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.ScheduledFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -284,6 +286,107 @@ class HeapDumpTriggerTest {
             // then
             verify(uploader).dumpAndUpload("startup");
             verify(uploader).dumpAndUpload("live-set-121mb");
+        }
+    }
+
+    @Nested
+    class 고정_주기_트리거 {
+
+        ScheduledFuture<?> future;
+
+        @BeforeEach
+        void stubSchedule() {
+            future = mock(ScheduledFuture.class);
+            org.mockito.Mockito.<ScheduledFuture<?>>when(
+                    taskScheduler.scheduleWithFixedDelay(any(Runnable.class), any(Instant.class), any(Duration.class)))
+                    .thenReturn(future);
+        }
+
+        HeapDumpTrigger fixed(Duration interval, int maxDumps) {
+            return new HeapDumpTrigger(uploader, taskScheduler, STEP_MB, MAX_DUMPS, null, interval, maxDumps);
+        }
+
+        Runnable scheduledTask() {
+            ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
+            verify(taskScheduler).scheduleWithFixedDelay(task.capture(), any(Instant.class), any(Duration.class));
+            return task.getValue();
+        }
+
+        @Test
+        void 주기가_설정되면_한_주기_뒤부터_고정_지연으로_반복_덤프를_예약한다() {
+            // given
+            Duration interval = Duration.ofMinutes(1);
+            Instant before = Instant.now();
+            HeapDumpTrigger trigger = fixed(interval, 100);
+
+            // when
+            trigger.scheduleFixedIntervalDumps();
+
+            // then
+            ArgumentCaptor<Instant> at = ArgumentCaptor.forClass(Instant.class);
+            verify(taskScheduler).scheduleWithFixedDelay(any(Runnable.class), at.capture(), eq(interval));
+            assertThat(at.getValue()).isBetween(before.plus(interval), Instant.now().plus(interval));
+            verifyNoInteractions(uploader);                 // 예약만, 아직 덤프 아님
+
+            scheduledTask().run();
+            verify(uploader).dumpAndUpload("fixed-1");
+        }
+
+        @Test
+        void 상한_횟수만큼_덤프하면_예약을_취소하고_더_덤프하지_않는다() {
+            // given
+            HeapDumpTrigger trigger = fixed(Duration.ofMinutes(1), 2);
+            trigger.scheduleFixedIntervalDumps();
+            Runnable task = scheduledTask();
+
+            // when
+            task.run();
+            task.run();
+            task.run();
+
+            // then
+            InOrder order = inOrder(uploader, future);
+            order.verify(uploader).dumpAndUpload("fixed-1");
+            order.verify(uploader).dumpAndUpload("fixed-2");
+            order.verify(future).cancel(false);
+            verify(uploader, times(2)).dumpAndUpload(anyString());
+        }
+
+        @Test
+        void 덤프가_실패해도_예외를_삼키고_횟수를_센_뒤_다음_주기에_계속한다() {
+            // given
+            when(uploader.dumpAndUpload("fixed-1")).thenThrow(new HeapDumpUploader.HeapDumpException("업로드 실패", null));
+            HeapDumpTrigger trigger = fixed(Duration.ofMinutes(1), 100);
+            trigger.scheduleFixedIntervalDumps();
+            Runnable task = scheduledTask();
+
+            // when
+            assertThatCode(task::run).doesNotThrowAnyException();
+            task.run();
+
+            // then
+            verify(uploader).dumpAndUpload("fixed-2");
+        }
+
+        @Test
+        void 주기가_없거나_상한이_0이면_예약하지_않는다() {
+            // given
+            HeapDumpTrigger noInterval = fixed(null, 100);
+            HeapDumpTrigger zeroMax = fixed(Duration.ofMinutes(1), 0);
+
+            // when
+            noInterval.scheduleFixedIntervalDumps();
+            zeroMax.scheduleFixedIntervalDumps();
+
+            // then
+            verify(taskScheduler, never()).scheduleWithFixedDelay(any(Runnable.class), any(Instant.class), any(Duration.class));
+        }
+
+        @Test
+        void 주기는_양수_상한은_0_이상이어야_한다() {
+            // when & then
+            assertThatThrownBy(() -> fixed(Duration.ZERO, 100)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> fixed(Duration.ofMinutes(1), -1)).isInstanceOf(IllegalArgumentException.class);
         }
     }
 }

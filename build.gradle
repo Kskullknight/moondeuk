@@ -30,6 +30,10 @@ dependencies {
 	// @Valid 요청 검증 - springdoc 전이 의존성에 기대지 않도록 직접 선언
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	implementation 'org.springframework.ai:spring-ai-starter-model-bedrock-converse'
+	// OpenAI RestClient 전송(DEV-647) — bedrock-converse 전이로도 들어오지만 직접 쓰므로 명시. 버전은 Boot BOM 관리
+	implementation 'org.apache.httpcomponents.client5:httpclient5'
+	// OpenAI 커넥션 풀 게이지(ConnPoolMeters) — Micrometer 의 hc5 바인더는 deprecated 이고 이 모듈이 대체재
+	implementation 'org.apache.httpcomponents.client5:httpclient5-observation'
 	implementation 'software.amazon.awssdk:s3'
 	implementation 'software.amazon.awssdk:bedrockruntime'
 	implementation 'io.github.open-spaced-repetition:fsrs:1.0.0'

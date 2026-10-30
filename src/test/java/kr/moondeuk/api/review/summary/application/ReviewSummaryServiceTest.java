@@ -66,6 +66,42 @@ class ReviewSummaryServiceTest {
     }
 
     @Test
+    void 요일별_풀이_수는_그날_채점_기록_수이고_같은_퀴즈_재풀이도_센다() {
+        // given — 월 KST 3회(같은 퀴즈 재풀이 포함 — 시각만 받으므로 행 수가 곧 풀이 수), 화(오늘) 1회, 지난주 일요일 1회
+        reader.reviewedAt = List.of(
+                Instant.parse("2026-08-09T15:00:00Z"), // 월 00:00 KST
+                Instant.parse("2026-08-10T03:00:00Z"), // 월 12:00 KST
+                Instant.parse("2026-08-10T14:59:00Z"), // 월 23:59 KST
+                Instant.parse("2026-08-10T15:01:00Z"), // 화 00:01 KST
+                Instant.parse("2026-08-09T14:59:00Z")  // 지난주 일 23:59 KST — 이번 주 아님
+        );
+
+        // when
+        ReviewSummary summary = service.summary("member-1");
+
+        // then — 아직 안 온 수~일은 0
+        assertThat(summary.weekCounts()).containsExactly(3, 1, 0, 0, 0, 0, 0);
+    }
+
+    @Test
+    void 주간_수행_여부는_요일별_풀이_수가_0보다_큰지와_같다() {
+        // given
+        reader.reviewedAt = List.of(
+                Instant.parse("2026-08-10T03:00:00Z"), // 월
+                Instant.parse("2026-08-10T04:00:00Z"), // 월
+                Instant.parse("2026-08-11T01:00:00Z")  // 화(오늘)
+        );
+
+        // when
+        ReviewSummary summary = service.summary("member-1");
+
+        // then
+        for (int i = 0; i < 7; i++) {
+            assertThat(summary.week().get(i)).isEqualTo(summary.weekCounts().get(i) > 0);
+        }
+    }
+
+    @Test
     void 스트릭은_오늘부터_소급해_연속_일수를_센다() {
         // given — 일·월·화(오늘) 연속
         reader.reviewedAt = List.of(
@@ -111,6 +147,7 @@ class ReviewSummaryServiceTest {
         assertThat(summary.completedToday()).isZero();
         assertThat(summary.totalToday()).isZero();
         assertThat(summary.week()).containsExactly(false, false, false, false, false, false, false);
+        assertThat(summary.weekCounts()).containsExactly(0, 0, 0, 0, 0, 0, 0);
         assertThat(summary.streakDays()).isZero();
     }
 

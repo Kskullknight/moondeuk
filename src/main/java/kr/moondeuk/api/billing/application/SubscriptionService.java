@@ -15,15 +15,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.Optional;
-import java.util.Set;
 
 // RevenueCat 웹훅이 구독 상태의 유일한 진실 공급원이다 — 클라이언트 주장(영수증)은 믿지 않는다.
 // 구독 상태는 타입을 분기하지 않고 expiration_at_ms만 반영한다: RENEWAL은 만료 연장,
 // EXPIRATION은 과거 시각, CANCELLATION(자동갱신 해지)은 만료 유지라 전부 같은 갱신으로 수렴한다.
-// 구독 크레딧(DEV-518)은 같은 트랜잭션에서 함께 움직인다 — 결제 이벤트가 만료를 앞으로 옮기면 미사용분 소멸 후
-// 새 기간분 지급, 만료가 현재 이전이면(EXPIRATION·환불) 소멸. 해지·연장·유예는 크레딧을 건드리지 않는다.
-// 소모성 크레딧 팩(NON_RENEWING_PURCHASE, product_id = app.billing.credit-pack.product-id)은
-// 만료가 없으므로 별도 분기로 CreditService.grant 를 태운다 — (PURCHASE, "rc:"+event.id) 가 2차 멱등 키.
+// 구독 크레딧 지급(DEV-518)은 2026-10 개편으로 폐지됐다 — 구독 혜택은 크레딧이 아니라 무제한 생성
+// (GenerationBillingService 가 프리미엄 무차감)이다. 남아 있던 구독 잔액은 V15 가 영구 크레딧으로 이관했다.
+// 소모성 크레딧 팩(NON_RENEWING_PURCHASE, product_id = app.billing.credit-pack.product-id)도 판매 종료됐지만
+// 과거 구매분의 지연 웹훅·환불(PURCHASE_REVOKE)이 올 수 있어 처리 경로는 유지한다 — (PURCHASE, "rc:"+event.id) 가 2차 멱등 키.
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -32,9 +31,6 @@ public class SubscriptionService {
     private static final String DEFAULT_ENTITLEMENT = "premium";
     private static final String NON_RENEWING_PURCHASE = "NON_RENEWING_PURCHASE";
     private static final String CANCELLATION = "CANCELLATION";
-    // 결제가 일어난 이벤트만 구독 크레딧을 지급한다 — 결제 없이 만료만 늘어나는 이벤트(SUBSCRIPTION_EXTENDED,
-    // 청구 유예 등)는 구독 상태만 갱신한다(2026-09-21 사용자 확정: 결제 1회 = 지급 1회).
-    private static final Set<String> PAYMENT_EVENTS = Set.of("INITIAL_PURCHASE", "RENEWAL");
     // 환불은 CANCELLATION + cancel_reason=CUSTOMER_SUPPORT로 도착한다. 자동갱신 해지(UNSUBSCRIBE)와 달리
     // 미래 만료값을 그대로 실어 보내므로, 만료를 그대로 반영하면 환불 후에도 기간말까지 프리미엄이 유지된다.
     private static final String REFUND_CANCEL_REASON = "CUSTOMER_SUPPORT";
@@ -92,7 +88,6 @@ public class SubscriptionService {
                 : Instant.ofEpochMilli(event.expirationAtMs());
 
         Optional<MemberSubscription> existing = subscriptionRepository.findById(event.appUserId());
-        applySubscriptionCredit(event, existing.map(MemberSubscription::getExpiresAt).orElse(null), expiresAt, now);
         existing.ifPresentOrElse(
                 subscription -> subscription.update(entitlement, event.store(), event.environment(), expiresAt),
                 () -> subscriptionRepository.save(MemberSubscription.of(
@@ -116,32 +111,6 @@ public class SubscriptionService {
             analytics.subscriptionRenewed(
                     event.appUserId(), event.productId(), event.store(), event.periodType(), event.environment());
         }
-    }
-
-    // 구독 크레딧 지급·소멸 — 구독 상태 갱신과 같은 트랜잭션이라 둘이 어긋나지 않는다.
-    // 해지(UNSUBSCRIBE)는 만료가 미래 그대로라 어느 분기에도 안 걸린다 — 기간 말까지 쓰고 EXPIRATION 에서 소멸
-    // (2026-09-21 사용자 확정). 만료 웹훅이 누락돼도 차감 시점 안전망(GenerationBillingService)이 소멸시킨다.
-    private void applySubscriptionCredit(RevenueCatWebhookRequest.Event event, Instant previousExpiresAt,
-                                         Instant expiresAt, Instant now) {
-        String refId = "rc:" + event.id();
-        if (!expiresAt.isAfter(now)) {
-            int expired = creditService.expireSubscription(event.appUserId(), refId);
-            log.info("구독 크레딧 소멸: member={}, type={}, expired={}", event.appUserId(), event.type(), expired);
-            return;
-        }
-        if (PAYMENT_EVENTS.contains(event.type()) && isAdvanced(previousExpiresAt, expiresAt)) {
-            int credits = properties.subscription().monthlyCredits();
-            boolean granted = creditService.renewSubscription(event.appUserId(), refId, credits);
-            log.info("구독 크레딧 지급: member={}, type={}, credits={}, granted={}",
-                    event.appUserId(), event.type(), credits, granted);
-        }
-    }
-
-    // 새 결제 주기인지 — 만료가 기존보다 뒤로 갔을 때만. 저장된 만료는 초 단위(timestamp)로 반올림돼 있어
-    // 같은 만료값의 재수신이 밀리초 차이로 "전진"으로 보이지 않게 1초 여유를 둔다.
-    private boolean isAdvanced(Instant previousExpiresAt, Instant expiresAt) {
-        return previousExpiresAt == null
-                || expiresAt.getEpochSecond() > previousExpiresAt.getEpochSecond() + 1;
     }
 
     // 크레딧 팩 — 소모성이라 구독 행은 건드리지 않는다.
