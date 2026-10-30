@@ -37,7 +37,7 @@ class EntitlementApiIntegrationTest extends AbstractApiIntegrationTest {
                 .andExpect(jsonPath("$.credit.subscription").value(0))
                 .andExpect(jsonPath("$.credit.purchased").value(30))
                 .andExpect(jsonPath("$.credit.total").value(30))
-                // 구버전 앱 호환 — balance 는 종전 의미(유효기간 없는 크레딧), monthlyQuota 는 항상 null(2026-10 개편)
+                // 구버전 앱 호환 — balance 는 종전 의미(유효기간 없는 크레딧), 무료 회원 monthlyQuota 는 null
                 .andExpect(jsonPath("$.credit.balance").value(30))
                 .andExpect(jsonPath("$.monthlyQuota").value(org.hamcrest.Matchers.nullValue()));
     }
@@ -60,8 +60,10 @@ class EntitlementApiIntegrationTest extends AbstractApiIntegrationTest {
                 .andExpect(jsonPath("$.credit.purchased").value(30))
                 .andExpect(jsonPath("$.credit.total").value(30))
                 .andExpect(jsonPath("$.credit.balance").value(30))
-                // 구버전 앱 호환 게이지 — 프리미엄도 null(무제한 전환, 구클라는 게이지가 빈다)
-                .andExpect(jsonPath("$.monthlyQuota").value(org.hamcrest.Matchers.nullValue()));
+                // 구버전 앱 호환 게이지 — 프리미엄은 0 게이지(null 이면 Android 가 무료 화면을 그린다)
+                .andExpect(jsonPath("$.monthlyQuota.limit").value(0))
+                .andExpect(jsonPath("$.monthlyQuota.used").value(0))
+                .andExpect(jsonPath("$.monthlyQuota.remaining").value(0));
     }
 
     @Test

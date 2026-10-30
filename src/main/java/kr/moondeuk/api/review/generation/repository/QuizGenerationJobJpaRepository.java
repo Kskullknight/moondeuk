@@ -29,6 +29,15 @@ public interface QuizGenerationJobJpaRepository extends JpaRepository<QuizGenera
             """)
     List<QuizGenerationJobJpaEntity> findAllUnfinished();
 
+    // 진행 중 동일 생성 요청 중복 방지(2.0 호환) — 그 회원의 PENDING/RUNNING 잡 (파일 목록은 EAGER 로 함께 로드)
+    @Query("""
+            SELECT j FROM QuizGenerationJobJpaEntity j
+            WHERE j.memberId = :memberId
+              AND j.status IN (kr.moondeuk.api.review.generation.domain.QuizGenerationStatus.PENDING,
+                               kr.moondeuk.api.review.generation.domain.QuizGenerationStatus.RUNNING)
+            """)
+    List<QuizGenerationJobJpaEntity> findAllUnfinishedByMemberId(@Param("memberId") String memberId);
+
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
             UPDATE QuizGenerationJobJpaEntity j

@@ -220,6 +220,15 @@ class SyncRecoveryRunnerTest {
                     .toList();
         }
 
+        // 진행 중 동일 요청 중복 방지용 — 그 회원의 PENDING·RUNNING 잡
+        @Override
+        public List<QuizGenerationJob> findAllUnfinishedByMemberId(String memberId) {
+            return store.values().stream()
+                    .filter(job -> job.getMemberId().equals(memberId))
+                    .filter(QuizGenerationJob::isUnfinished)
+                    .toList();
+        }
+
         @Override
         public int markAllUnfinishedAsFailed() {
             List<QuizGenerationJob> unfinished = store.values().stream()

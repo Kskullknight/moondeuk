@@ -46,6 +46,13 @@ public class QuizGenerationJobRepositoryImpl implements QuizGenerationJobReposit
     }
 
     @Override
+    public List<QuizGenerationJob> findAllUnfinishedByMemberId(String memberId) {
+        return jpa.findAllUnfinishedByMemberId(memberId).stream()
+                .map(QuizGenerationJobJpaEntity::toQuizGenerationJob)
+                .toList();
+    }
+
+    @Override
     public List<QuizGenerationJob> findAllUnfinished() {
         return jpa.findAllUnfinished().stream()
                 .map(QuizGenerationJobJpaEntity::toQuizGenerationJob)

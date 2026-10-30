@@ -22,7 +22,6 @@ import kr.moondeuk.api.review.generation.exception.ContentNotFoundException;
 import kr.moondeuk.api.review.generation.exception.FairUseExceededException;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
-import kr.moondeuk.api.review.generation.exception.LlmInputTokensMissingException;
 import kr.moondeuk.api.review.generation.exception.SourceParseException;
 import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import kr.moondeuk.api.content.domain.FileType;
@@ -298,16 +297,6 @@ public class GlobalExceptionHandler {
     private static ProblemDetail conflict(String detail, String code) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, detail);
         problem.setProperty("code", code);
-        return problem;
-    }
-
-    // 저장된 토큰 수 없음(DEV-645) — 서버에 남은 파일 상태 문제라 409. 클라이언트는 "다시 업로드" 안내에 쓴다.
-    @ExceptionHandler(LlmInputTokensMissingException.class)
-    public ProblemDetail handleLlmInputTokensMissing(LlmInputTokensMissingException e) {
-        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
-        problem.setProperty("code", "LLM_INPUT_TOKENS_MISSING");
-        problem.setProperty("fileId", e.fileId());
-        problem.setProperty("fileName", e.fileName());
         return problem;
     }
 

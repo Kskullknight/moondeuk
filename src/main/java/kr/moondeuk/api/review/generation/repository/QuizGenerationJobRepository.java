@@ -21,6 +21,9 @@ public interface QuizGenerationJobRepository {
     // 서버 재기동 시 PENDING/RUNNING 잔류분 조회 — 크레딧 정산 후 bulk-fail 전 사용
     List<QuizGenerationJob> findAllUnfinished();
 
+    // 진행 중 동일 생성 요청 중복 방지(2.0 호환) — 그 회원의 PENDING/RUNNING 잡
+    List<QuizGenerationJob> findAllUnfinishedByMemberId(String memberId);
+
     // 서버 재기동 시 PENDING/RUNNING 잔류분 정리
     int markAllUnfinishedAsFailed();
 }

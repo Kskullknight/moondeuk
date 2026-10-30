@@ -264,26 +264,26 @@ class ReviewApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.requested").value(41));
         }
 
-        // DEV-645 — 토큰은 업로드 때 재어 저장된다. 저장값이 없는 파일(배포 전 업로드)은 과금할 수 없어 거부한다.
+        // 저장값이 없는 파일(배포 전 업로드)은 요청 때 재어 저장한 뒤 그 값으로 접수한다 — 구버전 앱이
+        // 409 를 "노션 연동 필요"로 오해해 같은 파일로 무한 재시도하던 경로를 없앤다(2.0 하위호환).
         @Test
-        void 토큰이_저장되지_않은_파일이_있으면_409와_LLM_INPUT_TOKENS_MISSING_파일_정보를_반환한다() throws Exception {
+        void 토큰이_저장되지_않은_파일은_요청_때_재어_저장하고_접수한다() throws Exception {
             // given
             String accessToken = login("sub-review-tokens-missing");
             String memberId = subjectOf(accessToken);
             String measured = seedFile(memberId, "새 노트");
             String unmeasured = seedUnmeasuredFile(memberId, "옛 노트");
 
-            // when & then — 잡 생성·과금 전 거부
+            // when & then
             mockMvc.perform(post("/api/reviews")
                             .header("Authorization", "Bearer " + accessToken)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
                                     {"folders": [{"fileIds": ["%s", "%s"]}]}
                                     """.formatted(measured, unmeasured)))
-                    .andExpect(status().isConflict())
-                    .andExpect(jsonPath("$.code").value("LLM_INPUT_TOKENS_MISSING"))
-                    .andExpect(jsonPath("$.fileId").value(unmeasured))
-                    .andExpect(jsonPath("$.fileName").value("옛 노트"));
+                    .andExpect(status().isAccepted());
+
+            assertThat(contentRepository.findById(unmeasured).orElseThrow().getLlmInputTokens()).isNotNull();
         }
 
         @Test

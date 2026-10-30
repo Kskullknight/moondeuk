@@ -14,7 +14,8 @@ import kr.moondeuk.api.review.generation.domain.FolderNameOrigin;
 import kr.moondeuk.api.review.generation.domain.FolderNamingPolicy;
 import kr.moondeuk.api.review.generation.domain.GenerationSource;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
-import kr.moondeuk.api.review.generation.exception.LlmInputTokensMissingException;
+import kr.moondeuk.api.review.generation.exception.SourceParseException;
+import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.generation.exception.QuizGenerationJobNotFoundException;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
@@ -26,9 +27,12 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -44,6 +48,7 @@ public class ReviewService {
     private final FolderNamingPolicy namingPolicy;
     private final GenerationBillingService generationBillingService;
     private final CreditPricing pricing;
+    private final LlmInputTokenPolicy tokenPolicy;
     private final FairUsePolicy fairUsePolicy;
     private final PostHogAnalytics analytics;
     private final MeterRegistry meterRegistry;
@@ -75,20 +80,55 @@ public class ReviewService {
             }
         }
 
+        // 진행 중 동일 요청 중복 방지(2.0 호환) — 앱이 재시도·재진입으로 같은 요청을 다시 보내도 이중 차감되지 않게,
+        // 같은 파일 집합(순서·중복 무관)의 진행 중 일반 생성 잡이 있는 폴더는 새 잡 없이 그 잡을 돌려준다.
+        // 소유권 검증 뒤에 판정해 남의 파일 ID 로 잡을 받아가는 경로가 없고, 조회도 본인 잡으로 한정한다.
+        // 판정·저장이 원자적이지 않아 동시 요청은 막지 못한다 — 순차 재요청만 대상이다.
+        Map<Set<String>, QuizGenerationJob> unfinishedByFiles = new HashMap<>();
+        for (QuizGenerationJob job : jobRepository.findAllUnfinishedByMemberId(memberId)) {
+            // 재생성 잡은 사용자가 고른 파일 묶음이 아니라 같은 요청이 될 수 없다.
+            if (job.isRegeneration()) {
+                continue;
+            }
+            Set<String> fileIds = job.getFiles().stream()
+                    .map(QuizGenerationJob.JobFile::getFileId)
+                    .collect(Collectors.toSet());
+            unfinishedByFiles.putIfAbsent(fileIds, job);
+        }
+        StartedJob[] results = new StartedJob[folders.size()];
+        List<FolderPlan> newFolders = new ArrayList<>();
+        List<Integer> newFolderIndexes = new ArrayList<>();
+        for (int i = 0; i < folders.size(); i++) {
+            QuizGenerationJob existing = unfinishedByFiles.get(Set.copyOf(folders.get(i).fileIds()));
+            if (existing != null) {
+                results[i] = new StartedJob(existing.getFolderName(), existing.getId(), existing.getStatus());
+            } else {
+                newFolders.add(folders.get(i));
+                newFolderIndexes.add(i);
+            }
+        }
+        // 전부 중복이면 공정사용·측정·차감 모두 없이 기존 잡만 돌려준다.
+        if (newFolders.isEmpty()) {
+            return List.of(results);
+        }
+
         // 일일 공정사용 가드(2026-10 개편) — 토큰 상한 철폐 후 유일한 생성량 가드(무료·프리미엄 공통).
         // 검사·기록이 원자적이지 않아 동시 요청이 한도를 수 파일 넘길 수 있다 — 남용 방어선이라 수용한다.
-        fairUsePolicy.check(memberId, folders.stream().mapToInt(f -> f.fileIds().size()).sum());
+        // 중복 폴더는 세지 않는다 — 그 파일은 기존 잡으로 이미 사용량에 집계돼 있다.
+        fairUsePolicy.check(memberId, newFolders.stream().mapToInt(f -> f.fileIds().size()).sum());
 
-        // 토큰 비례 과금(2026-10 개편) — 토큰은 업로드(complete·노션 가져오기) 때 재어 저장된 값만 쓴다(DEV-645).
-        // 앱이 업로드 응답으로 안내한 크레딧과 차감이 같아야 하므로 여기서 다시 재지 않는다. 저장값이 없으면
-        // (배포 전 파일) 과금할 수 없어 요청 전체를 거부한다. 같은 파일이 여러 폴더에 있어도 한 번만 환산한다.
+        // 토큰 비례 과금(2026-10 개편) — 토큰은 업로드(complete·노션 가져오기) 때 재어 저장된 값을 쓴다(DEV-645).
+        // 앱이 업로드 응답으로 안내한 크레딧과 차감이 같아야 하므로 저장값이 있으면 다시 재지 않는다.
+        // 저장값이 없는 파일(배포 전 업로드 등)은 거부하지 않고 여기서 잰다(2.0 호환) — measure 가 값을 파일에 기록한다.
+        // 측정은 공정사용 검사 뒤 — 거절될 요청에 provider 호출 비용을 쓰지 않는다. 측정 실패는 차감·잡 생성 전이라
+        // 요청 전체가 부분 성공 없이 거절된다. 같은 파일이 여러 폴더에 있어도 한 번만 재고 환산한다.
         Map<String, Integer> creditsByFile = new LinkedHashMap<>();
-        for (Content content : contents.values()) {
-            if (content.getLlmInputTokens() == null) {
-                throw recordRejection(memberId, "llm_input_tokens_missing",
-                        new LlmInputTokensMissingException(content.getId(), content.getName()));
+        for (FolderPlan folder : newFolders) {
+            for (String fileId : folder.fileIds()) {
+                if (!creditsByFile.containsKey(fileId)) {
+                    creditsByFile.put(fileId, pricing.creditsFor(inputTokensOf(memberId, contents.get(fileId))));
+                }
             }
-            creditsByFile.put(content.getId(), pricing.creditsFor(content.getLlmInputTokens()));
         }
 
         // 잡 객체를 먼저 만들어 잡 ID를 확보한다(아직 저장 전) — 과금 원장이 잡 ID를 키로 버킷별 차감 행을 남기고,
@@ -96,7 +136,7 @@ public class ReviewService {
         // 같은 파일이 여러 폴더에 들어가면 폴더마다 생성(LLM 호출)이 일어나므로 중복 제거 없이 과금한다.
         // 파일별 차감량은 잡 파일에 스냅샷한다 — 정산 환불이 측정 재실행 없이 이 값을 쓴다.
         List<QuizGenerationJob> jobs = new ArrayList<>();
-        for (FolderPlan folder : folders) {
+        for (FolderPlan folder : newFolders) {
             List<QuizGenerationJob.JobFile> files = folder.fileIds().stream()
                     .map(fileId -> new QuizGenerationJob.JobFile(fileId, contents.get(fileId).getName(),
                             creditsByFile.get(fileId)))
@@ -126,10 +166,28 @@ public class ReviewService {
         }
 
         started.forEach(job -> generationService.generateAsync(job.jobId()));
-        return started;
+        // 응답은 요청 폴더 순서 — 중복 폴더 자리에는 기존 잡이 이미 들어 있다.
+        for (int i = 0; i < started.size(); i++) {
+            results[newFolderIndexes.get(i)] = started.get(i);
+        }
+        return List.of(results);
     }
 
-    // 요청 시점 거절(409 등)은 잡이 없어 잡 실패 계측(QuizGenerationService)을 타지 않는다 — 여기서 같은
+    // 저장된 토큰이 있으면 그대로, 없으면 지금 잰다. 측정 실패는 잡이 없어 잡 실패 계측을 못 타므로 거절로 남긴다.
+    private int inputTokensOf(String memberId, Content content) {
+        if (content.getLlmInputTokens() != null) {
+            return content.getLlmInputTokens();
+        }
+        try {
+            return tokenPolicy.measure(content);
+        } catch (TokenCountException e) {
+            throw recordRejection(memberId, "token_count_failed", e);
+        } catch (SourceParseException e) {
+            throw recordRejection(memberId, "source_parse_failed", e);
+        }
+    }
+
+    // 요청 시점 거절(토큰 측정 실패 등)은 잡이 없어 잡 실패 계측(QuizGenerationService)을 타지 않는다 — 여기서 같은
     // PostHog 이벤트·실패 카운터에 남겨 "시도했다가 튕긴 사용자"가 관측에서 증발하지 않게 한다 (거절 자체는 정상
     // 동작이라 ERROR 가 아닌 WARN — Sentry 로 승격되지 않고 Loki 에만 남는다). reason 은 API 응답 code 의 소문자.
     private <T extends RuntimeException> T recordRejection(String memberId, String reason, T e) {

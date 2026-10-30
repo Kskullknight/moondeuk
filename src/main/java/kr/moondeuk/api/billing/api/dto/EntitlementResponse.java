@@ -12,10 +12,13 @@ public record EntitlementResponse(String tier, Credit credit, MonthlyQuota month
     public record Credit(int balance, int subscription, int purchased, int total) {
     }
 
-    // deprecated — 종전 월쿼터 게이지. 2026-10 개편(프리미엄 무제한·구독 크레딧 폐지)으로 항상 null 이다.
-    // 구클라 프리미엄 화면은 게이지 숫자가 비지만 기능엔 지장 없다 — 신클라는 "무제한" 표시로 교체한다.
+    // deprecated — 종전 월쿼터 게이지. 2026-10 개편(프리미엄 무제한·구독 크레딧 폐지)으로 의미가 없다.
+    // 그래도 프리미엄엔 0 게이지를 채운다 — Android(1.5.0·2.0)는 "premium && monthlyQuota != null" 일 때만
+    // 구독 화면을 그려서, null 이면 구독자에게 무료 화면(구매 유도)이 뜬다. 무료 회원은 종전대로 null.
     public record MonthlyQuota(int limit, int used, int remaining) {
     }
+
+    private static final MonthlyQuota PREMIUM_PLACEHOLDER = new MonthlyQuota(0, 0, 0);
 
     public static EntitlementResponse from(Entitlement entitlement) {
         int subscription = entitlement.credit().subscription();
@@ -23,6 +26,6 @@ public record EntitlementResponse(String tier, Credit credit, MonthlyQuota month
         return new EntitlementResponse(
                 entitlement.premium() ? "premium" : "free",
                 new Credit(purchased, subscription, purchased, entitlement.credit().total()),
-                null);
+                entitlement.premium() ? PREMIUM_PLACEHOLDER : null);
     }
 }
