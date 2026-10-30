@@ -16,10 +16,12 @@ final class ReminderCopy {
                 type.deeplinkType());
     }
 
-    static ReminderMessage reviewLapsed(ReminderType type, long dueCount) {
+    // 개수는 싣지 않는다(2026-10-30) — 2.0 은 회독 풀이만 해 FSRS due 가 안 넘어가 개수가 전체 퀴즈 수로 부풀려지고,
+    // 서버는 앱 버전을 몰라 1.5.0·2.0 을 가를 수 없다.
+    static ReminderMessage reviewLapsed(ReminderType type) {
         return new ReminderMessage(
                 "문득",
-                "다 까먹기 전에 밀린 복습 " + dueCount + "개 다시 시작해요. 📚",
+                "다 까먹기 전에 밀린 복습 다시 시작해요. 📚",
                 type.deeplinkType());
     }
 }

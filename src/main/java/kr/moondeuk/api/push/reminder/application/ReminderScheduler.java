@@ -109,7 +109,7 @@ public class ReminderScheduler {
             if (alreadySent) {
                 continue;
             }
-            dispatchTo(reviewer.memberId(), type, ReminderCopy.reviewLapsed(type, reviewer.dueCount()), now);
+            dispatchTo(reviewer.memberId(), type, ReminderCopy.reviewLapsed(type), now);
         }
     }
 
