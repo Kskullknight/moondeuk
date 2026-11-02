@@ -28,7 +28,6 @@ import kr.moondeuk.api.review.generation.exception.TranscriptionEmptyException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmResponseParser.TranscribedDocument;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmResponseParser.TranscribedPage;
-import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceParams;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceArtifact;
 import kr.moondeuk.api.review.generation.domain.staged.StagedTranscription;
 import kr.moondeuk.api.review.generation.domain.staged.StagedTranscription.Window;
@@ -218,55 +217,31 @@ class TranscribeStageTest {
         }
     }
 
+    // 쪽 누락 — 재전사하지 않는다(2026-11-02). 쪽별 재전사는 전사 단계 전체를 기다린 뒤 PDF 를 다시 잘라 돌려 잡을 1~2분 늦췄고,
+    // 누락의 실제 원인이던 목차 점선 루프는 프롬프트로 막았다. 창 결과를 그대로 쓰고 항목 수만 기록한다
     @Nested
-    class 쪽_누락_재전사 {
+    class 쪽_누락 {
 
         @Test
-        void 응답_항목이_보낸_쪽수보다_적은_창만_한_쪽씩_다시_전사한다() {
-            // given — 1–3쪽 창은 2쪽을 통째로 건너뛰고 2개만 돌려줬다(1·3쪽 내용을 1·2쪽으로 적음), 4–6쪽 창은 정상
-            when(slicing.slice(eq("m"), eq(PDF), eq(prepared), eq(PdfSliceParams.fixedPages(3, 0))))
-                    .thenReturn(new PdfSplitPreviewResult("p", List.of(slice(1, 3, "w1", 10L), slice(4, 6, "w2", 10L))));
-            when(slicing.slice(eq("m"), eq(PDF), eq(prepared), eq(PdfSliceParams.fixedPages(1, 0))))
-                    .thenReturn(new PdfSplitPreviewResult("p1", List.of(slice(1, 1, "s1", 1L), slice(2, 2, "s2", 1L),
-                            slice(3, 3, "s3", 1L), slice(4, 4, "s4", 1L), slice(5, 5, "s5", 1L), slice(6, 6, "s6", 1L))));
+        void 응답_항목이_보낸_쪽수보다_적어도_다시_전사하지_않고_창_결과를_쓴다() {
+            // given — 1–3쪽 창은 2개만 돌려줬다, 4–6쪽 창은 정상
+            stubSlices(slice(1, 3, "w1", 10L), slice(4, 6, "w2", 10L));
             llmClient.transcribedDocuments.put(sliceStore.urlOf("w1"), new TranscribedDocument(
                     List.of(new TranscribedPage(1, "표지"), new TranscribedPage(2, "본문")), 2));
             llmClient.transcribedDocuments.put(sliceStore.urlOf("w2"), new TranscribedDocument(
                     List.of(new TranscribedPage(1, "넷"), new TranscribedPage(2, "다섯"), new TranscribedPage(3, "여섯")), 3));
-            llmClient.transcribedDocuments.put(sliceStore.urlOf("s1"), new TranscribedDocument(
-                    List.of(new TranscribedPage(1, "표지")), 1));
-            llmClient.transcribedDocuments.put(sliceStore.urlOf("s2"), new TranscribedDocument(
-                    List.of(new TranscribedPage(1, "목차")), 1));
-            llmClient.transcribedDocuments.put(sliceStore.urlOf("s3"), new TranscribedDocument(
-                    List.of(new TranscribedPage(1, "본문")), 1));
 
             // when
             StagedTranscription transcription = stage.run(PDF, options(3, 0), prompts, MODEL);
 
-            // then — 1–3쪽은 쪽별 결과로, 4–6쪽은 창 결과 그대로
-            assertThat(transcription.text()).isEqualTo("<<<PAGE 1>>>\n표지\n\n<<<PAGE 2>>>\n목차\n\n<<<PAGE 3>>>\n본문"
+            // then — 창마다 한 번씩만 부르고, 응답 위치대로 쪽수를 단다
+            assertThat(transcription.text()).isEqualTo("<<<PAGE 1>>>\n표지\n\n<<<PAGE 2>>>\n본문"
                     + "\n\n<<<PAGE 4>>>\n넷\n\n<<<PAGE 5>>>\n다섯\n\n<<<PAGE 6>>>\n여섯");
-            assertThat(transcription.windows()).extracting(Window::returnedPages, Window::perPage)
-                    .containsExactly(tuple(2, true), tuple(3, false));
-            assertThat(transcription.calls()).hasSize(5);
-            assertThat(llmClient.transcribedUrls).doesNotContain(sliceStore.urlOf("s4"));
-            // 쪽별 재전사도 처음 준비한 PDF 를 다시 쓴다 — docx 면 LibreOffice 렌더·다운로드가 한 번뿐이고, 끝나면 정리한다
-            verify(slicing, times(1)).prepare(PDF);
+            assertThat(transcription.windows()).extracting(Window::returnedPages).containsExactly(2, 3);
+            assertThat(transcription.calls()).hasSize(2);
+            assertThat(llmClient.transcribedUrls).containsExactly(sliceStore.urlOf("w1"), sliceStore.urlOf("w2"));
+            verify(slicing, times(1)).slice(eq("m"), eq(PDF), eq(prepared), any());
             verify(prepared).close();
-        }
-
-        @Test
-        void 항목_수를_모르면_다시_전사하지_않는다() {
-            // given — 기본 구현(항목 수 -1)
-            stubSlices(slice(1, 5, "k1", 10L));
-            llmClient.transcripts.put(sliceStore.urlOf("k1"), "A");
-
-            // when
-            StagedTranscription transcription = stage.run(PDF, options(5, 0), prompts, MODEL);
-
-            // then
-            assertThat(transcription.windows().get(0).perPage()).isFalse();
-            assertThat(transcription.calls()).hasSize(1);
         }
     }
 }

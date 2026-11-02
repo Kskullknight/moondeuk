@@ -15,13 +15,11 @@ public record StagedTranscription(List<Window> windows, String text, int chars, 
     }
 
     // 전사 창 하나 — chars 는 받아 적은 글자 수, blank 는 빈 창(전사본에서 제외)
-    // returnedPages: 창 호출 응답의 페이지 항목 수(모르면 -1). perPage: 항목 수가 보낸 쪽수보다 적어(모델이 페이지를 건너뜀) 쪽별로
-    // 다시 전사했는지 — 그러면 chars·durationMs 는 쪽별 재전사 결과·합계
-    public record Window(int pageStart, int pageEnd, int chars, boolean blank, long durationMs, int returnedPages,
-                         boolean perPage) {
+    // returnedPages: 창 호출 응답의 페이지 항목 수(모르면 -1) — 보낸 쪽수보다 적으면 쪽 누락(재전사는 하지 않는다)
+    public record Window(int pageStart, int pageEnd, int chars, boolean blank, long durationMs, int returnedPages) {
 
         public Window(int pageStart, int pageEnd, int chars, boolean blank, long durationMs) {
-            this(pageStart, pageEnd, chars, blank, durationMs, -1, false);
+            this(pageStart, pageEnd, chars, blank, durationMs, -1);
         }
     }
 }

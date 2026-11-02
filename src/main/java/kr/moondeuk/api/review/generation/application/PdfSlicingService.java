@@ -95,7 +95,7 @@ public class PdfSlicingService {
                 downsampleFallbackLongEdgePx, downsampleJpegQuality);
     }
 
-    // 내려받은(doc·docx 는 렌더한) PDF 임시 파일과 쪽 회전 판정 결과 — 같은 문서를 여러 단위로 자를 때(단계 전사의 창 + 쪽별 재전사)
+    // 내려받은(doc·docx 는 렌더한) PDF 임시 파일과 쪽 회전 판정 결과 — 같은 문서를 여러 단위로 자를 때
     // 다운로드·렌더·회전 판정을 한 번만 하려고 들고 다닌다. close 가 임시 파일을 지운다
     public static class PreparedPdf implements AutoCloseable {
 
