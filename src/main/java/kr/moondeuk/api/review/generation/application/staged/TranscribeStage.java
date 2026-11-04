@@ -1,8 +1,6 @@
 package kr.moondeuk.api.review.generation.application.staged;
 
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -70,11 +68,11 @@ public class TranscribeStage {
         return run(content, options, prompts, modelId, StagedProgress.NONE);
     }
 
-    // 진행률(DEV-655) — 창을 자르면 창 수를, 창 전사가 끝날 때마다 완료를 알린다. 쪽별 재전사는 개수를 몰라 알리지 않는다
+    // 진행률(DEV-655) — 창을 자르면 창 수를, 창 전사가 끝날 때마다 완료를 알린다
     public StagedTranscription run(Content content, StagedOptions options, StagedPrompts prompts, String modelId,
                                    StagedProgress progress) {
         long start = System.nanoTime();
-        // 창 자르기와 쪽별 재전사가 같은 준비 PDF 를 쓴다 — docx 렌더·다운로드·회전 판정은 한 번
+        // 준비 PDF(docx 렌더·다운로드·회전 판정)를 창 자르기에 쓰고 끝나면 정리한다
         try (PdfSlicingService.PreparedPdf prepared = slicingService.prepare(content)) {
             return run(content, prepared, options, prompts, modelId, start, progress);
         }
@@ -103,28 +101,22 @@ public class TranscribeStage {
             }, executor));
         }
         List<WindowCall> windowCalls = join(futures);
-        Map<Integer, List<PageCall>> repaired = repairSkippedPages(content, prepared, windowCalls, prompts, modelId);
 
         List<Window> windows = new ArrayList<>();
         List<LlmCallRecord> calls = new ArrayList<>();
         List<String> texts = new ArrayList<>();
+        int skipped = 0;
         for (WindowCall windowCall : windowCalls) {
             calls.add(windowCall.call());
-            List<PageCall> pageCalls = repaired.get(windowCall.windowIndex());
-            String body;
-            Window window;
-            if (pageCalls == null) {
-                body = windowCall.body();
-                window = new Window(windowCall.slice().pageStart(), windowCall.slice().pageEnd(), body.length(),
-                        body.isBlank(), windowCall.durationMs(), windowCall.entries(), false);
-            } else {
-                body = pageCalls.stream().map(PageCall::body).filter(b -> !b.isBlank())
-                        .collect(Collectors.joining("\n\n"));
-                long durationMs = windowCall.durationMs() + pageCalls.stream().mapToLong(PageCall::durationMs).sum();
-                window = new Window(windowCall.slice().pageStart(), windowCall.slice().pageEnd(), body.length(),
-                        body.isBlank(), durationMs, windowCall.entries(), true);
-                pageCalls.forEach(pageCall -> calls.add(pageCall.call()));
+            if (windowCall.skippedPages()) {
+                skipped++;
+                log.warn("전사 창 쪽 누락 — 재전사 없이 창 결과 사용 [content={}, window={}, pages={}-{}, sent={}, returned={}]",
+                        content.getId(), windowCall.windowIndex(), windowCall.slice().pageStart(),
+                        windowCall.slice().pageEnd(), windowCall.pagesToTranscribe(), windowCall.entries());
             }
+            String body = windowCall.body();
+            Window window = new Window(windowCall.slice().pageStart(), windowCall.slice().pageEnd(), body.length(),
+                    body.isBlank(), windowCall.durationMs(), windowCall.entries());
             windows.add(window);
             if (!window.blank()) {
                 texts.add(body);
@@ -135,9 +127,8 @@ public class TranscribeStage {
         }
         String text = String.join("\n\n", texts);
         long durationMs = (System.nanoTime() - start) / 1_000_000;
-        log.info("단계 파이프라인 전사 완료 [content={}, windows={}, blank={}, perPage={}, chars={}, model={}]",
-                content.getId(), windows.size(), windows.size() - texts.size(), repaired.size(), text.length(),
-                modelId);
+        log.info("단계 파이프라인 전사 완료 [content={}, windows={}, blank={}, skipped={}, chars={}, model={}]",
+                content.getId(), windows.size(), windows.size() - texts.size(), skipped, text.length(), modelId);
         return new StagedTranscription(windows, text, text.length(), durationMs, calls);
     }
 
@@ -155,66 +146,6 @@ public class TranscribeStage {
                 durationMs);
         return new WindowCall(windowIndex, slice, skipFirstPage, pagesToTranscribe, document.entries(), body,
                 durationMs, call);
-    }
-
-    // 응답 항목 수가 보낸 쪽수보다 적은 창 — 모델이 페이지를 통째로 건너뛰면 그 뒤 쪽수가 당겨지고, 모델이 적은 page 번호도 건너뛴 채
-    // 이어 붙여 믿을 수 없다(10/16 run 5ef1cb6e: 목차 2쪽을 빼고 3·4쪽을 2·3쪽으로 적음). 그런 창만 한 쪽짜리 슬라이스로 쪽마다 다시
-    // 전사한다 — 한 쪽씩이면 쪽수가 틀릴 수 없다. 창 번호 → 쪽별 결과(쪽 순), 다시 전사할 창이 없으면 빈 맵(슬라이싱도 하지 않음)
-    private Map<Integer, List<PageCall>> repairSkippedPages(Content content, PdfSlicingService.PreparedPdf prepared,
-                                                            List<WindowCall> windowCalls, StagedPrompts prompts,
-                                                            String modelId) {
-        List<WindowCall> skipped = windowCalls.stream().filter(WindowCall::skippedPages).toList();
-        if (skipped.isEmpty()) {
-            return Map.of();
-        }
-        Map<Integer, PdfSliceArtifact> singlePages = new HashMap<>();
-        for (PdfSliceArtifact slice : slicingService.slice(content.getMemberId(), content, prepared,
-                PdfSliceParams.fixedPages(1, 0)).slices()) {
-            singlePages.put(slice.pageStart(), slice);
-        }
-        String userPrompt = PromptText.render(prompts.transcribeUser(), Map.of("n", "1"));
-        Map<Integer, List<CompletableFuture<PageCall>>> futures = new LinkedHashMap<>();
-        for (WindowCall windowCall : skipped) {
-            int first = windowCall.slice().pageStart() + (windowCall.skipFirstPage() ? 1 : 0);
-            List<CompletableFuture<PageCall>> pageFutures = new ArrayList<>();
-            for (int page = first; page <= windowCall.slice().pageEnd(); page++) {
-                PdfSliceArtifact single = singlePages.get(page);
-                if (single == null) {
-                    throw new PdfProcessingException("쪽별 재전사 슬라이스 없음: page=" + page);
-                }
-                checkSliceSizes(List.of(single));
-                int pageNumber = page;
-                pageFutures.add(CompletableFuture.supplyAsync(() -> limiter.run(() -> transcribePage(
-                        windowCall.windowIndex(), pageNumber, single, prompts.transcribeSystem(), userPrompt,
-                        modelId)), executor));
-            }
-            futures.put(windowCall.windowIndex(), pageFutures);
-            log.info("전사 창 쪽 누락 — 쪽별 재전사 [window={}, pages={}-{}, sent={}, returned={}]",
-                    windowCall.windowIndex(), windowCall.slice().pageStart(), windowCall.slice().pageEnd(),
-                    windowCall.pagesToTranscribe(), windowCall.entries());
-        }
-        Map<Integer, List<PageCall>> result = new LinkedHashMap<>();
-        futures.forEach((window, pageFutures) -> result.put(window, join(pageFutures)));
-        return result;
-    }
-
-    // 한 쪽짜리 슬라이스 전사 — 응답 위치·page 와 무관하게 그 쪽 번호를 단다
-    private PageCall transcribePage(int windowIndex, int page, PdfSliceArtifact single, String systemPrompt,
-                                    String userPrompt, String modelId) {
-        String url = sliceStore.urlOf(single.s3Key());
-        long start = System.nanoTime();
-        TranscribedDocument document = llmClient.transcribeDocumentPages(modelId, url, systemPrompt, userPrompt,
-                maxOutputTokens);
-        long durationMs = (System.nanoTime() - start) / 1_000_000;
-        String body = document.pages().stream()
-                .map(TranscribedPage::content)
-                .filter(content -> content != null && !content.isBlank())
-                .collect(Collectors.joining("\n\n"));
-        String marked = body.isBlank() ? "" : FragmentSplitter.pageMarker(page) + "\n" + body;
-        LlmCallRecord call = new LlmCallRecord(KIND, windowIndex, modelId,
-                TokenEstimator.estimateTokens(systemPrompt + userPrompt), TokenEstimator.estimateTokens(marked),
-                durationMs);
-        return new PageCall(marked, durationMs, call);
     }
 
     // 응답 위치 → 실제 쪽수. 겹침 창(skipFirstPage)은 겹친 첫 장을 빼고 n 장을 받으라고 지시하므로 위치 1 이 시작 페이지 + 1 이다.
@@ -259,15 +190,14 @@ public class TranscribeStage {
         }
     }
 
-    // 창 호출 하나 — entries 는 응답 항목 수(모르면 -1), body 는 쪽수 구분자를 단 전사본
+    // 창 호출 하나 — entries 는 응답 항목 수(모르면 -1), body 는 쪽수 구분자를 단 전사본.
+    // skippedPages: 항목 수가 보낸 쪽수보다 적다 — 모델이 쪽을 건너뛰었거나 출력이 상한에 잘렸다. 다시 전사하지 않고(재전사는 잡을 1~2분
+    // 늦췄다, 2026-11-02) 경고 로그로만 남긴다. 건너뛴 쪽 뒤의 쪽수는 창 안에서 당겨질 수 있지만 창 범위는 벗어나지 않는다(numbered)
     private record WindowCall(int windowIndex, PdfSliceArtifact slice, boolean skipFirstPage, int pagesToTranscribe,
                               int entries, String body, long durationMs, LlmCallRecord call) {
 
         boolean skippedPages() {
             return entries >= 0 && entries < pagesToTranscribe && pagesToTranscribe > 1;
         }
-    }
-
-    private record PageCall(String body, long durationMs, LlmCallRecord call) {
     }
 }
