@@ -28,6 +28,10 @@ public record PageRotation(
         return new PageRotation(page, null, null, 0, null, List.of(), false, null, error, 0, 0);
     }
 
+    public boolean upright() {
+        return "upright".equals(outcome());
+    }
+
     // 계측 태그 — rotated·upright·below_threshold·undecided·error
     public String outcome() {
         if (error != null) {

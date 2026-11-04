@@ -81,7 +81,7 @@ class PdfSlicingServiceTest {
                             new kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter(8),
                             new org.springframework.core.task.SyncTaskExecutor(),
                             new kr.moondeuk.api.review.generation.application.rotation.PdfRotationProperties(
-                                    enabled, 0.7, null, 128, null),
+                                    enabled, 0.7, null, 128, null, null),
                             new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
             return new PdfSlicingService(url -> bytes, store, new FileFanoutLimiter(1), detector,
                     new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer(),
@@ -138,6 +138,261 @@ class PdfSlicingServiceTest {
 
             assertThat(result.slices()).hasSize(1);
             assertThat(rotationsOf(store, result)).containsExactly(0, 0);
+        }
+    }
+
+    // 큰 문서는 균등 표본만 렌더·판정하고, 표본이 모두 정방향이면 나머지 쪽을 건너뛴다 — 전체 렌더가 팬아웃 퍼밋을 오래 쥐어
+    // 뒤 잡이 줄 서던 문제(2026-11-05 prod, 117쪽 렌더 759초). 표본에 정방향이 아닌 쪽이 있으면 전체를 판정한다
+    @Nested
+    class 쪽_회전_표본 {
+
+        private static final List<String> LABELS = List.of("A", "B", "C", "D");
+
+        // 판정 페이크가 어느 쪽을 판정 중인지 알 수 있게 렌더한 쪽을 순서대로 남긴다
+        private final List<Integer> rendered = new java.util.concurrent.CopyOnWriteArrayList<>();
+        private final java.util.Map<Integer, String> verdicts = new java.util.concurrent.ConcurrentHashMap<>();
+        private final java.util.Set<Integer> renderFailures = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        private final FakePdfSliceStore store = new FakePdfSliceStore();
+
+        private kr.moondeuk.api.review.generation.infrastructure.ai.DecisionClient.ChoiceDecision decision(
+                String choice, double probability) {
+            return new kr.moondeuk.api.review.generation.infrastructure.ai.DecisionClient.ChoiceDecision(choice,
+                    List.of(new kr.moondeuk.api.review.generation.infrastructure.ai.DecisionClient.Probability(
+                            choice, probability)), probability, null, 3000, 10);
+        }
+
+        // 원본(0°) 칸은 page % 4, 그 다음 칸이 시계 90
+        private kr.moondeuk.api.review.generation.infrastructure.ai.DecisionClient scriptedClient() {
+            return (model, input, detail, question) -> {
+                int page = rendered.get(rendered.size() - 1);
+                int origin = Math.floorMod(page, 4);
+                return switch (verdicts.getOrDefault(page, "upright")) {
+                    case "rotated" -> decision(LABELS.get((origin + 1) % 4), 0.9);
+                    case "low" -> decision(LABELS.get((origin + 1) % 4), 0.5);
+                    case "unreadable" -> decision("unreadable", 0.9);
+                    case "error" -> throw new IllegalStateException("Decisions 장애");
+                    default -> decision(LABELS.get(origin), 0.9);
+                };
+            };
+        }
+
+        private kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer recordingRenderer() {
+            return new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer() {
+                @Override
+                public PageImage renderPage(org.apache.pdfbox.rendering.PDFRenderer renderer, PDDocument document,
+                                            int page, int longEdgePx) {
+                    if (renderFailures.contains(page)) {
+                        throw new IllegalStateException("렌더 실패: " + page);
+                    }
+                    rendered.add(page);
+                    return super.renderPage(renderer, document, page, longEdgePx);
+                }
+            };
+        }
+
+        private PdfSlicingService service(byte[] bytes, boolean enabled,
+                                          kr.moondeuk.api.review.generation.infrastructure.ai.DecisionClient client,
+                                          org.springframework.core.task.TaskExecutor executor,
+                                          FileFanoutLimiter limiter) {
+            kr.moondeuk.api.review.generation.application.rotation.PageRotationDetector detector =
+                    new kr.moondeuk.api.review.generation.application.rotation.PageRotationDetector(client,
+                            new kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter(8), executor,
+                            new kr.moondeuk.api.review.generation.application.rotation.PdfRotationProperties(
+                                    enabled, 0.7, null, 128, null, 5),
+                            new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+            return new PdfSlicingService(url -> bytes, store, limiter, detector, recordingRenderer(),
+                    new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfPageRotator(), null,
+                    true, 1754, 1169, 0.7f);
+        }
+
+        private PdfSlicingService service(byte[] bytes) {
+            return service(bytes, true, scriptedClient(), new org.springframework.core.task.SyncTaskExecutor(),
+                    new FileFanoutLimiter(1));
+        }
+
+        private byte[] pages(int count) throws IOException {
+            return pdfBytes(java.util.stream.IntStream.rangeClosed(1, count).mapToObj(String::valueOf)
+                    .toArray(String[]::new));
+        }
+
+        private PdfSplitPreviewResult slice(PdfSlicingService service, byte[] bytes, FileType type) {
+            Content content = Content.create("c1", "m", "scan.pdf", type, bytes.length, URL);
+            return service.slice("m", content, PdfSliceParams.fixedPages(20, 0));
+        }
+
+        private List<Integer> rotationsOf(PdfSplitPreviewResult result) throws IOException {
+            List<Integer> rotations = new ArrayList<>();
+            for (var slice : result.slices()) {
+                try (PDDocument document = org.apache.pdfbox.Loader.loadPDF(store.sliceBytes(slice.s3Key()))) {
+                    document.getPages().forEach(page -> rotations.add(page.getRotation()));
+                }
+            }
+            return rotations;
+        }
+
+        @Test
+        void 균등_표본이_모두_정방향이면_나머지_쪽은_렌더도_판정도_하지_않는다() throws IOException {
+            byte[] bytes = pages(9);
+
+            PdfSplitPreviewResult result = slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).containsExactly(1, 3, 5, 7, 9);
+            assertThat(rotationsOf(result)).containsOnly(0);
+        }
+
+        @Test
+        void 다섯쪽_이하_문서는_전체를_판정하고_추가_렌더가_없다() throws IOException {
+            byte[] bytes = pages(5);
+            verdicts.put(3, "rotated");
+
+            PdfSplitPreviewResult result = slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).containsExactly(1, 2, 3, 4, 5);
+            assertThat(rotationsOf(result)).containsExactly(0, 0, 90, 0, 0);
+        }
+
+        @Test
+        void 다수와_가로세로_방향이_다른_쪽은_표본에_더한다() throws IOException {
+            byte[] bytes;
+            try (PDDocument document = PdfFixtures.documentWithPages("1", "2", "3", "4", "5", "6", "7", "8", "9");
+                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                org.apache.pdfbox.pdmodel.common.PDRectangle box = document.getPage(3).getMediaBox();
+                document.getPage(3).setMediaBox(new org.apache.pdfbox.pdmodel.common.PDRectangle(
+                        box.getHeight(), box.getWidth()));
+                document.save(out);
+                bytes = out.toByteArray();
+            }
+
+            slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).containsExactly(1, 3, 4, 5, 7, 9);
+        }
+
+        @Test
+        void 표본에_누운_쪽이_있으면_전체를_판정하고_누운_쪽을_모두_고친다() throws IOException {
+            byte[] bytes = pages(9);
+            verdicts.put(3, "rotated");
+            verdicts.put(4, "rotated");
+
+            PdfSplitPreviewResult result = slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).containsExactlyInAnyOrder(1, 2, 3, 4, 5, 6, 7, 8, 9);
+            assertThat(rotationsOf(result)).containsExactly(0, 0, 90, 90, 0, 0, 0, 0, 0);
+        }
+
+        @Test
+        void 표본에_문턱_미달이_있으면_나머지_쪽도_판정한다() throws IOException {
+            byte[] bytes = pages(9);
+            verdicts.put(3, "low");
+
+            slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).containsExactlyInAnyOrder(1, 2, 3, 4, 5, 6, 7, 8, 9);
+        }
+
+        @Test
+        void 표본에_판독_불가가_있으면_나머지_쪽도_판정한다() throws IOException {
+            byte[] bytes = pages(9);
+            verdicts.put(3, "unreadable");
+
+            slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).containsExactlyInAnyOrder(1, 2, 3, 4, 5, 6, 7, 8, 9);
+        }
+
+        @Test
+        void 표본에_판정_오류가_있으면_나머지_쪽도_판정한다() throws IOException {
+            byte[] bytes = pages(9);
+            verdicts.put(3, "error");
+
+            slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).containsExactlyInAnyOrder(1, 2, 3, 4, 5, 6, 7, 8, 9);
+        }
+
+        @Test
+        void 표본_판정을_기다리는_동안_팬아웃_퍼밋을_쥐지_않는다() throws Exception {
+            byte[] bytes = pages(9);
+            CountDownLatch judging = new CountDownLatch(5);
+            CountDownLatch release = new CountDownLatch(1);
+            kr.moondeuk.api.review.generation.infrastructure.ai.DecisionClient blocking =
+                    (model, input, detail, question) -> {
+                        judging.countDown();
+                        try {
+                            release.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return decision("unreadable", 0.9);
+                    };
+            FileFanoutLimiter limiter = new FileFanoutLimiter(1);
+            org.springframework.core.task.SimpleAsyncTaskExecutor executor =
+                    new org.springframework.core.task.SimpleAsyncTaskExecutor("test-");
+            executor.setVirtualThreads(true);
+            PdfSlicingService service = service(bytes, true, blocking, executor, limiter);
+            java.util.concurrent.CompletableFuture<PdfSplitPreviewResult> running =
+                    java.util.concurrent.CompletableFuture.supplyAsync(() -> slice(service, bytes, FileType.PDF));
+
+            try {
+                assertThat(judging.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                java.util.concurrent.CompletableFuture<String> other =
+                        java.util.concurrent.CompletableFuture.supplyAsync(() -> limiter.run(() -> "got"));
+
+                assertThat(other.get(5, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo("got");
+            } finally {
+                release.countDown();
+            }
+            running.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        }
+
+        @Test
+        void 나머지_쪽_렌더가_실패하면_원본_그대로_자른다() throws IOException {
+            byte[] bytes = pages(9);
+            verdicts.put(3, "rotated");
+            renderFailures.add(2);
+
+            PdfSplitPreviewResult result = slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rotationsOf(result)).containsOnly(0);
+        }
+
+        @Test
+        void 보정이_꺼져_있으면_표본_판정도_하지_않는다() throws IOException {
+            byte[] bytes = pages(9);
+
+            slice(service(bytes, false, scriptedClient(), new org.springframework.core.task.SyncTaskExecutor(),
+                    new FileFanoutLimiter(1)), bytes, FileType.PDF);
+
+            assertThat(rendered).isEmpty();
+        }
+
+        @Test
+        void PDF가_아니면_표본_판정도_하지_않는다() throws IOException {
+            byte[] bytes = pages(9);
+
+            slice(service(bytes), bytes, FileType.PPTX);
+
+            assertThat(rendered).isEmpty();
+        }
+
+        @Test
+        void 생략한_문서는_판정_쪽수와_생략_쪽수를_로그로_남긴다() throws IOException {
+            byte[] bytes = pages(9);
+            ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+                    org.slf4j.LoggerFactory.getLogger(PdfSlicingService.class);
+            ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                    new ch.qos.logback.core.read.ListAppender<>();
+            appender.start();
+            logger.addAppender(appender);
+            try {
+                slice(service(bytes), bytes, FileType.PDF);
+            } finally {
+                logger.detachAppender(appender);
+            }
+
+            assertThat(appender.list).extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                    .anyMatch(message -> message.contains("쪽 회전 판정 생략") && message.contains("pages=9")
+                            && message.contains("judged=5") && message.contains("skipped=4"));
         }
     }
 
