@@ -14,6 +14,7 @@ import kr.moondeuk.api.review.generation.exception.EmptyQuizSourceException;
 import kr.moondeuk.api.review.generation.exception.OpenAiApiException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
+import kr.moondeuk.api.review.generation.infrastructure.S3.S3DocumentUrlSigner;
 import kr.moondeuk.api.review.generation.infrastructure.ai.GenerationRetry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.RetryAfterHeader;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
@@ -46,6 +47,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Function;
 
 /**
@@ -55,7 +57,7 @@ import java.util.function.Function;
  *
  * 모델 ID 는 RoutingLlmClient 가 접두사 "openai:" 로 분기한 뒤 그대로 넘기며, 여기서 접두사를 떼고 보낸다.
  * 구조화 출력은 strict json_schema 로 Bedrock 과 같은 스키마(LlmSchemas)를 쓰고 파싱은 공용 LlmResponseParser 가 한다.
- * 문서는 input_file(base64), 노션 이미지는 input_image 로 첨부한다. 형식 판정·빈 문서·이미지 참조 규칙은 Bedrock 과 공유(QuizSourceSupport).
+ * 문서는 input_file(base64, PDF 전사 조각은 S3 서명 URL 의 file_url), 노션 이미지는 input_image 로 첨부한다. 형식 판정·빈 문서·이미지 참조 규칙은 Bedrock 과 공유(QuizSourceSupport).
  * 재시도는 GenerationRetry(스로틀·5xx·연결 오류·JSON 파싱 실패, 절단·타임아웃 제외)가 한 번의 호출+파싱 단위로 한다 — Bedrock 과 같은 규칙.
  * 동시성은 호출측 LlmConcurrencyLimiter 게이트를 그대로 공유한다.
  * Jackson 2 로 요청을 직렬화하고 응답을 String 으로 받아 직접 파싱한다 — RestClient 컨버터(Jackson 3)와 분리(LangfuseCostSource 와 동일).
@@ -73,6 +75,7 @@ public class OpenAiLlmClient implements LlmClient {
     private final OpenAiProperties properties;
     private final QuizPromptProvider promptProvider;
     private final S3ContentReader s3ContentReader;
+    private final S3DocumentUrlSigner documentUrlSigner;
     private final Tracer tracer;
     private final LlmSpanMetadata metadata;
     private final boolean captureContent;
@@ -85,6 +88,7 @@ public class OpenAiLlmClient implements LlmClient {
                            OpenAiProperties properties,
                            QuizPromptProvider promptProvider,
                            S3ContentReader s3ContentReader,
+                           S3DocumentUrlSigner documentUrlSigner,
                            Tracer tracer,
                            LlmSpanMetadata metadata,
                            @Value("${app.observability.genai.capture-content}") boolean captureContent,
@@ -94,6 +98,7 @@ public class OpenAiLlmClient implements LlmClient {
         this.properties = properties;
         this.promptProvider = promptProvider;
         this.s3ContentReader = s3ContentReader;
+        this.documentUrlSigner = documentUrlSigner;
         this.tracer = tracer;
         this.metadata = metadata;
         this.captureContent = captureContent;
@@ -221,6 +226,14 @@ public class OpenAiLlmClient implements LlmClient {
                 (text, finishReason, span) -> parser.parseFolderTitle(text, finishReason));
     }
 
+    // 서명 URL 첨부 — filename 은 싣지 않는다(file_url 만으로 200 실측, 2026-11-05)
+    private ObjectNode inputFileUrl(String url) {
+        ObjectNode file = objectMapper.createObjectNode();
+        file.put("type", "input_file");
+        file.put("file_url", url);
+        return file;
+    }
+
     private ObjectNode inputFile(String fileName, String mimeType, byte[] bytes) {
         ObjectNode file = objectMapper.createObjectNode();
         file.put("type", "input_file");
@@ -251,13 +264,28 @@ public class OpenAiLlmClient implements LlmClient {
     private LlmResponseParser.ParsedTranscription transcribe(String modelId, String documentUrl, String systemPrompt,
                                                              String userPrompt, int maxOutputTokens, String schema) {
         String fileName = extractFileName(documentUrl);
-        byte[] documentBytes = s3ContentReader.download(documentUrl);
-        ObjectNode attachment = inputFile(fileName, QuizSourceSupport.SourceFormat.PDF.mimeType(), documentBytes);
+        // 서명 URL 이면 OpenAI 가 S3 에서 직접 받는다 — 힙에 조각 바이트·base64·요청 JSON 을 올리지 않는다(2026-11-05).
+        // 서명은 호출자가 LLM 퍼밋을 쥔 뒤라 리미터 대기로 만료되지 않는다. 꺼져 있으면 기존 base64
+        Optional<String> signedUrl = documentUrlSigner.presignGet(documentUrl);
+        ObjectNode attachment;
+        long documentSizeBytes;
+        if (signedUrl.isPresent()) {
+            attachment = inputFileUrl(signedUrl.get());
+            documentSizeBytes = -1;
+        } else {
+            byte[] documentBytes = s3ContentReader.download(documentUrl);
+            attachment = inputFile(fileName, QuizSourceSupport.SourceFormat.PDF.mimeType(), documentBytes);
+            documentSizeBytes = documentBytes.length;
+        }
+        String delivery = signedUrl.isPresent() ? "url" : "base64";
         return call("transcribe", modelId, systemPrompt, userPrompt, List.of(attachment), maxOutputTokens,
                 "transcription", schema, null,
                 (text, finishReason, span) -> {
                     metadata.tag(span, "document_name", fileName);
-                    metadata.tag(span, "document_size_bytes", documentBytes.length);
+                    metadata.tag(span, "document_delivery", delivery);
+                    if (documentSizeBytes >= 0) {
+                        metadata.tag(span, "document_size_bytes", documentSizeBytes);
+                    }
                     if ("max_output_tokens".equals(finishReason)) {
                         log.warn("전사 출력이 상한에 잘림 [model={}, maxTokens={}, document={}]",
                                 bareModelId(modelId), maxOutputTokens, fileName);
