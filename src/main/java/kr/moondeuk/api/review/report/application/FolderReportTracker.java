@@ -57,6 +57,10 @@ public class FolderReportTracker {
         if (total == 0) {
             return;
         }
+        // 생성 중 폴더(DEV-694)는 문항이 아직 붙는 중이라 분모가 확정되지 않았다 — 끝난 뒤 첫 채점에서 판정한다
+        if (reader.isGenerating(folderId)) {
+            return;
+        }
         List<FolderReport> history = folderReportRepository.findAllByFolderId(folderId);
         Instant regeneratedAt = quizFolderRepository.regenerationState(folderId).regeneratedAt();
         FolderReport existing = history.stream().filter(FolderReport::isInProgress).findFirst().orElse(null);

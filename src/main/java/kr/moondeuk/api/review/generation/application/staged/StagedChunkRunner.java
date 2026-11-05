@@ -302,34 +302,89 @@ public class StagedChunkRunner {
         int dropped = 0;
         String stage = STAGE_GENERATE;
         try {
-            GenerateStage.Result generation = generateStage.run(text, local, prompts, models.generate(),
-                    quizzesPerConcept, index);
-            calls.add(generation.call());
-            localQuizzes = generation.quizzes().stream()
-                    .map(quiz -> quiz.located(EvidenceLocator.locate(quiz.evidence(), sentences)))
-                    .toList();
+            GeneratedBatch generation = generateBatch(text, sentences, local, prompts, models, quizzesPerConcept, index,
+                    calls);
+            localQuizzes = generation.quizzes();
             dropped = generation.dropped();
             batchStep.run();
 
             stage = STAGE_FILTER;
-            FilterStage.Result filter = filterStage.run(text, local, localQuizzes, prompts, models.filter(), index,
-                    keepPerConcept, excludedRules, ruleOverrides);
-            if (filter.call() != null) {
-                calls.add(filter.call());
-            }
+            FilteredBatch filtered = filterBatch(text, sentences, local, localQuizzes, prompts, models,
+                    quizzesPerConcept, keepPerConcept, excludedRules, ruleOverrides, index, calls);
             batchStep.run();
-            List<FilterVerdict> verdicts = filter.verdicts();
-            if (refillEmptyConcepts) {
-                Refill refill = refillEmpty(text, sentences, local, localQuizzes, verdicts, prompts, models,
-                        quizzesPerConcept, keepPerConcept, excludedRules, ruleOverrides, index, calls);
-                localQuizzes = refill.quizzes();
-                verdicts = refill.verdicts();
-            }
-            return new BatchResult(globalize(localQuizzes, offset), dropped, verdicts, calls, null);
+            localQuizzes = filtered.quizzes();
+            return new BatchResult(globalize(localQuizzes, offset), dropped, filtered.verdicts(), calls, null);
         } catch (Exception e) {
             return new BatchResult(globalize(localQuizzes, offset), dropped, List.of(), calls,
                     new BatchFailure(stage, e));
         }
+    }
+
+    /** 묶음 생성 결과(DEV-694) — 묶음 안 개념 번호(1..k)의 문항(근거 위치 포함)과 형식 불량으로 버린 수. */
+    public record GeneratedBatch(List<GeneratedQuiz> quizzes, int dropped) {
+    }
+
+    /** 묶음 필터 결과(DEV-694) — 빈 개념 다시 채우기로 늘어난 문항과 그 판정(문항 번호는 quizzes 의 1-base 위치). 유지 상한 전. */
+    public record FilteredBatch(List<GeneratedQuiz> quizzes, List<FilterVerdict> verdicts) {
+    }
+
+    // 큐 경로 ④(DEV-694) — 개념 묶음 하나(묶음 안 번호 1..k)로 문항을 만들고 근거 위치를 찾는다. 청크 러너의 묶음 생성과 같다
+    public GeneratedBatch generateBatch(String text, List<Fragment> sentences, List<Concept> localConcepts,
+                                        StagedPrompts prompts, StagedModels models, int quizzesPerConcept, int index) {
+        return generateBatch(text, sentences, localConcepts, prompts, models, quizzesPerConcept, index,
+                new ArrayList<>());
+    }
+
+    private GeneratedBatch generateBatch(String text, List<Fragment> sentences, List<Concept> localConcepts,
+                                         StagedPrompts prompts, StagedModels models, int quizzesPerConcept, int index,
+                                         List<LlmCallRecord> calls) {
+        GenerateStage.Result generation = generateStage.run(text, localConcepts, prompts, models.generate(),
+                quizzesPerConcept, index);
+        calls.add(generation.call());
+        List<GeneratedQuiz> located = generation.quizzes().stream()
+                .map(quiz -> quiz.located(EvidenceLocator.locate(quiz.evidence(), sentences)))
+                .toList();
+        return new GeneratedBatch(located, generation.dropped());
+    }
+
+    // 큐 경로 ⑤(DEV-694) — 묶음 문항을 필터하고, 켜져 있으면 빈 개념을 한 번 다시 채운다. 청크 러너의 묶음 필터와 같다(유지 상한 전)
+    public FilteredBatch filterBatch(String text, List<Fragment> sentences, List<Concept> localConcepts,
+                                     List<GeneratedQuiz> quizzes, StagedPrompts prompts, StagedModels models,
+                                     int quizzesPerConcept, Integer keepPerConcept, Set<String> excludedRules,
+                                     Map<String, String> ruleOverrides, int index) {
+        return filterBatch(text, sentences, localConcepts, quizzes, prompts, models, quizzesPerConcept, keepPerConcept,
+                excludedRules, ruleOverrides, index, new ArrayList<>());
+    }
+
+    private FilteredBatch filterBatch(String text, List<Fragment> sentences, List<Concept> localConcepts,
+                                      List<GeneratedQuiz> quizzes, StagedPrompts prompts, StagedModels models,
+                                      int quizzesPerConcept, Integer keepPerConcept, Set<String> excludedRules,
+                                      Map<String, String> ruleOverrides, int index, List<LlmCallRecord> calls) {
+        FilterStage.Result filter = filterStage.run(text, localConcepts, quizzes, prompts, models.filter(), index,
+                keepPerConcept, excludedRules, ruleOverrides);
+        if (filter.call() != null) {
+            calls.add(filter.call());
+        }
+        if (!refillEmptyConcepts) {
+            return new FilteredBatch(quizzes, filter.verdicts());
+        }
+        Refill refill = refillEmpty(text, sentences, localConcepts, quizzes, filter.verdicts(), prompts, models,
+                quizzesPerConcept, keepPerConcept, excludedRules, ruleOverrides, index, calls);
+        return new FilteredBatch(refill.quizzes(), refill.verdicts());
+    }
+
+    // 유지 문항(DEV-694) — 판정에 개념당 유지 상한을 건 뒤, 유지 판정이거나 판정이 없는 문항을 생성 순서대로. ChunkOutcome.kept 와 같은 규칙
+    public static List<GeneratedQuiz> keptQuizzes(List<GeneratedQuiz> quizzes, List<FilterVerdict> verdicts,
+                                                  Integer keepPerConcept) {
+        List<FilterVerdict> capped = FilterStage.applyKeepCap(verdicts, quizzes, keepPerConcept);
+        return new ChunkOutcome(0, ChunkStatus.COMPLETED, null, null, null, null, List.of(), quizzes, 0, capped,
+                List.of(), 0L).kept();
+    }
+
+    // 큐 경로 ③(DEV-694) — 라우트가 단어장(VOCAB)으로 고른 청크. 개념·생성·필터 없이 단어 항목만(문항은 파일 마무리에서)
+    public ChunkOutcome vocab(int index, String text, List<Fragment> sentences, StagedPrompts prompts,
+                              StagedModels models, String routeReason) {
+        return runVocab(index, text, sentences, prompts, models, new ArrayList<>(), routeReason, System.nanoTime());
     }
 
     private record Refill(List<GeneratedQuiz> quizzes, List<FilterVerdict> verdicts) {

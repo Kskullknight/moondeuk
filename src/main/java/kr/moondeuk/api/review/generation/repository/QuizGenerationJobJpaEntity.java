@@ -78,6 +78,11 @@ class QuizGenerationJobJpaEntity {
     @Column(name = "source_report_id", length = 36)
     String sourceReportId;
 
+    // V27(DEV-694) — 실행 경로. DEFAULT 'ASYNC' 라 구 행도 값이 있다.
+    @Enumerated(EnumType.STRING)
+    @Column(name = "pipeline", nullable = false, length = 8)
+    QuizGenerationJob.Pipeline pipeline = QuizGenerationJob.Pipeline.ASYNC;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
 
@@ -120,10 +125,12 @@ class QuizGenerationJobJpaEntity {
         List<JobFileEmbeddable> files = job.getFiles().stream()
                 .map(JobFileEmbeddable::from)
                 .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
-        return new QuizGenerationJobJpaEntity(job.getId(), job.getMemberId(), job.getFolderName(),
-                job.getStatus(), job.getProgress(), job.getFolderId(), job.getFailureCode(),
+        QuizGenerationJobJpaEntity entity = new QuizGenerationJobJpaEntity(job.getId(), job.getMemberId(),
+                job.getFolderName(), job.getStatus(), job.getProgress(), job.getFolderId(), job.getFailureCode(),
                 job.getErrorMessage(), job.getCreatedAt(), files, job.getSource(), job.getNameOrigin(),
                 job.getMode(), job.getTargetFolderId(), job.getSourceReportId());
+        entity.pipeline = job.getPipeline();
+        return entity;
     }
 
     QuizGenerationJob toQuizGenerationJob() {
@@ -132,7 +139,7 @@ class QuizGenerationJobJpaEntity {
                 .toList();
         return QuizGenerationJob.reconstitute(id, memberId, folderName,
                 status, progress, folderId, failureCode, errorMessage, createdAt, domainFiles, source, nameOrigin,
-                mode, targetFolderId, sourceReportId);
+                mode, targetFolderId, sourceReportId, pipeline);
     }
 
     /** 관리 엔티티를 도메인 상태로 in-place 업데이트한다. */
@@ -144,6 +151,7 @@ class QuizGenerationJobJpaEntity {
         this.folderId = job.getFolderId();
         this.failureCode = job.getFailureCode();
         this.errorMessage = job.getErrorMessage();
+        this.pipeline = job.getPipeline();
         // Hibernate가 @OrderColumn ElementCollection을 관리하므로 in-place 교체: clear + addAll
         this.files.clear();
         job.getFiles().stream().map(JobFileEmbeddable::from).forEach(this.files::add);

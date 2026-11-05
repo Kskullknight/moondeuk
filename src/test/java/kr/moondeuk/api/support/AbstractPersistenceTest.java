@@ -14,6 +14,12 @@ import kr.moondeuk.api.invite.infrastructure.persistence.JpaInviteRedemptionRepo
 import kr.moondeuk.api.member.infrastructure.persistence.JpaMemberRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.JpaRefreshTokenRepository;
 import kr.moondeuk.api.push.reminder.repository.ReminderSegmentReaderImpl;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationBatchRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationWindowRepository;
+import kr.moondeuk.api.review.generation.queue.repository.QueueJobRepository;
+import kr.moondeuk.api.review.generation.queue.repository.QueueSweepRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobProgressRepositoryImpl;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepositoryImpl;
 import kr.moondeuk.api.review.quiz.repository.FolderProgressReaderImpl;
@@ -80,7 +86,13 @@ import org.springframework.context.annotation.Import;
         LeagueParticipantRepositoryImpl.class,
         LeagueAttemptRepositoryImpl.class,
         LeagueFolderReaderImpl.class,
-        LeagueImportRepositoryImpl.class
+        LeagueImportRepositoryImpl.class,
+        GenerationWindowRepository.class,
+        GenerationChunkingRepository.class,
+        GenerationChunkRepository.class,
+        GenerationBatchRepository.class,
+        QueueJobRepository.class,
+        QueueSweepRepository.class
 })
 public abstract class AbstractPersistenceTest extends AbstractIntegrationTest {
 }

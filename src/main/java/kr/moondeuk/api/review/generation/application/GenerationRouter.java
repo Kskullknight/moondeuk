@@ -31,6 +31,11 @@ public class GenerationRouter {
         this.transcribe = transcribe;
     }
 
+    // 단계 파이프라인(STAGED)인가 — 큐 경로(DEV-694)는 이 경로만 나눴다
+    public boolean usesStagedPipeline() {
+        return pipeline == Pipeline.STAGED;
+    }
+
     public GenerationRoute route(Content content) {
         if (pipeline == Pipeline.V4) {
             return GenerationRoute.WHOLE_FILE;

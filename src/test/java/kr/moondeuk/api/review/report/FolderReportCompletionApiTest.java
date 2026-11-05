@@ -71,6 +71,22 @@ class FolderReportCompletionApiTest extends AbstractApiIntegrationTest {
     }
 
     @Test
+    void 생성_중인_폴더는_지금까지_붙은_문항을_다_풀어도_회독이_완료되지_않는다() throws Exception {
+        // 큐 경로(DEV-694)는 문항을 묶음마다 붙인다 — 생성이 끝나기 전 분모로 회독을 끝내면 남은 문항이 다음 회독으로 밀린다
+        String token = login("sub-cycle-generating");
+        QuizFolder folder = seedFolder(subjectOf(token), 2);
+        jdbcTemplate.update("UPDATE quiz_folder SET generating_job_id = 'job-gen' WHERE folder_id = ?", folder.getId());
+
+        grade(token, folder.getQuizzes().get(0).getId());
+        grade(token, folder.getQuizzes().get(1).getId());
+
+        Integer reports = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM folder_report WHERE folder_id = ? AND completed_at IS NOT NULL",
+                Integer.class, folder.getId());
+        assertThat(reports).isZero();
+    }
+
+    @Test
     void 일부_퀴즈만_풀리면_리포트가_생성되지_않는다() throws Exception {
         String token = login("sub-cycle-partial");
         QuizFolder folder = seedFolder(subjectOf(token), 2);

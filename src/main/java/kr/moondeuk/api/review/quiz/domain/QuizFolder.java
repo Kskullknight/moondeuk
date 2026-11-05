@@ -4,6 +4,7 @@ import kr.moondeuk.api.review.quiz.exception.EmptyQuizAnswerException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizChoicesException;
 import kr.moondeuk.api.review.quiz.exception.EmptyQuizQuestionException;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
+import kr.moondeuk.api.review.quiz.exception.QuizFolderGeneratingException;
 import kr.moondeuk.api.review.quiz.exception.QuizNotFoundException;
 import lombok.Getter;
 
@@ -32,6 +33,9 @@ public class QuizFolder {
     boolean example;
     // 리그 문제집이면 LEAGUE(리그 v3) — 새 폴더는 NORMAL
     QuizFolderPurpose purpose = QuizFolderPurpose.NORMAL;
+    // 생성 중 표식(DEV-694) — 큐 경로는 잡 시작 시 문항 없는 폴더를 먼저 만들고 묶음마다 문항을 붙인다. 잡이 끝나면 null.
+    // 값이 있는 동안 사용자 편집·모의고사·재생성·리포트 주기 완료를 막는다.
+    String generatingJobId;
 
     QuizFolder(String id, String memberId, List<QuizFolderSource> sources,
                String name, boolean active, Instant createdAt, Instant updatedAt,
@@ -71,6 +75,16 @@ public class QuizFolder {
         return new QuizFolderCreation(folder, skippedCount);
     }
 
+    // 생성 중 빈 폴더(DEV-694) — 문항 0 개 불변식(create)의 예외. 문항은 큐 워커가 묶음마다 붙이고, 0 개로 끝나면 잡 마무리가 폴더를 지운다
+    public static QuizFolder createEmpty(String memberId, String name, List<QuizFolderSource> sources,
+                                         String generatingJobId) {
+        Instant now = Instant.now();
+        QuizFolder folder = new QuizFolder(UUID.randomUUID().toString(), memberId, new ArrayList<>(sources), name,
+                true, now, now, new ArrayList<>());
+        folder.generatingJobId = generatingJobId;
+        return folder;
+    }
+
     // 단일 소스 폴더 — 기존 호출부 호환용 위임
     public static QuizFolderCreation create(String memberId, SourceType sourceType, String fileId,
                                             String name, List<QuizCommand> commands) {
@@ -92,6 +106,37 @@ public class QuizFolder {
         QuizFolder folder = reconstitute(id, memberId, sources, name, active, example, createdAt, updatedAt, quizzes);
         folder.purpose = purpose;
         return folder;
+    }
+
+    // 생성 중 표식까지 되살린다(DEV-694)
+    public static QuizFolder reconstitute(String id, String memberId, List<QuizFolderSource> sources,
+                                          String name, boolean active, boolean example,
+                                          Instant createdAt, Instant updatedAt, List<Quiz> quizzes,
+                                          String generatingJobId) {
+        return reconstitute(id, memberId, sources, name, active, example, QuizFolderPurpose.NORMAL,
+                createdAt, updatedAt, quizzes, generatingJobId);
+    }
+
+    // 용도(리그 v3)와 생성 중 표식(DEV-694)을 함께 되살린다 — 저장소가 쓴다
+    public static QuizFolder reconstitute(String id, String memberId, List<QuizFolderSource> sources,
+                                          String name, boolean active, boolean example, QuizFolderPurpose purpose,
+                                          Instant createdAt, Instant updatedAt, List<Quiz> quizzes,
+                                          String generatingJobId) {
+        QuizFolder folder = reconstitute(id, memberId, sources, name, active, example, purpose,
+                createdAt, updatedAt, quizzes);
+        folder.generatingJobId = generatingJobId;
+        return folder;
+    }
+
+    public boolean isGenerating() {
+        return generatingJobId != null;
+    }
+
+    // 사용자 편집(이름·활성·삭제·문항) 전 확인 — 생성 중이면 거부한다(DEV-694)
+    public void requireNotGenerating() {
+        if (isGenerating()) {
+            throw new QuizFolderGeneratingException(id, generatingJobId);
+        }
     }
 
     public static Quiz draftToQuiz(QuizCommand command, String folderId, Instant now) {

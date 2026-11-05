@@ -124,6 +124,20 @@ class QuizFolderRegenerationPersistenceTest extends AbstractPersistenceTest {
                 .isEqualTo(now);
     }
 
+    @Test
+    void 생성_중인_폴더는_재생성을_선점할_수_없다() {
+        // given — 큐 경로(DEV-694)는 생성이 끝날 때까지 폴더에 generating_job_id 를 둔다
+        QuizFolder generating = QuizFolder.createEmpty("member-1", "생성 중", List.of(), "job-gen");
+        folderRepository.save(generating);
+        flushAndClear();
+
+        // when
+        boolean claimed = folderRepository.claimRegeneration(generating.getId(), "regen-job", REPORT_DONE);
+
+        // then
+        assertThat(claimed).isFalse();
+    }
+
     private String folder() {
         QuizFolder folder = QuizFolder.create("member-1", SourceType.FILE, "file-1", "노트",
                 List.of(new QuizCommand("q", "a", List.of("a", "b", "c", "d")))).folder();

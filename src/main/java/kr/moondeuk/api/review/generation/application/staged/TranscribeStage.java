@@ -78,6 +78,33 @@ public class TranscribeStage {
         }
     }
 
+    // 큐 경로(DEV-694) ⓪ — 창만 잘라 S3 에 두고 창 목록을 돌려준다(전사는 창마다 따로). 문서 한도를 넘는 창이 있으면 실패
+    public List<PdfSliceArtifact> sliceWindows(Content content, StagedOptions options) {
+        try (PdfSlicingService.PreparedPdf prepared = slicingService.prepare(content)) {
+            List<PdfSliceArtifact> slices = slicingService.slice(content.getMemberId(), content, prepared,
+                    PdfSliceParams.fixedPages(options.pagesPerWindow(), options.overlapPages())).slices();
+            checkSliceSizes(slices);
+            return slices;
+        }
+    }
+
+    // 큐 경로(DEV-694) ① — 창 하나를 전사해 실제 쪽수 구분자를 단 본문을 돌려준다. 겹침 없는 창(운영 STAGED 기본)만 —
+    // 창 위치(pageStart~pageEnd)와 S3 키만 있으면 된다. LLM 리미터는 여기서 잡는다(리프 호출)
+    public WindowTranscript transcribeWindow(PdfSliceArtifact window, StagedPrompts prompts, String modelId) {
+        int pages = pagesToTranscribe(window, false);
+        String userPrompt = PromptText.render(prompts.transcribeUser(), Map.of("n", String.valueOf(pages)));
+        WindowCall call = limiter.run(() -> transcribeWindow(0, window, false, pages, prompts.transcribeSystem(),
+                userPrompt, modelId));
+        if (call.skippedPages()) {
+            log.warn("전사 창 쪽 누락 — 재전사 없이 창 결과 사용 [pages={}-{}, sent={}, returned={}]", window.pageStart(),
+                    window.pageEnd(), pages, call.entries());
+        }
+        return new WindowTranscript(call.body(), call.durationMs());
+    }
+
+    public record WindowTranscript(String body, long durationMs) {
+    }
+
     private StagedTranscription run(Content content, PdfSlicingService.PreparedPdf prepared, StagedOptions options,
                                     StagedPrompts prompts, String modelId, long start, StagedProgress progress) {
         List<PdfSliceArtifact> slices = slicingService.slice(content.getMemberId(), content, prepared,

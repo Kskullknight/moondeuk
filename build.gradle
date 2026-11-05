@@ -36,6 +36,7 @@ dependencies {
 	implementation 'org.apache.httpcomponents.client5:httpclient5-observation'
 	implementation 'software.amazon.awssdk:s3'
 	implementation 'software.amazon.awssdk:bedrockruntime'
+	implementation 'software.amazon.awssdk:sqs'
 	implementation 'io.github.open-spaced-repetition:fsrs:1.0.0'
 	implementation 'com.posthog.java:posthog:1.1.1'
 	// FCM HTTP v1 OAuth2 (DEV-528) — 서비스 계정 토큰 발급만 쓴다(firebase-admin 전체는 과함). 버전 고정.

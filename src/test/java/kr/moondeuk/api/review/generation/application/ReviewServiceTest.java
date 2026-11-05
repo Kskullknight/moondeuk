@@ -52,7 +52,7 @@ class ReviewServiceTest {
 
     InMemoryContentRepository contentRepository;
     InMemoryJobRepository jobRepository;
-    RecordingGenerationService generationService;
+    RecordingGenerationLauncher generationService;
     GenerationBillingService billingService;
     CreditPricing pricing;
     LlmInputTokenPolicy tokenPolicy;
@@ -68,7 +68,7 @@ class ReviewServiceTest {
     void setUp() {
         contentRepository = new InMemoryContentRepository();
         jobRepository = new InMemoryJobRepository();
-        generationService = new RecordingGenerationService();
+        generationService = new RecordingGenerationLauncher();
         billingService = mock(GenerationBillingService.class);
         // 운영 기본값 — 1크레딧 = 1만 토큰. fixture 기본 토큰(1천)은 최소 1크레딧으로 환산된다.
         pricing = new CreditPricing(10_000);
@@ -1099,19 +1099,17 @@ class ReviewServiceTest {
         return captor.getValue();
     }
 
-    static class RecordingGenerationService extends QuizGenerationService {
+    // 발사 기록(DEV-694) — 큐·비동기 경로 선택은 GenerationLauncherTest 가 본다
+    static class RecordingGenerationLauncher extends GenerationLauncher {
 
         final List<String> firedJobIds = new ArrayList<>();
 
-        RecordingGenerationService() {
-            // 16번째 인자(MeterRegistry)는 생성자에서 게이지를 등록하므로 null 이면 안 된다 (quiz.generation.jobs.active)
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                    new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), null, null, null, null, null, null,
-                    null, null, 0, List.of());
+        RecordingGenerationLauncher() {
+            super(null, null, null, List.of());
         }
 
         @Override
-        public void generateAsync(String jobId) {
+        public void launch(String jobId) {
             firedJobIds.add(jobId);
         }
     }

@@ -30,12 +30,24 @@ public class StagedSourceText {
     // 진행률(DEV-655) — 전사 형식은 전사 단계가 창 단위로 알리고, 원문 형식은 받는 즉시 읽기 끝(prepared)을 알린다
     public String read(Content content, StagedOptions options, StagedPrompts prompts, String transcribeModelId,
                        StagedProgress progress) {
-        FileType fileType = content.getFileType();
-        if (fileType == FileType.MD || fileType == FileType.TXT) {
-            byte[] bytes = contentReader.download(content.getUrl());
+        if (!transcribes(content)) {
+            String text = readPlain(content);
             progress.prepared();
-            return fileType == FileType.MD ? new String(bytes, StandardCharsets.UTF_8) : PlainTextSplitter.decode(bytes);
+            return text;
         }
         return transcribeStage.run(content, options, prompts, transcribeModelId, progress).text();
+    }
+
+    // 창 전사가 필요한 형식인가 — md·txt 만 원문 그대로
+    public boolean transcribes(Content content) {
+        FileType fileType = content.getFileType();
+        return fileType != FileType.MD && fileType != FileType.TXT;
+    }
+
+    // md·txt 원문 — md 는 UTF-8, txt 는 UTF-8 실패 시 CP949(PlainTextSplitter.decode)
+    public String readPlain(Content content) {
+        byte[] bytes = contentReader.download(content.getUrl());
+        return content.getFileType() == FileType.MD ? new String(bytes, StandardCharsets.UTF_8)
+                : PlainTextSplitter.decode(bytes);
     }
 }

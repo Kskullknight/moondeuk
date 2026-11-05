@@ -1,5 +1,6 @@
 package kr.moondeuk.api.shared.exception;
 
+import kr.moondeuk.api.review.quiz.exception.QuizFolderGeneratingException;
 import io.sentry.IScopes;
 import io.sentry.ScopesAdapter;
 import kr.moondeuk.api.credit.exception.InsufficientCreditException;
@@ -291,6 +292,14 @@ public class GlobalExceptionHandler {
     public ProblemDetail handleRegenerationPremiumRequired(RegenerationPremiumRequiredException e) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, e.getMessage());
         problem.setProperty("code", "PREMIUM_REQUIRED");
+        return problem;
+    }
+
+    // 생성 중 폴더 편집(DEV-694) — 앱은 code 로 분기하고 jobId 로 진행률을 이어서 본다
+    @ExceptionHandler(QuizFolderGeneratingException.class)
+    public ProblemDetail handleQuizFolderGenerating(QuizFolderGeneratingException e) {
+        ProblemDetail problem = conflict(e.getMessage(), "FOLDER_GENERATING");
+        problem.setProperty("jobId", e.jobId());
         return problem;
     }
 

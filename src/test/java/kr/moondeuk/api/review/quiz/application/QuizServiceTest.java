@@ -48,6 +48,37 @@ class QuizServiceTest {
                 .orElseThrow();
     }
 
+    // 생성 중 폴더(DEV-694) — 문항 편집이 애그리거트를 다시 저장하면 워커가 붙인 새 문항이 지워진다. 끝날 때까지 막는다
+    @Nested
+    class 생성_중_폴더 {
+
+        private QuizFolder generatingFolder() {
+            return folderRepository.save(QuizFolder.createEmpty("member-1", "생성 중", List.of(), "job-1"));
+        }
+
+        @Test
+        void 문항을_추가할_수_없다() {
+            // given
+            QuizFolder folder = generatingFolder();
+
+            // when & then
+            assertThatThrownBy(() -> quizService.addQuiz("member-1", folder.getId(), "질문", "정답"))
+                    .isInstanceOf(kr.moondeuk.api.review.quiz.exception.QuizFolderGeneratingException.class);
+        }
+
+        @Test
+        void 문항을_고치거나_지울_수_없다() {
+            // given
+            QuizFolder folder = generatingFolder();
+
+            // when & then
+            assertThatThrownBy(() -> quizService.editQuiz("member-1", folder.getId(), "quiz-1", "질문", null))
+                    .isInstanceOf(kr.moondeuk.api.review.quiz.exception.QuizFolderGeneratingException.class);
+            assertThatThrownBy(() -> quizService.deleteQuiz("member-1", folder.getId(), "quiz-1"))
+                    .isInstanceOf(kr.moondeuk.api.review.quiz.exception.QuizFolderGeneratingException.class);
+        }
+    }
+
     @Nested
     class 퀴즈_목록_조회 {
 

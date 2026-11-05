@@ -59,6 +59,14 @@ public class ApiTestConfig {
         return new FailableReportFreeTrialRepository(delegate);
     }
 
+    // 생성 큐 경로(DEV-694) — 기본 꺼짐. 큐 경로 종단 테스트가 켜고 끈다(컨텍스트를 새로 띄우지 않게)
+    @Bean
+    @Primary
+    public ToggleableQueueLaunchPolicy toggleableQueueLaunchPolicy(
+            kr.moondeuk.api.review.generation.application.GenerationRouter router) {
+        return new ToggleableQueueLaunchPolicy(router);
+    }
+
     // 운영 빈 이름을 그대로 덮어쓴다 — allow-bean-definition-overriding=true 필요
     @Bean("sdkBedrockLlmClient")
     public LlmClient sdkBedrockLlmClient() {

@@ -52,6 +52,9 @@ public class QuizFolderJpaEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "purpose", nullable = false, length = 20)
     QuizFolderPurpose purpose = QuizFolderPurpose.NORMAL;
+    // V27(DEV-694) — 생성 중 표식. 저장(save)·updateFrom 은 건드리지 않고 생성 시 값과 releaseGenerating(네이티브)으로만 바뀐다
+    @Column(name = "generating_job_id", length = 36, updatable = false)
+    String generatingJobId;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
@@ -123,6 +126,7 @@ public class QuizFolderJpaEntity {
                 folder.getName(), folder.isActive(), folder.isExample(),
                 folder.getCreatedAt(), folder.getUpdatedAt(), quizEntities);
         entity.purpose = folder.getPurpose();
+        entity.generatingJobId = folder.getGeneratingJobId();
         return entity;
     }
 
@@ -135,7 +139,7 @@ public class QuizFolderJpaEntity {
                 .map(QuizFolderSourceEmbeddable::toDomain)
                 .toList();
         return QuizFolder.reconstitute(id, memberId, domainSources, name, active, example, purpose,
-                createdAt, updatedAt, activeQuizzes);
+                createdAt, updatedAt, activeQuizzes, generatingJobId);
     }
 
     /** 폴더와 포함된 퀴즈 전체를 soft-delete 한다. 복습 대기열 쿼리가 deleted를 필터링한다. */

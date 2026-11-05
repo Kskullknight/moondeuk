@@ -82,6 +82,10 @@ public class QuizGenerationJob {
     private QuizGenerationMode mode;
     private String targetFolderId;
     private String sourceReportId;
+    // 실행 경로(DEV-694) — ASYNC(기존 @Async 체인) | QUEUE(큐 워커, 폴더를 먼저 만들고 문항을 묶음마다 공개). 구 행·기본은 ASYNC.
+    private Pipeline pipeline = Pipeline.ASYNC;
+
+    public enum Pipeline { ASYNC, QUEUE }
 
     public static QuizGenerationJob start(String memberId, String folderName, List<JobFile> files) {
         return start(memberId, folderName, files, GenerationSource.FILE);
@@ -170,8 +174,36 @@ public class QuizGenerationJob {
         return job;
     }
 
+    // 실행 경로까지 되살린다(DEV-694) — 저장소가 쓴다
+    public static QuizGenerationJob reconstitute(String id, String memberId, String folderName,
+                                                 QuizGenerationStatus status, int progress, String folderId,
+                                                 QuizGenerationFailureCode failureCode, String errorMessage,
+                                                 Instant createdAt, List<JobFile> files, GenerationSource source,
+                                                 FolderNameOrigin nameOrigin,
+                                                 QuizGenerationMode mode, String targetFolderId, String sourceReportId,
+                                                 Pipeline pipeline) {
+        QuizGenerationJob job = reconstitute(id, memberId, folderName, status, progress, folderId, failureCode,
+                errorMessage, createdAt, files, source, nameOrigin, mode, targetFolderId, sourceReportId);
+        job.pipeline = pipeline != null ? pipeline : Pipeline.ASYNC;
+        return job;
+    }
+
     public void run() {
         this.status = QuizGenerationStatus.RUNNING;
+    }
+
+    // 큐 워커 경로로 처리한다(DEV-694) — 잡 시작(런처)에서 run 과 함께 정한다
+    public void useQueuePipeline() {
+        this.pipeline = Pipeline.QUEUE;
+    }
+
+    // 큐 경로는 잡 시작 시 폴더를 먼저 만든다(DEV-694) — 상태·진행률은 그대로, 폴더 ID 만 진행 중 응답에 나간다.
+    // 실패하면 fail() 이 지운다(폴더 ID 는 성공·진행 중 폴더에만이라는 계약). 기존 경로는 성공 때 succeed 로만 붙인다
+    public void attachFolder(String folderId) {
+        if (pipeline != Pipeline.QUEUE) {
+            throw new IllegalStateException("진행 중 폴더는 큐 경로 잡에만 붙인다: " + id);
+        }
+        this.folderId = folderId;
     }
 
     public void fileSucceeded(String fileId) {

@@ -710,7 +710,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 |---|---|---|
 | status | `QuizGenerationStatus` | PENDING / RUNNING / SUCCEEDED / FAILED |
 | progress | int | 진행률 0–100. **줄지 않는다.** 파일 처리 중에는 최대 95 이고, 폴더 저장까지 끝난 `SUCCEEDED` 에서만 100(DEV-655). 단계 파이프라인(`staged`)은 처리 단계 기준으로 오른다 — 파일 진행률은 형식과 무관하게 같은 구간 — 읽기 0–45(pdf·ppt·doc·docx 는 준비 5 → 전사 창 단위로 45, md·txt·노션은 원문을 받으면 바로 45) → 청킹 50 → 청크 처리 50–100(개념·생성·필터 스텝 단위). 잡 값은 ⌊95 × 파일 진행률 평균⌋ 이라 **잡 progress 47 미만 = 자료 읽는 중, 47–94 = 문제 생성 중, 95 = 문제집 저장 중**으로 읽을 수 있다(앱 단계 문구용 계약). 다른 경로(v4·cluster)는 파일이 끝날 때만 오른다. 서버는 5%p 이상 오를 때만 저장하므로 폴링 간 값이 한 번에 크게 뛸 수 있다 — 앱은 다음 값까지 보간만 하고 서버 값을 넘겨 표시하지 않는다 |
-| folderId | string \| null | 성공 시 생성된 퀴즈 폴더 id, 그 외 `null` |
+| folderId | string \| null | 성공 시 생성된 퀴즈 폴더 id, 실패하면 `null`. **큐 경로(DEV-694, 서버 설정 `GENERATION_QUEUE_ENABLED` + `staged`)에서는 `RUNNING` 중에도 값이 있다** — 잡 시작 때 폴더를 먼저 만들고 문항을 묶음마다 붙이므로, 앱은 이 폴더를 바로 열어 지금까지 나온 문항을 풀 수 있다(폴더 목록의 `generating` 이 `true` 인 동안 문항이 늘어난다). 기존 경로는 성공 전 `null` |
 | folderName | string \| null | 폴더 이름. **자동 명명 이미지 잡은 `SUCCEEDED` 시점에 생성 내용 기반 AI 제목으로 바뀐다**(DEV-567) — 완료 후에는 시작 응답의 이름 대신 이 값을 쓸 것. 사용자 지정·파일·노션 유래 이름은 그대로 유지 |
 | failedFiles | string[] | 생성에 실패한 파일 이름 목록(부분 실패 시 채워짐, 없으면 빈 배열) |
 | failedFileDetails | object[] | 실패 파일별 상세 — `{ fileName, failureCode, errorMessage }`(없으면 빈 배열) |
@@ -1243,6 +1243,8 @@ API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, A
 | folders[].cycleNo | int | **현재 회독 번호(DEV-682)** — 진행 중 회독이 있으면 그 번호, 없으면 마지막 완료 회독 + 1, 리포트가 없으면 1 |
 | folders[].cycleSolvedCount | int | **이번 회독에 푼 서로 다른 퀴즈 수(DEV-682)** — 회독 완료 판정과 같은 창(직전 회독 완료 시각·폴더 재생성 시각 중 늦은 쪽 이후, exclusive)의 회독 풀이(`/attempt`)만 센다. 같은 퀴즈를 여러 번 풀어도 1, 삭제된 퀴즈 제외, 구채점(`/complete`) 제외. `quizCount` 에 도달하면 회독 완료 |
 | folders[].lastSolvedAt | string(ISO-8601) \| null | **마지막 풀이 시각(DEV-682)** — 회독 풀이·복습 채점(구채점 포함) 중 가장 최근. 푼 적 없으면 null |
+| folders[].generating | boolean | **퀴즈를 만드는 중인 폴더(DEV-694)** — 큐 경로는 생성 잡 시작 때 폴더를 먼저 만들고 문항을 묶음마다 추가한다. `true` 인 동안 `quizCount` 가 늘어나며, 폴더·문항 편집(이름·활성·삭제·문항 추가/수정/삭제)은 **409 `FOLDER_GENERATING`**, 모의고사 출제·약점 재생성에서 빠지고 회독 완료 판정도 미룬다. 문항은 바로 풀 수 있다(복습 대기열 포함). 잡이 끝나면 `false`, 전부 실패하면 폴더가 사라진다 |
+| folders[].generationJobId | string \| null | 만드는 중인 잡 ID(DEV-694) — `GET /api/reviews/jobs/{jobId}` 로 진행률을 본다. 만드는 중이 아니면 `null` |
 
 응답 예시 (200)
 ```json
@@ -1283,6 +1285,8 @@ API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, A
 |---|---|---|---|
 | name | string | - | 새 폴더 이름. 빈 문자열 불가 |
 | active | boolean | - | 활성 여부. **포함된 퀴즈 전체에 전파**되어 복습 대기열 포함/제외가 일괄 처리됨 |
+
+> 생성 중인 폴더(`generating: true`, DEV-694)는 **409** — 본문 `code: "FOLDER_GENERATING"`, `jobId`(진행 중 잡). 생성이 끝난 뒤 다시 시도한다. 폴더 삭제(`DELETE`)·문항 추가/수정/삭제도 같다.
 
 요청 예시
 ```json

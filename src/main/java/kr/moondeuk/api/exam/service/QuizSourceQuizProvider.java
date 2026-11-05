@@ -29,6 +29,8 @@ public class QuizSourceQuizProvider implements SourceQuizPort {
         for (String folderId : folderIds) {
             folderRepository.findById(folderId)
                     .filter(folder -> folder.isOwnedBy(ownerId))
+                    // 생성 중 폴더(DEV-694)는 문항이 아직 붙는 중 — 일부 문항만으로 출제하지 않는다
+                    .filter(folder -> !folder.isGenerating())
                     .ifPresent(folder -> collect(folder, folderNames, sourceQuizzes));
         }
 

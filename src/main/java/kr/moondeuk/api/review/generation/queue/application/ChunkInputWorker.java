@@ -1,0 +1,227 @@
+package kr.moondeuk.api.review.generation.queue.application;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import kr.moondeuk.api.review.generation.application.staged.StagedSettings;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
+import kr.moondeuk.api.review.generation.domain.sentence.EmittedSegment;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.domain.sentence.IncrementalBoundaryDetector;
+import kr.moondeuk.api.review.generation.domain.sentence.StreamingChunkingState;
+import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationChunk;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationChunking;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationWindow;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationWindowRepository;
+import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
+import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
+import kr.moondeuk.api.shared.infrastructure.queue.TaskQueue;
+import lombok.extern.slf4j.Slf4j;
+
+// ② 청킹 워커(DEV-694, chunk-input). 메시지는 창 번호 없는 깨우기 신호 — 순서가 안 맞아도 되돌리지 않는다(SQS 는 되돌림도 수신 횟수로
+// 세어 멀쩡한 창이 DLQ 로 간다). 처리:
+//   1) 잠금 없이 next_window 부터 연속으로 끝난(DONE·FAILED) 창을 최대 windowsPerTx 개 골라 문장 분할·임베딩을 미리 한다
+//      (잠금을 쥔 채 Titan 을 부르면 커넥션을 오래 붙잡는다). FAILED 창은 빈 창이다.
+//   2) 트랜잭션에서 파일 행을 FOR UPDATE 로 잠그고, next_window 가 그새 바뀌었으면 결과를 버리고 1) 부터 다시(최대 3회).
+//      증분 판정기 상태(state_json)를 이어 써 창을 차례로 넣고, 마지막 창이면 finish 로 남은 구간을 내보낸다. 확정된 청크 행 삽입·커서 전진·
+//      상태 저장·청크 수 증가를 한 트랜잭션에.
+//   3) 커밋 뒤 새 청크마다 concept 을 내고, 창이 더 끝나 있으면 자기에게 신호를 한 번 더 낸다(트랜잭션을 짧게). 처리할 창이 없으면 그냥 끝(ACK).
+// 마지막 창까지 문장이 하나도 없으면 파일 실패(PDF 계열은 전사 결과 없음, md·txt 는 빈 자료). 처리 중 오류는 던져 재전달받되,
+// 같은 파일이 MAX_CHUNKING_ATTEMPTS 번 실패하면(판정 상태가 깨지는 등 결정적 오류) 파일을 실패로 끝낸다.
+@Slf4j
+@Component
+public class ChunkInputWorker {
+
+    static final int MAX_CHUNKING_ATTEMPTS = 5;
+    private static final int MAX_LOCK_RETRIES = 3;
+    // 청크 문장을 이을 때의 구분자 — SentenceChunker 와 같다(단락을 꾸며내지 않도록 빈 줄이 아니라 줄바꿈)
+    private static final String SENTENCE_JOIN = "\n";
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private final GenerationChunkingRepository chunkings;
+    private final GenerationWindowRepository windows;
+    private final GenerationChunkRepository chunks;
+    private final EmbeddingClient embeddingClient;
+    private final IncrementalBoundaryDetector detector;
+    private final FragmentSplitter splitter;
+    private final FileCompletion fileCompletion;
+    private final TaskQueue taskQueue;
+    private final TransactionTemplate transaction;
+    private final int windowsPerTx;
+
+    public ChunkInputWorker(GenerationChunkingRepository chunkings, GenerationWindowRepository windows,
+                            GenerationChunkRepository chunks, EmbeddingClient embeddingClient, StagedSettings settings,
+                            FileCompletion fileCompletion, TaskQueue taskQueue, QueueProperties properties,
+                            PlatformTransactionManager transactionManager,
+                            @Value("${app.review.generation.queue.chunking.windows-per-tx:4}") int windowsPerTx) {
+        this.chunkings = chunkings;
+        this.windows = windows;
+        this.chunks = chunks;
+        this.embeddingClient = embeddingClient;
+        this.detector = settings.chunkDetector();
+        this.splitter = new FragmentSplitter(FragmentSplitter.Unit.SENTENCE, settings.minFragmentChars());
+        this.fileCompletion = fileCompletion;
+        this.taskQueue = taskQueue;
+        this.transaction = new TransactionTemplate(transactionManager);
+        this.windowsPerTx = Math.max(1, windowsPerTx);
+        properties.spec(GenerationQueues.CHUNK_INPUT);
+    }
+
+    public void handle(TaskEnvelope envelope) {
+        QueueWorkerContext.run(envelope, message -> {
+            GenerationChunking chunking = chunkings.find(message.jobId(), message.fileId()).orElse(null);
+            if (chunking == null || !chunking.acceptsWindows()) {
+                return;
+            }
+            try {
+                drain(chunking);
+            } catch (RuntimeException e) {
+                int attempts = chunkings.recordChunkingFailure(chunking.id());
+                if (attempts < MAX_CHUNKING_ATTEMPTS) {
+                    throw e;
+                }
+                log.error("청킹이 거듭 실패 — 파일을 실패로 끝낸다 [attempts={}]", attempts, e);
+                fileCompletion.fail(chunking.jobId(), chunking.fileId(), QuizGenerationFailureCode.UNKNOWN,
+                        FileCompletion.messageOf(e));
+            }
+        });
+    }
+
+    private void drain(GenerationChunking chunking) {
+        for (int attempt = 0; attempt < MAX_LOCK_RETRIES; attempt++) {
+            GenerationChunking current = chunkings.find(chunking.jobId(), chunking.fileId()).orElse(null);
+            if (current == null || !current.acceptsWindows()) {
+                return;
+            }
+            List<PreparedWindow> prepared = prepare(current);
+            if (prepared.isEmpty()) {
+                return;
+            }
+            Outcome outcome = transaction.execute(status -> apply(current.jobId(), current.fileId(), prepared));
+            if (outcome == null || outcome.stale()) {
+                continue;
+            }
+            afterCommit(current, outcome);
+            return;
+        }
+    }
+
+    // 잠금 밖 — next_window 부터 연속으로 끝난 창을 분할·임베딩
+    private List<PreparedWindow> prepare(GenerationChunking chunking) {
+        List<PreparedWindow> prepared = new ArrayList<>();
+        int total = chunking.windowsTotal() == null ? 0 : chunking.windowsTotal();
+        for (int index = chunking.nextWindow(); index < total && prepared.size() < windowsPerTx; index++) {
+            GenerationWindow window = windows.findByIndex(chunking.jobId(), chunking.fileId(), index).orElse(null);
+            if (window == null || !window.finished()) {
+                break;
+            }
+            prepared.add(prepare(window));
+        }
+        return prepared;
+    }
+
+    private PreparedWindow prepare(GenerationWindow window) {
+        if (window.status() != GenerationWindow.Status.DONE || window.text() == null || window.text().isBlank()) {
+            return new PreparedWindow(window.windowIndex(), List.of(), List.of());
+        }
+        List<Fragment> fragments = splitter.split(List.of(Chunk.of(window.text())));
+        List<float[]> vectors = fragments.isEmpty() ? List.of()
+                : embeddingClient.embedAll(fragments.stream().map(Fragment::text).toList());
+        return new PreparedWindow(window.windowIndex(), fragments, vectors);
+    }
+
+    // 잠금 안 — 판정·청크 삽입·커서 전진
+    private Outcome apply(String jobId, String fileId, List<PreparedWindow> prepared) {
+        GenerationChunking locked = chunkings.lock(jobId, fileId).orElse(null);
+        if (locked == null || !locked.acceptsWindows()) {
+            return Outcome.NONE;
+        }
+        if (locked.nextWindow() != prepared.get(0).index()) {
+            return Outcome.STALE;
+        }
+        StreamingChunkingState state = locked.stateJson() == null ? detector.initialState()
+                : StreamingChunkingState.fromJson(locked.stateJson());
+        List<EmittedSegment> emitted = new ArrayList<>();
+        int sentencesAdded = 0;
+        for (PreparedWindow window : prepared) {
+            IncrementalBoundaryDetector.Step step = detector.accept(state, window.index(), window.fragments(),
+                    window.vectors());
+            state = step.state();
+            emitted.addAll(step.emitted());
+            sentencesAdded += window.fragments().size();
+        }
+        int nextWindow = locked.nextWindow() + prepared.size();
+        boolean last = nextWindow >= locked.windowsTotal();
+        if (last) {
+            IncrementalBoundaryDetector.Step finished = detector.finish(state);
+            state = finished.state();
+            emitted.addAll(finished.emitted());
+        }
+        List<GenerationChunk> rows = emitted.stream().map(segment -> toChunk(jobId, fileId, segment)).toList();
+        chunks.insertAll(rows);
+        boolean empty = last && state.received() == 0;
+        chunkings.advance(locked.id(), locked.nextWindow(), nextWindow, state.toJson(), rows.size(), sentencesAdded,
+                last ? GenerationChunking.Status.CHUNKED : GenerationChunking.Status.CHUNKING);
+        boolean allChunksDone = last && !empty && chunkings.markAllChunksDone(locked.id());
+        boolean more = !last && windows.findByIndex(jobId, fileId, nextWindow).map(GenerationWindow::finished)
+                .orElse(false);
+        log.info("큐 청킹 [windows={}~{}, chunks={}, last={}]", locked.nextWindow(), nextWindow - 1, rows.size(), last);
+        return new Outcome(false, rows.stream().map(GenerationChunk::id).toList(), empty, allChunksDone, more);
+    }
+
+    private void afterCommit(GenerationChunking chunking, Outcome outcome) {
+        for (String chunkId : outcome.chunkIds()) {
+            taskQueue.publish(GenerationQueues.CONCEPT,
+                    new QueueMessage(chunking.jobId(), chunking.fileId(), chunkId).toJson());
+        }
+        if (outcome.empty()) {
+            boolean transcribed = windows.findByIndex(chunking.jobId(), chunking.fileId(), 0)
+                    .map(window -> window.s3Key() != null).orElse(false);
+            QuizGenerationFailureCode code = transcribed ? QuizGenerationFailureCode.TRANSCRIPTION_EMPTY
+                    : QuizGenerationFailureCode.EMPTY_CONTENT;
+            fileCompletion.fail(chunking.jobId(), chunking.fileId(), code,
+                    transcribed ? "자료에서 글자를 읽지 못했습니다." : "자료에 내용이 없습니다.");
+        }
+        // 마지막 창 시점에 모든 청크가 이미 끝났으면 파일 마무리(안전장치 — finish 는 문장이 있으면 청크를 하나 이상 낸다)
+        if (outcome.allChunksDone()) {
+            fileCompletion.complete(chunking.jobId(), chunking.fileId());
+        }
+        if (outcome.more()) {
+            taskQueue.publish(GenerationQueues.CHUNK_INPUT, QueueMessage.ofFile(chunking.jobId(), chunking.fileId()).toJson());
+        }
+    }
+
+    private static GenerationChunk toChunk(String jobId, String fileId, EmittedSegment segment) {
+        String text = String.join(SENTENCE_JOIN, segment.sentences().stream().map(Fragment::text).toList());
+        try {
+            return GenerationChunk.pending(UUID.randomUUID().toString(), jobId, fileId, segment.seq(), text,
+                    MAPPER.writeValueAsString(segment.sentences()));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("청크 문장 직렬화 실패", e);
+        }
+    }
+
+    private record PreparedWindow(int index, List<Fragment> fragments, List<float[]> vectors) {
+    }
+
+    // stale = 잠근 뒤 커서가 바뀌어 미리 한 임베딩을 버린다. allChunksDone = 마지막 창 처리 시점에 모든 청크가 이미 끝났다
+    private record Outcome(boolean stale, List<String> chunkIds, boolean empty, boolean allChunksDone, boolean more) {
+
+        static final Outcome NONE = new Outcome(false, List.of(), false, false, false);
+        static final Outcome STALE = new Outcome(true, List.of(), false, false, false);
+    }
+}

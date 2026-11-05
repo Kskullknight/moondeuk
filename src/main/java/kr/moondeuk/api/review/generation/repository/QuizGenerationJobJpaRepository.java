@@ -21,11 +21,13 @@ public interface QuizGenerationJobJpaRepository extends JpaRepository<QuizGenera
             """)
     int countFilesStartedSince(@Param("memberId") String memberId, @Param("since") Instant since);
 
-    // 재기동 크레딧 정산용 — PENDING/RUNNING 잡 전체 로드 (bulk-fail 전 호출)
+    // 재기동 크레딧 정산용 — PENDING/RUNNING 잡 전체 로드 (bulk-fail 전 호출). 큐 경로 잡(DEV-694)은 제외 —
+    // 상태가 DB·큐에 남아 재기동 뒤 재전달·정체 감시가 이어서 처리한다
     @Query("""
             SELECT j FROM QuizGenerationJobJpaEntity j
             WHERE j.status IN (kr.moondeuk.api.review.generation.domain.QuizGenerationStatus.PENDING,
                                kr.moondeuk.api.review.generation.domain.QuizGenerationStatus.RUNNING)
+              AND j.pipeline = kr.moondeuk.api.review.generation.domain.QuizGenerationJob.Pipeline.ASYNC
             """)
     List<QuizGenerationJobJpaEntity> findAllUnfinished();
 
@@ -45,6 +47,7 @@ public interface QuizGenerationJobJpaRepository extends JpaRepository<QuizGenera
                 j.errorMessage = '서버가 재시작되어 작업이 중단되었습니다.'
             WHERE j.status IN (kr.moondeuk.api.review.generation.domain.QuizGenerationStatus.PENDING,
                                kr.moondeuk.api.review.generation.domain.QuizGenerationStatus.RUNNING)
+              AND j.pipeline = kr.moondeuk.api.review.generation.domain.QuizGenerationJob.Pipeline.ASYNC
             """)
     int markAllUnfinishedAsFailed();
 

@@ -98,6 +98,25 @@ class SentryMdcContextProcessorTest {
         }
 
         @Test
+        void 큐_워커의_큐_이름_메시지_파일_단위_키를_같은_이름의_태그로_붙인다() {
+            // given — 생성 파이프라인 큐 워커(DEV-694)가 메시지 처리 중 심는 키
+            MDC.put("queue", "concept");
+            MDC.put("messageId", "m-1");
+            MDC.put("fileId", "file-3");
+            MDC.put("unitId", "chunk-9");
+            SentryEvent event = new SentryEvent();
+
+            // when
+            SentryEvent result = processor.process(event, new Hint());
+
+            // then
+            assertThat(result.getTag("queue")).isEqualTo("concept");
+            assertThat(result.getTag("messageId")).isEqualTo("m-1");
+            assertThat(result.getTag("fileId")).isEqualTo("file-3");
+            assertThat(result.getTag("unitId")).isEqualTo("chunk-9");
+        }
+
+        @Test
         void 허용_목록_밖의_MDC_키는_태그로_복사하지_않는다() {
             // given — spanId 등은 MDC 컨텍스트 블록으로 이미 들어가므로 태그(검색용)로는 안 올린다
             MDC.put("spanId", "f75211344cf350fe");

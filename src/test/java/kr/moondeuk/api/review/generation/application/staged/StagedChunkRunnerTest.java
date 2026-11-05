@@ -14,6 +14,9 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.ChunkStatus;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.Concept;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.FilterVerdict;
+import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
 import kr.moondeuk.api.review.generation.domain.staged.VocabEntry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.topic.domain.KnowledgeType;
@@ -52,6 +55,81 @@ class StagedChunkRunnerTest {
         respond("quiz_filter", """
                 {"verdicts":[{"quiz":1,"keep":true,"reason":"ok","score":90}]}
                 """);
+    }
+
+    // 큐 경로(DEV-694) — ④ 생성 워커와 ⑤ 필터 워커가 묶음 하나씩 부른다. 청크 러너의 묶음 처리와 같은 규칙이다
+    @Nested
+    class 묶음_단위_호출 {
+
+        private final List<Concept> local = List.of(new Concept(1, "TCP", "연결형"));
+
+        @Test
+        void 묶음_생성은_묶음_안_개념_번호로_문항을_만들고_근거_위치를_찾는다() {
+            // when
+            StagedChunkRunner.GeneratedBatch batch = runner.generateBatch(TEXT, SENTENCES, local, prompts, MODELS, 3, 1);
+
+            // then
+            assertThat(batch.quizzes()).singleElement().satisfies(quiz -> {
+                assertThat(quiz.conceptIndex()).isEqualTo(1);
+                assertThat(quiz.evidenceMatched()).isTrue();
+            });
+            assertThat(batch.dropped()).isZero();
+        }
+
+        @Test
+        void 묶음_필터는_판정을_돌려주고_유지_문항은_판정과_개념당_상한으로_고른다() {
+            // given
+            List<GeneratedQuiz> generated = runner.generateBatch(TEXT, SENTENCES, local, prompts, MODELS, 3, 1).quizzes();
+
+            // when
+            StagedChunkRunner.FilteredBatch filtered = runner.filterBatch(TEXT, SENTENCES, local, generated, prompts,
+                    MODELS, 3, 1, java.util.Set.of(), java.util.Map.of(), 1);
+
+            // then
+            assertThat(filtered.verdicts()).extracting(FilterVerdict::keep).containsExactly(true);
+            assertThat(StagedChunkRunner.keptQuizzes(filtered.quizzes(), filtered.verdicts(), 1))
+                    .containsExactlyElementsOf(filtered.quizzes());
+        }
+
+        @Test
+        void 유지_문항은_판정이_없는_문항을_남기고_개념당_상한을_넘는_유지_판정은_점수_순으로_뺀다() {
+            // given — 같은 개념: 1·2 유지(점수 90·80), 3 판정 없음 → 상한 1 이면 점수 높은 1 과 판정 없는 3
+            GeneratedQuiz q1 = quiz("Q1", 1);
+            GeneratedQuiz q2 = quiz("Q2", 1);
+            GeneratedQuiz q3 = quiz("Q3", 1);
+            List<FilterVerdict> verdicts = List.of(new FilterVerdict(1, true, "ok", 90, false, false),
+                    new FilterVerdict(2, true, "ok", 80, false, false));
+
+            // when
+            List<GeneratedQuiz> uncapped = StagedChunkRunner.keptQuizzes(List.of(q1, q2, q3), verdicts, null);
+            List<GeneratedQuiz> capped = StagedChunkRunner.keptQuizzes(List.of(q1, q2, q3), verdicts, 1);
+
+            // then
+            assertThat(uncapped).extracting(GeneratedQuiz::question).containsExactly("Q1", "Q2", "Q3");
+            assertThat(capped).extracting(GeneratedQuiz::question).containsExactly("Q1", "Q3");
+        }
+
+        @Test
+        void 단어장_청크는_개념_생성_필터_없이_단어_항목만_담는다() {
+            // given
+            String vocab = "apple - 사과\nbanana - 바나나\ncherry - 체리\ngrape - 포도\nlemon - 레몬";
+            List<Fragment> lines = List.of(new Fragment(0, 0, "p3", vocab));
+
+            // when
+            ChunkOutcome outcome = runner.vocab(2, vocab, lines, prompts, MODELS, "단어 목록");
+
+            // then
+            assertThat(outcome.status()).isEqualTo(ChunkStatus.COMPLETED);
+            assertThat(outcome.knowledgeType()).isEqualTo(KnowledgeType.VOCAB);
+            assertThat(outcome.vocab()).extracting(VocabEntry::term)
+                    .containsExactly("apple", "banana", "cherry", "grape", "lemon");
+            assertThat(outcome.title()).isEqualTo("apple ~ lemon");
+            assertThat(llmClient.structuredPrompts).isEmpty();
+        }
+
+        private GeneratedQuiz quiz(String question, int concept) {
+            return new GeneratedQuiz(question, "a", List.of("a", "b"), concept, false, TEXT, List.of(), true);
+        }
     }
 
     @Nested

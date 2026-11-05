@@ -1,0 +1,162 @@
+package kr.moondeuk.api.review.generation.queue.application;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+
+import kr.moondeuk.api.review.generation.application.staged.TranscribeStage;
+import kr.moondeuk.api.review.generation.exception.BedrockApiException;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceArtifact;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationChunking;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationWindow;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationWindowRepository;
+import kr.moondeuk.api.shared.infrastructure.queue.InMemoryTaskQueue;
+import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
+import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
+import kr.moondeuk.api.support.AbstractPersistenceTest;
+
+// ① 창 전사(DEV-694) — 창 하나를 전사해 DONE 으로 커밋한 뒤 청킹 신호를 낸다. 끝내 실패한 창(마지막 수신·DLQ)은 FAILED(빈 창)로
+// 기록하고 역시 청킹 신호를 내 청킹이 멈추지 않게 한다. 이미 끝난 창을 다시 받으면 신호만 다시 낸다.
+class TranscribeWindowWorkerTest extends AbstractPersistenceTest {
+
+    @Autowired
+    GenerationChunkingRepository chunkings;
+
+    @Autowired
+    GenerationWindowRepository windows;
+
+    @Autowired
+    PlatformTransactionManager transactionManager;
+
+    final TranscribeStage transcribeStage = mock(TranscribeStage.class);
+    final InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
+    TranscribeWindowWorker worker;
+
+    @BeforeEach
+    void setUp() {
+        QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
+                GenerationQueues.TRANSCRIBE_WINDOW, new QueueProperties.Spec("", 4, Duration.ofSeconds(300), 3),
+                GenerationQueues.TRANSCRIBE_WINDOW_DLQ, new QueueProperties.Spec("", 1, Duration.ofSeconds(60), 3)));
+        worker = new TranscribeWindowWorker(chunkings, windows, transcribeStage, QueueTestSupport.settings(), queue,
+                properties, transactionManager);
+        chunkings.insert(GenerationChunking.preparing("c-1", "job-1", "file-1"));
+        chunkings.startWindows("c-1", 2, GenerationChunking.Status.TRANSCRIBING);
+        windows.insertAll(List.of(GenerationWindow.pending("w-0", "job-1", "file-1", 0, 1, 5, "k0")));
+    }
+
+    private static TaskEnvelope envelope(String queueName, int receiveCount) {
+        return new TaskEnvelope(queueName, "m-1", new QueueMessage("job-1", "file-1", "w-0").toJson(), receiveCount);
+    }
+
+    @Nested
+    class 전사 {
+
+        @Test
+        void 창을_전사해_DONE_으로_두고_완료_수를_올린_뒤_청킹_신호를_낸다() {
+            // given
+            when(transcribeStage.transcribeWindow(any(), any(), eq(QueueTestSupport.TRANSCRIBE_MODEL)))
+                    .thenReturn(new TranscribeStage.WindowTranscript("<<<PAGE 1>>>\n본문", 1200L));
+
+            // when
+            worker.handle(envelope(GenerationQueues.TRANSCRIBE_WINDOW, 1));
+
+            // then
+            ArgumentCaptor<PdfSliceArtifact> slice = ArgumentCaptor.forClass(PdfSliceArtifact.class);
+            verify(transcribeStage).transcribeWindow(slice.capture(), any(), any());
+            assertThat(slice.getValue()).extracting(PdfSliceArtifact::pageStart, PdfSliceArtifact::pageEnd,
+                    PdfSliceArtifact::s3Key).containsExactly(1, 5, "k0");
+            GenerationWindow window = windows.findById("w-0").orElseThrow();
+            assertThat(window.status()).isEqualTo(GenerationWindow.Status.DONE);
+            assertThat(window.text()).isEqualTo("<<<PAGE 1>>>\n본문");
+            assertThat(window.durationMs()).isEqualTo(1200L);
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().windowsDone()).isEqualTo(1);
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).extracting(QueueMessage::fromJson)
+                    .containsExactly(new QueueMessage("job-1", "file-1", "w-0"));
+        }
+
+        @Test
+        void 이미_끝난_창은_전사하지_않고_청킹_신호만_다시_낸다() {
+            // given
+            windows.markDone("w-0", "본문", 10L);
+
+            // when
+            worker.handle(envelope(GenerationQueues.TRANSCRIBE_WINDOW, 2));
+
+            // then
+            verify(transcribeStage, never()).transcribeWindow(any(), any(), any());
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
+        }
+    }
+
+    @Nested
+    class 실패 {
+
+        @Test
+        void 일시_오류는_던져서_재전달받고_창은_그대로다() {
+            // given
+            when(transcribeStage.transcribeWindow(any(), any(), any())).thenThrow(new BedrockApiException(new RuntimeException("throttled")));
+
+            // when & then
+            assertThatThrownBy(() -> worker.handle(envelope(GenerationQueues.TRANSCRIBE_WINDOW, 1)))
+                    .isInstanceOf(BedrockApiException.class);
+            assertThat(windows.findById("w-0").orElseThrow().status()).isEqualTo(GenerationWindow.Status.PENDING);
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).isEmpty();
+        }
+
+        @Test
+        void 마지막_수신이면_빈_창으로_실패를_기록하고_청킹_신호를_낸다() {
+            // given
+            when(transcribeStage.transcribeWindow(any(), any(), any())).thenThrow(new BedrockApiException(new RuntimeException("throttled")));
+
+            // when
+            worker.handle(envelope(GenerationQueues.TRANSCRIBE_WINDOW, 3));
+
+            // then
+            assertThat(windows.findById("w-0").orElseThrow().status()).isEqualTo(GenerationWindow.Status.FAILED);
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().windowsFailed()).isEqualTo(1);
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
+        }
+
+        @Test
+        void DLQ_로_간_창은_빈_창으로_기록하고_청킹_신호를_낸다() {
+            // when
+            worker.handleDeadLetter(envelope(GenerationQueues.TRANSCRIBE_WINDOW_DLQ, 1));
+
+            // then
+            assertThat(windows.findById("w-0").orElseThrow().status()).isEqualTo(GenerationWindow.Status.FAILED);
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().windowsFailed()).isEqualTo(1);
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
+        }
+
+        @Test
+        void DLQ_보다_전사가_먼저_끝났으면_결과를_지우지_않고_신호만_낸다() {
+            // given
+            windows.markDone("w-0", "본문", 10L);
+
+            // when
+            worker.handleDeadLetter(envelope(GenerationQueues.TRANSCRIBE_WINDOW_DLQ, 1));
+
+            // then
+            assertThat(windows.findById("w-0").orElseThrow().status()).isEqualTo(GenerationWindow.Status.DONE);
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().windowsFailed()).isZero();
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
+        }
+    }
+}

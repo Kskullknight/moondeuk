@@ -53,6 +53,27 @@ class QuizFolderApiIntegrationTest extends AbstractApiIntegrationTest {
         }
 
         @Test
+        void 생성_중인_폴더는_문항이_없어도_목록에_보이고_생성_중_표식과_잡_ID_를_싣는다() throws Exception {
+            // given — 큐 경로(DEV-694)는 잡 시작 시 폴더를 먼저 만든다. 앱은 generating 으로 "만드는 중"을 그리고 잡을 이어서 폴링한다
+            String accessToken = login("sub-folder-generating");
+            QuizFolder done = seedFolder(subjectOf(accessToken));
+            QuizFolder generating = QuizFolder.createEmpty(subjectOf(accessToken), "만드는 중", List.of(), "job-gen");
+            folderRepository.save(generating);
+
+            // when & then
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .get("/api/quiz-folders")
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.folders.length()").value(2))
+                    .andExpect(jsonPath("$.folders[?(@.folderId == '" + generating.getId() + "')].generating").value(true))
+                    .andExpect(jsonPath("$.folders[?(@.folderId == '" + generating.getId() + "')].generationJobId")
+                            .value("job-gen"))
+                    .andExpect(jsonPath("$.folders[?(@.folderId == '" + generating.getId() + "')].quizCount").value(0))
+                    .andExpect(jsonPath("$.folders[?(@.folderId == '" + done.getId() + "')].generating").value(false));
+        }
+
+        @Test
         void 마지막_채점이_EASY인_퀴즈_비율이_진척도로_반환된다() throws Exception {
             // given — 시드 퀴즈 2개 중 1개에만 복습 카드를 붙여 EASY로 채점
             String accessToken = login("sub-folder-progress");

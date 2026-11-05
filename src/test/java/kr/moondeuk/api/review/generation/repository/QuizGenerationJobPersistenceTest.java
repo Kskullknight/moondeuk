@@ -96,6 +96,52 @@ class QuizGenerationJobPersistenceTest extends AbstractPersistenceTest {
     }
 
     @Test
+    void 큐_경로_잡은_실행_경로와_진행_중_폴더가_저장되고_되읽힌다() {
+        // given — DEV-694
+        QuizGenerationJob job = QuizGenerationJob.start("member-1", "큐 노트",
+                java.util.List.of(new QuizGenerationJob.JobFile("file-1", "큐 노트")));
+        job.useQueuePipeline();
+        job.run();
+        job.attachFolder("folder-q");
+
+        // when
+        jobRepository.save(job);
+        QuizGenerationJob found = jobRepository.findById(job.getId()).orElseThrow();
+
+        // then
+        assertThat(found.getPipeline()).isEqualTo(QuizGenerationJob.Pipeline.QUEUE);
+        assertThat(found.getFolderId()).isEqualTo("folder-q");
+        assertThat(found.getStatus()).isEqualTo(QuizGenerationStatus.RUNNING);
+    }
+
+    @Test
+    void 재기동_정리는_큐_경로_잡을_건드리지_않는다() {
+        // given — 큐 잡은 재기동 뒤 큐 재전달·정체 감시가 이어서 처리한다(DEV-694). 중복 요청 판정에는 계속 보인다
+        QuizGenerationJob async = QuizGenerationJob.start("member-1", "기존",
+                java.util.List.of(new QuizGenerationJob.JobFile("page-1", "기존")));
+        async.run();
+        jobRepository.save(async);
+        QuizGenerationJob queued = QuizGenerationJob.start("member-1", "큐",
+                java.util.List.of(new QuizGenerationJob.JobFile("page-2", "큐")));
+        queued.useQueuePipeline();
+        queued.run();
+        jobRepository.save(queued);
+
+        // when
+        java.util.List<QuizGenerationJob> unfinished = jobRepository.findAllUnfinished();
+        jobRepository.markAllUnfinishedAsFailed();
+
+        // then
+        assertThat(unfinished).extracting(QuizGenerationJob::getId).containsExactly(async.getId());
+        assertThat(jobRepository.findById(async.getId()).orElseThrow().getStatus())
+                .isEqualTo(QuizGenerationStatus.FAILED);
+        assertThat(jobRepository.findById(queued.getId()).orElseThrow().getStatus())
+                .isEqualTo(QuizGenerationStatus.RUNNING);
+        assertThat(jobRepository.findAllUnfinishedByMemberId("member-1")).extracting(QuizGenerationJob::getId)
+                .contains(queued.getId());
+    }
+
+    @Test
     void 끝나지_않은_잡을_전부_FAILED로_정리한다() {
         // given
         QuizGenerationJob pending = jobRepository.save(

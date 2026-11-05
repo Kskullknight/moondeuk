@@ -72,6 +72,52 @@ class TranscribeStageTest {
         return StagedOptions.of(pages, overlap, null, null, null, null, null, null, null, null);
     }
 
+    // 큐 경로(DEV-694) — 파일 준비 워커가 창만 잘라 S3 에 두고, 전사 워커가 창 하나씩 전사한다
+    @Nested
+    class 창_단위_호출 {
+
+        @Test
+        void 창을_자르면_준비_PDF_를_정리하고_창_목록을_돌려준다() {
+            // given
+            stubSlices(slice(1, 5, "k1", 10L), slice(6, 9, "k2", 10L));
+
+            // when
+            List<PdfSliceArtifact> windows = stage.sliceWindows(PDF, options(5, 0));
+
+            // then
+            assertThat(windows).extracting(PdfSliceArtifact::s3Key).containsExactly("k1", "k2");
+            org.mockito.Mockito.verify(prepared).close();
+            assertThat(llmClient.transcribedUrls).isEmpty();
+        }
+
+        @Test
+        void 창이_문서_한도를_넘으면_자르기에서_실패한다() {
+            // given — 한도 100 바이트
+            stubSlices(slice(1, 5, "k1", 101L));
+
+            // when & then
+            assertThatThrownBy(() -> stage.sliceWindows(PDF, options(5, 0)))
+                    .isInstanceOf(kr.moondeuk.api.review.generation.exception.PdfProcessingException.class);
+        }
+
+        @Test
+        void 창_하나를_전사해_실제_쪽수_구분자를_단_본문을_돌려준다() {
+            // given — 창 위치·쪽수만 있으면 된다(미리보기 텍스트·바이트 크기는 저장하지 않는다)
+            PdfSliceArtifact window = new PdfSliceArtifact("", 6, 10, null, "k2");
+            llmClient.transcripts.put(sliceStore.urlOf("k2"), "B");
+            StagedPrompts custom = new StagedPrompts("sys", "페이지 {n}장", "cs", "c", "g", "gu", "fs", "f");
+
+            // when
+            TranscribeStage.WindowTranscript transcript = stage.transcribeWindow(window, custom, MODEL);
+
+            // then
+            assertThat(transcript.body()).isEqualTo("<<<PAGE 6>>>\nB");
+            assertThat(transcript.durationMs()).isGreaterThanOrEqualTo(0);
+            assertThat(llmClient.transcribeUserPrompts).containsExactly("페이지 5장");
+            assertThat(llmClient.transcribeModelIds).containsExactly(MODEL);
+        }
+    }
+
     @Nested
     class 창_전사 {
 

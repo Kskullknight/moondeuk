@@ -46,7 +46,7 @@ public class ReviewService {
 
     private final ContentRepository contentRepository;
     private final QuizGenerationJobRepository jobRepository;
-    private final QuizGenerationService generationService;
+    private final GenerationLauncher generationLauncher;
     private final FolderNamingPolicy namingPolicy;
     private final GenerationBillingService generationBillingService;
     private final CreditPricing pricing;
@@ -198,7 +198,7 @@ public class ReviewService {
             throw e;
         }
 
-        started.forEach(job -> generationService.generateAsync(job.jobId()));
+        started.forEach(job -> generationLauncher.launch(job.jobId()));
         // 응답은 요청 폴더 순서 — 중복 폴더 자리에는 기존 잡이 이미 들어 있다.
         for (int i = 0; i < started.size(); i++) {
             results[newFolderIndexes.get(i)] = started.get(i);

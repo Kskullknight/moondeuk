@@ -1,0 +1,330 @@
+package kr.moondeuk.api.review.generation.queue.application;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+
+import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter;
+import kr.moondeuk.api.review.generation.domain.sentence.FragmentSplitter.Fragment;
+import kr.moondeuk.api.review.generation.domain.sentence.StreamingBoundaryDetector;
+import kr.moondeuk.api.review.generation.domain.sentence.StreamingPlan;
+import kr.moondeuk.api.review.generation.domain.sentence.WindowDistances;
+import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationChunk;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationChunking;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationWindow;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationWindowRepository;
+import kr.moondeuk.api.shared.infrastructure.queue.InMemoryTaskQueue;
+import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
+import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
+import kr.moondeuk.api.support.AbstractPersistenceTest;
+
+// ② 청킹(DEV-694) — chunk-input 은 창 번호 없는 깨우기 신호다. 순서가 안 맞으면 되돌리지 않고 바로 ACK 하고(SQS 는 되돌림도
+// 수신 횟수로 세어 멀쩡한 창이 DLQ 로 간다), 잠근 파일 행의 next_window 부터 연속으로 끝난 창을 이어서 처리한다.
+// 청크 경계는 문서 전체를 한 번에 판정한 streaming 배치 결과와 같아야 한다.
+class ChunkInputWorkerTest extends AbstractPersistenceTest {
+
+    @Autowired
+    GenerationChunkingRepository chunkings;
+
+    @Autowired
+    GenerationWindowRepository windows;
+
+    @Autowired
+    GenerationChunkRepository chunks;
+
+    @Autowired
+    PlatformTransactionManager transactionManager;
+
+    final FileCompletion fileCompletion = mock(FileCompletion.class);
+    final InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
+    final List<String> embedded = new ArrayList<>();
+
+    // 문장 텍스트로 정해지는 8차원 벡터 — 같은 문장은 같은 벡터(재임베딩 결정성), 실패 주입 가능
+    final EmbeddingClient embeddings = text -> {
+        embedded.add(text);
+        if (text.contains("임베딩실패")) {
+            throw new IllegalStateException("임베딩 실패");
+        }
+        Random random = new Random(text.hashCode());
+        float[] v = new float[8];
+        for (int d = 0; d < v.length; d++) {
+            v[d] = (float) random.nextGaussian();
+        }
+        return v;
+    };
+
+    private static final String[] WINDOW_TEXTS = {windowText("세포", 0), windowText("핵", 1), windowText("효소", 2)};
+
+    // 창 하나 ≈ 문장 10개 × 300자 — 상한 5,000자라 문서 하나가 청크 여러 개가 된다
+    private static String windowText(String topic, int window) {
+        StringBuilder text = new StringBuilder("<<<PAGE " + (window * 5 + 1) + ">>>\n");
+        for (int i = 0; i < 10; i++) {
+            text.append(topic).append(" 문장 ").append(window).append('-').append(i).append(' ')
+                    .append("가".repeat(290)).append(". ");
+        }
+        return text.toString().strip();
+    }
+
+    @BeforeEach
+    void setUp() {
+        chunkings.insert(GenerationChunking.preparing("c-1", "job-1", "file-1"));
+        chunkings.startWindows("c-1", 3, GenerationChunking.Status.TRANSCRIBING);
+        List<GenerationWindow> rows = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            rows.add(GenerationWindow.pending("w-" + i, "job-1", "file-1", i, i * 5 + 1, i * 5 + 5, "k" + i));
+        }
+        windows.insertAll(rows);
+    }
+
+    private ChunkInputWorker worker(int windowsPerTx) {
+        QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
+                GenerationQueues.CHUNK_INPUT, new QueueProperties.Spec("", 2, Duration.ofSeconds(300), 3)));
+        return new ChunkInputWorker(chunkings, windows, chunks, embeddings, QueueTestSupport.settings(), fileCompletion,
+                queue, properties, transactionManager, windowsPerTx);
+    }
+
+    private static TaskEnvelope signal(int receiveCount) {
+        return new TaskEnvelope(GenerationQueues.CHUNK_INPUT, "m-1", QueueMessage.ofFile("job-1", "file-1").toJson(),
+                receiveCount);
+    }
+
+    private void done(int window) {
+        windows.markDone("w-" + window, WINDOW_TEXTS[window], 10L);
+    }
+
+    // 기준(oracle) — 끝난 창을 문서 전체로 한 번에 판정한 streaming 배치 결과의 청크 텍스트
+    private List<String> batchChunkTexts(boolean... failedWindows) {
+        FragmentSplitter splitter = new FragmentSplitter(FragmentSplitter.Unit.SENTENCE, 20);
+        List<Fragment> sentences = new ArrayList<>();
+        List<Integer> arrivals = new ArrayList<>();
+        for (int w = 0; w < WINDOW_TEXTS.length; w++) {
+            if (failedWindows.length > w && failedWindows[w]) {
+                continue;
+            }
+            for (Fragment fragment : splitter.split(List.of(Chunk.of(WINDOW_TEXTS[w])))) {
+                sentences.add(fragment);
+                arrivals.add(w);
+            }
+        }
+        List<float[]> vectors = sentences.stream().map(f -> embeddings.embed(f.text())).toList();
+        StreamingPlan plan = new StreamingBoundaryDetector(5000, 500, 0, 5000).detect(
+                sentences.stream().map(Fragment::chars).toList(), WindowDistances.compute(vectors, 1), arrivals);
+        return plan.segments().stream()
+                .map(seg -> String.join("\n", sentences.subList(seg[0], seg[1]).stream().map(Fragment::text).toList()))
+                .toList();
+    }
+
+    private List<String> savedChunkTexts() {
+        return chunks.findAllByFile("job-1", "file-1").stream().map(GenerationChunk::text).toList();
+    }
+
+    @Nested
+    class 순서_대기 {
+
+        @Test
+        void 앞_창이_아직이면_되돌리지_않고_바로_끝내며_아무것도_소비하지_않는다() {
+            // given — 창 1 이 먼저 끝났다
+            done(1);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            GenerationChunking chunking = chunkings.find("job-1", "file-1").orElseThrow();
+            assertThat(chunking.nextWindow()).isZero();
+            assertThat(chunks.findAllByFile("job-1", "file-1")).isEmpty();
+            assertThat(queue.pending(GenerationQueues.CONCEPT)).isEmpty();
+            assertThat(embedded).isEmpty();
+        }
+
+        @Test
+        void 앞_창이_끝나면_그_신호_하나로_이미_끝난_뒤_창까지_이어서_처리한다() {
+            // given
+            done(1);
+            worker(4).handle(signal(1));
+            done(0);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            GenerationChunking chunking = chunkings.find("job-1", "file-1").orElseThrow();
+            assertThat(chunking.nextWindow()).isEqualTo(2);
+            assertThat(chunking.status()).isEqualTo(GenerationChunking.Status.CHUNKING);
+            assertThat(chunking.stateJson()).isNotBlank();
+            List<GenerationChunk> saved = chunks.findAllByFile("job-1", "file-1");
+            assertThat(chunking.chunksTotal()).isEqualTo(saved.size());
+            assertThat(queue.pending(GenerationQueues.CONCEPT)).extracting(QueueMessage::fromJson)
+                    .extracting(QueueMessage::unitId)
+                    .containsExactlyElementsOf(saved.stream().map(GenerationChunk::id).toList());
+        }
+    }
+
+    @Nested
+    class 마지막_창 {
+
+        @Test
+        void 마지막_창을_소비하면_남은_구간을_내보내고_CHUNKED_이며_청크는_배치_판정과_같다() {
+            // given
+            done(0);
+            done(1);
+            done(2);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            GenerationChunking chunking = chunkings.find("job-1", "file-1").orElseThrow();
+            assertThat(chunking.status()).isEqualTo(GenerationChunking.Status.CHUNKED);
+            assertThat(chunking.nextWindow()).isEqualTo(3);
+            assertThat(savedChunkTexts()).hasSizeGreaterThan(1).containsExactlyElementsOf(batchChunkTexts());
+            assertThat(chunks.findAllByFile("job-1", "file-1")).extracting(GenerationChunk::seq)
+                    .containsExactlyElementsOf(java.util.stream.IntStream.rangeClosed(1, savedChunkTexts().size())
+                            .boxed().toList());
+            assertThat(chunking.chunksTotal()).isEqualTo(savedChunkTexts().size());
+        }
+
+        @Test
+        void 창을_나눠_받아도_청크는_한_번에_받은_것과_같다() {
+            // given
+            done(0);
+            worker(4).handle(signal(1));
+            done(1);
+            worker(4).handle(signal(1));
+            done(2);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            assertThat(savedChunkTexts()).containsExactlyElementsOf(batchChunkTexts());
+        }
+
+        @Test
+        void 문장마다_쪽_라벨과_도착_창이_청크_문장_목록에_남는다() {
+            // given
+            done(0);
+            done(1);
+            done(2);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            GenerationChunk first = chunks.findAllByFile("job-1", "file-1").get(0);
+            assertThat(first.sentencesJson()).contains("\"pageLabel\":\"p1\"").contains("\"chunkIndex\":0");
+        }
+    }
+
+    @Nested
+    class 창_상한 {
+
+        @Test
+        void 한_번에_처리하는_창_수를_넘으면_자기_신호를_다시_내고_이어서_끝낸다() {
+            // given
+            done(0);
+            done(1);
+            done(2);
+            ChunkInputWorker worker = worker(2);
+            queue.register(GenerationQueues.CHUNK_INPUT, worker::handle);
+
+            // when
+            worker.handle(signal(1));
+
+            // then
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().nextWindow()).isEqualTo(2);
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
+            queue.drain(GenerationQueues.CHUNK_INPUT);
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().status())
+                    .isEqualTo(GenerationChunking.Status.CHUNKED);
+            assertThat(savedChunkTexts()).containsExactlyElementsOf(batchChunkTexts());
+        }
+    }
+
+    @Nested
+    class 빈_창 {
+
+        @Test
+        void 실패한_창은_빈_창으로_넘기고_나머지로_청킹한다() {
+            // given
+            done(0);
+            windows.markFailed("w-1", "전사 실패");
+            done(2);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().status())
+                    .isEqualTo(GenerationChunking.Status.CHUNKED);
+            assertThat(savedChunkTexts()).containsExactlyElementsOf(batchChunkTexts(false, true, false));
+        }
+
+        @Test
+        void 모든_창이_비면_전사_결과_없음으로_파일을_실패시킨다() {
+            // given
+            windows.markFailed("w-0", "전사 실패");
+            windows.markDone("w-1", "   ", 10L);
+            windows.markFailed("w-2", "전사 실패");
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            assertThat(chunks.findAllByFile("job-1", "file-1")).isEmpty();
+            verify(fileCompletion).fail(eq("job-1"), eq("file-1"), eq(QuizGenerationFailureCode.TRANSCRIPTION_EMPTY),
+                    any());
+        }
+    }
+
+    @Nested
+    class 실패와_무시 {
+
+        @Test
+        void 임베딩이_실패하면_던지고_커서와_청크는_그대로다() {
+            // given
+            windows.markDone("w-0", "임베딩실패 문장이다. " + "가".repeat(30) + ".", 10L);
+
+            // when & then
+            assertThatThrownBy(() -> worker(4).handle(signal(1))).isInstanceOf(IllegalStateException.class);
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().nextWindow()).isZero();
+            assertThat(chunks.findAllByFile("job-1", "file-1")).isEmpty();
+            verify(fileCompletion, never()).fail(any(), any(), any(), any());
+        }
+
+        @Test
+        void 청킹을_더_받지_않는_파일이면_아무것도_하지_않는다() {
+            // given
+            chunkings.markFailed("c-1", "UNKNOWN", "취소");
+            done(0);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            assertThat(embedded).isEmpty();
+            assertThat(chunks.findAllByFile("job-1", "file-1")).isEmpty();
+        }
+    }
+}
