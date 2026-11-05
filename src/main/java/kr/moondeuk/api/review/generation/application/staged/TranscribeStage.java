@@ -81,7 +81,7 @@ public class TranscribeStage {
     private StagedTranscription run(Content content, PdfSlicingService.PreparedPdf prepared, StagedOptions options,
                                     StagedPrompts prompts, String modelId, long start, StagedProgress progress) {
         List<PdfSliceArtifact> slices = slicingService.slice(content.getMemberId(), content, prepared,
-                PdfSliceParams.fixedPages(options.pagesPerWindow(), options.overlapPages())).slices();
+                PdfSliceParams.fixedPages(options.pagesPerWindow(), options.overlapPages(), maxSliceBytes)).slices();
         checkSliceSizes(slices);
         progress.windowsSliced(slices.size());
 

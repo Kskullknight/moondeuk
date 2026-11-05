@@ -139,7 +139,7 @@ public class PdfTranscriptionService {
     // 슬라이스 후 팬아웃 전 바이트 상한을 검사하고(I1), 전사 후 빈 창을 관측 로그로 남긴다(I5)
     private List<PdfTranscript.Page> generatePages(Content content, String profile, String model) {
         PdfSplitPreviewResult sliced = slicingService.slice(content.getMemberId(), content,
-                PdfSliceParams.fixedPages(pagesPerChunk, overlapPages));
+                PdfSliceParams.fixedPages(pagesPerChunk, overlapPages, maxSliceBytes));
         List<PdfSliceArtifact> slices = sliced.slices();
         checkSliceSizes(slices);
         List<String> texts = transcribeSlices(slices, model);

@@ -45,17 +45,17 @@ class PdfSliceParamsTest {
 
         @Test
         void 예산이_상한이면_허용된다() {
-            // when
-            PdfSliceParams params = of(4_718_592L, null);
+            // when — 상한은 전사 모델(OpenAI) 파일 한도 50MB
+            PdfSliceParams params = of(50_000_000L, null);
 
             // then
-            assertThat(params.maxSliceBytes()).isEqualTo(4_718_592L);
+            assertThat(params.maxSliceBytes()).isEqualTo(50_000_000L);
         }
 
         @Test
         void 예산이_상한을_넘으면_예외가_발생한다() {
             // when & then
-            assertThatThrownBy(() -> of(4_718_593L, null))
+            assertThatThrownBy(() -> of(50_000_001L, null))
                     .isInstanceOf(IllegalArgumentException.class);
         }
     }
@@ -103,10 +103,27 @@ class PdfSliceParamsTest {
         }
 
         @Test
+        void fixedPages는_넘겨받은_바이트_예산을_다운샘플_기준으로_쓴다() {
+            // when — 환경변수(PDF_MAX_SLICE_BYTES)로 올린 예산이 창 자르기까지 닿아야 한다
+            PdfSliceParams params = PdfSliceParams.fixedPages(5, 1, 50_000_000L);
+
+            // then
+            assertThat(params.maxSliceBytes()).isEqualTo(50_000_000L);
+            assertThat(params.pagesPerSlice()).isEqualTo(5);
+        }
+
+        @Test
+        void fixedPages는_예산이_범위를_벗어나면_거부한다() {
+            assertThatThrownBy(() -> PdfSliceParams.fixedPages(5, 1, 0L)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> PdfSliceParams.fixedPages(5, 1, 50_000_001L))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
         void fixedPages는_겹침이_창_크기_이상이면_거부한다() {
-            assertThatThrownBy(() -> PdfSliceParams.fixedPages(5, 5)).isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> PdfSliceParams.fixedPages(5, -1)).isInstanceOf(IllegalArgumentException.class);
-            assertThat(PdfSliceParams.fixedPages(5, 1).overlapPages()).isEqualTo(1);
+            assertThatThrownBy(() -> PdfSliceParams.fixedPages(5, 5, 4_718_592L)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> PdfSliceParams.fixedPages(5, -1, 4_718_592L)).isInstanceOf(IllegalArgumentException.class);
+            assertThat(PdfSliceParams.fixedPages(5, 1, 4_718_592L).overlapPages()).isEqualTo(1);
             assertThat(PdfSliceParams.of(null, 3, 4_718_592L).overlapPages()).isZero();
             assertThat(PdfSliceParams.byteBudget(4_718_592L, 4).overlapPages()).isZero();
         }
