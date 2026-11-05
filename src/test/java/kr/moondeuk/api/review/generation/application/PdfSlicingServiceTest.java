@@ -106,7 +106,7 @@ class PdfSlicingServiceTest {
             Content content = Content.create("c1", "m", "scan.pdf", FileType.PDF, bytes.length, URL);
 
             PdfSplitPreviewResult result = service(bytes, store, true, false)
-                    .slice("m", content, PdfSliceParams.fixedPages(2, 0));
+                    .slice("m", content, PdfSliceParams.fixedPages(2, 0, 4_718_592L));
 
             assertThat(calls.get()).isEqualTo(3);
             assertThat(rotationsOf(store, result)).containsExactly(90, 0, 0);
@@ -118,9 +118,9 @@ class PdfSlicingServiceTest {
             FakePdfSliceStore store = new FakePdfSliceStore();
 
             PdfSplitPreviewResult off = service(bytes, store, false, false).slice("m",
-                    Content.create("c1", "m", "scan.pdf", FileType.PDF, bytes.length, URL), PdfSliceParams.fixedPages(2, 0));
+                    Content.create("c1", "m", "scan.pdf", FileType.PDF, bytes.length, URL), PdfSliceParams.fixedPages(2, 0, 4_718_592L));
             PdfSplitPreviewResult pptx = service(bytes, store, true, false).slice("m",
-                    Content.create("c2", "m", "deck.pptx", FileType.PPTX, bytes.length, URL), PdfSliceParams.fixedPages(2, 0));
+                    Content.create("c2", "m", "deck.pptx", FileType.PPTX, bytes.length, URL), PdfSliceParams.fixedPages(2, 0, 4_718_592L));
 
             assertThat(calls.get()).isZero();
             assertThat(rotationsOf(store, off)).containsExactly(0, 0);
@@ -134,7 +134,7 @@ class PdfSlicingServiceTest {
             Content content = Content.create("c1", "m", "scan.pdf", FileType.PDF, bytes.length, URL);
 
             PdfSplitPreviewResult result = service(bytes, store, true, true)
-                    .slice("m", content, PdfSliceParams.fixedPages(2, 0));
+                    .slice("m", content, PdfSliceParams.fixedPages(2, 0, 4_718_592L));
 
             assertThat(result.slices()).hasSize(1);
             assertThat(rotationsOf(store, result)).containsExactly(0, 0);
@@ -217,7 +217,7 @@ class PdfSlicingServiceTest {
 
         private PdfSplitPreviewResult slice(PdfSlicingService service, byte[] bytes, FileType type) {
             Content content = Content.create("c1", "m", "scan.pdf", type, bytes.length, URL);
-            return service.slice("m", content, PdfSliceParams.fixedPages(20, 0));
+            return service.slice("m", content, PdfSliceParams.fixedPages(20, 0, 4_718_592L));
         }
 
         private List<Integer> rotationsOf(PdfSplitPreviewResult result) throws IOException {
@@ -473,7 +473,7 @@ class PdfSlicingServiceTest {
 
             // when
             PdfSplitPreviewResult result = service(new FakePdfSliceStore())
-                    .slice("m", content, PdfSliceParams.fixedPages(5, 0));
+                    .slice("m", content, PdfSliceParams.fixedPages(5, 0, 4_718_592L));
 
             // then
             assertThat(result.slices()).hasSize(1);
@@ -491,7 +491,7 @@ class PdfSlicingServiceTest {
             Content content = Content.create("c1", "m", "broken.docx", FileType.DOCX, original.length, URL);
 
             // when & then
-            assertThatThrownBy(() -> service(new FakePdfSliceStore()).slice("m", content, PdfSliceParams.fixedPages(5, 0)))
+            assertThatThrownBy(() -> service(new FakePdfSliceStore()).slice("m", content, PdfSliceParams.fixedPages(5, 0, 4_718_592L)))
                     .isInstanceOf(PdfParseException.class)
                     .hasMessage("문서를 열 수 없습니다 (손상되었거나 암호로 보호된 파일)")
                     .hasCause(failure);
@@ -509,8 +509,8 @@ class PdfSlicingServiceTest {
             PdfSplitPreviewResult windows;
             PdfSplitPreviewResult pages;
             try (PdfSlicingService.PreparedPdf prepared = service.prepare(content)) {
-                windows = service.slice("m", content, prepared, PdfSliceParams.fixedPages(5, 0));
-                pages = service.slice("m", content, prepared, PdfSliceParams.fixedPages(1, 0));
+                windows = service.slice("m", content, prepared, PdfSliceParams.fixedPages(5, 0, 4_718_592L));
+                pages = service.slice("m", content, prepared, PdfSliceParams.fixedPages(1, 0, 4_718_592L));
             }
 
             // then
@@ -528,7 +528,7 @@ class PdfSlicingServiceTest {
             Content content = Content.create("c1", "m", "deck.pdf", FileType.PDF, bytes.length, URL);
 
             // when
-            service.slice("m", content, PdfSliceParams.fixedPages(5, 0));
+            service.slice("m", content, PdfSliceParams.fixedPages(5, 0, 4_718_592L));
 
             // then
             verifyNoInteractions(renderer);

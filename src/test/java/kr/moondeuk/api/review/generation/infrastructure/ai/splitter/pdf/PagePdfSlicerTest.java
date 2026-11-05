@@ -113,7 +113,7 @@ class PagePdfSlicerTest {
             FakePdfSliceStore store = new FakePdfSliceStore();
             try (PDDocument source = PdfFixtures.documentWithPages("1", "2", "3", "4", "5", "6", "7", "8", "9")) {
                 List<PdfSliceArtifact> slices = new PagePdfSlicer(store)
-                        .slice(source, PdfSliceParams.fixedPages(5, 1), MEMBER_ID, PREVIEW_ID);
+                        .slice(source, PdfSliceParams.fixedPages(5, 1, 4_718_592L), MEMBER_ID, PREVIEW_ID);
 
                 assertThat(slices).extracting(PdfSliceArtifact::pageStart, PdfSliceArtifact::pageEnd)
                         .containsExactly(tuple(1, 5), tuple(5, 9));
@@ -125,7 +125,7 @@ class PagePdfSlicerTest {
             FakePdfSliceStore store = new FakePdfSliceStore();
             try (PDDocument source = PdfFixtures.documentWithPages("1", "2", "3", "4", "5")) {
                 List<PdfSliceArtifact> slices = new PagePdfSlicer(store)
-                        .slice(source, PdfSliceParams.fixedPages(5, 1), MEMBER_ID, PREVIEW_ID);
+                        .slice(source, PdfSliceParams.fixedPages(5, 1, 4_718_592L), MEMBER_ID, PREVIEW_ID);
 
                 assertThat(slices).extracting(PdfSliceArtifact::pageStart, PdfSliceArtifact::pageEnd)
                         .containsExactly(tuple(1, 5));
@@ -137,7 +137,7 @@ class PagePdfSlicerTest {
             FakePdfSliceStore store = new FakePdfSliceStore();
             try (PDDocument source = PdfFixtures.documentWithPages("1", "2", "3", "4", "5", "6")) {
                 List<PdfSliceArtifact> slices = new PagePdfSlicer(store)
-                        .slice(source, PdfSliceParams.fixedPages(5, 1), MEMBER_ID, PREVIEW_ID);
+                        .slice(source, PdfSliceParams.fixedPages(5, 1, 4_718_592L), MEMBER_ID, PREVIEW_ID);
 
                 assertThat(slices).extracting(PdfSliceArtifact::pageStart, PdfSliceArtifact::pageEnd)
                         .containsExactly(tuple(1, 5), tuple(5, 6));
@@ -231,7 +231,7 @@ class PagePdfSlicerTest {
 
                 // when
                 List<PdfSliceArtifact> slices = new PagePdfSlicer(store, rasterizer)
-                        .slice(source, PdfSliceParams.fixedPages(2, 0), MEMBER_ID, PREVIEW_ID);
+                        .slice(source, PdfSliceParams.fixedPages(2, 0, 4_718_592L), MEMBER_ID, PREVIEW_ID);
 
                 // then — 초과 창만 줄어들고, 저장 바이트와 pdfByteSize 가 일치하며 페이지 수는 유지된다
                 assertThat(slices).hasSize(2);
