@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -104,6 +105,15 @@ public class FilterWorker {
     private void filter(TaskEnvelope envelope, GenerationBatch batch) {
         GenerationChunk chunk = chunks.findById(batch.chunkId())
                 .orElseThrow(() -> new IllegalStateException("묶음의 청크가 없음: " + batch.chunkId()));
+        // 잡이 진행 중이 아니면 필터 LLM 을 부르기 전에 재전달 없이 묶음 실패(DEV-697)
+        Optional<QuizGenerationJob> found = jobRepository.findById(batch.jobId());
+        String stop = QueueJobGuard.stopReason(found, batch.jobId());
+        if (stop != null) {
+            log.warn("묶음 필터 중단 — {} [chunk={}, batch={}]", stop, chunk.seq(), batch.batchIndex());
+            GenerateWorker.failBatch(batch, stop, chunkCompletion, fileCompletion, batches, transaction, metrics);
+            return;
+        }
+        QuizGenerationJob job = found.get();
         Integer keepPerConcept = settings.options().keepPerConcept();
         StagedChunkRunner.FilteredBatch filtered;
         try {
@@ -124,8 +134,6 @@ public class FilterWorker {
         List<GeneratedQuiz> kept = StagedChunkRunner.keptQuizzes(filtered.quizzes(), filtered.verdicts(), keepPerConcept);
         List<Quiz> quizzes = toQuizzes(batch, chunk, kept);
         Instant now = Instant.now();
-        QuizGenerationJob job = jobRepository.findById(batch.jobId())
-                .orElseThrow(() -> new IllegalStateException("잡이 없음: " + batch.jobId()));
         String folderId = job.getFolderId();
         Published published = transaction.execute(status -> {
             if (!batches.markDone(batch.id(), QueueJson.write(filtered.verdicts()), quizzes.size())) {

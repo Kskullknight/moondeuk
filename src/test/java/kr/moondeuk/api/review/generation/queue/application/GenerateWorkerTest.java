@@ -75,7 +75,7 @@ class GenerateWorkerTest extends AbstractPersistenceTest {
         em.clear();
         QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
                 GenerationQueues.GENERATE, new QueueProperties.Spec("", 4, Duration.ofSeconds(240), 3)));
-        worker = new GenerateWorker(batches, chunks, QueueTestSupport.stages(llmClient).runner(),
+        worker = new GenerateWorker(batches, chunks, jobRepository, QueueTestSupport.stages(llmClient).runner(),
                 QueueTestSupport.settings(), new ChunkCompletion(chunkings, chunks), fileCompletion, queue, properties,
                 transactionManager, new QueueMetrics(registry));
     }
@@ -143,6 +143,43 @@ class GenerateWorkerTest extends AbstractPersistenceTest {
             assertThat(chunk.batchesFailed()).isEqualTo(1);
             assertThat(queue.pending(GenerationQueues.FILTER)).isEmpty();
             verify(fileCompletion).complete(job.getId(), "file-1");
+        }
+
+        @Test
+        void 잡_행이_없으면_LLM_을_부르지_않고_첫_수신에_묶음을_실패시킨다() {
+            // given
+            jobRepository.deleteById(job.getId());
+            em.flush();
+            em.clear();
+
+            // when
+            worker.handle(envelope(1));
+
+            // then
+            assertThat(llmClient.structuredPrompts).isEmpty();
+            assertThat(batches.findById("b-1").orElseThrow().status()).isEqualTo(GenerationBatch.Status.FAILED);
+            assertThat(chunks.findById("ch-1").orElseThrow().status()).isEqualTo(GenerationChunk.Status.FAILED);
+            assertThat(queue.pending(GenerationQueues.FILTER)).isEmpty();
+            verify(fileCompletion).complete(job.getId(), "file-1");
+        }
+
+        @Test
+        void 잡이_진행_중이_아니면_LLM_을_부르지_않고_첫_수신에_묶음을_실패시킨다() {
+            // given
+            job.fail("다른 파일이 먼저 끝나 잡이 실패로 끝남");
+            jobRepository.save(job);
+            em.flush();
+            em.clear();
+
+            // when
+            worker.handle(envelope(1));
+
+            // then
+            assertThat(llmClient.structuredPrompts).isEmpty();
+            GenerationBatch batch = batches.findById("b-1").orElseThrow();
+            assertThat(batch.status()).isEqualTo(GenerationBatch.Status.FAILED);
+            assertThat(batch.errorMessage()).isEqualTo("잡이 진행 중이 아님: " + job.getId() + " (FAILED)");
+            assertThat(queue.pending(GenerationQueues.FILTER)).isEmpty();
         }
     }
 }

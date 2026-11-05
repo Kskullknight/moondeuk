@@ -5,12 +5,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -24,6 +26,7 @@ import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.application.staged.StagedSourceText;
 import kr.moondeuk.api.review.generation.application.staged.TranscribeStage;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
+import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.exception.S3DownloadException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceArtifact;
@@ -31,6 +34,7 @@ import kr.moondeuk.api.review.generation.queue.domain.GenerationChunking;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationWindow;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationWindowRepository;
+import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.InMemoryTaskQueue;
 import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
@@ -55,6 +59,7 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
     final StagedSourceText sourceText = mock(StagedSourceText.class);
     final TranscribeStage transcribeStage = mock(TranscribeStage.class);
     final FileCompletion fileCompletion = mock(FileCompletion.class);
+    final QuizGenerationJobRepository jobRepository = mock(QuizGenerationJobRepository.class);
     final InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
     PrepareFileWorker worker;
 
@@ -65,9 +70,21 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
     void setUp() {
         QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
                 GenerationQueues.PREPARE_FILE, new QueueProperties.Spec("", 1, Duration.ofSeconds(600), 3)));
-        worker = new PrepareFileWorker(chunkings, windows, contents, sourceText, transcribeStage,
+        when(jobRepository.findById("job-1")).thenReturn(Optional.of(job(true)));
+        worker = new PrepareFileWorker(chunkings, windows, jobRepository, contents, sourceText, transcribeStage,
                 QueueTestSupport.settings(), fileCompletion, queue, properties, transactionManager);
         chunkings.insert(GenerationChunking.preparing("c-1", "job-1", "file-1"));
+    }
+
+    private static QuizGenerationJob job(boolean running) {
+        QuizGenerationJob job = QuizGenerationJob.start("member-1", "1주차",
+                List.of(new QuizGenerationJob.JobFile("file-1", "a.pdf", 1)));
+        job.useQueuePipeline();
+        job.run();
+        if (!running) {
+            job.fail("다른 파일이 먼저 끝나 잡이 실패로 끝남");
+        }
+        return job;
     }
 
     private static TaskEnvelope envelope(int receiveCount) {
@@ -135,6 +152,39 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
 
             // then
             verify(fileCompletion).fail("job-1", "file-1", QuizGenerationFailureCode.PDF_PROCESSING_FAILED, "창이 한도 초과");
+            assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).isEmpty();
+        }
+
+        @Test
+        void 잡_행이_없으면_자르지_않고_첫_수신에_파일을_실패시킨다() {
+            // given
+            contents.save(PDF);
+            when(sourceText.transcribes(any())).thenReturn(true);
+            when(jobRepository.findById("job-1")).thenReturn(Optional.empty());
+
+            // when
+            worker.handle(envelope(1));
+
+            // then
+            verify(transcribeStage, never()).sliceWindows(any(), any());
+            verify(fileCompletion).fail("job-1", "file-1", QuizGenerationFailureCode.UNKNOWN, "잡이 없음: job-1");
+            assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).isEmpty();
+        }
+
+        @Test
+        void 잡이_진행_중이_아니면_자르지_않고_첫_수신에_파일을_실패시킨다() {
+            // given
+            contents.save(PDF);
+            when(sourceText.transcribes(any())).thenReturn(true);
+            when(jobRepository.findById("job-1")).thenReturn(Optional.of(job(false)));
+
+            // when
+            worker.handle(envelope(1));
+
+            // then
+            verify(transcribeStage, never()).sliceWindows(any(), any());
+            verify(fileCompletion).fail("job-1", "file-1", QuizGenerationFailureCode.UNKNOWN,
+                    "잡이 진행 중이 아님: job-1 (FAILED)");
             assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).isEmpty();
         }
     }

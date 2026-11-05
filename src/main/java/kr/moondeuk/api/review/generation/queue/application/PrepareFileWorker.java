@@ -21,6 +21,7 @@ import kr.moondeuk.api.review.generation.queue.domain.GenerationChunking;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationWindow;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationWindowRepository;
+import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskQueue;
@@ -38,6 +39,7 @@ public class PrepareFileWorker {
 
     private final GenerationChunkingRepository chunkings;
     private final GenerationWindowRepository windows;
+    private final QuizGenerationJobRepository jobRepository;
     private final ContentRepository contents;
     private final StagedSourceText sourceText;
     private final TranscribeStage transcribeStage;
@@ -48,11 +50,13 @@ public class PrepareFileWorker {
     private final TransactionTemplate transaction;
 
     public PrepareFileWorker(GenerationChunkingRepository chunkings, GenerationWindowRepository windows,
-                             ContentRepository contents, StagedSourceText sourceText, TranscribeStage transcribeStage,
+                             QuizGenerationJobRepository jobRepository, ContentRepository contents,
+                             StagedSourceText sourceText, TranscribeStage transcribeStage,
                              StagedSettings settings, FileCompletion fileCompletion, TaskQueue taskQueue,
                              QueueProperties properties, PlatformTransactionManager transactionManager) {
         this.chunkings = chunkings;
         this.windows = windows;
+        this.jobRepository = jobRepository;
         this.contents = contents;
         this.sourceText = sourceText;
         this.transcribeStage = transcribeStage;
@@ -83,6 +87,13 @@ public class PrepareFileWorker {
     }
 
     private void prepare(TaskEnvelope envelope, GenerationChunking chunking) {
+        // 잡이 진행 중이 아니면 자르기·전사를 시작하기 전에 바로 파일 실패(DEV-697)
+        String stop = QueueJobGuard.stopReason(jobRepository.findById(chunking.jobId()), chunking.jobId());
+        if (stop != null) {
+            log.warn("큐 파일 준비 중단 — {} [file={}]", stop, chunking.fileId());
+            fileCompletion.fail(chunking.jobId(), chunking.fileId(), QuizGenerationFailureCode.UNKNOWN, stop);
+            return;
+        }
         try {
             Content content = contents.findById(chunking.fileId())
                     .orElseThrow(() -> new ContentNotFoundException(chunking.fileId()));

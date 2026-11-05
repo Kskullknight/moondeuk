@@ -14,6 +14,7 @@ import kr.moondeuk.api.review.generation.queue.domain.GenerationBatch;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationChunk;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationBatchRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
+import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskQueue;
@@ -28,6 +29,7 @@ public class GenerateWorker {
 
     private final GenerationBatchRepository batches;
     private final GenerationChunkRepository chunks;
+    private final QuizGenerationJobRepository jobRepository;
     private final StagedChunkRunner runner;
     private final StagedSettings settings;
     private final ChunkCompletion chunkCompletion;
@@ -37,12 +39,14 @@ public class GenerateWorker {
     private final TransactionTemplate transaction;
     private final QueueMetrics metrics;
 
-    public GenerateWorker(GenerationBatchRepository batches, GenerationChunkRepository chunks, StagedChunkRunner runner,
+    public GenerateWorker(GenerationBatchRepository batches, GenerationChunkRepository chunks,
+                          QuizGenerationJobRepository jobRepository, StagedChunkRunner runner,
                           StagedSettings settings, ChunkCompletion chunkCompletion, FileCompletion fileCompletion,
                           TaskQueue taskQueue, QueueProperties properties, PlatformTransactionManager transactionManager,
                           QueueMetrics metrics) {
         this.batches = batches;
         this.chunks = chunks;
+        this.jobRepository = jobRepository;
         this.runner = runner;
         this.settings = settings;
         this.chunkCompletion = chunkCompletion;
@@ -71,6 +75,13 @@ public class GenerateWorker {
     private void generate(TaskEnvelope envelope, GenerationBatch batch) {
         GenerationChunk chunk = chunks.findById(batch.chunkId())
                 .orElseThrow(() -> new IllegalStateException("묶음의 청크가 없음: " + batch.chunkId()));
+        // 잡이 진행 중이 아니면 생성 LLM 을 부르기 전에 재전달 없이 묶음 실패(DEV-697)
+        String stop = QueueJobGuard.stopReason(jobRepository.findById(batch.jobId()), batch.jobId());
+        if (stop != null) {
+            log.warn("묶음 생성 중단 — {} [chunk={}, batch={}]", stop, chunk.seq(), batch.batchIndex());
+            failBatch(batch, stop, chunkCompletion, fileCompletion, batches, transaction, metrics);
+            return;
+        }
         StagedChunkRunner.GeneratedBatch generated;
         try {
             StagedTrack track = StagedTrack.ofStored(settings, chunk.knowledgeType());

@@ -243,5 +243,43 @@ class ConceptWorkerTest extends AbstractPersistenceTest {
             assertThat(chunkings.find(job.getId(), "file-1").orElseThrow().chunksDone()).isEqualTo(1);
             verify(fileCompletion).complete(job.getId(), "file-1");
         }
+
+        @Test
+        void 잡_행이_없으면_LLM_을_부르지_않고_첫_수신에_개념_단계_실패로_끝낸다() {
+            // given
+            jobRepository.deleteById(job.getId());
+            em.flush();
+            em.clear();
+
+            // when
+            worker(true).handle(envelope(job.getId(), 1));
+
+            // then
+            assertThat(llmClient.structuredPrompts).isEmpty();
+            GenerationChunk chunk = chunks.findById("ch-1").orElseThrow();
+            assertThat(chunk.status()).isEqualTo(GenerationChunk.Status.FAILED);
+            assertThat(chunk.stage()).isEqualTo("concept");
+            assertThat(chunkings.find(job.getId(), "file-1").orElseThrow().chunksDone()).isEqualTo(1);
+            verify(fileCompletion).complete(job.getId(), "file-1");
+        }
+
+        @Test
+        void 잡이_진행_중이_아니면_LLM_을_부르지_않고_첫_수신에_개념_단계_실패로_끝낸다() {
+            // given
+            job.fail("다른 파일이 먼저 끝나 잡이 실패로 끝남");
+            jobRepository.save(job);
+            em.flush();
+            em.clear();
+
+            // when
+            worker(true).handle(envelope(job.getId(), 1));
+
+            // then
+            assertThat(llmClient.structuredPrompts).isEmpty();
+            GenerationChunk chunk = chunks.findById("ch-1").orElseThrow();
+            assertThat(chunk.status()).isEqualTo(GenerationChunk.Status.FAILED);
+            assertThat(chunk.errorMessage()).isEqualTo("잡이 진행 중이 아님: " + job.getId() + " (FAILED)");
+            verify(fileCompletion).complete(job.getId(), "file-1");
+        }
     }
 }

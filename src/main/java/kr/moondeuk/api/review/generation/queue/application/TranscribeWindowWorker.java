@@ -11,6 +11,7 @@ import kr.moondeuk.api.review.generation.queue.domain.GenerationChunking;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationWindow;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationWindowRepository;
+import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskQueue;
@@ -27,6 +28,7 @@ public class TranscribeWindowWorker {
 
     private final GenerationChunkingRepository chunkings;
     private final GenerationWindowRepository windows;
+    private final QuizGenerationJobRepository jobRepository;
     private final TranscribeStage transcribeStage;
     private final StagedSettings settings;
     private final TaskQueue taskQueue;
@@ -35,11 +37,13 @@ public class TranscribeWindowWorker {
     private final QueueMetrics metrics;
 
     public TranscribeWindowWorker(GenerationChunkingRepository chunkings, GenerationWindowRepository windows,
-                                  TranscribeStage transcribeStage, StagedSettings settings, TaskQueue taskQueue,
+                                  QuizGenerationJobRepository jobRepository, TranscribeStage transcribeStage,
+                                  StagedSettings settings, TaskQueue taskQueue,
                                   QueueProperties properties, PlatformTransactionManager transactionManager,
                                   QueueMetrics metrics) {
         this.chunkings = chunkings;
         this.windows = windows;
+        this.jobRepository = jobRepository;
         this.transcribeStage = transcribeStage;
         this.settings = settings;
         this.taskQueue = taskQueue;
@@ -71,6 +75,13 @@ public class TranscribeWindowWorker {
     }
 
     private void transcribe(TaskEnvelope envelope, GenerationWindow window) {
+        // 잡이 진행 중이 아니면 전사 LLM 을 부르기 전에 빈 창으로 넘긴다(DEV-697)
+        String stop = QueueJobGuard.stopReason(jobRepository.findById(window.jobId()), window.jobId());
+        if (stop != null) {
+            log.warn("창 전사 중단 — {} [window={}]", stop, window.windowIndex());
+            markFailed(window, stop);
+            return;
+        }
         TranscribeStage.WindowTranscript transcript;
         try {
             transcript = transcribeStage.transcribeWindow(

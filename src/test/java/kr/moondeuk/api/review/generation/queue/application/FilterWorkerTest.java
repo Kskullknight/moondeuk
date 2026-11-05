@@ -240,5 +240,44 @@ class FilterWorkerTest extends AbstractPersistenceTest {
             assertThat(batches.findById("b-1").orElseThrow().status()).isEqualTo(GenerationBatch.Status.GENERATED);
             verify(fileCompletion, never()).complete(job.getId(), "file-1");
         }
+
+        @Test
+        void 잡_행이_없으면_LLM_을_부르지_않고_첫_수신에_묶음을_실패시킨다() {
+            // given
+            batches.markGenerated("b-1", QueueJson.write(List.of(GOOD)), 0);
+            jobRepository.deleteById(job.getId());
+            em.flush();
+            em.clear();
+
+            // when
+            worker.handle(envelope(1));
+
+            // then
+            assertThat(llmClient.structuredPrompts).isEmpty();
+            assertThat(folderQuizzes()).isEmpty();
+            assertThat(batches.findById("b-1").orElseThrow().status()).isEqualTo(GenerationBatch.Status.FAILED);
+            verify(fileCompletion).complete(job.getId(), "file-1");
+        }
+
+        @Test
+        void 잡이_진행_중이_아니면_LLM_을_부르지_않고_첫_수신에_묶음을_실패시킨다() {
+            // given
+            batches.markGenerated("b-1", QueueJson.write(List.of(GOOD)), 0);
+            String folderId = job.getFolderId();
+            job.fail("다른 파일이 먼저 끝나 잡이 실패로 끝남");
+            jobRepository.save(job);
+            em.flush();
+            em.clear();
+
+            // when
+            worker.handle(envelope(1));
+
+            // then
+            assertThat(llmClient.structuredPrompts).isEmpty();
+            assertThat(folderRepository.findById(folderId).orElseThrow().getQuizzes()).isEmpty();
+            GenerationBatch batch = batches.findById("b-1").orElseThrow();
+            assertThat(batch.status()).isEqualTo(GenerationBatch.Status.FAILED);
+            assertThat(batch.errorMessage()).isEqualTo("잡이 진행 중이 아님: " + job.getId() + " (FAILED)");
+        }
     }
 }

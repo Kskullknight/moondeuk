@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.generation.queue.application;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -103,11 +104,20 @@ public class ConceptWorker {
     }
 
     private void extract(TaskEnvelope envelope, GenerationChunk chunk) {
+        // 잡이 진행 중이 아니면 분류·개념 LLM 을 부르기 전에 재전달 없이 실패로 끝낸다(DEV-697)
+        Optional<QuizGenerationJob> job = jobRepository.findById(chunk.jobId());
+        String stop = QueueJobGuard.stopReason(job, chunk.jobId());
+        if (stop != null) {
+            log.warn("청크 개념 단계 중단 — {} [chunk={}]", stop, chunk.seq());
+            fail(chunk, stop);
+            return;
+        }
+        String folderId = job.get().getFolderId();
         List<Fragment> sentences = QueueJson.sentences(chunk.sentencesJson());
         try {
             StagedTrack track = route(chunk);
             if (track.knowledgeType() == KnowledgeType.VOCAB) {
-                vocab(chunk, sentences, track);
+                vocab(chunk, folderId, sentences, track);
                 return;
             }
             ConceptStage.Result result = conceptStage.run(chunk.text(), track.prompts(), settings.models().concept(),
@@ -120,20 +130,24 @@ public class ConceptWorker {
                         track.knowledgeTypeName(), track.reason()));
                 return;
             }
-            conceptualize(chunk, topic, result.learningGoal(), track);
+            conceptualize(chunk, folderId, topic, result.learningGoal(), track);
         } catch (RuntimeException e) {
             if (!QueueFailures.isPermanent(e, envelope, maxReceive)) {
                 throw e;
             }
             log.warn("청크 개념 단계 실패 [chunk={}]", chunk.seq(), e);
-            finish(chunk, () -> {
-                boolean failed = chunks.markFailed(chunk.id(), "concept", FileCompletion.messageOf(e));
-                if (failed) {
-                    metrics.unitFailed("chunk");
-                }
-                return failed;
-            });
+            fail(chunk, FileCompletion.messageOf(e));
         }
+    }
+
+    private void fail(GenerationChunk chunk, String message) {
+        finish(chunk, () -> {
+            boolean failed = chunks.markFailed(chunk.id(), "concept", message);
+            if (failed) {
+                metrics.unitFailed("chunk");
+            }
+            return failed;
+        });
     }
 
     private StagedTrack route(GenerationChunk chunk) {
@@ -145,9 +159,8 @@ public class ConceptWorker {
         return StagedTrack.of(settings, route.knowledgeType(), route.reason());
     }
 
-    private void conceptualize(GenerationChunk chunk, StagedGeneration.Topic topic, String learningGoal,
-                               StagedTrack track) {
-        String folderId = folderIdOf(chunk);
+    private void conceptualize(GenerationChunk chunk, String folderId, StagedGeneration.Topic topic,
+                               String learningGoal, StagedTrack track) {
         List<GenerationBatch> rows = new ArrayList<>();
         List<StagedGeneration.TopicConcept> topicConcepts = topic.concepts();
         for (int from = 0; from < topicConcepts.size(); from += BATCH_CONCEPTS) {
@@ -178,7 +191,7 @@ public class ConceptWorker {
     }
 
     // 단어장 — 개념·생성·필터 없이 단어 항목만 남긴다. 단어 항목이 없으면 건너뜀, 폴백 개념 호출이 실패했으면 던져 재전달
-    private void vocab(GenerationChunk chunk, List<Fragment> sentences, StagedTrack track) {
+    private void vocab(GenerationChunk chunk, String folderId, List<Fragment> sentences, StagedTrack track) {
         ChunkOutcome outcome = runner.vocab(chunk.seq(), chunk.text(), sentences, track.prompts(), settings.models(),
                 track.reason());
         if (outcome.status() == ChunkStatus.FAILED) {
@@ -192,7 +205,6 @@ public class ConceptWorker {
                     track.reason()));
             return;
         }
-        String folderId = folderIdOf(chunk);
         finish(chunk, () -> {
             if (!chunks.markVocab(chunk.id(), title, outcome.learningGoal(), QueueJson.write(outcome.vocab()),
                     track.reason())) {
@@ -221,11 +233,6 @@ public class ConceptWorker {
                 publish(GenerationQueues.FILTER, batch);
             }
         }
-    }
-
-    private String folderIdOf(GenerationChunk chunk) {
-        return jobRepository.findById(chunk.jobId()).map(QuizGenerationJob::getFolderId)
-                .orElseThrow(() -> new IllegalStateException("잡이 없음: " + chunk.jobId()));
     }
 
     private void publish(String queue, GenerationBatch batch) {
