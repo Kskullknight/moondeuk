@@ -19,6 +19,7 @@ import kr.moondeuk.api.review.generation.exception.OpenAiApiException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSchemas;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
+import kr.moondeuk.api.review.generation.infrastructure.S3.S3DocumentUrlSigner;
 import kr.moondeuk.api.review.generation.infrastructure.ai.GenerationRetry;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmSpanMetadata;
 import kr.moondeuk.api.review.generation.infrastructure.ai.QuizPromptProvider;
@@ -43,7 +44,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 // OpenAI Responses API 호출 — 요청 모양·응답 파싱·오류 매핑·스팬 계측을 로컬 HttpServer 스텁으로 검증한다
@@ -78,6 +82,9 @@ class OpenAiLlmClientTest {
             .get("test");
     private final QuizPromptProvider promptProvider = mock(QuizPromptProvider.class);
     private final S3ContentReader s3ContentReader = mock(S3ContentReader.class);
+    // 문서 서명 URL — 기본은 꺼짐(빈 값)이라 기존 base64 첨부 검증이 그대로 돈다. 서명 경로 테스트만 값을 넣는다
+    private final AtomicReference<String> signedUrl = new AtomicReference<>();
+    private final S3DocumentUrlSigner documentUrlSigner = url -> java.util.Optional.ofNullable(signedUrl.get());
 
     @BeforeAll
     static void startServer() throws Exception {
@@ -176,7 +183,7 @@ class OpenAiLlmClientTest {
         OpenAiProperties properties = new OpenAiProperties(apiKey, baseUrl, Duration.ofSeconds(5),
                 Duration.ofSeconds(5), 16384, reasoningEffort, null);
         return new OpenAiLlmClient(OpenAiTestRestClients.create(properties), properties,
-                promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, captureContent, LIMITS, retry);
+                promptProvider, s3ContentReader, documentUrlSigner, tracer, LANGSMITH_METADATA, captureContent, LIMITS, retry);
     }
 
     private OpenAiLlmClient client() {
@@ -540,6 +547,30 @@ class OpenAiLlmClientTest {
         SpanData span = span();
         assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.document_name"))).isEqualTo("doc a.pdf");
         assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.document_size_bytes"))).isEqualTo((long) PDF.length);
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.document_delivery"))).isEqualTo("base64");
+    }
+
+    @Test
+    void 전사는_서명_URL이_있으면_file_url로_첨부하고_S3에서_내려받지_않는다() throws Exception {
+        // given — 2026-11-05: base64 로 실으면 조각이 원본·base64·요청 JSON 으로 힙에 4~5배 오른다
+        String signed = "https://bucket.s3.ap-northeast-2.amazonaws.com/member/m1/slices/doc%20a.pdf?X-Amz-Signature=abc";
+        signedUrl.set(signed);
+        responseBody.set(completed("{\"pages\":[{\"state\":\"SUCCESS\",\"content\":\"전사된 텍스트\"}]}", 55, 16, 0));
+
+        // when
+        String text = client().transcribeDocument("openai:gpt-6-luna", SLICE_URL, "sys", "usr", 4096);
+
+        // then
+        assertThat(text).isEqualTo("<<<PAGE>>>\n전사된 텍스트");
+        JsonNode file = body().get("input").get(1).get("content").get(0);
+        assertThat(file.get("type").asText()).isEqualTo("input_file");
+        assertThat(file.get("file_url").asText()).isEqualTo(signed);
+        assertThat(file.has("file_data")).isFalse();
+        verify(s3ContentReader, never()).download(anyString());
+        SpanData span = span();
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.document_name"))).isEqualTo("doc a.pdf");
+        assertThat(span.getAttributes().get(AttributeKey.stringKey("langsmith.metadata.document_delivery"))).isEqualTo("url");
+        assertThat(span.getAttributes().get(AttributeKey.longKey("langsmith.metadata.document_size_bytes"))).isNull();
     }
 
     @Test
@@ -681,7 +712,7 @@ class OpenAiLlmClientTest {
         OpenAiProperties properties = new OpenAiProperties("test-key", slowBase, Duration.ofSeconds(5),
                 Duration.ofMillis(300), 16384, "low", null);
         return new OpenAiLlmClient(OpenAiTestRestClients.create(properties), properties,
-                promptProvider, s3ContentReader, tracer, LANGSMITH_METADATA, false, LIMITS, retry);
+                promptProvider, s3ContentReader, documentUrlSigner, tracer, LANGSMITH_METADATA, false, LIMITS, retry);
     }
 
     private static String chainOf(Throwable thrown) {
