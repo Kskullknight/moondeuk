@@ -20,6 +20,11 @@ import kr.moondeuk.api.review.quiz.repository.FolderProgressReaderImpl;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepositoryImpl;
 import kr.moondeuk.api.review.report.repository.FolderReportRepositoryImpl;
 import kr.moondeuk.api.review.report.repository.ReportFreeTrialRepositoryImpl;
+import kr.moondeuk.api.league.repository.LeagueRepositoryImpl;
+import kr.moondeuk.api.league.repository.LeagueParticipantRepositoryImpl;
+import kr.moondeuk.api.league.repository.LeagueAttemptRepositoryImpl;
+import kr.moondeuk.api.league.repository.LeagueFolderReaderImpl;
+import kr.moondeuk.api.league.repository.LeagueImportRepositoryImpl;
 import kr.moondeuk.api.review.reviewcard.repository.QuizReviewAccessReaderImpl;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepositoryImpl;
 import kr.moondeuk.api.review.reviewcard.repository.TodayReviewReaderImpl;
@@ -70,7 +75,12 @@ import org.springframework.context.annotation.Import;
         TopicRepositoryImpl.class,
         ConceptRepositoryImpl.class,
         FolderReportRepositoryImpl.class,
-        ReportFreeTrialRepositoryImpl.class
+        ReportFreeTrialRepositoryImpl.class,
+        LeagueRepositoryImpl.class,
+        LeagueParticipantRepositoryImpl.class,
+        LeagueAttemptRepositoryImpl.class,
+        LeagueFolderReaderImpl.class,
+        LeagueImportRepositoryImpl.class
 })
 public abstract class AbstractPersistenceTest extends AbstractIntegrationTest {
 }

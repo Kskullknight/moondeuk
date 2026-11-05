@@ -20,11 +20,12 @@ public interface QuizFolderJpaRepository extends JpaRepository<QuizFolderJpaEnti
     List<QuizFolderJpaEntity> findAllByMemberId(@Param("memberId") String memberId);
 
 
-    // 목록 화면용 — 퀴즈 컬렉션을 fetch join으로 함께 로드해 N+1을 피한다
+    // 목록 화면용 — 퀴즈 컬렉션을 fetch join으로 함께 로드해 N+1을 피한다. 리그 문제집(LEAGUE)은 숨긴다(리그 v3)
     @Query("""
             SELECT DISTINCT f FROM QuizFolderJpaEntity f
             LEFT JOIN FETCH f.quizzes
             WHERE f.memberId = :memberId AND f.deleted = false
+              AND f.purpose = kr.moondeuk.api.review.quiz.domain.QuizFolderPurpose.NORMAL
             ORDER BY f.updatedAt DESC
             """)
     List<QuizFolderJpaEntity> findAllActiveByMemberId(@Param("memberId") String memberId);

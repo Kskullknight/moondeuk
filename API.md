@@ -2001,6 +2001,201 @@ API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, A
 
 ---
 
+### 3.10 리그 (Leagues)
+
+같은 문제집(리그 문제집)을 여러 회원이 리그 기간 동안 풀어 **정답률 → 총 풀이 시간**으로 겨룬다 (DEV-668, **v2 2026-10-26 · v3·v3.1 2026-10-27**). 하루 배정은 없다 — 시작(`startsAt`)과 함께 전체 문제가 열리고 종료(`endsAt`, 배타) 전까지 언제든 이어서 푼다. 운영 리그는 KST 자정 경계(시작일 00:00 ~ 종료일 다음 날 00:00), **사용자 리그는 분 단위 시각**(v3.1 — 예약 시작 또는 바로 시작). 한 문제는 리그당 회원마다 **한 번만** 푼다. 채점은 **서버**가 하며 복습 주기(FSRS)·`review_log`·리포트는 건드리지 않는다.
+
+**리그 종류 (v3)**: **운영 리그**(`official=true`, 관리자 API 로 운영 폴더를 골라 개설 — 앱 "문득 리그") / **사용자 리그**(`official=false`, 회원이 새 자료로 퀴즈를 생성하며 개설 — 앱 "모두의 리그"). 사용자 리그의 참가 방식은 `PUBLIC`(목록 공개) / `CODE`(초대 코드로만 보고 참가). 초대 코드는 대문자·숫자 6자리(0·O·1·I 제외), 사용자 리그(PUBLIC·CODE)마다 발급, 전역 유일 — PUBLIC 리그도 코드로 참가할 수 있다.
+
+**리그 문제집 (v3)**: 사용자 리그 출제용으로 생성된 폴더. 개설자 소유지만 개설자의 문제집 목록·폴더 상세·퀴즈 조회/수정/삭제·복습 큐(오늘의 복습·연습)·잠금화면·시험·리포트 어디에도 나오지 않는다(소유자 API 는 **없는 폴더처럼 404**). 복습 카드도 없다. 리그가 **취소되면 일반 문제집**이 되고 그때 복습 카드가 생긴다(즉시 due). 문제 수 설정·최소 문제 수 없음 — 생성된 활성 문제 전부 출제(운영 리그 개설의 10개 검사는 유지).
+
+**상태 (v3·v3.1)**: `PREPARING`(사용자 리그 생성 중) → 생성 성공 시 시각으로 `UPCOMING`·`RUNNING`·`ENDED`, 생성 실패 시 `CANCELED`. 개설자가 시작 전에 취소해도 `CANCELED`.
+- **예약 시작**: 생성 성공 시각이 이미 `startsAt` 이후면 `CANCELED`(폴더는 일반 문제집으로). `PREPARING` 인 채로 `startsAt` 이 지나면 조회 시 `CANCELED` 로 본다.
+- **바로 시작(`startNow`, v3.1)**: 생성 성공 시각이 `startsAt` 으로 확정되고 READY → 곧바로 `RUNNING`. 성공 시각이 `endsAt − 1시간` 이후면 `CANCELED`(폴더는 일반 문제집으로). `PREPARING` 인 채로 `endsAt − 1시간` 이 지나면 조회 시 `CANCELED`.
+
+**참가 (v3.1)**: 운영 리그는 시작 전(UPCOMING)에만. **사용자 리그는 PREPARING·UPCOMING·RUNNING** 에 참가할 수 있다(PUBLIC 은 id·코드, CODE 는 코드로만). 늦게 참가해도 남은 기간에 전체 문제를 풀고 정답률 분모는 전체 문제 수 그대로.
+
+> **앱 규칙**: 리그 문항은 **앱의 리그 세션(목록 탭 → 랭킹 → "이어서 풀기")에서만** 푼다. 회독 세션·잠금화면에는 끼워 넣지 않고 내 문제 풀이 제한도 없다. **풀이 시간은 앱이 측정**(문제 표시 → 보기 선택, ms)해 `elapsedMs` 로 보낸다. **문항당 제한 시간은 10초** — 넘기거나 도중에 앱을 나가면 오답이다. 리그 진행도는 서버가 정본이며, 리그 문항을 `attempt`/`complete` 로 보내면 403 이다.
+
+**순위 규칙**: 정답률 내림차순 → 총 풀이 시간 오름차순 → 참가 시각 오름차순. **정답률 = 맞힌 수 ÷ 전체 문제 수**(폴더 활성 문항 수, 안 푼 문제 = 오답). 실시간(하루 경계 없음). `myTopPercent = ceil(rank × 100 / 참가자 수)`(최소 1), 참가자 2명 미만·미참가면 `null`. 정답은 **채점 응답에서만** 내려준다(남은 문제 응답에 `answer` 없음).
+
+공통 에러 코드 (ProblemDetail `code`)
+
+| 상태 | code | 상황 |
+|---|---|---|
+| 400 | `LEAGUE_INVALID_TITLE` | (v3 개설) 제목이 trim 후 1~200자가 아님 |
+| 400 | `LEAGUE_INVALID_PERIOD` | (v3.1 개설, 분 단위로 버린 값으로 검사) 예약 시작: `startsAt` 이 now 이하·now+30일 초과, `endsAt − startsAt` 이 1시간 미만·14일 초과, `startsAt` 누락 / 바로 시작: `endsAt` 이 now+1시간 미만·now+14일 초과 / `endsAt` 누락 |
+| 400 | `LEAGUE_INVALID_NICKNAME` | 닉네임이 trim 후 1~30자가 아님 |
+| 400 | `LEAGUE_INVALID_ELAPSED` | `elapsedMs` 가 없거나 0 미만 (10000 초과는 거부하지 않고 10000 으로 저장·오답 처리) |
+| 403 | `LEAGUE_NOT_PARTICIPANT` | 참가자만 남은 문제 조회·채점·퀴즈 가져가기 가능 |
+| 403 | `LEAGUE_NOT_CREATOR` | (v3) 개설자가 아닌 회원의 리그 취소(운영 리그는 회원 API 로 취소 불가) |
+| 404 | `LEAGUE_NOT_FOUND` | 리그 없음 · CANCELED 리그를 개설자 아닌 회원이 조회 · CODE 리그에 id 로 참가 |
+| 404 | `LEAGUE_INVITE_NOT_FOUND` | (v3) 없는 초대 코드, 또는 CANCELED·ENDED 리그의 코드 |
+| 404 | `LEAGUE_QUIZ_NOT_IN_LEAGUE` | 리그 폴더의 활성 문항이 아님(없는 id·삭제·비활성) |
+| 409 | `LEAGUE_ALREADY_STARTED` | 이미 시작한 운영 리그·끝난 리그에 참가 시도(사용자 리그는 진행 중 참가 가능) · 시작한 리그 취소 |
+| 409 | `LEAGUE_CREATE_LIMIT` | (v3) 내가 연 리그 중 PREPARING·UPCOMING·RUNNING 이 이미 3개(`limit` 속성) |
+| 409 | `LEAGUE_NOT_ENDED` | (v3) 끝나지 않은 리그에서 퀴즈 가져가기 |
+| 409 | `LEAGUE_IMPORT_EXPIRED` | (v3) 종료 후 30일이 지난 리그에서 퀴즈 가져가기 |
+| 409 | `LEAGUE_ALREADY_JOINED` | 이미 참가 |
+| 409 | `LEAGUE_NICKNAME_TAKEN` | 리그 내 닉네임 중복(대소문자 무시) |
+| 409 | `LEAGUE_NOT_RUNNING` | 진행 중이 아닌 리그에 채점 |
+| 409 | `LEAGUE_QUIZ_ALREADY_ANSWERED` | 같은 문항 재풀이 |
+| 409 | `LEAGUE_CREATOR_CANNOT_LEAVE` | 개설자가 리그 나가기 시도(시작 전엔 리그 취소) |
+| 409 | `LEAGUE_ALREADY_ENDED` | 종료된 리그에서 나가기 |
+| 409 | `LEAGUE_ALREADY_SOLVED` | 한 문제라도 푼 참가자가 나가기 |
+
+#### GET /api/leagues
+노출 규칙(v3)에 맞는 리그 목록, 시작 오름차순.
+- 운영 리그: UPCOMING·RUNNING 전부 + 내가 참가한 ENDED(종료 후 30일 안).
+- 사용자 PUBLIC: UPCOMING·RUNNING 전부 · 내가 연 PREPARING · 내가 참가한 ENDED(30일).
+- 사용자 CODE: 내가 참가했거나 연 것만(PREPARING·UPCOMING·RUNNING, ENDED 30일).
+- CANCELED: 목록에서 제외.
+- 인증: **필요** · 성공: **200**
+
+응답 `{ "leagues": [LeagueItem] }`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| leagueId | string | 리그 ID |
+| title | string | 제목 |
+| status | `PREPARING`·`UPCOMING`·`RUNNING`·`ENDED`·`CANCELED` | 상태(파생). 목록에는 CANCELED 가 없다 |
+| startsAt / endsAt | string(ISO-8601) | 시작 / 종료(배타). 운영 리그는 KST 자정, 사용자 리그는 분 단위(바로 시작은 생성 성공 시각, 초 단위). **바로 시작 리그가 PREPARING(또는 시작 전 취소)이면 `startsAt` = null** |
+| startNow | boolean | (v3.1) 바로 시작으로 만든 리그 — 앱은 PREPARING 동안 "바로 시작"으로 표시 |
+| previewNicknames | string[] | 순위 위에서부터 참가자 닉네임 최대 3개(목록 카드 아바타 묶음). 참가자가 없으면 `[]`. 나머지 인원은 `participantCount − 길이` |
+| totalQuizzes | number | 폴더 전체 문제 수(순위 분모). PREPARING 이면 0 |
+| participantCount | number | 참가자 수(탈퇴 회원 제외) |
+| joined | boolean | 내 참가 여부 |
+| joinable | boolean | 참가 가능 상태이고 **미참가**일 때 `true` — 운영 리그는 시작 전(UPCOMING), 사용자 리그는 PREPARING·UPCOMING·**RUNNING**(v3.1) |
+| myNickname | string\|null | 내 리그 닉네임(미참가 null) |
+| solvedCount | number | 이 리그에서 내가 푼 수(미참가 0) — 앱 카드 "`solvedCount / totalQuizzes` 문제" 진행 바 |
+| correctCount | number | 내가 맞힌 수(미참가 0) |
+| totalElapsedMs | number(long) | 내 총 풀이 시간(ms, 문항당 10000 상한 합. 미참가 0) |
+| myAccuracy | number\|null | `joined` 면 `correctCount / totalQuizzes`(0~1, 기록 없으면 0.0), 미참가 null |
+| myTopPercent | number\|null | `ceil(rank × 100 / participantCount)`(최소 1). 미참가·참가자 2명 미만이면 null |
+| official | boolean | (v3) 운영 리그 여부 — 앱 "문득 리그"(true) / "모두의 리그"(false) 구분 |
+| joinMode | `PUBLIC`·`CODE` | (v3) 참가 방식. 운영 리그는 항상 PUBLIC |
+| creatorNickname | string\|null | (v3) 사용자 리그 개설자의 리그 닉네임("{닉네임}님이 연 리그"). 운영 리그 null |
+| isCreator | boolean | (v3) 내가 연 사용자 리그 |
+| inviteCode | string\|null | (v3) 사용자 리그(PUBLIC·CODE)의 **개설자·참가자에게** 초대 코드(참가 안 한 사람·운영 리그는 null) |
+| importable | boolean | (v3) 퀴즈 가져가기 가능 — 참가자 && ENDED && 종료 후 30일 이내. **기존 문제집(`folderId`)으로 연 리그의 개설자는 항상 false**(원본이 내 문제집에 있다) |
+| importDeadline | string(ISO-8601)\|null | (v3) `endsAt + 30일` — ENDED 참가자에게만(위 개설자 제외), 그 외 null |
+| importedFolderId | string\|null | (v3) 내가 이미 가져갔고 그 폴더가 살아 있으면 폴더 ID |
+
+모든 값은 **실시간**이다(하루 경계 없음). UPCOMING 리그에 참가한 상태면 기록이 없어 `solvedCount 0 · myAccuracy 0.0` 이고 `myTopPercent` 는 전원 동률(참가순)로 계산된다 — 앱은 UPCOMING 에서 정답률·상위 % 를 표시하지 않는다.
+
+#### GET /api/leagues/{leagueId}
+위 LeagueItem 필드 + `folderName`(리그 폴더 이름, PREPARING 이면 null), `myRank`(내 RankEntry — 미참가 null, `accuracy` 는 `myAccuracy` 와 같은 값), `winner`(ENDED 에서만 1위, 그 외 null). CANCELED 리그는 **개설자에게만** `status: "CANCELED"` 로 응답하고 그 외 회원에게는 404(순위표도 같다).
+- 인증: **필요** · 성공: **200** · 404 `LEAGUE_NOT_FOUND`
+
+#### POST /api/leagues (v3 — 사용자 리그 개설)
+출제 자료는 두 가지 중 하나다.
+- **새로 생성(`folder.fileIds`)**: 개설 = 퀴즈 생성 시작. 평소 생성(`POST /api/reviews`)과 **같은 경로**로 소유 검사·공정 사용·크레딧 차감·정산을 한다(프리미엄 무료). 리그는 `PREPARING` 으로 먼저 생기고, 생성 잡이 성공하면 READY(시각으로 UPCOMING…, 바로 시작은 곧바로 RUNNING), 실패하면 CANCELED(크레딧 환불은 생성 정산이 한다).
+- **기존 문제집(`folder.folderId`)**: 내 일반 문제집을 **리그 문제집으로 복사**해 생성·크레딧·대기 없이 **곧바로 READY**(예약 시작이면 UPCOMING, 바로 시작이면 즉시 RUNNING — 요청 시각이 시작 시각). 원본 문제집·복습 기록은 그대로 내 문제집에 남고, 사본은 다른 리그 문제집과 같이 개설자에게도 숨겨진다. 응답에 `jobId` 가 없다.
+
+개설자는 `nickname` 으로 **자동 첫 참가자**(혼자여도 진행).
+- 인증: **필요** · 성공: **202 Accepted**(두 경우 모두)
+
+요청
+```json
+{ "title": "토익 단어 리그", "nickname": "문득이", "joinMode": "CODE",
+  "startNow": false, "startsAt": "2026-10-27T12:30:00Z", "endsAt": "2026-10-30T14:00:00Z",
+  "folder": { "fileIds": ["<fileId>"], "sourceType": "file" } }
+```
+바로 시작: `{ ..., "startNow": true, "startsAt": null, "endsAt": "2026-10-30T14:00:00Z", ... }`
+- `title`: trim 후 1~200자. 리그 문제집 이름으로도 쓴다.
+- `startNow`(boolean, 누락 = false), `startsAt`(ISO-8601 instant, `startNow=false` 면 필수 · `true` 면 무시 — null 권장), `endsAt`(필수). (v3.1 — `startDate`/`endDate` 제거)
+- 시각은 **분 단위**(초·밀리초는 서버가 버림). 앱은 15분 단위만 고르게 한다.
+- 예약 시작: `now < startsAt ≤ now + 30일`, `1시간 ≤ endsAt − startsAt ≤ 14일`.
+- 바로 시작: `now + 1시간 ≤ endsAt ≤ now + 14일`. 생성이 끝난 순간 시작한다(보통 몇 분).
+- `joinMode`: `PUBLIC` | `CODE`(알 수 없는 값·누락 400).
+- `folder`: `fileIds`(+`sourceType`) 또는 `folderId` **둘 중 하나만**(둘 다·둘 다 없음 400).
+  - `fileIds`: `POST /api/reviews` 의 `folders[]` 한 항목과 같은 의미(`name` 은 받지 않고 리그 제목을 쓴다). 문제 수 설정 없음.
+  - `folderId`: 내 문제집 id(`GET /api/quiz-folders` 의 것). 삭제된 폴더·리그 문제집은 없는 것으로 본다. 활성 문항 **1개 이상**. 사본 이름은 리그 제목.
+
+기존 문제집으로: `{ "title": "토익 단어 리그", "nickname": "문득이", "joinMode": "PUBLIC", "startNow": true, "endsAt": "2026-10-30T14:00:00Z", "folder": { "folderId": "<folderId>" } }`
+
+응답 `{ "leagueId": "...", "jobId": "...", "inviteCode": "K7Q2MX" }`(초대 코드는 PUBLIC·CODE 모두 발급) — `jobId` 는 `GET /api/reviews/jobs/{jobId}` 로 진행률을 볼 수 있다(성공 시 `folderId` 는 리그 문제집이라 폴더 API 로는 열 수 없다). 앱은 리그 상세/랭킹을 주기 재조회해 `PREPARING` 이 끝났는지 본다. **`folderId` 로 열면 `jobId` 가 없고**(필드 생략) 리그는 이미 READY 라 폴링이 필요 없다.
+
+에러: 400 `LEAGUE_INVALID_TITLE` · `LEAGUE_INVALID_PERIOD` · `LEAGUE_INVALID_NICKNAME` · `LEAGUE_FOLDER_TOO_SMALL`(`folderId` 활성 문항 0개, `required: 1, actual: 0`) · `folderId`/`fileIds` 둘 다 또는 둘 다 없음 · 생성 요청 검증 오류(기존 — `fileIds` 비어 있음 등) / 403 `INSUFFICIENT_CREDIT`·콘텐츠 소유자 아님(기존) · 남의 문제집(`folderId`) / 404 콘텐츠 없음(기존) · `folderId` 없음·삭제됨·리그 문제집 / 409 `LEAGUE_CREATE_LIMIT`(`limit: 3`) · `LLM_INPUT_TOKENS_MISSING`(기존) / 429·409 공정 사용(기존 코드). 검증 순서: 제목 → 기간 → 닉네임 → 참가 방식 → 동시 개설 → (`folderId` 면 폴더 404/403/400 · `fileIds` 면 생성 경로). 거절되면 리그·잡·차감·사본 모두 없다.
+
+#### DELETE /api/leagues/{leagueId} (v3 — 사용자 리그 취소)
+개설자만, 시작 전(`PREPARING`·`UPCOMING`)만(바로 시작 리그는 PREPARING 동안만 — 기존 문제집으로 바로 시작한 리그는 즉시 RUNNING 이라 취소할 수 없다). 리그는 `CANCELED`. 리그 문제집은 **새로 생성한 것이면 내 일반 문제집**으로 옮겨지고 그때 복습 카드가 생기며(생성 중이었으면 생성이 끝날 때 옮겨진다), **기존 문제집을 복사한 것이면 사본을 지운다**(원본은 그대로). 이미 취소된 리그는 204(멱등). 수정 API 는 없다.
+- 인증: **필요** · 성공: **204** · 403 `LEAGUE_NOT_CREATOR` · 404 `LEAGUE_NOT_FOUND` · 409 `LEAGUE_ALREADY_STARTED`
+
+#### GET /api/leagues/invites/{code} (v3 — 초대 미리보기)
+참가 전 리그 정보 — 응답은 **LeagueItem** 하나(제목·기간·참가자 수·`creatorNickname`·`joinable` 등). 코드는 대소문자 무시. RUNNING 사용자 리그도 미리보기되고 `joinable=true`(v3.1, 미참가 시).
+- 인증: **필요** · 성공: **200** · 404 `LEAGUE_INVITE_NOT_FOUND`(없는 코드·CANCELED·ENDED)
+
+#### POST /api/leagues/invites/{code}/join (v3 — 초대 코드로 참가)
+요청 `{ "nickname": "친구" }` → **201** `{ "leagueId": "...", "nickname": "친구" }`. 규칙·에러는 id 참가와 같고(400 `LEAGUE_INVALID_NICKNAME` · 409 `LEAGUE_ALREADY_STARTED`/`LEAGUE_ALREADY_JOINED`/`LEAGUE_NICKNAME_TAKEN`), 코드가 없거나 CANCELED·ENDED 면 404 `LEAGUE_INVITE_NOT_FOUND`.
+
+#### POST /api/leagues/{leagueId}/import (v3 — 퀴즈 가져가기)
+**참가자(개설자 포함)만**, 리그가 **ENDED** 이고 `endsAt` 후 **30일 이내**. 운영 리그에도 적용. 단 **기존 문제집(`folder.folderId`)으로 연 리그의 개설자는 가져갈 수 없다**(원본 문제집이 이미 내 것 — 409 `LEAGUE_CREATOR_OWNS_ORIGINAL`, `importable=false`). 리그 문제집을 통째로 복사해 **내 일반 문제집**(이름 = 리그 제목)을 만든다 — 질문·보기·정답·근거 문장·근거 쪽·출처 이름/타입, 주제·개념(새 id), **원본 파일**(file 행 새 id + S3 객체를 내 `member/{memberId}/` 프리픽스로 복사), `quiz_folder_source` 도 새 파일로. 복습 카드는 새로 초기화(즉시 due). 리그 풀이 기록·리포트·시험은 복사하지 않는다. 노션 원본은 페이지 연결 없이 마크다운 스냅샷으로 복사된다.
+- 멱등: 같은 회원의 두 번째 호출은 처음 만든 폴더 id(`created=false`). 그 폴더를 지웠다면 새로 복사(`created=true`).
+- 인증: **필요** · 성공: **200** `{ "folderId": "...", "created": true }`
+- 에러(검증 순서): 404 `LEAGUE_NOT_FOUND` → 403 `LEAGUE_NOT_PARTICIPANT` → 409 `LEAGUE_CREATOR_OWNS_ORIGINAL` → 409 `LEAGUE_NOT_ENDED` → 409 `LEAGUE_IMPORT_EXPIRED`
+
+#### POST /api/leagues/{leagueId}/join
+운영 리그는 **시작 전에만**, 사용자 리그는 **PREPARING·UPCOMING·RUNNING** 에 참가한다(v3.1). 종료 리그는 409 `LEAGUE_ALREADY_STARTED`. **CODE 리그는 id 로 참가할 수 없다**(404 `LEAGUE_NOT_FOUND` — 초대 코드로만). CANCELED 리그도 404.
+- 인증: **필요** · 성공: **201 Created**
+
+요청 `{ "nickname": "문득이" }` (trim 후 1~30자, 리그 내 유일) → 응답 `{ "leagueId": "...", "nickname": "문득이" }`
+
+에러: 400 `LEAGUE_INVALID_NICKNAME` · 404 `LEAGUE_NOT_FOUND` · 409 `LEAGUE_ALREADY_STARTED` / `LEAGUE_ALREADY_JOINED` / `LEAGUE_NICKNAME_TAKEN`
+
+#### POST /api/leagues/{leagueId}/leave (리그 나가기)
+시작 전(PREPARING·UPCOMING)·진행 중(RUNNING)에, **한 문제도 안 푼 참가자만** 나간다. 참가 행만 지우므로 참가할 수 있는 상태면(사용자 리그는 진행 중에도, 운영 리그는 시작 전에만) 같은 닉네임으로 다시 참가할 수 있다. **개설자는 나갈 수 없다**(시작 전엔 `DELETE /api/leagues/{leagueId}` 로 취소).
+- 인증: **필요** · 성공: **204 No Content** (본문 없음)
+
+에러(검사 순서): 404 `LEAGUE_NOT_FOUND`(없는·CANCELED 리그) → 403 `LEAGUE_NOT_PARTICIPANT` → 409 `LEAGUE_CREATOR_CANNOT_LEAVE` → 409 `LEAGUE_ALREADY_ENDED` → 409 `LEAGUE_ALREADY_SOLVED`
+
+#### GET /api/leagues/{leagueId}/quizzes/remaining
+리그 폴더 문항 중 **내가 아직 안 푼 것 전부**를 **폴더 순서**로 준다(정답 없음) + 내 진행. 진행 중(RUNNING)이 아니면 `quizzes` 는 빈 배열(200)이되 진행 수치는 그대로. 앱은 리그 세션에 들어갈 때 1회 받아 연속으로 푼다(기기 사본·백그라운드 동기화 없음). (구 `/assignments/today` 대체)
+- 인증: **필요** · 성공: **200** · 403 `LEAGUE_NOT_PARTICIPANT` · 404 `LEAGUE_NOT_FOUND`
+
+응답 필드
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| leagueId / leagueTitle | string | 리그 |
+| totalQuizzes | number | 폴더 전체 문제 수 |
+| solvedCount / correctCount | number | 내가 푼 수 / 맞힌 수 |
+| totalElapsedMs | number(long) | 내 총 풀이 시간(ms) |
+| quizzes[] | object | `quizId`, `question`, `choices[]`(저장 순서), `sourceName`, `sourceType` — `FolderQueue` 와 같은 필드명. **`answer` 없음**(정답은 채점 응답에서만 — 응답 가로채기로 정답을 미리 아는 치팅 차단). `dueAt`·`gradedCount`·`sourceFileId` 없음(항상 객관식) |
+
+운영진이 폴더 문항을 삭제·비활성화하면 그 문항은 `quizzes` 와 `totalQuizzes` 에서 빠지고, 그 문항의 기존 풀이 기록도 진행·순위 집계에서 빠진다.
+
+#### POST /api/leagues/{leagueId}/quizzes/{quizId}/answer
+리그 문항을 **서버가 채점**해 기록한다(한 문항은 한 번만). 검증 순서: `elapsedMs` 400 → 리그 404 → 참가자 403 → 진행 중 409 → 폴더 문항 404 → 이미 풀이 409.
+- 인증: **필요** · 성공: **200**
+
+요청 `{ "selectedChoice": "보기 원문 | null(모르겠어요·시간 초과)", "elapsedMs": 4200 }` (`source` 필드 제거)
+→ 응답 `{ "correct": true, "answer": "정답 원문", "solvedCount": 3, "correctCount": 2, "totalElapsedMs": 12400 }`
+
+- `elapsedMs`: 앱이 측정한 풀이 시간(ms, long). **없거나 0 미만이면 400 `LEAGUE_INVALID_ELAPSED`**, **10000 초과는 10000 으로 클램프**해 저장(상수 `LEAGUE_TIME_LIMIT_MS = 10_000`). 응답의 `totalElapsedMs` 는 클램프된 값의 합.
+- **제한 시간 10초**: 문항당 10초(`elapsedMs` 10000 이하)까지만 정답으로 인정한다. 넘기면 정답 보기를 골랐어도 `correct: false` 로 기록한다. 앱은 10초가 지나거나 풀이 도중 앱을 나가면(백그라운드 전환) 그 문항을 `selectedChoice: null`, `elapsedMs: 10000` 으로 보내고 다음 문항으로 넘어간다.
+- `solvedCount`·`correctCount`·`totalElapsedMs` 는 이번 문항을 포함한 이 리그의 내 진행 — 앱 "정답! 지금까지 N문제 맞힘 · 총 M분 S초" 문구에 쓴다.
+- 정답 표시는 **이 응답의 `correct`·`answer`** 로 한다(남은 문제 응답에 정답이 없으므로 전송 후 표시 — 리그 세션은 온라인 전용). `LEAGUE_NOT_RUNNING` 은 세션을 닫고, `LEAGUE_QUIZ_ALREADY_ANSWERED`·`LEAGUE_QUIZ_NOT_IN_LEAGUE` 는 그 문항을 건너뛴다.
+- 같은 문항 동시 2건은 하나만 200, 나머지는 409 `LEAGUE_QUIZ_ALREADY_ANSWERED`(이중 기록 없음).
+
+#### GET /api/leagues/{leagueId}/ranking
+조회 시 집계(실시간). **정답률 = 맞힌 수 / 전체 문제 수** — 안 푼 문제는 오답. 정렬: 정답률 desc → 총 풀이 시간 asc → 참가순. 종료 후 1위가 `winner`. 참가자가 아니어도 조회 가능(`me` null).
+- 인증: **필요** · 성공: **200** · 404 `LEAGUE_NOT_FOUND`
+
+응답 `{ "status": "RUNNING", "totalQuizzes": 30, "participantCount": 12, "winner": RankEntry|null, "me": RankEntry|null, "entries": [RankEntry] }`
+
+`RankEntry = { rank, nickname, accuracy(0~1, 항상 수), correct, solved, total, totalElapsedMs, me }` — `total` 은 `totalQuizzes` 와 같고 `me` 는 요청 회원 본인 여부. `entries` 는 순위순이며 `rank` 는 1부터 순번(동률도 순번).
+
+#### Admin (allowlist, 내부 전용)
+
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| POST | `/api/admin/leagues` `{title, folderId, startDate, endDate}` | 201 `{leagueId}`. **운영 리그**(`official=true`, PUBLIC, 바로 READY). 시작일은 **내일부터**(오늘·과거 400 `LEAGUE_INVALID_PERIOD`), 종료일 < 시작일 400. 폴더 활성 문항 수 < **10** 이면 400 `LEAGUE_FOLDER_TOO_SMALL {required: 10, actual}`, 폴더 없음 404. (`dailyQuota` 제거) |
+| GET | `/api/admin/leagues` | 종료 포함 전체(사용자 리그 포함, `status` 에 PREPARING·CANCELED 가능), 최신순 `{leagues:[{leagueId,title,folderId,status,startsAt,endsAt,participantCount}]}` |
+| DELETE | `/api/admin/leagues/{id}` | 시작 전만 204(참가자·풀이 기록 함께 삭제). 시작 후 409 `LEAGUE_ALREADY_STARTED`. 없으면 404 |
+
+---
+
 ## 4. 참고 · 문서 범위
 
 - 3장의 엔드포인트는 모두 **현재 호출 가능한 실제 구현**이며, 경로·상태코드·필드명은 컨트롤러/DTO(`record`) 정의를 근거로 한다. DTO에 `@JsonProperty` 가 없어 **JSON 필드명 = record 컴포넌트명** 이다.

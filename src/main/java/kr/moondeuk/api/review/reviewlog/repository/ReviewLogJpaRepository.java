@@ -29,4 +29,6 @@ public interface ReviewLogJpaRepository extends JpaRepository<ReviewLogJpaEntity
             + "AND l.reviewedAt >= :since")
     List<Instant> findReviewedAt(@Param("memberId") String memberId,
                                  @Param("since") Instant since);
+
+    // 리그 잠금 해제(DEV-668 D9)의 "내 문제 당일 풀이 수" — [from, to) 창, 회원 소유 퀴즈. 위와 같은 스코프.
 }

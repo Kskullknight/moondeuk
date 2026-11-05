@@ -30,6 +30,8 @@ public class QuizFolder {
     // 구 가입 시드 예시 폴더 여부(DEV-394) — 시드는 제거됐고(DEV-512) 새로 생기지 않지만,
     // 마이그레이션 전 잔존 데이터와 구버전 클라이언트 필터 호환을 위해 플래그는 유지한다.
     boolean example;
+    // 리그 문제집이면 LEAGUE(리그 v3) — 새 폴더는 NORMAL
+    QuizFolderPurpose purpose = QuizFolderPurpose.NORMAL;
 
     QuizFolder(String id, String memberId, List<QuizFolderSource> sources,
                String name, boolean active, Instant createdAt, Instant updatedAt,
@@ -84,6 +86,14 @@ public class QuizFolder {
         return folder;
     }
 
+    public static QuizFolder reconstitute(String id, String memberId, List<QuizFolderSource> sources,
+                                          String name, boolean active, boolean example, QuizFolderPurpose purpose,
+                                          Instant createdAt, Instant updatedAt, List<Quiz> quizzes) {
+        QuizFolder folder = reconstitute(id, memberId, sources, name, active, example, createdAt, updatedAt, quizzes);
+        folder.purpose = purpose;
+        return folder;
+    }
+
     public static Quiz draftToQuiz(QuizCommand command, String folderId, Instant now) {
         // 보기 순서는 저장 전에 셔플한다(DEV-420) — LLM·시드 커맨드 모두 정답을 첫 보기로 내는
         // 경향이 있고, 모의고사가 저장 순서를 그대로 복사해 정답이 1번에 몰린다.
@@ -98,6 +108,21 @@ public class QuizFolder {
                 now, now);
     }
 
+
+    public boolean isLeagueFolder() {
+        return purpose == QuizFolderPurpose.LEAGUE;
+    }
+
+    // 리그 출제용으로 생성된 폴더로 표시한다(저장 전, 생성 파이프라인)
+    public void markAsLeagueFolder() {
+        this.purpose = QuizFolderPurpose.LEAGUE;
+    }
+
+    // 리그가 취소돼 일반 문제집이 된다 — 복습 카드 초기화는 호출부 몫
+    public void releaseFromLeague() {
+        this.purpose = QuizFolderPurpose.NORMAL;
+        this.updatedAt = Instant.now();
+    }
 
     public boolean isOwnedBy(String memberId) {
         return this.memberId.equals(memberId);

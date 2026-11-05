@@ -31,7 +31,7 @@ public class QuizFolderRepositoryImpl implements QuizFolderRepository {
         Optional<QuizFolderJpaEntity> existing = jpa.findById(folder.getId());
         if (existing.isPresent()) {
             QuizFolderJpaEntity folderEntity = existing.get();
-            folderEntity.updateFrom(folder.getName(), folder.isActive(), folder.getUpdatedAt());
+            folderEntity.updateFrom(folder.getName(), folder.isActive(), folder.getPurpose(), folder.getUpdatedAt());
             applyQuizzes(folderEntity, folder);
             jpa.save(folderEntity);
         } else {
@@ -40,8 +40,17 @@ public class QuizFolderRepositoryImpl implements QuizFolderRepository {
         return folder;
     }
 
+    // 소유자 경로용 — 리그 문제집(LEAGUE)은 없는 폴더로 본다(리그 v3)
     @Override
     public Optional<QuizFolder> findById(String folderId) {
+        return findIncludingLeagueById(folderId).filter(folder -> !folder.isLeagueFolder());
+    }
+
+    @Override
+    public Optional<QuizFolder> findIncludingLeagueById(String folderId) {
+        if (folderId == null) {
+            return Optional.empty();
+        }
         return jpa.findById(folderId)
                 .filter(folderEntity -> !folderEntity.deleted)
                 .map(QuizFolderJpaEntity::toQuizFolder);

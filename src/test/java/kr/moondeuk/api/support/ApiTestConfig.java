@@ -95,6 +95,13 @@ public class ApiTestConfig {
         return new FakeS3ContentWriter();
     }
 
+    // 퀴즈 가져가기(리그 v3)의 원본 파일 복사 — 실 CopyObject 대신 기록
+    @Bean
+    @Primary
+    public FakeS3ObjectCopier fakeS3ObjectCopier(FakeS3ContentWriter fakeS3ContentWriter) {
+        return new FakeS3ObjectCopier(fakeS3ContentWriter);
+    }
+
     // 업로드 완료 시점의 원본 읽기(슬라이드 렌더링) — 키별 등록 바이트 반환
     @Bean
     @Primary

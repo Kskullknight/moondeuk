@@ -15,6 +15,7 @@ import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.quiz.domain.QuizFolderPurpose;
 import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 
@@ -46,6 +47,11 @@ public class QuizFolderJpaEntity {
     // 가입 시 시드되는 예시 폴더 여부(DEV-394)
     @Column(name = "is_example", nullable = false)
     boolean example;
+
+    // 리그 문제집 여부(리그 v3, V21). 소유자 조회는 NORMAL 만 본다
+    @Enumerated(EnumType.STRING)
+    @Column(name = "purpose", nullable = false, length = 20)
+    QuizFolderPurpose purpose = QuizFolderPurpose.NORMAL;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
@@ -113,9 +119,11 @@ public class QuizFolderJpaEntity {
         List<QuizFolderSourceEmbeddable> sourceEntities = folder.getSources().stream()
                 .map(QuizFolderSourceEmbeddable::from)
                 .collect(Collectors.toCollection(ArrayList::new));
-        return new QuizFolderJpaEntity(folder.getId(), folder.getMemberId(), sourceEntities,
+        QuizFolderJpaEntity entity = new QuizFolderJpaEntity(folder.getId(), folder.getMemberId(), sourceEntities,
                 folder.getName(), folder.isActive(), folder.isExample(),
                 folder.getCreatedAt(), folder.getUpdatedAt(), quizEntities);
+        entity.purpose = folder.getPurpose();
+        return entity;
     }
 
     QuizFolder toQuizFolder() {
@@ -126,7 +134,7 @@ public class QuizFolderJpaEntity {
         List<QuizFolderSource> domainSources = sources.stream()
                 .map(QuizFolderSourceEmbeddable::toDomain)
                 .toList();
-        return QuizFolder.reconstitute(id, memberId, domainSources, name, active, example,
+        return QuizFolder.reconstitute(id, memberId, domainSources, name, active, example, purpose,
                 createdAt, updatedAt, activeQuizzes);
     }
 
@@ -145,9 +153,10 @@ public class QuizFolderJpaEntity {
     }
 
     /** 관리 엔티티의 스칼라 필드를 in-place 업데이트한다. 퀴즈 컬렉션은 Impl에서 diff로 반영한다. */
-    void updateFrom(String name, boolean active, Instant updatedAt) {
+    void updateFrom(String name, boolean active, QuizFolderPurpose purpose, Instant updatedAt) {
         this.name = name;
         this.active = active;
+        this.purpose = purpose;
         this.updatedAt = updatedAt;
     }
 }
