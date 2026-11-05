@@ -11,8 +11,9 @@ RUN ./gradlew --no-daemon bootJar -x test
 FROM eclipse-temurin:21-jre
 # 오피스(ppt·pptx·doc·docx) 변환은 LibreOffice(soffice --headless)에 위임한다 — POI 자체 렌더링 대체(2026-09-23 tofu·메모리 실사례).
 # fonts-noto-cjk: 원본 글꼴(Pretendard 등) 부재 시 대체할 한글 OS 폰트 — 없으면 한글이 tofu(□)로 변환된다.
+# libopenjp2-tools: opj_decompress — 회전 판정 이미지용 JPEG 2000 스캔을 낮은 해상도 단계만 디코드(JpxPageImageSource)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        fontconfig libreoffice-impress libreoffice-writer fonts-noto-cjk \
+        fontconfig libreoffice-impress libreoffice-writer fonts-noto-cjk libopenjp2-tools \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/src/main/resources/fonts/ /usr/local/share/fonts/
 RUN fc-cache -f

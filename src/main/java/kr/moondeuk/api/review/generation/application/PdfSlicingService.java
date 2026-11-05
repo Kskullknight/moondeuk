@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.UUID;
 import java.util.stream.IntStream;
@@ -34,7 +35,9 @@ import kr.moondeuk.api.review.generation.application.rotation.RotationSamplePlan
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.JpxPageImageSource;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer.PageImage;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PagePdfSlicer;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfPageRotator;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceArtifact;
@@ -66,6 +69,8 @@ public class PdfSlicingService {
     private final PageRotationDetector rotationDetector;
     private final PageImageRenderer pageRenderer;
     private final PdfPageRotator rotator;
+    // null 이면 판정 이미지를 늘 렌더한다 — 있으면 JPEG 2000 스캔 쪽은 렌더 없이 낮은 해상도로 직접 디코드(2026-11-05)
+    private final JpxPageImageSource directSource;
     // null 이면 오피스 문서 렌더 없음(테스트 조립) — DOC·DOCX 가 오면 IllegalStateException
     private final OfficePdfRenderer officeRenderer;
 
@@ -73,6 +78,7 @@ public class PdfSlicingService {
     @Autowired
     public PdfSlicingService(S3ContentReader s3ContentReader, PdfSliceStore sliceStore, FileFanoutLimiter fanoutLimiter,
                              PageRotationDetector rotationDetector, PageImageRenderer pageRenderer,
+                             JpxPageImageSource directSource,
                              PdfPageRotator rotator,
                              OfficePdfRenderer officeRenderer,
                              @Value("${app.review.split.pdf-downsample.enabled}") boolean downsampleEnabled,
@@ -87,8 +93,19 @@ public class PdfSlicingService {
                 : null;
         this.rotationDetector = rotationDetector;
         this.pageRenderer = pageRenderer;
+        this.directSource = directSource;
         this.rotator = rotator;
         this.officeRenderer = officeRenderer;
+    }
+
+    // 직접 디코드 없이 늘 렌더하는 조립 — 테스트용
+    public PdfSlicingService(S3ContentReader s3ContentReader, PdfSliceStore sliceStore, FileFanoutLimiter fanoutLimiter,
+                             PageRotationDetector rotationDetector, PageImageRenderer pageRenderer,
+                             PdfPageRotator rotator, OfficePdfRenderer officeRenderer,
+                             boolean downsampleEnabled, int downsampleLongEdgePx, int downsampleFallbackLongEdgePx,
+                             float downsampleJpegQuality) {
+        this(s3ContentReader, sliceStore, fanoutLimiter, rotationDetector, pageRenderer, null, rotator, officeRenderer,
+                downsampleEnabled, downsampleLongEdgePx, downsampleFallbackLongEdgePx, downsampleJpegQuality);
     }
 
     // 회전 보정 없는 조립 — 단위 테스트용
@@ -216,11 +233,19 @@ public class PdfSlicingService {
         int longEdgePx = rotationDetector.properties().longEdgePx();
         PDFRenderer renderer = pageRenderer.renderer(document);
         List<CompletableFuture<PageRotation>> pending = new ArrayList<>();
+        int direct = 0;
         for (int page : pages) {
-            pending.add(rotationDetector.submit(pageRenderer.renderPage(renderer, document, page, longEdgePx),
-                    settings));
+            Optional<PageImage> decoded = directSource == null
+                    ? Optional.empty() : directSource.extract(document, page, longEdgePx);
+            if (decoded.isPresent()) {
+                direct++;
+            }
+            PageImage image = decoded.orElseGet(() -> pageRenderer.renderPage(renderer, document, page, longEdgePx));
+            pending.add(rotationDetector.submit(image, settings));
         }
-        log.info("쪽 회전 판정용 렌더 [pages={}, ms={}]", pending.size(), (System.nanoTime() - startNanos) / 1_000_000);
+        // direct = 렌더 없이 JPX 를 직접 디코드한 쪽 수(나머지는 PDFBox 렌더)
+        log.info("쪽 회전 판정용 렌더 [pages={}, direct={}, ms={}]", pending.size(), direct,
+                (System.nanoTime() - startNanos) / 1_000_000);
         return pending;
     }
 

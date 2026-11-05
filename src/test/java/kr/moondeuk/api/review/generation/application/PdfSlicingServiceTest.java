@@ -231,6 +231,47 @@ class PdfSlicingServiceTest {
         }
 
         @Test
+        void 직접_디코드된_쪽은_렌더하지_않고_그_이미지로_판정한다() throws IOException {
+            // given — 홀수 쪽만 직접 디코드가 되는 문서(JPX 스캔 쪽과 일반 쪽이 섞인 경우)
+            byte[] bytes = pages(9);
+            List<Integer> direct = new ArrayList<>();
+            kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.JpxPageImageSource source =
+                    new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.JpxPageImageSource(
+                            (jpx, reduce) -> java.util.Optional.empty(), true) {
+                        @Override
+                        public java.util.Optional<kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer.PageImage> extract(PDDocument document, int page, int longEdgePx) {
+                            if (page % 2 == 0) {
+                                return java.util.Optional.empty();
+                            }
+                            direct.add(page);
+                            return java.util.Optional.of(new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer.PageImage(page, 0, 8, 8,
+                                    kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer
+                                            .toJpeg(new java.awt.image.BufferedImage(8, 8,
+                                                    java.awt.image.BufferedImage.TYPE_INT_RGB))));
+                        }
+                    };
+            kr.moondeuk.api.review.generation.application.rotation.PageRotationDetector detector =
+                    new kr.moondeuk.api.review.generation.application.rotation.PageRotationDetector(
+                            (model, input, detail, question) -> decision("unreadable", 0.9),
+                            new kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter(8),
+                            new org.springframework.core.task.SyncTaskExecutor(),
+                            new kr.moondeuk.api.review.generation.application.rotation.PdfRotationProperties(
+                                    true, 0.7, null, 128, null, 9),
+                            new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+            PdfSlicingService service = new PdfSlicingService(url -> bytes, store, new FileFanoutLimiter(1), detector,
+                    recordingRenderer(), source,
+                    new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfPageRotator(), null,
+                    true, 1754, 1169, 0.7f);
+
+            // when
+            slice(service, bytes, FileType.PDF);
+
+            // then — 직접 디코드된 쪽(홀수)은 렌더되지 않는다
+            assertThat(direct).containsExactly(1, 3, 5, 7, 9);
+            assertThat(rendered).containsExactly(2, 4, 6, 8);
+        }
+
+        @Test
         void 균등_표본이_모두_정방향이면_나머지_쪽은_렌더도_판정도_하지_않는다() throws IOException {
             byte[] bytes = pages(9);
 
