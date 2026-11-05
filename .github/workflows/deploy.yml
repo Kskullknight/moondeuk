@@ -143,11 +143,12 @@ jobs:
 
       # 오피스(ppt·docx) PDF 변환이 LibreOffice 서브프로세스라 통합 테스트에 soffice가 필요하다.
       # 배포 이미지(Dockerfile.runtime)와 같은 구성 — 폰트까지 맞춰 한글 검증도 실환경과 동일하게 돈다.
-      - name: Install LibreOffice (office conversion tests)
+      # libopenjp2-tools: OpenJpegDecoderTest 가 실제 opj_decompress 로 디코드까지 검증한다(없으면 건너뜀).
+      - name: Install LibreOffice·OpenJPEG (office conversion·JPEG 2000 tests)
         if: steps.decide.outputs.needed == 'true'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libreoffice-impress libreoffice-writer fonts-noto-cjk
+          sudo apt-get install -y -qq libreoffice-impress libreoffice-writer fonts-noto-cjk libopenjp2-tools
 
       - name: Build & Test
         if: steps.decide.outputs.needed == 'true'
