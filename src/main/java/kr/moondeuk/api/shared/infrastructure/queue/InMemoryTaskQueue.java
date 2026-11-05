@@ -162,6 +162,13 @@ public final class InMemoryTaskQueue implements TaskQueue {
         published.clear();
     }
 
+    // 아직 전달하지 않은 메시지 수. 자동 처리 모드는 발행 즉시 가상 스레드로 넘겨 대기열이 없으므로 재시도 대기분만 남는다
+    @Override
+    public synchronized long backlog(String queue) {
+        Deque<Message> messages = pending.get(queue);
+        return messages == null ? 0 : messages.size();
+    }
+
     public synchronized List<String> pending(String queue) {
         Deque<Message> messages = pending.get(queue);
         return messages == null ? List.of() : messages.stream().map(Message::body).toList();

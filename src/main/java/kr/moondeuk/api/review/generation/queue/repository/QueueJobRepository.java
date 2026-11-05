@@ -47,6 +47,16 @@ public class QueueJobRepository {
                 .getSingleResult()).intValue();
     }
 
+    // 첫 문항 공개 시각(DEV-695) — 잡마다 한 번만. 이긴 쪽이 첫 문항 시간을 잰다. 문항 추가와 같은 트랜잭션에서 부른다
+    @Transactional
+    public boolean markFirstQuiz(String jobId, Instant at) {
+        return entityManager.createNativeQuery("UPDATE quiz_generation_job SET first_quiz_at = :at "
+                        + "WHERE job_id = :jobId AND first_quiz_at IS NULL")
+                .setParameter("at", at)
+                .setParameter("jobId", jobId)
+                .executeUpdate() == 1;
+    }
+
     // RUNNING → SUCCEEDED 한 번만 — 이긴 쪽이 정산·푸시한다. 폴더명은 AI 제목이 적용된 최종 이름
     @Transactional
     public boolean succeed(String jobId, String folderName) {

@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -63,6 +64,7 @@ class GenerateWorkerTest extends AbstractPersistenceTest {
     final FakeLlmClient llmClient = new FakeLlmClient();
     final FileCompletion fileCompletion = mock(FileCompletion.class);
     final InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
+    final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     QuizGenerationJob job;
     GenerateWorker worker;
 
@@ -75,7 +77,7 @@ class GenerateWorkerTest extends AbstractPersistenceTest {
                 GenerationQueues.GENERATE, new QueueProperties.Spec("", 4, Duration.ofSeconds(240), 3)));
         worker = new GenerateWorker(batches, chunks, QueueTestSupport.stages(llmClient).runner(),
                 QueueTestSupport.settings(), new ChunkCompletion(chunkings, chunks), fileCompletion, queue, properties,
-                transactionManager);
+                transactionManager, new QueueMetrics(registry));
     }
 
     private TaskEnvelope envelope(int receiveCount) {
@@ -135,6 +137,7 @@ class GenerateWorkerTest extends AbstractPersistenceTest {
 
             // then
             assertThat(batches.findById("b-1").orElseThrow().status()).isEqualTo(GenerationBatch.Status.FAILED);
+            assertThat(registry.get("quiz.generation.queue.unit_failed").tag("stage", "batch").counter().count()).isEqualTo(1);
             GenerationChunk chunk = chunks.findById("ch-1").orElseThrow();
             assertThat(chunk.status()).isEqualTo(GenerationChunk.Status.FAILED);
             assertThat(chunk.batchesFailed()).isEqualTo(1);

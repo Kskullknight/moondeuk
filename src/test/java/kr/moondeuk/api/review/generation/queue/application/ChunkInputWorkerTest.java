@@ -1,5 +1,7 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import java.time.Instant;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -58,6 +60,7 @@ class ChunkInputWorkerTest extends AbstractPersistenceTest {
 
     final FileCompletion fileCompletion = mock(FileCompletion.class);
     final InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
+    final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     final List<String> embedded = new ArrayList<>();
 
     // 문장 텍스트로 정해지는 8차원 벡터 — 같은 문장은 같은 벡터(재임베딩 결정성), 실패 주입 가능
@@ -101,7 +104,7 @@ class ChunkInputWorkerTest extends AbstractPersistenceTest {
         QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
                 GenerationQueues.CHUNK_INPUT, new QueueProperties.Spec("", 2, Duration.ofSeconds(300), 3)));
         return new ChunkInputWorker(chunkings, windows, chunks, embeddings, QueueTestSupport.settings(), fileCompletion,
-                queue, properties, transactionManager, windowsPerTx);
+                queue, properties, transactionManager, windowsPerTx, registry);
     }
 
     private static TaskEnvelope signal(int receiveCount) {
@@ -137,6 +140,84 @@ class ChunkInputWorkerTest extends AbstractPersistenceTest {
 
     private List<String> savedChunkTexts() {
         return chunks.findAllByFile("job-1", "file-1").stream().map(GenerationChunk::text).toList();
+    }
+
+    @Nested
+    class 계측 {
+
+        // 청킹 한 번을 단계별로 잰다(DEV-695) — 어느 단계가 끝부분 병목인지 숫자로 가르려고
+        @Test
+        void 청킹_한_번의_분할_임베딩_잠금_대기_판정_저장_시간을_단계별로_남긴다() {
+            // given
+            done(0);
+            done(1);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            for (String phase : new String[] {"split", "embed", "lock_wait", "detect", "write"}) {
+                assertThat(registry.get("quiz.generation.chunking.phase").tag("phase", phase).timer().count())
+                        .as(phase).isEqualTo(1);
+            }
+            assertThat(registry.get("quiz.generation.chunking.sentences").summary().totalAmount()).isEqualTo(20);
+        }
+
+        @Test
+        void 처리할_창이_없는_신호는_단계_시간을_남기지_않는다() {
+            // given — 창 1 만 끝났다
+            done(1);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            assertThat(registry.find("quiz.generation.chunking.phase").timers()).isEmpty();
+        }
+    }
+
+    @Nested
+    class 임대 {
+
+        // 같은 파일 신호가 여러 워커에 동시에 잡혀도 임베딩은 한 번 — L3_125 실측 Titan 호출 47% 중복 (DEV-695)
+        @Test
+        void 다른_워커가_이_파일을_청킹_중이면_임베딩하지_않고_바로_끝낸다() {
+            // given
+            done(0);
+            chunkings.tryLease("c-1", Instant.now(), Instant.now().plusSeconds(300));
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            assertThat(embedded).isEmpty();
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().nextWindow()).isZero();
+        }
+
+        @Test
+        void 처리를_마치면_임대를_풀고_이어서_처리할_창이_있으면_자기_신호를_낸다() {
+            // given — 한 번에 창 1 개씩
+            done(0);
+            done(1);
+
+            // when
+            worker(1).handle(signal(1));
+
+            // then
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().nextWindow()).isEqualTo(1);
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
+            assertThat(chunkings.tryLease("c-1", Instant.now(), Instant.now().plusSeconds(300))).isTrue();
+        }
+
+        @Test
+        void 임베딩이_실패해도_임대를_푼다() {
+            // given
+            windows.markDone("w-0", "임베딩실패 문장이다. " + "가".repeat(40) + ".", 10L);
+
+            // when & then
+            assertThatThrownBy(() -> worker(4).handle(signal(1))).isInstanceOf(IllegalStateException.class);
+            assertThat(chunkings.tryLease("c-1", Instant.now(), Instant.now().plusSeconds(300))).isTrue();
+        }
     }
 
     @Nested

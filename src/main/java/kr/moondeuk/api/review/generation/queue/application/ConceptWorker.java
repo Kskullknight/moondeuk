@@ -62,12 +62,14 @@ public class ConceptWorker {
     private final TaskQueue taskQueue;
     private final int maxReceive;
     private final TransactionTemplate transaction;
+    private final QueueMetrics metrics;
 
     public ConceptWorker(GenerationChunkRepository chunks, GenerationBatchRepository batches,
                          QuizGenerationJobRepository jobRepository, TopicRepository topics, ConceptRepository concepts,
                          ConceptStage conceptStage, RouteStage routeStage, StagedChunkRunner runner,
                          StagedSettings settings, ChunkCompletion chunkCompletion, FileCompletion fileCompletion,
-                         TaskQueue taskQueue, QueueProperties properties, PlatformTransactionManager transactionManager) {
+                         TaskQueue taskQueue, QueueProperties properties, PlatformTransactionManager transactionManager,
+                         QueueMetrics metrics) {
         this.chunks = chunks;
         this.batches = batches;
         this.jobRepository = jobRepository;
@@ -82,6 +84,7 @@ public class ConceptWorker {
         this.taskQueue = taskQueue;
         this.maxReceive = properties.spec(GenerationQueues.CONCEPT).maxReceive();
         this.transaction = new TransactionTemplate(transactionManager);
+        this.metrics = metrics;
     }
 
     public void handle(TaskEnvelope envelope) {
@@ -123,7 +126,13 @@ public class ConceptWorker {
                 throw e;
             }
             log.warn("청크 개념 단계 실패 [chunk={}]", chunk.seq(), e);
-            finish(chunk, () -> chunks.markFailed(chunk.id(), "concept", FileCompletion.messageOf(e)));
+            finish(chunk, () -> {
+                boolean failed = chunks.markFailed(chunk.id(), "concept", FileCompletion.messageOf(e));
+                if (failed) {
+                    metrics.unitFailed("chunk");
+                }
+                return failed;
+            });
         }
     }
 

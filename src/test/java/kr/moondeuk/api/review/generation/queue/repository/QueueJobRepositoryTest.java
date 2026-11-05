@@ -2,6 +2,7 @@ package kr.moondeuk.api.review.generation.queue.repository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
 import java.util.List;
 
 import org.junit.jupiter.api.Nested;
@@ -73,6 +74,29 @@ class QueueJobRepositoryTest extends AbstractPersistenceTest {
             assertThat(found.getFiles().get(1).getFailureCode()).isEqualTo(QuizGenerationFailureCode.TRANSCRIPTION_EMPTY);
             assertThat(found.getFiles().get(1).getErrorMessage()).hasSize(1000);
             assertThat(found.getFiles().get(0).getCredits()).isEqualTo(3);
+        }
+    }
+
+    @Nested
+    class 첫_문항 {
+
+        @Test
+        void 첫_문항_공개_시각은_잡마다_한_번만_기록된다() {
+            // given
+            QuizGenerationJob job = runningJob();
+            Instant first = Instant.parse("2026-11-03T01:00:00Z");
+
+            // when
+            boolean won = repository.markFirstQuiz(job.getId(), first);
+            boolean again = repository.markFirstQuiz(job.getId(), first.plusSeconds(10));
+
+            // then
+            assertThat(won).isTrue();
+            assertThat(again).isFalse();
+            Number recorded = (Number) em.getEntityManager().createNativeQuery(
+                            "SELECT COUNT(*) FROM quiz_generation_job WHERE job_id = :jobId AND first_quiz_at IS NOT NULL")
+                    .setParameter("jobId", job.getId()).getSingleResult();
+            assertThat(recorded.intValue()).isEqualTo(1);
         }
     }
 

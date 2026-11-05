@@ -58,12 +58,13 @@ public class FileCompletion {
     private final ReviewCardService reviewCardService;
     private final JobCompletion jobCompletion;
     private final TransactionTemplate transaction;
+    private final QueueMetrics metrics;
 
     public FileCompletion(GenerationChunkingRepository chunkings, GenerationChunkRepository chunks,
                           QueueJobRepository queueJobs, QuizGenerationJobRepository jobRepository,
                           ContentRepository contents, GeneratingFolderRepository generatingFolders,
                           ConceptRepository concepts, ReviewCardService reviewCardService, JobCompletion jobCompletion,
-                          PlatformTransactionManager transactionManager) {
+                          PlatformTransactionManager transactionManager, QueueMetrics metrics) {
         this.chunkings = chunkings;
         this.chunks = chunks;
         this.queueJobs = queueJobs;
@@ -74,6 +75,7 @@ public class FileCompletion {
         this.reviewCardService = reviewCardService;
         this.jobCompletion = jobCompletion;
         this.transaction = new TransactionTemplate(transactionManager);
+        this.metrics = metrics;
     }
 
     public void fail(String jobId, String fileId, QuizGenerationFailureCode code, String message) {
@@ -82,6 +84,7 @@ public class FileCompletion {
                 .map(chunking -> queueJobs.markFileFailed(jobId, fileId, code, message))
                 .orElse(false));
         if (Boolean.TRUE.equals(failed)) {
+            metrics.unitFailed("file");
             log.warn("큐 생성 파일 실패 [job={}, file={}, code={}, message={}]", jobId, fileId, code, message);
         }
         jobCompletion.complete(jobId);
@@ -125,6 +128,7 @@ public class FileCompletion {
         String message = allSkipped ? "자료에서 문제로 만들 개념을 찾지 못했습니다." : "유효한 퀴즈를 만들지 못했습니다.";
         chunkings.markFailed(chunking.id(), code.name(), message);
         queueJobs.markFileFailed(chunking.jobId(), chunking.fileId(), code, message);
+        metrics.unitFailed("file");
         log.warn("큐 생성 파일 실패 [job={}, file={}, code={}]", chunking.jobId(), chunking.fileId(), code);
     }
 

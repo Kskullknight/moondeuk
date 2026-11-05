@@ -1,5 +1,7 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import kr.moondeuk.api.review.generation.queue.repository.QueueJobRepository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
@@ -72,11 +74,15 @@ class FilterWorkerTest extends AbstractPersistenceTest {
     PlatformTransactionManager transactionManager;
 
     @Autowired
+    QueueJobRepository queueJobs;
+
+    @Autowired
     TestEntityManager em;
 
     final FakeLlmClient llmClient = new FakeLlmClient();
     final FileCompletion fileCompletion = mock(FileCompletion.class);
     final InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
+    final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     QuizGenerationJob job;
     FilterWorker worker;
 
@@ -97,7 +103,7 @@ class FilterWorkerTest extends AbstractPersistenceTest {
         worker = new FilterWorker(batches, chunks, jobRepository, contents, generatingFolders,
                 new ReviewCardService(cards), QueueTestSupport.stages(llmClient).runner(), QueueTestSupport.settings(),
                 new ChunkCompletion(chunkings, chunks), fileCompletion, queue, properties, transactionManager,
-                new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+                registry, queueJobs, new QueueMetrics(registry));
     }
 
     private TaskEnvelope envelope(int receiveCount) {
@@ -180,6 +186,42 @@ class FilterWorkerTest extends AbstractPersistenceTest {
             // then
             assertThat(folderQuizzes()).hasSize(1);
             assertThat(chunkings.find(job.getId(), "file-1").orElseThrow().chunksDone()).isEqualTo(1);
+        }
+    }
+
+    @Nested
+    class 첫_문항 {
+
+        @Test
+        void 잡에서_처음_문항을_공개한_묶음이_첫_문항_시간을_잰다() {
+            // given
+            batches.markGenerated("b-1", QueueJson.write(List.of(GOOD)), 0);
+            QueueTestSupport.respond(llmClient, "quiz_filter", """
+                    {"verdicts":[{"quiz":1,"keep":true,"reason":"ok","score":90}]}
+                    """);
+
+            // when
+            worker.handle(envelope(1));
+
+            // then
+            assertThat(registry.get("quiz.generation.first_quiz").timer().count()).isEqualTo(1);
+            assertThat(queueJobs.markFirstQuiz(job.getId(), java.time.Instant.now())).isFalse();
+        }
+
+        @Test
+        void 공개한_문항이_없는_묶음은_첫_문항으로_치지_않는다() {
+            // given
+            batches.markGenerated("b-1", QueueJson.write(List.of(BAD_CHOICES)), 0);
+            QueueTestSupport.respond(llmClient, "quiz_filter", """
+                    {"verdicts":[{"quiz":1,"keep":true,"reason":"ok","score":90}]}
+                    """);
+
+            // when
+            worker.handle(envelope(1));
+
+            // then
+            assertThat(registry.get("quiz.generation.first_quiz").timer().count()).isZero();
+            assertThat(queueJobs.markFirstQuiz(job.getId(), java.time.Instant.now())).isTrue();
         }
     }
 

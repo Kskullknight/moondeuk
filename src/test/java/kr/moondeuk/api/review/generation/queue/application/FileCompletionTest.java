@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -81,12 +82,13 @@ class FileCompletionTest extends AbstractPersistenceTest {
     ReviewCardRepository cards;
 
     final JobCompletion jobCompletion = mock(JobCompletion.class);
+    final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     FileCompletion completion;
 
     @BeforeEach
     void setUp() {
         completion = new FileCompletion(chunkings, chunks, queueJobs, jobRepository, contents, generatingFolders, concepts,
-                new ReviewCardService(cards), jobCompletion, transactionManager);
+                new ReviewCardService(cards), jobCompletion, transactionManager, new QueueMetrics(registry));
     }
 
     private QuizGenerationJob runningJob() {
@@ -176,6 +178,7 @@ class FileCompletionTest extends AbstractPersistenceTest {
 
             // then
             assertThat(chunkings.find(job.getId(), "file-1").orElseThrow().failureCode()).isEqualTo("AI_ERROR");
+            assertThat(registry.get("quiz.generation.queue.unit_failed").tag("stage", "file").counter().count()).isEqualTo(1);
         }
 
         @Test
@@ -241,6 +244,7 @@ class FileCompletionTest extends AbstractPersistenceTest {
             completion.fail(job.getId(), "file-1", QuizGenerationFailureCode.UNKNOWN, "나중 사유");
 
             // then
+            assertThat(registry.get("quiz.generation.queue.unit_failed").tag("stage", "file").counter().count()).isEqualTo(1);
             em.clear();
             assertThat(jobRepository.findById(job.getId()).orElseThrow().getFiles().get(0).getErrorMessage())
                     .isEqualTo("처음 사유");

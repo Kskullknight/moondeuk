@@ -10,4 +10,7 @@ public interface TaskQueue {
 
     // 큐의 소비자를 등록한다. 큐마다 하나. 핸들러가 정상 반환하면 ACK(삭제), 예외를 던지면 재전달 대상이다
     void register(String queue, TaskHandler handler);
+
+    // 큐에 남은 대략 메시지 수(대기 + 처리 중) — 정체 감시가 "큐에서 차례를 기다리는 단위"를 "메시지를 잃은 단위"와 가르는 데 쓴다(DEV-695)
+    long backlog(String queue);
 }

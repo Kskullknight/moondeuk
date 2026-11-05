@@ -1,5 +1,10 @@
 package kr.moondeuk.api.shared.infrastructure.queue;
 
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.when;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import software.amazon.awssdk.services.sqs.model.GetQueueAttributesResponse;
+import software.amazon.awssdk.services.sqs.model.GetQueueAttributesRequest;
 import java.time.Duration;
 import java.util.Map;
 
@@ -101,6 +106,28 @@ class SqsTaskQueueTest {
             assertThatThrownBy(() -> queue.register("filter", envelope -> { }))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("filter");
+        }
+    }
+
+    @Nested
+    class 적체 {
+
+        @Test
+        void 대기와_처리_중_메시지_수를_더해_돌려준다() {
+            // given
+            SqsTaskQueue queue = queueWith(Map.of("concept", spec(CONCEPT_URL)));
+            when(sqsClient.getQueueAttributes(any(GetQueueAttributesRequest.class))).thenReturn(
+                    GetQueueAttributesResponse.builder().attributes(Map.of(
+                            QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES, "6",
+                            QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES_NOT_VISIBLE, "4")).build());
+
+            // when
+            long backlog = queue.backlog("concept");
+
+            // then
+            assertThat(backlog).isEqualTo(10);
+            verify(sqsClient).getQueueAttributes(argThat((GetQueueAttributesRequest request) ->
+                    request.queueUrl().equals(CONCEPT_URL)));
         }
     }
 }

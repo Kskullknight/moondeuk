@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -47,6 +48,7 @@ class TranscribeWindowWorkerTest extends AbstractPersistenceTest {
 
     final TranscribeStage transcribeStage = mock(TranscribeStage.class);
     final InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
+    final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     TranscribeWindowWorker worker;
 
     @BeforeEach
@@ -55,7 +57,7 @@ class TranscribeWindowWorkerTest extends AbstractPersistenceTest {
                 GenerationQueues.TRANSCRIBE_WINDOW, new QueueProperties.Spec("", 4, Duration.ofSeconds(300), 3),
                 GenerationQueues.TRANSCRIBE_WINDOW_DLQ, new QueueProperties.Spec("", 1, Duration.ofSeconds(60), 3)));
         worker = new TranscribeWindowWorker(chunkings, windows, transcribeStage, QueueTestSupport.settings(), queue,
-                properties, transactionManager);
+                properties, transactionManager, new QueueMetrics(registry));
         chunkings.insert(GenerationChunking.preparing("c-1", "job-1", "file-1"));
         chunkings.startWindows("c-1", 2, GenerationChunking.Status.TRANSCRIBING);
         windows.insertAll(List.of(GenerationWindow.pending("w-0", "job-1", "file-1", 0, 1, 5, "k0")));
@@ -129,6 +131,7 @@ class TranscribeWindowWorkerTest extends AbstractPersistenceTest {
             worker.handle(envelope(GenerationQueues.TRANSCRIBE_WINDOW, 3));
 
             // then
+            assertThat(registry.get("quiz.generation.queue.unit_failed").tag("stage", "window").counter().count()).isEqualTo(1);
             assertThat(windows.findById("w-0").orElseThrow().status()).isEqualTo(GenerationWindow.Status.FAILED);
             assertThat(chunkings.find("job-1", "file-1").orElseThrow().windowsFailed()).isEqualTo(1);
             assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
@@ -156,6 +159,7 @@ class TranscribeWindowWorkerTest extends AbstractPersistenceTest {
             // then
             assertThat(windows.findById("w-0").orElseThrow().status()).isEqualTo(GenerationWindow.Status.DONE);
             assertThat(chunkings.find("job-1", "file-1").orElseThrow().windowsFailed()).isZero();
+            assertThat(registry.find("quiz.generation.queue.unit_failed").counter()).isNull();
             assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
         }
     }

@@ -4,6 +4,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.GetQueueAttributesRequest;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import software.amazon.awssdk.services.sqs.model.SendMessageRequest;
 
 // 운영 작업 큐(DEV-694) — 발행은 SQS SendMessage, 소비는 SqsPollingRunner 가 이 큐에 등록된 핸들러를 꺼내 폴링한다.
@@ -31,6 +33,22 @@ public class SqsTaskQueue implements TaskQueue {
     public synchronized void register(String queue, TaskHandler handler) {
         urlOf(queue);
         handlers.put(queue, handler);
+    }
+
+    // 대기(ApproximateNumberOfMessages) + 처리 중(NotVisible). SQS 근사치라 정확한 수가 아니라 "비었는지"를 보는 데 쓴다
+    @Override
+    public long backlog(String queue) {
+        Map<QueueAttributeName, String> attributes = sqsClient.getQueueAttributes(GetQueueAttributesRequest.builder()
+                .queueUrl(urlOf(queue))
+                .attributeNames(QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES,
+                        QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES_NOT_VISIBLE)
+                .build()).attributes();
+        return count(attributes.get(QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES))
+                + count(attributes.get(QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES_NOT_VISIBLE));
+    }
+
+    private static long count(String value) {
+        return value == null ? 0 : Long.parseLong(value);
     }
 
     public QueueProperties properties() {

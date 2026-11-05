@@ -1,5 +1,12 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import java.time.Instant;
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+
+import io.micrometer.core.instrument.DistributionSummary;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -34,12 +41,14 @@ import lombok.extern.slf4j.Slf4j;
 
 // ② 청킹 워커(DEV-694, chunk-input). 메시지는 창 번호 없는 깨우기 신호 — 순서가 안 맞아도 되돌리지 않는다(SQS 는 되돌림도 수신 횟수로
 // 세어 멀쩡한 창이 DLQ 로 간다). 처리:
+//   0) 파일 임대(lease_until, DEV-695)를 얻는다 — 못 얻으면 다른 워커가 이 파일을 청킹 중이라 바로 끝(ACK). 같은 창 중복 임베딩 방지.
 //   1) 잠금 없이 next_window 부터 연속으로 끝난(DONE·FAILED) 창을 최대 windowsPerTx 개 골라 문장 분할·임베딩을 미리 한다
 //      (잠금을 쥔 채 Titan 을 부르면 커넥션을 오래 붙잡는다). FAILED 창은 빈 창이다.
 //   2) 트랜잭션에서 파일 행을 FOR UPDATE 로 잠그고, next_window 가 그새 바뀌었으면 결과를 버리고 1) 부터 다시(최대 3회).
 //      증분 판정기 상태(state_json)를 이어 써 창을 차례로 넣고, 마지막 창이면 finish 로 남은 구간을 내보낸다. 확정된 청크 행 삽입·커서 전진·
 //      상태 저장·청크 수 증가를 한 트랜잭션에.
-//   3) 커밋 뒤 새 청크마다 concept 을 내고, 창이 더 끝나 있으면 자기에게 신호를 한 번 더 낸다(트랜잭션을 짧게). 처리할 창이 없으면 그냥 끝(ACK).
+//   3) 커밋 뒤 새 청크마다 concept 을 내고, 임대를 푼 뒤 다음 창이 끝나 있으면 자기에게 신호를 한 번 더 낸다(트랜잭션을 짧게).
+//      처리할 창이 없으면 그냥 끝(ACK).
 // 마지막 창까지 문장이 하나도 없으면 파일 실패(PDF 계열은 전사 결과 없음, md·txt 는 빈 자료). 처리 중 오류는 던져 재전달받되,
 // 같은 파일이 MAX_CHUNKING_ATTEMPTS 번 실패하면(판정 상태가 깨지는 등 결정적 오류) 파일을 실패로 끝낸다.
 @Slf4j
@@ -62,12 +71,15 @@ public class ChunkInputWorker {
     private final TaskQueue taskQueue;
     private final TransactionTemplate transaction;
     private final int windowsPerTx;
+    private final MeterRegistry meterRegistry;
+    private final Duration leaseDuration;
 
     public ChunkInputWorker(GenerationChunkingRepository chunkings, GenerationWindowRepository windows,
                             GenerationChunkRepository chunks, EmbeddingClient embeddingClient, StagedSettings settings,
                             FileCompletion fileCompletion, TaskQueue taskQueue, QueueProperties properties,
                             PlatformTransactionManager transactionManager,
-                            @Value("${app.review.generation.queue.chunking.windows-per-tx:4}") int windowsPerTx) {
+                            @Value("${app.review.generation.queue.chunking.windows-per-tx:4}") int windowsPerTx,
+                            MeterRegistry meterRegistry) {
         this.chunkings = chunkings;
         this.windows = windows;
         this.chunks = chunks;
@@ -78,13 +90,20 @@ public class ChunkInputWorker {
         this.taskQueue = taskQueue;
         this.transaction = new TransactionTemplate(transactionManager);
         this.windowsPerTx = Math.max(1, windowsPerTx);
-        properties.spec(GenerationQueues.CHUNK_INPUT);
+        this.meterRegistry = meterRegistry;
+        // 임대 길이 = 이 큐의 가시성 — 워커가 죽어도 메시지가 다시 보일 즈음엔 임대도 풀려 있다
+        this.leaseDuration = properties.spec(GenerationQueues.CHUNK_INPUT).visibility();
     }
 
     public void handle(TaskEnvelope envelope) {
         QueueWorkerContext.run(envelope, message -> {
             GenerationChunking chunking = chunkings.find(message.jobId(), message.fileId()).orElse(null);
             if (chunking == null || !chunking.acceptsWindows()) {
+                return;
+            }
+            // 파일 임대(DEV-695) — 같은 파일을 다른 워커가 청킹 중이면 임베딩하지 않고 끝낸다. 그 워커가 끝난 창을 이어서 처리하고,
+            // 임대를 푼 뒤 다음 창을 다시 확인하므로(releaseAndRecheck) 여기서 버린 신호의 일이 빠지지 않는다
+            if (!chunkings.tryLease(chunking.id(), Instant.now(), Instant.now().plus(leaseDuration))) {
                 return;
             }
             try {
@@ -97,8 +116,25 @@ public class ChunkInputWorker {
                 log.error("청킹이 거듭 실패 — 파일을 실패로 끝낸다 [attempts={}]", attempts, e);
                 fileCompletion.fail(chunking.jobId(), chunking.fileId(), QuizGenerationFailureCode.UNKNOWN,
                         FileCompletion.messageOf(e));
+            } finally {
+                releaseAndRecheck(chunking);
             }
         });
+    }
+
+    // 임대를 풀고 다음 창이 그새 끝나 있으면 자기 신호를 낸다 — 임대 중에 도착해 버려진 신호(창 DONE 커밋 → 신호 → 임대 보고 ACK)를
+    // 메운다. 그 창의 DONE 은 버려진 신호보다 먼저 커밋됐으므로 풀고 난 뒤의 확인에서 반드시 보인다
+    private void releaseAndRecheck(GenerationChunking chunking) {
+        chunkings.releaseLease(chunking.id());
+        GenerationChunking current = chunkings.find(chunking.jobId(), chunking.fileId()).orElse(null);
+        if (current == null || !current.acceptsWindows()) {
+            return;
+        }
+        boolean ready = windows.findByIndex(current.jobId(), current.fileId(), current.nextWindow())
+                .map(GenerationWindow::finished).orElse(false);
+        if (ready) {
+            taskQueue.publish(GenerationQueues.CHUNK_INPUT, QueueMessage.ofFile(current.jobId(), current.fileId()).toJson());
+        }
     }
 
     private void drain(GenerationChunking chunking) {
@@ -107,11 +143,14 @@ public class ChunkInputWorker {
             if (current == null || !current.acceptsWindows()) {
                 return;
             }
-            List<PreparedWindow> prepared = prepare(current);
+            Prepared ready = prepare(current);
+            List<PreparedWindow> prepared = ready.windows();
             if (prepared.isEmpty()) {
                 return;
             }
-            Outcome outcome = transaction.execute(status -> apply(current.jobId(), current.fileId(), prepared));
+            phase("split", ready.splitNanos());
+            phase("embed", ready.embedNanos());
+            Outcome outcome = transaction.execute(status -> apply(current.jobId(), current.fileId(), prepared, ready));
             if (outcome == null || outcome.stale()) {
                 continue;
             }
@@ -121,38 +160,54 @@ public class ChunkInputWorker {
     }
 
     // 잠금 밖 — next_window 부터 연속으로 끝난 창을 분할·임베딩
-    private List<PreparedWindow> prepare(GenerationChunking chunking) {
+    private Prepared prepare(GenerationChunking chunking) {
         List<PreparedWindow> prepared = new ArrayList<>();
+        long[] nanos = new long[2];
         int total = chunking.windowsTotal() == null ? 0 : chunking.windowsTotal();
         for (int index = chunking.nextWindow(); index < total && prepared.size() < windowsPerTx; index++) {
             GenerationWindow window = windows.findByIndex(chunking.jobId(), chunking.fileId(), index).orElse(null);
             if (window == null || !window.finished()) {
                 break;
             }
-            prepared.add(prepare(window));
+            prepared.add(prepare(window, nanos));
         }
-        return prepared;
+        return new Prepared(prepared, nanos[0], nanos[1]);
     }
 
-    private PreparedWindow prepare(GenerationWindow window) {
+    // nanos[0] += 문장 분할, nanos[1] += 임베딩(리미터 대기 포함 벽시계)
+    private PreparedWindow prepare(GenerationWindow window, long[] nanos) {
         if (window.status() != GenerationWindow.Status.DONE || window.text() == null || window.text().isBlank()) {
             return new PreparedWindow(window.windowIndex(), List.of(), List.of());
         }
+        long start = System.nanoTime();
         List<Fragment> fragments = splitter.split(List.of(Chunk.of(window.text())));
+        long split = System.nanoTime();
         List<float[]> vectors = fragments.isEmpty() ? List.of()
                 : embeddingClient.embedAll(fragments.stream().map(Fragment::text).toList());
+        nanos[0] += split - start;
+        nanos[1] += System.nanoTime() - split;
         return new PreparedWindow(window.windowIndex(), fragments, vectors);
     }
 
+    private void phase(String name, long nanos) {
+        Timer.builder("quiz.generation.chunking.phase").tag("phase", name)
+                .description("청킹 한 번의 단계별 시간 — split·embed 는 잠금 밖, lock_wait·detect·write 는 트랜잭션 안")
+                .register(meterRegistry).record(nanos, TimeUnit.NANOSECONDS);
+    }
+
     // 잠금 안 — 판정·청크 삽입·커서 전진
-    private Outcome apply(String jobId, String fileId, List<PreparedWindow> prepared) {
+    private Outcome apply(String jobId, String fileId, List<PreparedWindow> prepared, Prepared ready) {
+        long lockStart = System.nanoTime();
         GenerationChunking locked = chunkings.lock(jobId, fileId).orElse(null);
+        long lockWait = System.nanoTime() - lockStart;
+        phase("lock_wait", lockWait);
         if (locked == null || !locked.acceptsWindows()) {
             return Outcome.NONE;
         }
         if (locked.nextWindow() != prepared.get(0).index()) {
             return Outcome.STALE;
         }
+        long detectStart = System.nanoTime();
         StreamingChunkingState state = locked.stateJson() == null ? detector.initialState()
                 : StreamingChunkingState.fromJson(locked.stateJson());
         List<EmittedSegment> emitted = new ArrayList<>();
@@ -171,16 +226,23 @@ public class ChunkInputWorker {
             state = finished.state();
             emitted.addAll(finished.emitted());
         }
+        long detect = System.nanoTime() - detectStart;
+        phase("detect", detect);
+        long writeStart = System.nanoTime();
         List<GenerationChunk> rows = emitted.stream().map(segment -> toChunk(jobId, fileId, segment)).toList();
         chunks.insertAll(rows);
         boolean empty = last && state.received() == 0;
         chunkings.advance(locked.id(), locked.nextWindow(), nextWindow, state.toJson(), rows.size(), sentencesAdded,
                 last ? GenerationChunking.Status.CHUNKED : GenerationChunking.Status.CHUNKING);
         boolean allChunksDone = last && !empty && chunkings.markAllChunksDone(locked.id());
-        boolean more = !last && windows.findByIndex(jobId, fileId, nextWindow).map(GenerationWindow::finished)
-                .orElse(false);
-        log.info("큐 청킹 [windows={}~{}, chunks={}, last={}]", locked.nextWindow(), nextWindow - 1, rows.size(), last);
-        return new Outcome(false, rows.stream().map(GenerationChunk::id).toList(), empty, allChunksDone, more);
+        long write = System.nanoTime() - writeStart;
+        phase("write", write);
+        DistributionSummary.builder("quiz.generation.chunking.sentences").description("청킹 한 번에 받은 문장 수")
+                .register(meterRegistry).record(sentencesAdded);
+        log.info("큐 청킹 [windows={}~{}, chunks={}, last={}, sentences={}, splitMs={}, embedMs={}, lockWaitMs={}, "
+                        + "detectMs={}, writeMs={}]", locked.nextWindow(), nextWindow - 1, rows.size(), last, sentencesAdded,
+                ms(ready.splitNanos()), ms(ready.embedNanos()), ms(lockWait), ms(detect), ms(write));
+        return new Outcome(false, rows.stream().map(GenerationChunk::id).toList(), empty, allChunksDone);
     }
 
     private void afterCommit(GenerationChunking chunking, Outcome outcome) {
@@ -200,9 +262,7 @@ public class ChunkInputWorker {
         if (outcome.allChunksDone()) {
             fileCompletion.complete(chunking.jobId(), chunking.fileId());
         }
-        if (outcome.more()) {
-            taskQueue.publish(GenerationQueues.CHUNK_INPUT, QueueMessage.ofFile(chunking.jobId(), chunking.fileId()).toJson());
-        }
+        // 이어서 처리할 창은 임대를 푼 뒤 releaseAndRecheck 가 자기 신호로 낸다 — 풀기 전에 내면 그 신호가 임대에 막혀 버려진다
     }
 
     private static GenerationChunk toChunk(String jobId, String fileId, EmittedSegment segment) {
@@ -215,13 +275,20 @@ public class ChunkInputWorker {
         }
     }
 
+    private static long ms(long nanos) {
+        return TimeUnit.NANOSECONDS.toMillis(nanos);
+    }
+
+    private record Prepared(List<PreparedWindow> windows, long splitNanos, long embedNanos) {
+    }
+
     private record PreparedWindow(int index, List<Fragment> fragments, List<float[]> vectors) {
     }
 
     // stale = 잠근 뒤 커서가 바뀌어 미리 한 임베딩을 버린다. allChunksDone = 마지막 창 처리 시점에 모든 청크가 이미 끝났다
-    private record Outcome(boolean stale, List<String> chunkIds, boolean empty, boolean allChunksDone, boolean more) {
+    private record Outcome(boolean stale, List<String> chunkIds, boolean empty, boolean allChunksDone) {
 
-        static final Outcome NONE = new Outcome(false, List.of(), false, false, false);
-        static final Outcome STALE = new Outcome(true, List.of(), false, false, false);
+        static final Outcome NONE = new Outcome(false, List.of(), false, false);
+        static final Outcome STALE = new Outcome(true, List.of(), false, false);
     }
 }

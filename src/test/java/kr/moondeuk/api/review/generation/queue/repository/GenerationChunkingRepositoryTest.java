@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.queue.repository;
 
+import java.time.Instant;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Nested;
@@ -115,6 +116,41 @@ class GenerationChunkingRepositoryTest extends AbstractPersistenceTest {
             // then
             assertThat(first).isEqualTo(1);
             assertThat(second).isEqualTo(2);
+        }
+    }
+
+    @Nested
+    class 청킹_임대 {
+
+        private static final Instant NOW = Instant.parse("2026-11-03T05:00:00Z");
+
+        @Test
+        void 임대는_비어_있거나_만료됐을_때만_한_워커가_얻는다() {
+            // given
+            GenerationChunking chunking = preparing();
+
+            // when
+            boolean first = repository.tryLease(chunking.id(), NOW, NOW.plusSeconds(300));
+            boolean whileHeld = repository.tryLease(chunking.id(), NOW.plusSeconds(10), NOW.plusSeconds(310));
+            boolean afterExpiry = repository.tryLease(chunking.id(), NOW.plusSeconds(301), NOW.plusSeconds(601));
+
+            // then
+            assertThat(first).isTrue();
+            assertThat(whileHeld).isFalse();
+            assertThat(afterExpiry).isTrue();
+        }
+
+        @Test
+        void 풀린_임대는_곧바로_다시_얻을_수_있다() {
+            // given
+            GenerationChunking chunking = preparing();
+            repository.tryLease(chunking.id(), NOW, NOW.plusSeconds(300));
+
+            // when
+            repository.releaseLease(chunking.id());
+
+            // then
+            assertThat(repository.tryLease(chunking.id(), NOW.plusSeconds(1), NOW.plusSeconds(301))).isTrue();
         }
     }
 

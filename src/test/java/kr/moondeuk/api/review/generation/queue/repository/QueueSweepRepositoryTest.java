@@ -123,6 +123,24 @@ class QueueSweepRepositoryTest extends AbstractPersistenceTest {
             assertThat(jobs).containsExactly(settled.getId());
         }
 
+        @Test
+        void 활성_잡_수는_RUNNING_인_큐_잡만_센다() {
+            // given — 컨테이너 DB 에 다른 테스트 잡이 남아 있을 수 있어 증가분으로 본다
+            int before = sweep.countRunningJobs();
+            runningQueueJob("file-1");
+            QuizGenerationJob asyncJob = QuizGenerationJob.start("member-1", "기존 경로",
+                    List.of(new QuizGenerationJob.JobFile("file-9", "file-9", 1)));
+            asyncJob.run();
+            jobRepository.save(asyncJob);
+            em.flush();
+
+            // when
+            int after = sweep.countRunningJobs();
+
+            // then
+            assertThat(after).isEqualTo(before + 1);
+        }
+
         private QuizGenerationJob runningQueueJob(String fileId) {
             QuizGenerationJob job = QuizGenerationJob.start("member-1", "1주차",
                     List.of(new QuizGenerationJob.JobFile(fileId, fileId, 1)));

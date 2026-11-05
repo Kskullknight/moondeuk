@@ -102,6 +102,25 @@ public class GenerationChunkingRepository {
                 .setParameter("expected", expectedNextWindow));
     }
 
+    // 파일 청킹 임대(DEV-695) — 비었거나 만료됐을 때만 얻는다. 같은 파일 신호를 여러 워커가 동시에 잡아 같은 창을 임베딩하지 않게.
+    // 행 잠금(FOR UPDATE)과 달리 커넥션을 쥐지 않고 임베딩(잠금 밖)까지 덮는다. updated_at 은 건드리지 않는다(정체 감시 기준)
+    @Transactional
+    public boolean tryLease(String id, Instant now, Instant until) {
+        return entityManager.createNativeQuery("UPDATE generation_chunking SET lease_until = :until "
+                        + "WHERE chunking_id = :id AND (lease_until IS NULL OR lease_until <= :now)")
+                .setParameter("until", until)
+                .setParameter("now", now)
+                .setParameter("id", id)
+                .executeUpdate() == 1;
+    }
+
+    @Transactional
+    public void releaseLease(String id) {
+        entityManager.createNativeQuery("UPDATE generation_chunking SET lease_until = NULL WHERE chunking_id = :id")
+                .setParameter("id", id)
+                .executeUpdate();
+    }
+
     // 청킹 연속 실패 수를 올리고 새 값을 돌려준다(독 파일 차단)
     @Transactional
     public int recordChunkingFailure(String id) {

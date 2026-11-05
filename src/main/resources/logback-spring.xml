@@ -14,6 +14,12 @@
                 <includeMdcKeyName>traceId</includeMdcKeyName>
                 <includeMdcKeyName>spanId</includeMdcKeyName>
                 <includeMdcKeyName>userId</includeMdcKeyName>
+                <!-- 생성 큐 워커(DEV-694/695) — jobId 로 한 잡의 단계 로그를 모아 본다 -->
+                <includeMdcKeyName>queue</includeMdcKeyName>
+                <includeMdcKeyName>messageId</includeMdcKeyName>
+                <includeMdcKeyName>jobId</includeMdcKeyName>
+                <includeMdcKeyName>fileId</includeMdcKeyName>
+                <includeMdcKeyName>unitId</includeMdcKeyName>
                 <jsonGeneratorDecorator class="net.logstash.logback.mask.MaskingJsonGeneratorDecorator">
                     <valueMask>
                         <value>Bearer\s+[A-Za-z0-9._~+/=-]+</value>
@@ -53,13 +59,19 @@
                 level = %level
                 logger = %logger
                 thread = %thread
-                * = %%mdc{traceId, spanId, userId}
+                * = %%mdc{traceId, spanId, userId, queue, jobId, fileId, unitId}
             </structuredMetadata>
             <!-- stdout과 같은 JSON·같은 마스킹. Loki4j 기본 레이아웃엔 마스킹이 없어 토큰이 평문으로 간다. -->
             <message class="net.logstash.logback.layout.LogstashLayout">
                 <includeMdcKeyName>traceId</includeMdcKeyName>
                 <includeMdcKeyName>spanId</includeMdcKeyName>
                 <includeMdcKeyName>userId</includeMdcKeyName>
+                <!-- 생성 큐 워커(DEV-694/695) — jobId 로 한 잡의 단계 로그를 모아 본다 -->
+                <includeMdcKeyName>queue</includeMdcKeyName>
+                <includeMdcKeyName>messageId</includeMdcKeyName>
+                <includeMdcKeyName>jobId</includeMdcKeyName>
+                <includeMdcKeyName>fileId</includeMdcKeyName>
+                <includeMdcKeyName>unitId</includeMdcKeyName>
                 <jsonGeneratorDecorator class="net.logstash.logback.mask.MaskingJsonGeneratorDecorator">
                     <valueMask>
                         <value>Bearer\s+[A-Za-z0-9._~+/=-]+</value>

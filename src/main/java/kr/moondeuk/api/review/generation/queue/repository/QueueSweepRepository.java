@@ -91,4 +91,11 @@ public class QueueSweepRepository {
                 .getResultList();
         return rows.stream().map(Object::toString).toList();
     }
+
+    // RUNNING 큐 잡 수(DEV-695) — 활성 잡 게이지. 정체 감시가 1분마다 센다
+    public int countRunningJobs() {
+        return ((Number) entityManager.createNativeQuery("SELECT COUNT(*) FROM quiz_generation_job "
+                        + "WHERE pipeline = 'QUEUE' AND status = 'RUNNING'")
+                .getSingleResult()).intValue();
+    }
 }

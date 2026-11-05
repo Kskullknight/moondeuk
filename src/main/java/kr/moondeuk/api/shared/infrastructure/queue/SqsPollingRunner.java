@@ -62,6 +62,11 @@ public class SqsPollingRunner implements SmartLifecycle {
         log.info("SQS 소비 시작 [queues={}]", taskQueue.handlers().keySet());
     }
 
+    // 컨텍스트 종료 시(빈 destroyMethod) — 러너가 소유한 하트비트 스케줄러를 닫는다
+    public void destroy() {
+        heartbeats.shutdownNow();
+    }
+
     @Override
     public synchronized void stop() {
         running = false;

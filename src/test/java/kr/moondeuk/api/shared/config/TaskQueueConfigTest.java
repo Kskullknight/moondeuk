@@ -1,5 +1,9 @@
 package kr.moondeuk.api.shared.config;
 
+import java.util.concurrent.ScheduledExecutorService;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import kr.moondeuk.api.shared.infrastructure.queue.QueueDepthMonitor;
 import java.net.URI;
 import java.time.Duration;
 import java.util.concurrent.Executor;
@@ -29,6 +33,7 @@ class TaskQueueConfigTest {
     final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withInitializer(ctx -> ctx.getBeanFactory().setConversionService(ApplicationConversionService.getSharedInstance()))
             .withBean("virtualTaskExecutor", Executor.class, SyncTaskExecutor::new)
+            .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
             .withUserConfiguration(SqsConfig.class, TaskQueueConfig.class)
             .withPropertyValues("app.sqs.region=ap-northeast-2");
 
@@ -42,6 +47,7 @@ class TaskQueueConfigTest {
                 assertThat(ctx.getBean(TaskQueue.class)).isInstanceOf(InMemoryTaskQueue.class);
                 assertThat(ctx).doesNotHaveBean(SqsClient.class);
                 assertThat(ctx).doesNotHaveBean(SqsPollingRunner.class);
+                assertThat(ctx).doesNotHaveBean(QueueDepthMonitor.class);
                 assertThat(((InMemoryTaskQueue) ctx.getBean(TaskQueue.class)).autoDispatching()).isTrue();
             });
         }
@@ -69,6 +75,10 @@ class TaskQueueConfigTest {
                     .run(ctx -> {
                         assertThat(ctx.getBean(TaskQueue.class)).isInstanceOf(SqsTaskQueue.class);
                         assertThat(ctx).hasSingleBean(SqsPollingRunner.class);
+                        assertThat(ctx).hasSingleBean(QueueDepthMonitor.class);
+                        // 하트비트 스케줄러를 빈으로 노출하면 @Scheduled 전부(정체 감시·깊이 측정 등)가 그 1스레드에서 돌고,
+                        // Boot 기본 TaskScheduler 도 만들어지지 않는다 — 하트비트가 밀려 가시성이 만료된다 (DEV-695)
+                        assertThat(ctx).doesNotHaveBean(ScheduledExecutorService.class);
                         QueueProperties properties = ctx.getBean(QueueProperties.class);
                         assertThat(properties.waitSeconds()).isEqualTo(10);
                         QueueProperties.Spec concept = properties.spec("concept");

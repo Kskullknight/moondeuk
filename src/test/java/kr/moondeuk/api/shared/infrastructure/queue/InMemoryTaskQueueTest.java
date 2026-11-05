@@ -109,6 +109,25 @@ class InMemoryTaskQueueTest {
     }
 
     @Nested
+    class 적체 {
+
+        @Test
+        void 아직_전달하지_않은_메시지_수를_큐별로_돌려준다() {
+            // given
+            queue.register("transcribe-window", envelope -> { });
+            queue.publish("transcribe-window", "w1");
+            queue.publish("transcribe-window", "w2");
+            queue.publish("concept", "c1");
+            queue.deliverNext("transcribe-window");
+
+            // when & then
+            assertThat(queue.backlog("transcribe-window")).isEqualTo(1);
+            assertThat(queue.backlog("concept")).isEqualTo(1);
+            assertThat(queue.backlog("filter")).isZero();
+        }
+    }
+
+    @Nested
     class 실패와_재전달 {
 
         @Test

@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
@@ -73,6 +74,7 @@ class ConceptWorkerTest extends AbstractPersistenceTest {
     final FakeLlmClient llmClient = new FakeLlmClient();
     final FileCompletion fileCompletion = mock(FileCompletion.class);
     final InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
+    final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     QuizGenerationJob job;
 
     private static final String TEXT = "세포는 생명의 기본 단위다.\n핵은 유전 물질을 담는다.";
@@ -103,7 +105,7 @@ class ConceptWorkerTest extends AbstractPersistenceTest {
                 GenerationQueues.CONCEPT, new QueueProperties.Spec("", 4, Duration.ofSeconds(180), 3)));
         return new ConceptWorker(chunks, batches, jobRepository, topics, concepts, stages.concept(), stages.route(),
                 stages.runner(), QueueTestSupport.settings(routerEnabled), new ChunkCompletion(chunkings, chunks),
-                fileCompletion, queue, properties, transactionManager);
+                fileCompletion, queue, properties, transactionManager, new QueueMetrics(registry));
     }
 
     private static TaskEnvelope envelope(String jobId, int receiveCount) {
@@ -237,6 +239,7 @@ class ConceptWorkerTest extends AbstractPersistenceTest {
             GenerationChunk chunk = chunks.findById("ch-1").orElseThrow();
             assertThat(chunk.status()).isEqualTo(GenerationChunk.Status.FAILED);
             assertThat(chunk.stage()).isEqualTo("concept");
+            assertThat(registry.get("quiz.generation.queue.unit_failed").tag("stage", "chunk").counter().count()).isEqualTo(1);
             assertThat(chunkings.find(job.getId(), "file-1").orElseThrow().chunksDone()).isEqualTo(1);
             verify(fileCompletion).complete(job.getId(), "file-1");
         }

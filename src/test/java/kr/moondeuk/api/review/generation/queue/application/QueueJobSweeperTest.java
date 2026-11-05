@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -62,6 +63,7 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
     final InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
     final FileCompletion fileCompletion = mock(FileCompletion.class);
     final JobCompletion jobCompletion = mock(JobCompletion.class);
+    final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     QueueJobSweeper sweeper;
 
     // 컨테이너 DB 에는 다른 통합 테스트가 커밋한 큐 행이 남아 있을 수 있다 — 이 테스트 잡(job-1)의 메시지만 본다
@@ -74,7 +76,7 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
     void setUp() {
         Clock later = Clock.fixed(Instant.now().plus(Duration.ofHours(1)), ZoneOffset.UTC);
         sweeper = new QueueJobSweeper(sweep, windows, chunkings, chunks, batches, new ChunkCompletion(chunkings, chunks),
-                fileCompletion, jobCompletion, queue, transactionManager, later);
+                fileCompletion, jobCompletion, queue, transactionManager, later, new QueueMetrics(registry));
         chunkings.insert(GenerationChunking.preparing("c-1", "job-1", "file-1"));
     }
 
@@ -89,6 +91,9 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
             // then
             assertThat(mine(GenerationQueues.PREPARE_FILE))
                     .containsExactly(QueueMessage.ofFile("job-1", "file-1"));
+            assertThat(registry.get("quiz.generation.queue.republished").tag("stage", GenerationQueues.PREPARE_FILE)
+                    .counter().count()).isGreaterThanOrEqualTo(1);
+            assertThat(registry.find("quiz.generation.queue.jobs.active").gauge()).isNotNull();
         }
 
         @Test
@@ -130,6 +135,46 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
     }
 
     @Nested
+    class 큐_적체 {
+
+        private QueueJobSweeper sweeperAt(Duration later) {
+            return new QueueJobSweeper(sweep, windows, chunkings, chunks, batches, new ChunkCompletion(chunkings, chunks),
+                    fileCompletion, jobCompletion, queue, transactionManager,
+                    Clock.fixed(Instant.now().plus(later), ZoneOffset.UTC), new QueueMetrics(registry));
+        }
+
+        @Test
+        void 원래_큐에_차례를_기다리는_메시지가_있으면_정체_기준이_지나도_다시_내지_않는다() {
+            // given — 창 50개를 전사 동시 4개로 처리하면 뒤쪽 창은 큐에서 6분 넘게 기다린다(2026-11-03 L3_250 실측)
+            chunkings.startWindows("c-1", 1, GenerationChunking.Status.TRANSCRIBING);
+            windows.insertAll(List.of(GenerationWindow.pending("w-0", "job-1", "file-1", 0, 1, 5, "k0")));
+            queue.publish(GenerationQueues.TRANSCRIBE_WINDOW, new QueueMessage("job-other", "file-9", "w-9").toJson());
+
+            // when
+            sweeperAt(Duration.ofMinutes(10)).sweep();
+
+            // then
+            assertThat(mine(GenerationQueues.TRANSCRIBE_WINDOW)).isEmpty();
+            assertThat(registry.find("quiz.generation.queue.republished").tag("stage", GenerationQueues.TRANSCRIBE_WINDOW)
+                    .counter()).isNull();
+        }
+
+        @Test
+        void 큐가_바빠도_상한보다_오래_멈춘_단위는_다시_낸다() {
+            // given
+            chunkings.startWindows("c-1", 1, GenerationChunking.Status.TRANSCRIBING);
+            windows.insertAll(List.of(GenerationWindow.pending("w-0", "job-1", "file-1", 0, 1, 5, "k0")));
+            queue.publish(GenerationQueues.TRANSCRIBE_WINDOW, new QueueMessage("job-other", "file-9", "w-9").toJson());
+
+            // when
+            sweeperAt(QueueJobSweeper.BUSY_QUEUE_THRESHOLD.plusMinutes(1)).sweep();
+
+            // then
+            assertThat(mine(GenerationQueues.TRANSCRIBE_WINDOW)).containsExactly(new QueueMessage("job-1", "file-1", "w-0"));
+        }
+    }
+
+    @Nested
     class 포기 {
 
         @Test
@@ -147,6 +192,10 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
             assertThat(windows.findById("w-0").orElseThrow().status()).isEqualTo(GenerationWindow.Status.FAILED);
             assertThat(chunkings.find("job-1", "file-1").orElseThrow().windowsFailed()).isEqualTo(1);
             assertThat(mine(GenerationQueues.TRANSCRIBE_WINDOW)).hasSize(QueueJobSweeper.MAX_REPUBLISH);
+            assertThat(registry.get("quiz.generation.queue.republished").tag("stage", GenerationQueues.TRANSCRIBE_WINDOW)
+                    .counter().count()).isGreaterThanOrEqualTo(QueueJobSweeper.MAX_REPUBLISH);
+            assertThat(registry.get("quiz.generation.queue.stuck").tag("stage", GenerationQueues.TRANSCRIBE_WINDOW)
+                    .counter().count()).isGreaterThanOrEqualTo(1);
         }
 
         @Test

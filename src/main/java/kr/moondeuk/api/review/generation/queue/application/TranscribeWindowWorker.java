@@ -32,10 +32,12 @@ public class TranscribeWindowWorker {
     private final TaskQueue taskQueue;
     private final int maxReceive;
     private final TransactionTemplate transaction;
+    private final QueueMetrics metrics;
 
     public TranscribeWindowWorker(GenerationChunkingRepository chunkings, GenerationWindowRepository windows,
                                   TranscribeStage transcribeStage, StagedSettings settings, TaskQueue taskQueue,
-                                  QueueProperties properties, PlatformTransactionManager transactionManager) {
+                                  QueueProperties properties, PlatformTransactionManager transactionManager,
+                                  QueueMetrics metrics) {
         this.chunkings = chunkings;
         this.windows = windows;
         this.transcribeStage = transcribeStage;
@@ -43,6 +45,7 @@ public class TranscribeWindowWorker {
         this.taskQueue = taskQueue;
         this.maxReceive = properties.spec(GenerationQueues.TRANSCRIBE_WINDOW).maxReceive();
         this.transaction = new TransactionTemplate(transactionManager);
+        this.metrics = metrics;
     }
 
     public void handle(TaskEnvelope envelope) {
@@ -92,6 +95,7 @@ public class TranscribeWindowWorker {
     private void markFailed(GenerationWindow window, String message) {
         transaction.executeWithoutResult(status -> {
             if (windows.markFailed(window.id(), message)) {
+                metrics.unitFailed("window");
                 chunkingOf(window).ifPresent(chunking -> chunkings.windowFinished(chunking.id(), true));
             }
         });

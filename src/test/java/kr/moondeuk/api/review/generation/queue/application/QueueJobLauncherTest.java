@@ -155,6 +155,11 @@ class QueueJobLauncherTest extends AbstractPersistenceTest {
                 @Override
                 public void register(String queueName, kr.moondeuk.api.shared.infrastructure.queue.TaskHandler handler) {
                 }
+
+                @Override
+                public long backlog(String queueName) {
+                    return 0;
+                }
             };
 
             // when

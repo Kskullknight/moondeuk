@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -19,6 +20,7 @@ import kr.moondeuk.api.review.generation.queue.domain.GenerationBatch;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationChunk;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationBatchRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
+import kr.moondeuk.api.review.generation.queue.repository.QueueJobRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
@@ -55,13 +57,16 @@ public class FilterWorker {
     private final int maxReceive;
     private final TransactionTemplate transaction;
     private final MeterRegistry meterRegistry;
+    private final QueueJobRepository queueJobs;
+    private final QueueMetrics metrics;
 
     public FilterWorker(GenerationBatchRepository batches, GenerationChunkRepository chunks,
                         QuizGenerationJobRepository jobRepository, ContentRepository contents,
                         GeneratingFolderRepository generatingFolders, ReviewCardService reviewCardService,
                         StagedChunkRunner runner, StagedSettings settings, ChunkCompletion chunkCompletion,
                         FileCompletion fileCompletion, TaskQueue taskQueue, QueueProperties properties,
-                        PlatformTransactionManager transactionManager, MeterRegistry meterRegistry) {
+                        PlatformTransactionManager transactionManager, MeterRegistry meterRegistry,
+                        QueueJobRepository queueJobs, QueueMetrics metrics) {
         this.batches = batches;
         this.chunks = chunks;
         this.jobRepository = jobRepository;
@@ -76,6 +81,8 @@ public class FilterWorker {
         this.maxReceive = properties.spec(GenerationQueues.FILTER).maxReceive();
         this.transaction = new TransactionTemplate(transactionManager);
         this.meterRegistry = meterRegistry;
+        this.queueJobs = queueJobs;
+        this.metrics = metrics;
     }
 
     public void handle(TaskEnvelope envelope) {
@@ -111,24 +118,35 @@ public class FilterWorker {
             }
             log.warn("묶음 필터 실패 [chunk={}, batch={}]", chunk.seq(), batch.batchIndex(), e);
             GenerateWorker.failBatch(batch, FileCompletion.messageOf(e), chunkCompletion, fileCompletion, batches,
-                    transaction);
+                    transaction, metrics);
             return;
         }
         List<GeneratedQuiz> kept = StagedChunkRunner.keptQuizzes(filtered.quizzes(), filtered.verdicts(), keepPerConcept);
         List<Quiz> quizzes = toQuizzes(batch, chunk, kept);
         Instant now = Instant.now();
-        String folderId = jobRepository.findById(batch.jobId()).map(QuizGenerationJob::getFolderId)
+        QuizGenerationJob job = jobRepository.findById(batch.jobId())
                 .orElseThrow(() -> new IllegalStateException("잡이 없음: " + batch.jobId()));
-        Boolean allDone = transaction.execute(status -> {
+        String folderId = job.getFolderId();
+        Published published = transaction.execute(status -> {
             if (!batches.markDone(batch.id(), QueueJson.write(filtered.verdicts()), quizzes.size())) {
                 return null;
             }
             generatingFolders.appendQuizzes(folderId, quizzes);
             reviewCardService.initializeCards(quizzes.stream().map(Quiz::getId).toList(), now);
-            return chunkCompletion.batchFinished(batch.chunkId(), batch.jobId(), batch.fileId(), false);
+            boolean first = !quizzes.isEmpty() && queueJobs.markFirstQuiz(batch.jobId(), now);
+            return new Published(chunkCompletion.batchFinished(batch.chunkId(), batch.jobId(), batch.fileId(), false),
+                    first);
         });
-        if (allDone == null) {
+        if (published == null) {
             return;
+        }
+        boolean allDone = published.allDone();
+        if (published.first()) {
+            // created_at 은 초 단위 컬럼이라 반올림으로 now 보다 늦을 수 있다 — 음수는 타이머가 버리므로 0 으로
+            Duration elapsed = Duration.between(job.getCreatedAt(), now);
+            elapsed = elapsed.isNegative() ? Duration.ZERO : elapsed;
+            metrics.firstQuiz(elapsed);
+            log.info("첫 문항 공개 [job={}, elapsed={}s]", batch.jobId(), elapsed.toSeconds());
         }
         meterRegistry.counter("quiz.generation.queue.published").increment(quizzes.size());
         log.info("묶음 공개 [chunk={}, batch={}, generated={}, published={}]", chunk.seq(), batch.batchIndex(),
@@ -136,6 +154,10 @@ public class FilterWorker {
         if (allDone) {
             fileCompletion.complete(batch.jobId(), batch.fileId());
         }
+    }
+
+    // 공개 트랜잭션 결과 — 청크·파일이 다 끝났는지, 잡의 첫 문항이었는지
+    private record Published(boolean allDone, boolean first) {
     }
 
     // 유지 문항 → 공개 문항. 문항의 개념 번호(묶음 안 1..k)를 묶음 개념의 ID 로, 주제는 청크 ID, 출처는 파일. 불량 문항은 버린다

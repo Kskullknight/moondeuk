@@ -35,10 +35,12 @@ public class GenerateWorker {
     private final TaskQueue taskQueue;
     private final int maxReceive;
     private final TransactionTemplate transaction;
+    private final QueueMetrics metrics;
 
     public GenerateWorker(GenerationBatchRepository batches, GenerationChunkRepository chunks, StagedChunkRunner runner,
                           StagedSettings settings, ChunkCompletion chunkCompletion, FileCompletion fileCompletion,
-                          TaskQueue taskQueue, QueueProperties properties, PlatformTransactionManager transactionManager) {
+                          TaskQueue taskQueue, QueueProperties properties, PlatformTransactionManager transactionManager,
+                          QueueMetrics metrics) {
         this.batches = batches;
         this.chunks = chunks;
         this.runner = runner;
@@ -48,6 +50,7 @@ public class GenerateWorker {
         this.taskQueue = taskQueue;
         this.maxReceive = properties.spec(GenerationQueues.GENERATE).maxReceive();
         this.transaction = new TransactionTemplate(transactionManager);
+        this.metrics = metrics;
     }
 
     public void handle(TaskEnvelope envelope) {
@@ -79,7 +82,7 @@ public class GenerateWorker {
                 throw e;
             }
             log.warn("묶음 생성 실패 [chunk={}, batch={}]", chunk.seq(), batch.batchIndex(), e);
-            failBatch(batch, FileCompletion.messageOf(e), chunkCompletion, fileCompletion, batches, transaction);
+            failBatch(batch, FileCompletion.messageOf(e), chunkCompletion, fileCompletion, batches, transaction, metrics);
             return;
         }
         if (batches.markGenerated(batch.id(), QueueJson.write(generated.quizzes()), generated.dropped())) {
@@ -100,9 +103,14 @@ public class GenerateWorker {
     // 묶음 FAILED 와 청크·파일 카운터를 한 트랜잭션에 — 모든 청크가 끝났으면 커밋 뒤 파일 마무리
     static void failBatch(GenerationBatch batch, String message, ChunkCompletion chunkCompletion,
                           FileCompletion fileCompletion, GenerationBatchRepository batches,
-                          TransactionTemplate transaction) {
-        Boolean allDone = transaction.execute(status -> batches.markFailed(batch.id(), message)
-                && chunkCompletion.batchFinished(batch.chunkId(), batch.jobId(), batch.fileId(), true));
+                          TransactionTemplate transaction, QueueMetrics metrics) {
+        Boolean allDone = transaction.execute(status -> {
+            if (!batches.markFailed(batch.id(), message)) {
+                return false;
+            }
+            metrics.unitFailed("batch");
+            return chunkCompletion.batchFinished(batch.chunkId(), batch.jobId(), batch.fileId(), true);
+        });
         if (Boolean.TRUE.equals(allDone)) {
             fileCompletion.complete(batch.jobId(), batch.fileId());
         }
