@@ -57,12 +57,16 @@ jobs:
       # every + '**' + 부정 패턴 = "제외 목록 밖의 파일이 하나라도 바뀌었는가". 새 종류의 파일이 생기면
       # 자동으로 빌드 쪽으로 판정되므로(fail-safe) 목록엔 '빌드 산출물과 무관함이 확실한 것'만 적는다.
       # Dockerfile.runtime·Dockerfile.runtime.dockerignore·.github/workflows/** 는 배포 이미지·파이프라인
-      # 입력이라 제외하지 않는다. push는 직전 커밋(event.before), PR은 base 브랜치와 비교한다.
+      # 입력이라 제외하지 않는다. push는 같은 브랜치의 직전 커밋, PR은 base 브랜치와 비교한다.
+      # base 를 푸시된 브랜치 자신(github.ref)으로 줘야 "직전 커밋" 비교가 된다 — 비우면 기본 브랜치(main)와의 merge-base 를
+      # 써서, main → develop 백머지처럼 두 브랜치 트리가 같아지는 push 는 변경 0건으로 판정돼 dev 배포가 생략됐다
+      # (2026-11-05 백머지 #338: #337 hotfix 가 dev 에 안 나감). PR 이벤트에서는 base 가 무시된다.
       - name: Detect build-relevant changes
         id: changes
         if: github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@v4
         with:
+          base: ${{ github.ref }}
           predicate-quantifier: every
           list-files: shell
           filters: |
