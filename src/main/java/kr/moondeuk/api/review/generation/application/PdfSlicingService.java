@@ -9,9 +9,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
 import org.apache.pdfbox.rendering.PDFRenderer;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +30,7 @@ import kr.moondeuk.api.content.infrastructure.office.OfficePdfRenderer;
 import kr.moondeuk.api.review.generation.application.dto.PdfSplitPreviewResult;
 import kr.moondeuk.api.review.generation.application.rotation.PageRotation;
 import kr.moondeuk.api.review.generation.application.rotation.PageRotationDetector;
+import kr.moondeuk.api.review.generation.application.rotation.RotationSamplePlan;
 import kr.moondeuk.api.review.generation.exception.PdfParseException;
 import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.infrastructure.S3.S3ContentReader;
@@ -44,7 +48,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSlice
 // 슬라이싱 한 번(다운로드→파싱→창 직렬화→렌더→저장)은 파일 팬아웃 리미터 안에서 돈다(DEV-615) — 원본 byte[] 2벌·
 // PDFBox 디코딩 이미지 캐시(PDDocument 수명)·창 버퍼가 전부 이 구간에 있어 파일 N개 동시면 힙이 N배다(2026-10-09 prod OOM).
 // 전사·v4 슬라이스·프리뷰 호출자 모두 여기서 같은 문턱을 지난다. LLM 호출은 이 구간 밖이라 LLM 리미터와 중첩되지 않는다.
-// 쪽 회전 보정(DEV-629, pdf.rotation.enabled): 자르기 직전에 쪽마다 방향을 판정해 누운 쪽의 /Rotate 를 고친다 — 슬라이스·다운샘플·
+// 쪽 회전 보정(DEV-629, pdf.rotation.enabled): 자르기 직전에 표본 쪽의 방향을 판정하고, 정방향이 아니면 전체를 판정해 누운 쪽의 /Rotate 를 고친다 — 슬라이스·다운샘플·
 // 전사 모델이 모두 바로 선 쪽을 본다. 리미터 구간을 ① 다운로드 ② 쪽 렌더 ③ 열기·회전·자르기로 나누고, 판정 호출은 ②에서 쪽마다
 // 비동기로 출발시켜 리미터 밖에서 돈다(동시 1 퍼밋을 쥔 채 LLM 응답을 기다리면 다른 잡의 슬라이싱이 멈춘다). 구간 사이는 임시 파일로 잇는다.
 // PPT·PPTX(서버가 렌더한 PDF)는 판정하지 않고, 렌더·판정 실패는 원본 그대로 자른다(fail-open). 원본 S3 객체는 건드리지 않는다.
@@ -135,9 +139,10 @@ public class PdfSlicingService {
         return fanoutLimiter.run(() -> sliceGuarded(memberId, content, params, prepared.file, prepared.rotations));
     }
 
-    // 누운 쪽 → 시계 보정각. 쪽 렌더는 리미터 안, 판정 호출은 밖 — 쪽을 렌더하는 대로 판정을 출발시켜 렌더와 판정을 겹친다
-    // (스캔본은 렌더가 쪽당 0.4초로 판정보다 길어 판정 시간이 렌더 뒤로 숨는다, 2026-10-19 로컬 실측). 렌더가 끝나면 퍼밋을 놓고
-    // 남은 판정을 기다린다. 꺼져 있거나 PDF 가 아니거나 렌더·판정이 실패하면 빈 맵(원본 그대로).
+    // 누운 쪽 → 시계 보정각. 쪽 렌더는 리미터 안, 판정 호출은 밖 — 쪽을 렌더하는 대로 판정을 출발시켜 렌더와 판정을 겹치고, 렌더가
+    // 끝나면 퍼밋을 놓고 판정을 기다린다. 표본(RotationSamplePlan)을 먼저 판정해 전부 정방향이면 나머지 쪽은 렌더하지 않는다 — 무거운
+    // 스캔본은 쪽당 렌더가 수 초라 전체 렌더가 동시 1 퍼밋을 오래 쥐어 뒤 잡이 줄 선다(2026-11-05 prod, 117쪽 759초). 표본에 정방향이
+    // 아닌 쪽이 하나라도 있으면 나머지도 판정한다. 꺼져 있거나 PDF 가 아니거나 렌더·판정이 실패하면 빈 맵(원본 그대로).
     // 열 수 없는 PDF 는 여기서 넘기지 않는다 — 자르기 단계가 기존과 같은 PdfParseException 을 낸다
     private Map<Integer, Integer> detectRotations(Content content, Path tempFile) {
         if (rotationDetector == null || !rotationDetector.properties().enabled()
@@ -147,12 +152,26 @@ public class PdfSlicingService {
         try {
             long startNanos = System.nanoTime();
             PageRotationDetector.Settings settings = rotationDetector.defaultSettings();
-            List<CompletableFuture<PageRotation>> pending =
-                    fanoutLimiter.run(() -> renderAndSubmit(tempFile, settings));
-            if (pending.isEmpty()) {
+            SampleRender sample = fanoutLimiter.run(() -> renderSample(tempFile, settings));
+            if (sample.pending().isEmpty()) {
                 return Map.of();
             }
-            return PageRotationDetector.rotatedPages(rotationDetector.await(content.getId(), pending, startNanos));
+            List<PageRotation> rotations =
+                    new ArrayList<>(rotationDetector.await(content.getId(), sample.pending(), startNanos));
+            List<Integer> remaining = sample.remainingPages();
+            if (remaining.isEmpty()) {
+                return PageRotationDetector.rotatedPages(rotations);
+            }
+            if (rotations.stream().allMatch(PageRotation::upright)) {
+                log.info("쪽 회전 판정 생략 [content={}, pages={}, judged={}, skipped={}]", content.getId(),
+                        sample.pageCount(), rotations.size(), remaining.size());
+                return Map.of();
+            }
+            long restStartNanos = System.nanoTime();
+            List<CompletableFuture<PageRotation>> rest =
+                    fanoutLimiter.run(() -> renderRemaining(tempFile, remaining, settings));
+            rotations.addAll(rotationDetector.await(content.getId(), rest, restStartNanos));
+            return PageRotationDetector.rotatedPages(rotations);
         } catch (PdfParseException e) {
             return Map.of();
         } catch (RuntimeException e) {
@@ -161,23 +180,56 @@ public class PdfSlicingService {
         }
     }
 
-    private List<CompletableFuture<PageRotation>> renderAndSubmit(Path tempFile,
-                                                                  PageRotationDetector.Settings settings) {
-        long startNanos = System.nanoTime();
+    // 표본 렌더 결과 — 판정 대기는 퍼밋 밖에서 하므로 문서를 닫고 들고 나온다
+    private record SampleRender(int pageCount, List<Integer> sampledPages,
+                                List<CompletableFuture<PageRotation>> pending) {
+
+        List<Integer> remainingPages() {
+            return IntStream.rangeClosed(1, pageCount).filter(page -> !sampledPages.contains(page)).boxed().toList();
+        }
+    }
+
+    private SampleRender renderSample(Path tempFile, PageRotationDetector.Settings settings) {
         try (PDDocument document = load(tempFile)) {
-            int longEdgePx = rotationDetector.properties().longEdgePx();
-            PDFRenderer renderer = pageRenderer.renderer(document);
-            List<CompletableFuture<PageRotation>> pending = new ArrayList<>();
-            for (int page = 1; page <= document.getNumberOfPages(); page++) {
-                pending.add(rotationDetector.submit(pageRenderer.renderPage(renderer, document, page, longEdgePx),
-                        settings));
-            }
-            log.info("쪽 회전 판정용 렌더 [pages={}, ms={}]", pending.size(),
-                    (System.nanoTime() - startNanos) / 1_000_000);
-            return pending;
+            List<Boolean> landscape = new ArrayList<>();
+            document.getPages().forEach(page -> landscape.add(isLandscape(page)));
+            List<Integer> sampled = RotationSamplePlan.of(landscape,
+                    rotationDetector.properties().samplePages()).pages();
+            return new SampleRender(document.getNumberOfPages(), sampled, renderAndSubmit(document, sampled, settings));
         } catch (IOException e) {
             throw new PdfProcessingException("PDF 문서를 닫는 중 실패했습니다", e);
         }
+    }
+
+    private List<CompletableFuture<PageRotation>> renderRemaining(Path tempFile, List<Integer> pages,
+                                                                  PageRotationDetector.Settings settings) {
+        try (PDDocument document = load(tempFile)) {
+            return renderAndSubmit(document, pages, settings);
+        } catch (IOException e) {
+            throw new PdfProcessingException("PDF 문서를 닫는 중 실패했습니다", e);
+        }
+    }
+
+    private List<CompletableFuture<PageRotation>> renderAndSubmit(PDDocument document, List<Integer> pages,
+                                                                  PageRotationDetector.Settings settings) {
+        long startNanos = System.nanoTime();
+        int longEdgePx = rotationDetector.properties().longEdgePx();
+        PDFRenderer renderer = pageRenderer.renderer(document);
+        List<CompletableFuture<PageRotation>> pending = new ArrayList<>();
+        for (int page : pages) {
+            pending.add(rotationDetector.submit(pageRenderer.renderPage(renderer, document, page, longEdgePx),
+                    settings));
+        }
+        log.info("쪽 회전 판정용 렌더 [pages={}, ms={}]", pending.size(), (System.nanoTime() - startNanos) / 1_000_000);
+        return pending;
+    }
+
+    // 뷰어에 보이는 모양 — /Rotate 90·270 이면 CropBox 의 가로·세로가 바뀌어 보인다
+    private static boolean isLandscape(PDPage page) {
+        PDRectangle box = page.getCropBox();
+        int rotation = Math.floorMod(page.getRotation(), 360);
+        boolean swapped = rotation == 90 || rotation == 270;
+        return swapped ? box.getHeight() > box.getWidth() : box.getWidth() > box.getHeight();
     }
 
     private PdfSplitPreviewResult sliceGuarded(String memberId, Content content, PdfSliceParams params, Path tempFile,

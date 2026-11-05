@@ -37,7 +37,7 @@ class PageRotationDetectorTest {
             return byCall.apply(inputs.size());
         };
         return new PageRotationDetector(client, new LlmConcurrencyLimiter(8), new SyncTaskExecutor(),
-                new PdfRotationProperties(true, 0.7, null, null, null), meters);
+                new PdfRotationProperties(true, 0.7, null, null, null, null), meters);
     }
 
     private static ChoiceDecision decision(String choice, double probability) {
