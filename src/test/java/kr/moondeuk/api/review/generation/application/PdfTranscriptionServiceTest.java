@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -24,6 +25,7 @@ import kr.moondeuk.api.review.generation.exception.PdfProcessingException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.chunk.Chunk;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceArtifact;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceParams;
 import kr.moondeuk.api.review.generation.infrastructure.ai.transcribe.PdfTranscript;
 import kr.moondeuk.api.review.generation.infrastructure.ai.transcribe.PdfTranscriptStore;
 import kr.moondeuk.api.support.FakeLlmClient;
@@ -74,6 +76,19 @@ class PdfTranscriptionServiceTest {
 
     private void stubSlices(PdfSliceArtifact... slices) {
         when(slicing.slice(eq("m"), eq(PDF), any())).thenReturn(new PdfSplitPreviewResult("p", List.of(slices)));
+    }
+
+    @Test
+    void 창은_주입받은_바이트_예산으로_자른다() {
+        // given
+        stubSlices(slice(1, 2, "k1"));
+        llmClient.transcripts.put(sliceStore.urlOf("k1"), "A");
+
+        // when
+        service(false).transcribe(PDF);
+
+        // then — 창 2·겹침 1, 예산은 상수(4.5MB)가 아니라 주입값
+        verify(slicing).slice(eq("m"), eq(PDF), eq(PdfSliceParams.fixedPages(2, 1, MAX_SLICE_BYTES)));
     }
 
     @Test

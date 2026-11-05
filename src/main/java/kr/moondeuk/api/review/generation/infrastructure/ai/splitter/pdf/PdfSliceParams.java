@@ -5,7 +5,10 @@ package kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf;
 // 운영 생성(DEV-422)은 페이지 상한을 함께 건다. 프리뷰(of)는 기존대로 사실상 무제한.
 public record PdfSliceParams(long maxSliceBytes, Integer pagesPerSlice, int maxPagesPerSlice, int overlapPages) {
 
-    static final long MAX_SLICE_BYTES_LIMIT = 4_718_592L;
+    // 조각 바이트 예산의 허용 상한 — 전사 모델(OpenAI) 파일 입력 한도 50MB. 실제 예산은 PDF_MAX_SLICE_BYTES 로 정한다.
+    // (종전 4.5MB 는 Bedrock Converse 문서 한도였다. 이 값이 fixedPages 예산으로 박혀 있어 환경변수를 올려도
+    //  staged 전사 창은 4.5MB 기준으로 다운샘플됐다 — 2026-11-05)
+    static final long MAX_SLICE_BYTES_LIMIT = 50_000_000L;
     static final int PAGES_PER_SLICE_LIMIT = 1_000;
 
     public static PdfSliceParams of(Long maxSliceBytes, Integer pagesPerSlice, long defaultMaxSliceBytes) {
@@ -32,8 +35,10 @@ public record PdfSliceParams(long maxSliceBytes, Integer pagesPerSlice, int maxP
         return new PdfSliceParams(maxSliceBytes, null, maxPagesPerSlice, 0);
     }
 
-    // 운영 텍스트 변환용(DEV-422) — 고정 페이지 창 + 인접 창 겹침. 겹친 페이지는 다음 창의 문맥이 된다
-    public static PdfSliceParams fixedPages(int pagesPerSlice, int overlapPages) {
+    // 운영 텍스트 변환용(DEV-422) — 고정 페이지 창 + 인접 창 겹침. 겹친 페이지는 다음 창의 문맥이 된다.
+    // maxSliceBytes 는 창이 넘으면 다운샘플하는 기준 — 호출측이 주입받은 PDF_MAX_SLICE_BYTES 를 그대로 넘긴다
+    public static PdfSliceParams fixedPages(int pagesPerSlice, int overlapPages, long maxSliceBytes) {
+        validateBudget(maxSliceBytes);
         if (pagesPerSlice < 1 || pagesPerSlice > PAGES_PER_SLICE_LIMIT) {
             throw new IllegalArgumentException(
                     "pagesPerSlice는 1 이상 %d 이하여야 합니다: %d".formatted(PAGES_PER_SLICE_LIMIT, pagesPerSlice));
@@ -43,7 +48,7 @@ public record PdfSliceParams(long maxSliceBytes, Integer pagesPerSlice, int maxP
                     "overlapPages는 0 이상 pagesPerSlice 미만이어야 합니다: overlap=%d, pages=%d"
                             .formatted(overlapPages, pagesPerSlice));
         }
-        return new PdfSliceParams(MAX_SLICE_BYTES_LIMIT, pagesPerSlice, PAGES_PER_SLICE_LIMIT, overlapPages);
+        return new PdfSliceParams(maxSliceBytes, pagesPerSlice, PAGES_PER_SLICE_LIMIT, overlapPages);
     }
 
     private static void validateBudget(long budget) {

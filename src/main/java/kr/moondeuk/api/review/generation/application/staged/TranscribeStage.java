@@ -82,7 +82,7 @@ public class TranscribeStage {
     public List<PdfSliceArtifact> sliceWindows(Content content, StagedOptions options) {
         try (PdfSlicingService.PreparedPdf prepared = slicingService.prepare(content)) {
             List<PdfSliceArtifact> slices = slicingService.slice(content.getMemberId(), content, prepared,
-                    PdfSliceParams.fixedPages(options.pagesPerWindow(), options.overlapPages())).slices();
+                    PdfSliceParams.fixedPages(options.pagesPerWindow(), options.overlapPages(), maxSliceBytes)).slices();
             checkSliceSizes(slices);
             return slices;
         }
@@ -108,7 +108,7 @@ public class TranscribeStage {
     private StagedTranscription run(Content content, PdfSlicingService.PreparedPdf prepared, StagedOptions options,
                                     StagedPrompts prompts, String modelId, long start, StagedProgress progress) {
         List<PdfSliceArtifact> slices = slicingService.slice(content.getMemberId(), content, prepared,
-                PdfSliceParams.fixedPages(options.pagesPerWindow(), options.overlapPages())).slices();
+                PdfSliceParams.fixedPages(options.pagesPerWindow(), options.overlapPages(), maxSliceBytes)).slices();
         checkSliceSizes(slices);
         progress.windowsSliced(slices.size());
 

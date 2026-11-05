@@ -29,6 +29,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmResponseParser.TranscribedDocument;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmResponseParser.TranscribedPage;
 import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceArtifact;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfSliceParams;
 import kr.moondeuk.api.review.generation.domain.staged.StagedTranscription;
 import kr.moondeuk.api.review.generation.domain.staged.StagedTranscription.Window;
 import kr.moondeuk.api.support.FakeLlmClient;
@@ -88,6 +89,8 @@ class TranscribeStageTest {
             assertThat(windows).extracting(PdfSliceArtifact::s3Key).containsExactly("k1", "k2");
             org.mockito.Mockito.verify(prepared).close();
             assertThat(llmClient.transcribedUrls).isEmpty();
+            // 창 예산은 주입값(setUp 의 100) — 상수 4.5MB 가 아니다
+            verify(slicing).slice(eq("m"), eq(PDF), eq(prepared), eq(PdfSliceParams.fixedPages(5, 0, 100L)));
         }
 
         @Test
@@ -143,6 +146,18 @@ class TranscribeStageTest {
             assertThat(llmClient.transcribeModelIds).containsOnly(MODEL);
             assertThat(transcription.calls()).extracting(LlmCallRecord::kind, LlmCallRecord::segment,
                     LlmCallRecord::modelId).containsExactly(tuple("transcribe", 1, MODEL), tuple("transcribe", 2, MODEL));
+        }
+
+        @Test
+        void 창은_주입받은_바이트_예산으로_자른다() {
+            // given — 예산이 상수(4.5MB)로 박혀 PDF_MAX_SLICE_BYTES 가 다운샘플 기준에 닿지 않던 문제(2026-11-05)
+            stubSlices(slice(1, 5, "k1", 10L));
+
+            // when
+            stage.run(PDF, options(5, 1), prompts, MODEL);
+
+            // then — setUp 의 maxSliceBytes=100
+            verify(slicing).slice(eq("m"), eq(PDF), eq(prepared), eq(PdfSliceParams.fixedPages(5, 1, 100L)));
         }
 
         @Test
