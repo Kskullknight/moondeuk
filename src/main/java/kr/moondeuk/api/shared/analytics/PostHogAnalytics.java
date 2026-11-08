@@ -49,6 +49,12 @@ public class PostHogAnalytics {
         capture(memberId, "reminder_sent", Map.of("type", deeplinkType, "kind", kind));
     }
 
+    // 잠금화면 복습 due 푸시 발송 — 도달률·채점 전환의 분모. 리마인더 CTR 분모가 섞이지 않게 reminder_sent 와 분리한다.
+    // kind: LA_START·LA_RESTART(iOS) | FCM(AOS). 푸시 제공자 수락 기준이며 기기 도달을 뜻하지 않는다.
+    public void lockscreenPushSent(String memberId, String tokenKind) {
+        capture(memberId, "lockscreen_push_sent", Map.of("kind", tokenKind));
+    }
+
     // 회독 완료 푸시(DEV-632) — 리마인더 대시보드와 한 이벤트로 보도록 reminder_sent 에 싣는다.
     public void reportReadySent(String memberId, String folderId, String reportId, int cycleNo) {
         capture(memberId, "reminder_sent", Map.of(

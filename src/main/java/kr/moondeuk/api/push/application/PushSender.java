@@ -13,6 +13,6 @@ public interface PushSender {
 
     boolean ready();
 
-    /** @return 무효 토큰(410 등)이면 false — 호출부가 토큰을 정리한다. 그 외 실패는 예외. */
-    boolean send(PushToken token);
+    /** @return 발송 결과 — {@link PushSendResult#INVALID_TOKEN}이면 호출부가 토큰을 정리한다. 그 외 실패는 예외. */
+    PushSendResult send(PushToken token);
 }
