@@ -1,9 +1,11 @@
 package kr.moondeuk.api.push.application;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import kr.moondeuk.api.push.domain.PushToken;
 import kr.moondeuk.api.push.repository.PushScheduleStore;
 import kr.moondeuk.api.push.repository.PushTokenStore;
 import kr.moondeuk.api.review.reviewcard.repository.MemberDueReader;
+import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -23,22 +25,31 @@ import java.util.List;
 @Component
 public class PushDispatchScheduler {
 
+    // 성공 발송이 로그·DB 어디에도 안 남아 도달률을 잴 수 없었다 — 발송 결과를 토큰 단위로 센다.
+    static final String METRIC = "push.dispatch";
+
     private final PushScheduleStore scheduleStore;
     private final PushTokenStore tokenStore;
     private final MemberDueReader dueReader;
     private final PushRescheduler rescheduler;
     private final List<PushSender> senders;
+    private final MeterRegistry meterRegistry;
+    private final PostHogAnalytics analytics;
 
     public PushDispatchScheduler(PushScheduleStore scheduleStore,
                                  PushTokenStore tokenStore,
                                  MemberDueReader dueReader,
                                  PushRescheduler rescheduler,
-                                 List<PushSender> senders) {
+                                 List<PushSender> senders,
+                                 MeterRegistry meterRegistry,
+                                 PostHogAnalytics analytics) {
         this.scheduleStore = scheduleStore;
         this.tokenStore = tokenStore;
         this.dueReader = dueReader;
         this.rescheduler = rescheduler;
         this.senders = senders;
+        this.meterRegistry = meterRegistry;
+        this.analytics = analytics;
     }
 
     @Scheduled(fixedDelay = 60_000)
@@ -57,20 +68,42 @@ public class PushDispatchScheduler {
 
     private void dispatchFor(String memberId, Instant now) {
         if (!dueReader.hasDueAt(memberId, now)) {
+            count("none", "no_due");
             rescheduler.reschedule(memberId); // 그 사이 채점·삭제됨 — 빈 푸시 방지
             return;
         }
         for (PushToken token : tokenStore.findAllByMemberId(memberId)) {
             senders.stream()
                     .filter(s -> s.supports(token.kind()) && s.ready())
-                    .forEach(sender -> {
-                        boolean valid = sender.send(token);
-                        if (!valid) {
-                            tokenStore.deleteOwned(memberId, token.token());
-                            log.info("무효 푸시 토큰 정리: memberId={} kind={}", memberId, token.kind());
-                        }
-                    });
+                    .forEach(sender -> sendAndRecord(sender, token, memberId));
         }
         rescheduler.reschedule(memberId);
+    }
+
+    private void sendAndRecord(PushSender sender, PushToken token, String memberId) {
+        String kind = token.kind().name();
+        PushSendResult result;
+        try {
+            result = sender.send(token);
+        } catch (RuntimeException e) {
+            count(kind, "failed");
+            throw e;
+        }
+        switch (result) {
+            case SENT -> {
+                count(kind, "sent");
+                analytics.lockscreenPushSent(memberId, kind);
+            }
+            case SKIPPED -> count(kind, "skipped");
+            case INVALID_TOKEN -> {
+                count(kind, "invalid_token");
+                tokenStore.deleteOwned(memberId, token.token());
+                log.info("무효 푸시 토큰 정리: memberId={} kind={}", memberId, token.kind());
+            }
+        }
+    }
+
+    private void count(String kind, String result) {
+        meterRegistry.counter(METRIC, "kind", kind, "result", result).increment();
     }
 }
