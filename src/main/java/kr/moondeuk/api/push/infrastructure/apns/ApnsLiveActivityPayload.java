@@ -14,7 +14,7 @@ import java.util.Map;
  * 문제 유형 규칙(DEV-482 미러): 정답(GOOD) 2회 미만 = 객관식(mcqChoices), 이상 = 회상(recallQuestion).
  * promotesOnCorrect 는 "이번에 맞히면 회상형으로 승격"(GOOD 1회 상태).
  */
-final class ApnsLiveActivityPayload {
+public final class ApnsLiveActivityPayload {
 
     private ApnsLiveActivityPayload() {
     }
@@ -33,6 +33,29 @@ final class ApnsLiveActivityPayload {
         contentState.put("totalCount", totalCount);
         contentState.put("quizId", first.quizId());
         contentState.put("promotesOnCorrect", multipleChoice && first.gradedCount() == 1);
+        return startMessage(contentState);
+    }
+
+    /**
+     * 2.0 이상 전용 재시작 페이로드 — 2.0 은 객관식 고정이고(D9) 보기를 풀 때마다 섞는다(DEV-586).
+     * startPayload 는 1.x 가 쓰므로 건드리지 않는다.
+     */
+    public static Map<String, Object> restartPayload(TodayReviewRow card, String folderId,
+                                                     List<String> shuffledChoices) {
+        Map<String, Object> contentState = new java.util.LinkedHashMap<>();
+        contentState.put("question", card.question());
+        contentState.put("answer", card.answer());
+        contentState.put("phase", "mcqChoices");
+        contentState.put("choices", shuffledChoices);
+        contentState.put("correctIndex", shuffledChoices.indexOf(card.answer()));
+        contentState.put("currentIndex", 0);
+        contentState.put("totalCount", 1); // 2.0 앱이 시작하는 카드와 같다
+        contentState.put("quizId", card.quizId());
+        contentState.put("folderId", folderId);
+        return startMessage(contentState);
+    }
+
+    private static Map<String, Object> startMessage(Map<String, Object> contentState) {
         // alert 필수: iOS 는 잠금·백그라운드에서 push-to-start 를 받으면 Activity 를 만들되
         // alert 가 없으면 잠금화면에 표시하지 않는다(기기 로그 "Received start without an alert
         // configuration", 실측 2026-09-22). 앱을 안 열어도 새 카드를 띄우는 게 이 기능의 목적이라

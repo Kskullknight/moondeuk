@@ -1,5 +1,6 @@
 package kr.moondeuk.api.push.infrastructure.fcm;
 
+import kr.moondeuk.api.push.application.PushSendResult;
 import kr.moondeuk.api.push.application.PushSender;
 import kr.moondeuk.api.push.domain.PushToken;
 import kr.moondeuk.api.push.domain.PushTokenKind;
@@ -34,7 +35,7 @@ public class FcmDataSender implements PushSender {
     }
 
     @Override
-    public boolean send(PushToken token) {
+    public PushSendResult send(PushToken token) {
         try {
             HttpResponse<String> response = client.post(Map.of("message", Map.of(
                     "token", token.token(),
@@ -42,11 +43,11 @@ public class FcmDataSender implements PushSender {
                     "data", Map.of("type", "review_due")
             )));
             if (response.statusCode() == 200) {
-                return true;
+                return PushSendResult.SENT;
             }
             // UNREGISTERED(404)·INVALID_ARGUMENT 의 잘못된 토큰 = 무효 토큰 — 정리 대상
             if (response.statusCode() == 404 || response.body().contains("UNREGISTERED")) {
-                return false;
+                return PushSendResult.INVALID_TOKEN;
             }
             throw new IllegalStateException(
                     "FCM 발송 실패: status=" + response.statusCode() + " body=" + response.body());

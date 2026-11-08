@@ -1,19 +1,15 @@
 package kr.moondeuk.api.push.infrastructure.apns;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import kr.moondeuk.api.push.application.PushSendResult;
 import kr.moondeuk.api.push.application.PushSender;
 import kr.moondeuk.api.push.domain.PushToken;
 import kr.moondeuk.api.push.domain.PushTokenKind;
 import kr.moondeuk.api.review.reviewcard.repository.TodayReviewReader;
 import kr.moondeuk.api.review.reviewcard.repository.TodayReviewRow;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Instant;
 import java.util.List;
 
@@ -29,28 +25,16 @@ import java.util.List;
 public class ApnsLiveActivitySender implements PushSender {
 
     private final TodayReviewReader todayReviewReader;
-    private final ApnsJwtSigner jwtSigner;
-    private final ObjectMapper objectMapper = new ObjectMapper();
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .version(HttpClient.Version.HTTP_2)
-            .build();
+    private final ApnsLiveActivityClient client;
 
-    private final String topic;
-    private final String host;
-    private final boolean configured;
-
-    public ApnsLiveActivitySender(TodayReviewReader todayReviewReader,
-                                  @Value("${app.push.apns.key:}") String keyP8,
-                                  @Value("${app.push.apns.key-id:}") String keyId,
-                                  @Value("${app.push.apns.team-id:}") String teamId,
-                                  @Value("${app.push.apns.bundle-id:kr.moondeuk.app}") String bundleId,
-                                  @Value("${app.push.apns.sandbox:false}") boolean sandbox) {
+    @Autowired
+    public ApnsLiveActivitySender(TodayReviewReader todayReviewReader, ApnsLiveActivityClient client) {
         this.todayReviewReader = todayReviewReader;
-        this.configured = !keyP8.isBlank() && !keyId.isBlank() && !teamId.isBlank();
-        this.jwtSigner = configured ? new ApnsJwtSigner(keyP8, keyId, teamId) : null;
-        // push-to-start 토픽은 <bundle>.push-type.liveactivity 고정 (Apple 규격)
-        this.topic = bundleId + ".push-type.liveactivity";
-        this.host = sandbox ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
+        this.client = client;
+    }
+
+    ApnsLiveActivitySender(TodayReviewReader todayReviewReader, ApnsLiveActivityClient.Transport transport) {
+        this(todayReviewReader, new ApnsLiveActivityClient(transport));
     }
 
     @Override
@@ -60,40 +44,15 @@ public class ApnsLiveActivitySender implements PushSender {
 
     @Override
     public boolean ready() {
-        return configured;
+        return client.ready();
     }
 
     @Override
-    public boolean send(PushToken token) {
+    public PushSendResult send(PushToken token) {
         List<TodayReviewRow> due = todayReviewReader.findDueBefore(token.memberId(), Instant.now());
         if (due.isEmpty()) {
-            return true; // 발사기 재검증과 이 조회 사이에 채점됨 — 정상, 토큰 유지
+            return PushSendResult.SKIPPED; // 발사기 재검증과 이 조회 사이에 채점됨 — 정상, 토큰 유지
         }
-        try {
-            String payload = objectMapper.writeValueAsString(
-                    ApnsLiveActivityPayload.startPayload(due.getFirst(), due.size()));
-            HttpRequest request = HttpRequest.newBuilder(URI.create(host + "/3/device/" + token.token()))
-                    .header("authorization", "bearer " + jwtSigner.currentJwt())
-                    .header("apns-topic", topic)
-                    .header("apns-push-type", "liveactivity")
-                    .header("apns-priority", "10")
-                    .POST(HttpRequest.BodyPublishers.ofString(payload))
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() == 200) {
-                return true;
-            }
-            // 410 Gone·400 BadDeviceToken = 무효 토큰 — 정리 대상
-            if (response.statusCode() == 410 || response.body().contains("BadDeviceToken")) {
-                return false;
-            }
-            throw new IllegalStateException(
-                    "APNs 발송 실패: status=" + response.statusCode() + " body=" + response.body());
-        } catch (java.io.IOException | InterruptedException e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            throw new IllegalStateException("APNs 요청 실패", e);
-        }
+        return client.send(token.token(), ApnsLiveActivityPayload.startPayload(due.getFirst(), due.size()));
     }
 }

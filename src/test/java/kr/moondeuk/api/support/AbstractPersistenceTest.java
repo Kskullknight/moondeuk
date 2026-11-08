@@ -14,6 +14,7 @@ import kr.moondeuk.api.invite.infrastructure.persistence.JpaInviteRedemptionRepo
 import kr.moondeuk.api.member.infrastructure.persistence.JpaMemberRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.JpaRefreshTokenRepository;
 import kr.moondeuk.api.push.reminder.repository.ReminderSegmentReaderImpl;
+import kr.moondeuk.api.push.restart.repository.LockscreenRestartTargetReaderImpl;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationBatchRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
@@ -78,6 +79,7 @@ import org.springframework.context.annotation.Import;
         JpaMemberCreditRepository.class,
         JpaCreditTransactionRepository.class,
         ReminderSegmentReaderImpl.class,
+        LockscreenRestartTargetReaderImpl.class,
         TopicRepositoryImpl.class,
         ConceptRepositoryImpl.class,
         FolderReportRepositoryImpl.class,
