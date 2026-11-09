@@ -10,12 +10,25 @@ import static org.mockito.Mockito.verify;
 import org.junit.jupiter.api.Test;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 
+import java.util.concurrent.atomic.AtomicReference;
+
+import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.InMemoryTaskQueue;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
 
 // 큐 등록(DEV-694) — 워커 핸들러를 큐 이름에 등록하고, 메시지 하나를 처리할 때마다 그 잡의 진행률을 다시 계산한다.
+// 메시지마다 파일 트레이스 단계 스팬(QueueFileTrace, DEV-703)으로 감싼다.
 class GenerationQueueRegistrarTest {
+
+    private static QueueFileTrace noopFileTrace() {
+        return new QueueFileTrace(OpenTelemetry.noop().getTracer("test"), mock(QuizGenerationJobRepository.class));
+    }
 
     @Test
     void 큐마다_워커를_등록하고_처리_뒤_잡_진행률을_올린다() {
@@ -29,7 +42,7 @@ class GenerationQueueRegistrarTest {
         FilterWorker filter = mock(FilterWorker.class);
         QueueProgress progress = mock(QueueProgress.class);
         new GenerationQueueRegistrar(queue, prepare, transcribe, chunkInput, concept, generate, filter, progress,
-                new QueueMetrics(new SimpleMeterRegistry()))
+                new QueueMetrics(new SimpleMeterRegistry()), noopFileTrace())
                 .register();
         String body = new QueueMessage("job-1", "file-1", "u-1").toJson();
         for (String name : new String[] {GenerationQueues.PREPARE_FILE, GenerationQueues.TRANSCRIBE_WINDOW,
@@ -68,7 +81,7 @@ class GenerationQueueRegistrarTest {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         new GenerationQueueRegistrar(queue, mock(PrepareFileWorker.class), mock(TranscribeWindowWorker.class),
                 mock(ChunkInputWorker.class), concept, mock(GenerateWorker.class), mock(FilterWorker.class), progress,
-                new QueueMetrics(registry)).register();
+                new QueueMetrics(registry), noopFileTrace()).register();
         queue.publish(GenerationQueues.CONCEPT, new QueueMessage("job-1", "file-1", "c-1").toJson());
 
         // when & then
@@ -80,5 +93,36 @@ class GenerationQueueRegistrarTest {
         queue.drain(GenerationQueues.CONCEPT);
         assertThat(registry.get("quiz.generation.queue.redelivered").tag("queue", GenerationQueues.CONCEPT)
                 .counter().count()).isEqualTo(1);
+    }
+
+    @Test
+    void 워커는_그_큐_이름의_파일_트레이스_단계_스팬_안에서_불린다() {
+        // given — DEV-703: 워커가 LLM 스팬을 열면 같은 파일의 다른 단계와 한 트레이스로 모여야 한다
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        QueueFileTrace fileTrace = new QueueFileTrace(
+                SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build().get("test"),
+                mock(QuizGenerationJobRepository.class));
+        InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
+        GenerateWorker generate = mock(GenerateWorker.class);
+        AtomicReference<String> traceIdSeenByWorker = new AtomicReference<>();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            traceIdSeenByWorker.set(Span.current().getSpanContext().getTraceId());
+            return null;
+        }).when(generate).handle(any(TaskEnvelope.class));
+        new GenerationQueueRegistrar(queue, mock(PrepareFileWorker.class), mock(TranscribeWindowWorker.class),
+                mock(ChunkInputWorker.class), mock(ConceptWorker.class), generate, mock(FilterWorker.class),
+                mock(QueueProgress.class), new QueueMetrics(new SimpleMeterRegistry()), fileTrace).register();
+        queue.publish(GenerationQueues.GENERATE, new QueueMessage("job-1", "file-1", "b-1").toJson());
+
+        // when
+        queue.drain(GenerationQueues.GENERATE);
+
+        // then
+        String expectedTraceId = QueueFileTrace.traceId("job-1", "file-1");
+        assertThat(traceIdSeenByWorker.get()).isEqualTo(expectedTraceId);
+        assertThat(exporter.getFinishedSpanItems()).singleElement().satisfies(span -> {
+            assertThat(span.getName()).isEqualTo("queue." + GenerationQueues.GENERATE);
+            assertThat(span.getTraceId()).isEqualTo(expectedTraceId);
+        });
     }
 }

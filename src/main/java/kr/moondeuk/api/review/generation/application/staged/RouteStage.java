@@ -19,6 +19,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import io.opentelemetry.context.Context;
 import kr.moondeuk.api.review.generation.application.dto.LlmCallRecord;
 import kr.moondeuk.api.review.generation.domain.TokenEstimator;
 import kr.moondeuk.api.review.generation.infrastructure.ai.GenerationRetry;
@@ -112,16 +113,17 @@ public class RouteStage {
         return fallback(chunkIndex, lastFailure, lastFailure, calls);
     }
 
-    // 제한 시간 안에 끝나지 않으면 호출 스레드를 인터럽트하고 CallTimeoutException — 호출 예외는 그대로 다시 던진다
+    // 제한 시간 안에 끝나지 않으면 호출 스레드를 인터럽트하고 CallTimeoutException — 호출 예외는 그대로 다시 던진다.
+    // 호출 스레드에 OTel 컨텍스트를 넘긴다(DEV-703) — 안 넘기면 분류 LLM 스팬이 파일 트레이스 밖의 루트 트레이스가 된다
     private String callWithTimeout(Supplier<String> call) {
         CompletableFuture<String> result = new CompletableFuture<>();
-        Thread worker = Thread.ofVirtual().name("route-call").start(() -> {
+        Thread worker = Thread.ofVirtual().name("route-call").start(Context.current().wrap(() -> {
             try {
                 result.complete(call.get());
             } catch (Throwable e) {
                 result.completeExceptionally(e);
             }
-        });
+        }));
         try {
             return result.get(callTimeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
