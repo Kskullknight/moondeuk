@@ -29,13 +29,14 @@ import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.quiz.repository.GeneratingFolderRepository;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.report.application.FolderReportTracker;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import lombok.extern.slf4j.Slf4j;
 
 // 큐 경로 잡 마무리(DEV-694) — 파일이 끝날 때마다 불리고, 모든 파일이 끝났으면 잡을 한 번만 종결한다(RUNNING → SUCCEEDED/FAILED
 // 조건부 UPDATE 의 승자). 승자만 정산·완료 사건·푸시·분석 이벤트를 낸다 — 몇 번 불려도(재전달·정체 감시) 효과는 한 번이다.
 // - 성공(파일 하나라도 성공): 이미지 자동 명명이면 AI 제목, 실패 파일 소스 제거, 생성 중 표식 해제, 실패 파일분 환불.
-//   문항은 이미 묶음마다 공개됐다(카드도 그때 만들었다).
+//   문항은 이미 묶음마다 공개됐다(카드도 그때 만들었다). 표식이 풀린 뒤 회독 완료를 한 번 판정한다(DEV-698).
 // - 전부 실패: 폴더 soft delete(문항 0 개), 잡 실패(파일 사유가 하나로 모이면 그 사유), 전액 환불.
 // 폴더 애그리거트 save 는 쓰지 않는다 — 이름·소스·표식은 GeneratingFolderRepository 의 조건부 쓰기로만.
 @Slf4j
@@ -50,6 +51,7 @@ public class JobCompletion {
     private final GenerationBillingService billing;
     private final PostHogAnalytics analytics;
     private final PushRescheduler pushRescheduler;
+    private final FolderReportTracker folderReportTracker;
     private final ApplicationEventPublisher eventPublisher;
     private final MeterRegistry meterRegistry;
     private final TransactionTemplate transaction;
@@ -58,8 +60,8 @@ public class JobCompletion {
                          QuizFolderRepository folderRepository, GeneratingFolderRepository generatingFolders,
                          FolderTitleGenerator titleGenerator, GenerationBillingService billing,
                          PostHogAnalytics analytics, PushRescheduler pushRescheduler,
-                         ApplicationEventPublisher eventPublisher, MeterRegistry meterRegistry,
-                         PlatformTransactionManager transactionManager) {
+                         FolderReportTracker folderReportTracker, ApplicationEventPublisher eventPublisher,
+                         MeterRegistry meterRegistry, PlatformTransactionManager transactionManager) {
         this.queueJobs = queueJobs;
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
@@ -68,6 +70,7 @@ public class JobCompletion {
         this.billing = billing;
         this.analytics = analytics;
         this.pushRescheduler = pushRescheduler;
+        this.folderReportTracker = folderReportTracker;
         this.eventPublisher = eventPublisher;
         this.meterRegistry = meterRegistry;
         this.transaction = new TransactionTemplate(transactionManager);
@@ -115,6 +118,9 @@ public class JobCompletion {
         int quizCount = folder == null ? 0 : folder.getQuizzes().size();
         log.info("큐 생성 잡 성공 [job={}, folder={}, quizzes={}, failedFiles={}]", job.getId(), folderId, quizCount,
                 failedFileIds.size());
+        // 생성 중 채점은 판정을 건너뛰었다 — 다 풀어 둔 문제집은 더 풀 문제가 없어 채점이 안 오므로 여기서 판정한다(DEV-698).
+        // 표식 해제가 커밋된 뒤라야 판정이 생성 중으로 보지 않는다
+        quietly("회독 판정", () -> folderReportTracker.trackFolder(folderId));
         quietly("완료 사건", () -> eventPublisher.publishEvent(new QuizGenerationSucceededEvent(job.getId(),
                 job.getMemberId(), folderId, title, QuizGenerationMode.GENERATE)));
         quietly("분석 이벤트", () -> analytics.quizGenerationCompleted(job.getMemberId(), quizCount,

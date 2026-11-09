@@ -14,7 +14,7 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.util.List;
 
-// 회독 완료 판정(DEV-631). 채점 커밋 뒤 호출된다(ReviewCardController) — 채점 트랜잭션 안에서
+// 회독 완료 판정(DEV-631). 채점 커밋 뒤(ReviewCardController)와 생성 잡 성공 뒤(JobCompletion, DEV-698) 호출된다 — 채점 트랜잭션 안에서
 // 부르면 동시 채점들이 서로의 기록을 못 봐 마지막 퀴즈가 동시에 풀릴 때 완료를 놓친다.
 // 전체를 한 트랜잭션으로 묶지 않는다: 시작 경쟁의 uk 충돌이 묶인 트랜잭션 전체를 롤백시키기 때문.
 // 각 저장은 저장소 기본 트랜잭션으로 돌고, 중복 시작은 uk(folder_id, cycle_no)가 한 행으로 막는다.
@@ -42,22 +42,31 @@ public class FolderReportTracker {
 
     public void track(String quizId) {
         try {
-            trackOrThrow(quizId);
+            String folderId = reader.folderIdOfQuiz(quizId);
+            if (folderId != null) {
+                trackOrThrow(folderId);
+            }
         } catch (RuntimeException e) {
             log.warn("회독 완료 판정 실패 — 다음 채점에서 재시도된다. quizId={}", quizId, e);
         }
     }
 
-    private void trackOrThrow(String quizId) {
-        String folderId = reader.folderIdOfQuiz(quizId);
-        if (folderId == null) {
-            return;
+    // 생성 잡 성공 직후(DEV-698) — 생성 중엔 판정을 건너뛰므로, 그동안 다 풀어 둔 문제집은 더 풀 문제가 없어 채점이 안 일어나
+    // 회독이 멈춘다. 생성 중 표식이 풀린 뒤 폴더로 한 번 판정한다. 규칙은 채점 판정과 같고 실패는 똑같이 삼킨다.
+    public void trackFolder(String folderId) {
+        try {
+            trackOrThrow(folderId);
+        } catch (RuntimeException e) {
+            log.warn("회독 완료 판정 실패 — 다음 채점에서 재시도된다. folderId={}", folderId, e);
         }
+    }
+
+    private void trackOrThrow(String folderId) {
         int total = reader.countCurrentQuizzes(folderId);
         if (total == 0) {
             return;
         }
-        // 생성 중 폴더(DEV-694)는 문항이 아직 붙는 중이라 분모가 확정되지 않았다 — 끝난 뒤 첫 채점에서 판정한다
+        // 생성 중 폴더(DEV-694)는 문항이 아직 붙는 중이라 분모가 확정되지 않았다 — 잡 성공 직후(trackFolder)에 판정한다
         if (reader.isGenerating(folderId)) {
             return;
         }

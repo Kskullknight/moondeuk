@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -39,6 +40,7 @@ import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.quiz.repository.GeneratingFolderRepository;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
+import kr.moondeuk.api.review.report.application.FolderReportTracker;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
 import kr.moondeuk.api.support.AbstractPersistenceTest;
 
@@ -68,13 +70,14 @@ class JobCompletionTest extends AbstractPersistenceTest {
     final GenerationBillingService billing = mock(GenerationBillingService.class);
     final PostHogAnalytics analytics = mock(PostHogAnalytics.class);
     final PushRescheduler push = mock(PushRescheduler.class);
+    final FolderReportTracker tracker = mock(FolderReportTracker.class);
     final List<Object> events = new ArrayList<>();
     JobCompletion completion;
 
     @BeforeEach
     void setUp() {
         completion = new JobCompletion(queueJobs, jobRepository, folderRepository, generatingFolders, titleGenerator,
-                billing, analytics, push, events::add, new SimpleMeterRegistry(), transactionManager);
+                billing, analytics, push, tracker, events::add, new SimpleMeterRegistry(), transactionManager);
     }
 
     private QuizGenerationJob runningJob(GenerationSource source, FolderNameOrigin origin) {
@@ -159,6 +162,41 @@ class JobCompletionTest extends AbstractPersistenceTest {
         }
 
         @Test
+        void 생성_중_표식을_푼_뒤_이긴_쪽만_폴더의_회독_완료를_한_번_판정한다() {
+            // given — 생성 중엔 채점이 판정을 건너뛰었다(DEV-698)
+            QuizGenerationJob job = runningJob(GenerationSource.FILE, FolderNameOrigin.USER);
+            publishOneQuiz(job);
+            queueJobs.markFileSucceeded(job.getId(), "file-1");
+            queueJobs.markFileSucceeded(job.getId(), "file-2");
+
+            // when
+            completion.complete(job.getId());
+            completion.complete(job.getId());
+
+            // then
+            verify(tracker, times(1)).trackFolder(job.getFolderId());
+        }
+
+        @Test
+        void 회독_판정이_실패해도_잡_성공_처리는_끝까지_간다() {
+            // given
+            QuizGenerationJob job = runningJob(GenerationSource.FILE, FolderNameOrigin.USER);
+            publishOneQuiz(job);
+            queueJobs.markFileSucceeded(job.getId(), "file-1");
+            queueJobs.markFileSucceeded(job.getId(), "file-2");
+            doThrow(new IllegalStateException("판정 실패")).when(tracker).trackFolder(anyString());
+
+            // when
+            completion.complete(job.getId());
+
+            // then
+            assertThat(reload(job.getId()).getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(events).hasSize(1);
+            verify(push).scheduleImmediate("member-1");
+            verify(billing).settle("member-1", job.getId(), 0);
+        }
+
+        @Test
         void 이미지_자동_명명이면_AI_제목으로_폴더와_잡_이름을_바꾼다() {
             // given
             QuizGenerationJob job = runningJob(GenerationSource.IMAGE, FolderNameOrigin.AUTO);
@@ -201,6 +239,7 @@ class JobCompletionTest extends AbstractPersistenceTest {
             verify(billing, times(1)).settle("member-1", job.getId(), 5);
             verify(analytics, times(1)).quizGenerationFailed("member-1", "transcription_empty");
             assertThat(events).isEmpty();
+            verify(tracker, never()).trackFolder(anyString());
         }
     }
 }
