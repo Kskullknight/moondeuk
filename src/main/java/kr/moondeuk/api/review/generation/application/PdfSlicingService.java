@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
 import org.apache.pdfbox.Loader;
@@ -156,7 +157,15 @@ public class PdfSlicingService {
     }
 
     public PdfSplitPreviewResult slice(String memberId, Content content, PreparedPdf prepared, PdfSliceParams params) {
-        return fanoutLimiter.run(() -> sliceGuarded(memberId, content, params, prepared.file, prepared.rotations));
+        return slice(memberId, content, prepared, params, slice -> {
+        });
+    }
+
+    // 창을 저장하는 대로 onSlice 로 넘긴다(DEV-702 큐 경로) — 팬아웃 퍼밋 안에서 불리므로 짧게(행 삽입·메시지 발행) 끝낼 것
+    public PdfSplitPreviewResult slice(String memberId, Content content, PreparedPdf prepared, PdfSliceParams params,
+                                       Consumer<PdfSliceArtifact> onSlice) {
+        return fanoutLimiter.run(() -> sliceGuarded(memberId, content, params, prepared.file, prepared.rotations,
+                onSlice));
     }
 
     // 누운 쪽 → 시계 보정각. 쪽 렌더는 리미터 안, 판정 호출은 밖 — 쪽을 렌더하는 대로 판정을 출발시켜 렌더와 판정을 겹치고, 렌더가
@@ -302,14 +311,16 @@ public class PdfSlicingService {
     }
 
     private PdfSplitPreviewResult sliceGuarded(String memberId, Content content, PdfSliceParams params, Path tempFile,
-                                               Map<Integer, Integer> rotations) {
+                                               Map<Integer, Integer> rotations,
+                                               Consumer<PdfSliceArtifact> onSlice) {
         long startNanos = System.nanoTime();
         try (PDDocument document = load(tempFile)) {
             if (!rotations.isEmpty()) {
                 rotator.apply(document, rotations);
             }
             String previewId = UUID.randomUUID().toString();
-            List<PdfSliceArtifact> slices = new PagePdfSlicer(sliceStore, rasterizer).slice(document, params, memberId, previewId);
+            List<PdfSliceArtifact> slices = new PagePdfSlicer(sliceStore, rasterizer).slice(document, params, memberId,
+                    previewId, onSlice);
             // 단계 경계 로그(DEV-615) — 전사·생성 로그와 content 로 짝지어 파일별 슬라이싱 소요를 읽는다
             log.info("PDF 슬라이스 완료 [content={}, pages={}, slices={}, ms={}]", content.getId(),
                     document.getNumberOfPages(), slices.size(), (System.nanoTime() - startNanos) / 1_000_000);

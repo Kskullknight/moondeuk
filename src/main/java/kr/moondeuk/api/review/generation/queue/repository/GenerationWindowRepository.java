@@ -54,6 +54,29 @@ public class GenerationWindowRepository {
         }
     }
 
+    // 같은 (잡, 파일, 창 번호)가 없을 때만 넣는다(DEV-702) — 다시 자르기·중복 전달이 이미 넣은 창을 건너뛴다. 넣었으면 true
+    @Transactional
+    public boolean insertIfAbsent(GenerationWindow window) {
+        return entityManager.createNativeQuery("INSERT IGNORE INTO generation_window (" + COLUMNS
+                        + ", republish_count, created_at, updated_at) VALUES (:id, :jobId, :fileId, :windowIndex, "
+                        + ":pageStart, :pageEnd, :s3Key, :status, :text, :chars, :durationMs, :errorMessage, 0, "
+                        + ":now, :now)")
+                .setParameter("id", window.id())
+                .setParameter("jobId", window.jobId())
+                .setParameter("fileId", window.fileId())
+                .setParameter("windowIndex", window.windowIndex())
+                .setParameter("pageStart", window.pageStart())
+                .setParameter("pageEnd", window.pageEnd())
+                .setParameter("s3Key", window.s3Key())
+                .setParameter("status", window.status().name())
+                .setParameter("text", window.text())
+                .setParameter("chars", window.chars())
+                .setParameter("durationMs", window.durationMs())
+                .setParameter("errorMessage", window.errorMessage())
+                .setParameter("now", Instant.now())
+                .executeUpdate() == 1;
+    }
+
     public Optional<GenerationWindow> findById(String id) {
         return first(entityManager.createNativeQuery("SELECT " + COLUMNS + " FROM generation_window WHERE window_id = :id")
                 .setParameter("id", id).getResultList());

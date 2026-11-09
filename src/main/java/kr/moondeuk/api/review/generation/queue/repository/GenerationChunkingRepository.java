@@ -71,12 +71,28 @@ public class GenerationChunkingRepository {
         return rows.stream().map(GenerationChunkingRepository::toChunking).toList();
     }
 
-    // PREPARING → next(TRANSCRIBING: PDF 계열 / CHUNKING: md·txt) — 창 수 확정. 중복 전달은 0행
+    // PREPARING → next(CHUNKING: md·txt 원문 창 하나) — 창 수 확정. 중복 전달은 0행. PDF 계열은 windowSliced·finishSlicing
     @Transactional
     public boolean startWindows(String id, int windowsTotal, Status next) {
         return update("UPDATE generation_chunking SET status = :next, windows_total = :windowsTotal, updated_at = :now "
                 + "WHERE chunking_id = :id AND status = 'PREPARING'", id, query -> query
                 .setParameter("next", next.name())
+                .setParameter("windowsTotal", windowsTotal));
+    }
+
+    // 자르는 중 창 하나를 넣었다(DEV-702) — 정체 감시 기준(updated_at)을 갱신한다. 준비 중이 아니면(파일 실패 등) false: 자르기를 멈춘다
+    @Transactional
+    public boolean windowSliced(String id) {
+        return update("UPDATE generation_chunking SET updated_at = :now "
+                + "WHERE chunking_id = :id AND status = 'PREPARING'", id, query -> query);
+    }
+
+    // 다 잘랐다(DEV-702) — 창 수 확정, PREPARING → CHUNKING(청킹이 이미 창을 소비했으면) / TRANSCRIBING. 중복·늦은 호출은 0행
+    @Transactional
+    public boolean finishSlicing(String id, int windowsTotal) {
+        return update("UPDATE generation_chunking SET windows_total = :windowsTotal, "
+                + "status = CASE WHEN next_window > 0 THEN 'CHUNKING' ELSE 'TRANSCRIBING' END, updated_at = :now "
+                + "WHERE chunking_id = :id AND status = 'PREPARING'", id, query -> query
                 .setParameter("windowsTotal", windowsTotal));
     }
 

@@ -26,6 +26,7 @@ import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.exception.InvalidQuizChoicesException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfFixtures;
 import kr.moondeuk.api.review.generation.queue.application.GenerationQueues;
 import kr.moondeuk.api.shared.infrastructure.queue.InMemoryTaskQueue;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskQueue;
@@ -253,5 +254,55 @@ class GenerationQueueE2eTest extends AbstractApiIntegrationTest {
         return jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM folder_report WHERE folder_id = ? AND completed_at IS NOT NULL",
                 Integer.class, folderId);
+    }
+
+    // DEV-702: PDF 는 창을 자르는 대로 창 행·전사 메시지를 내고, 다 자르면 창 수를 확정하며 청킹 신호를 낸다 — 실제 슬라이서로 끝까지
+    @Test
+    void PDF_는_창을_자르는_대로_공개하고_다_자르면_창_수를_확정해_끝까지_간다() throws Exception {
+        // given — 12쪽 PDF
+        String accessToken = login("sub-queue-pdf");
+        String memberId = subjectOf(accessToken);
+        String url = "https://test-bucket.s3.us-east-1.amazonaws.com/member/" + memberId + "/notes.pdf";
+        String[] pages = new String[12];
+        for (int i = 0; i < pages.length; i++) {
+            pages[i] = "TCP is a connection oriented protocol page " + (i + 1) + ".";
+        }
+        try (org.apache.pdfbox.pdmodel.PDDocument document = PdfFixtures.documentWithPages(pages);
+             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            document.save(out);
+            s3ContentReader.register(url, out.toByteArray());
+        }
+        Content content = contentRepository.save(Content.create("pdf-queue-1", memberId, "notes.pdf", FileType.PDF, 1L,
+                url));
+        contentRepository.updateLlmInputTokens(content.getId(), 1_000);
+        String response = mockMvc.perform(post("/api/reviews")
+                        .header("Authorization", "Bearer " + accessToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"folders\":[{\"fileIds\":[\"" + content.getId() + "\"]}]}"))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        String jobId = JsonPath.read(response, "$.jobs[0].jobId");
+
+        // when — 파일 준비
+        queue.drain(GenerationQueues.PREPARE_FILE);
+
+        // then — 창마다 전사 메시지 하나, 창 수 확정, 청킹 신호
+        Integer windowCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM generation_window WHERE job_id = ?", Integer.class, jobId);
+        assertThat(windowCount).isGreaterThan(1);
+        assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).hasSize(windowCount);
+        assertThat(jdbcTemplate.queryForMap(
+                "SELECT status, windows_total FROM generation_chunking WHERE job_id = ?", jobId))
+                .containsEntry("status", "TRANSCRIBING").containsEntry("windows_total", windowCount);
+        assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
+
+        // 나머지 단계 → 잡 성공
+        queue.drain(GenerationQueues.TRANSCRIBE_WINDOW);
+        queue.drain(GenerationQueues.CHUNK_INPUT);
+        queue.drain(GenerationQueues.CONCEPT);
+        queue.drain(GenerationQueues.GENERATE);
+        queue.drain(GenerationQueues.FILTER);
+        mockMvc.perform(get("/api/reviews/jobs/" + jobId).header("Authorization", "Bearer " + accessToken))
+                .andExpect(jsonPath("$.status").value("SUCCEEDED"));
     }
 }

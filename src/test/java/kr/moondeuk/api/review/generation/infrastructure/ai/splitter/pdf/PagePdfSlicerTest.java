@@ -293,6 +293,44 @@ class PagePdfSlicerTest {
         }
     }
 
+    // DEV-702: 창을 확정하는 대로 넘긴다 — 큐 경로가 마지막 창을 자르기 전에 앞 창부터 전사를 시작한다
+    @Nested
+    class 창마다_넘기기 {
+
+        @Test
+        void 확정한_창을_순서대로_바로_넘기고_다음_창은_그_뒤에_자른다() throws IOException {
+            // given — 넘길 때마다 그때까지 저장된 창 수를 남긴다
+            List<Integer> storedWhenReceived = new ArrayList<>();
+            List<PdfSliceArtifact> received = new ArrayList<>();
+            try (PDDocument source = PdfFixtures.documentWithPages("one", "two", "three", "four", "five")) {
+
+                // when
+                List<PdfSliceArtifact> slices = slicer.slice(source, pageParams(null, 2), MEMBER_ID, PREVIEW_ID,
+                        slice -> {
+                            received.add(slice);
+                            storedWhenReceived.add(store.slices.size());
+                        });
+
+                // then
+                assertThat(received).isEqualTo(slices);
+                assertThat(received).extracting(PdfSliceArtifact::pageStart).containsExactly(1, 3, 5);
+                assertThat(storedWhenReceived).containsExactly(1, 2, 3);
+            }
+        }
+
+        @Test
+        void 바이트_예산_모드도_창마다_넘긴다() throws IOException {
+            List<PdfSliceArtifact> received = new ArrayList<>();
+            try (PDDocument source = PdfFixtures.documentWithPages("one", "two", "three")) {
+
+                List<PdfSliceArtifact> slices = slicer.slice(source, PdfSliceParams.byteBudget(4_718_592L, 1),
+                        MEMBER_ID, PREVIEW_ID, received::add);
+
+                assertThat(received).hasSize(3).isEqualTo(slices);
+            }
+        }
+    }
+
     // 바이트를 보관해 재로드 검증에 쓰는 fake — 프로덕션 키 규칙을 그대로 흉내 낸다
     static class FakePdfSliceStore implements PdfSliceStore {
 

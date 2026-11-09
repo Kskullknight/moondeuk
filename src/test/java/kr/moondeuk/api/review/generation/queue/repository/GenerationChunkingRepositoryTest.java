@@ -63,6 +63,50 @@ class GenerationChunkingRepositoryTest extends AbstractPersistenceTest {
         }
     }
 
+    // DEV-702: 창을 자르는 대로 넣는 동안 PREPARING·창 수 NULL 을 유지하고, 다 자르면 창 수를 확정한다
+    @Nested
+    class 자르는_중 {
+
+        @Test
+        void 창을_넣을_때마다_준비_중일_때만_갱신을_알린다() {
+            preparing();
+
+            boolean during = repository.windowSliced("c-1");
+            repository.markFailed("c-1", "UNKNOWN", "실패");
+            boolean afterFailed = repository.windowSliced("c-1");
+
+            assertThat(during).isTrue();
+            assertThat(afterFailed).isFalse();
+        }
+
+        @Test
+        void 다_자르면_창_수를_확정하고_아직_소비_전이면_전사_중으로_넘어간다() {
+            preparing();
+
+            boolean first = repository.finishSlicing("c-1", 3);
+            boolean again = repository.finishSlicing("c-1", 4);
+
+            assertThat(first).isTrue();
+            assertThat(again).isFalse();
+            assertThat(repository.find("job-1", "file-1").orElseThrow())
+                    .extracting(GenerationChunking::status, GenerationChunking::windowsTotal)
+                    .containsExactly(Status.TRANSCRIBING, 3);
+        }
+
+        @Test
+        void 자르는_동안_청킹이_이미_창을_소비했으면_청킹_중으로_넘어간다() {
+            preparing();
+            repository.advance("c-1", 0, 2, "{}", 1, 10, Status.PREPARING);
+
+            repository.finishSlicing("c-1", 5);
+
+            assertThat(repository.find("job-1", "file-1").orElseThrow())
+                    .extracting(GenerationChunking::status, GenerationChunking::windowsTotal,
+                            GenerationChunking::nextWindow)
+                    .containsExactly(Status.CHUNKING, 5, 2);
+        }
+    }
+
     @Nested
     class 청킹_진행 {
 
