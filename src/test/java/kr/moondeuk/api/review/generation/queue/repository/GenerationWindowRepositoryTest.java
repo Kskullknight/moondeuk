@@ -48,6 +48,20 @@ class GenerationWindowRepositoryTest extends AbstractPersistenceTest {
         }
 
         @Test
+        void 같은_창_번호가_이미_있으면_넣지_않고_기존_행을_둔다() {
+            // DEV-702: 자르다 멈춘 파일을 다시 자르면 이미 넣은 창은 건너뛴다(uk_generation_window)
+            boolean first = repository.insertIfAbsent(pending("w-0", 0));
+            boolean again = repository.insertIfAbsent(GenerationWindow.pending("w-0b", "job-1", "file-1", 0, 1, 5,
+                    "member/m/chunkingfile/q/slice-0.pdf"));
+
+            assertThat(first).isTrue();
+            assertThat(again).isFalse();
+            assertThat(repository.findAllByFile("job-1", "file-1")).singleElement()
+                    .extracting(GenerationWindow::id, GenerationWindow::s3Key)
+                    .containsExactly("w-0", "member/m/chunkingfile/p/slice-0.pdf");
+        }
+
+        @Test
         void md_txt_의_원문_창은_처음부터_DONE_이다() {
             // given
             repository.insertAll(List.of(GenerationWindow.done("w-md", "job-1", "file-md", 0, "# 원문")));

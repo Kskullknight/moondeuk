@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -78,13 +79,16 @@ public class TranscribeStage {
         }
     }
 
-    // 큐 경로(DEV-694) ⓪ — 창만 잘라 S3 에 두고 창 목록을 돌려준다(전사는 창마다 따로). 문서 한도를 넘는 창이 있으면 실패
-    public List<PdfSliceArtifact> sliceWindows(Content content, StagedOptions options) {
+    // 큐 경로(DEV-694) ⓪ — 창만 잘라 S3 에 둔다(전사는 창마다 따로). 창을 자르는 대로 onWindow 로 넘기고(DEV-702 — 마지막 창을
+    // 자르기 전에 앞 창부터 전사), 창 수를 돌려준다. 문서 한도를 넘는 창은 넘기기 전에 실패시킨다 — 그 앞 창은 이미 넘어갔다
+    public int sliceWindows(Content content, StagedOptions options, Consumer<PdfSliceArtifact> onWindow) {
         try (PdfSlicingService.PreparedPdf prepared = slicingService.prepare(content)) {
-            List<PdfSliceArtifact> slices = slicingService.slice(content.getMemberId(), content, prepared,
-                    PdfSliceParams.fixedPages(options.pagesPerWindow(), options.overlapPages(), maxSliceBytes)).slices();
-            checkSliceSizes(slices);
-            return slices;
+            return slicingService.slice(content.getMemberId(), content, prepared,
+                    PdfSliceParams.fixedPages(options.pagesPerWindow(), options.overlapPages(), maxSliceBytes),
+                    slice -> {
+                        checkSliceSizes(List.of(slice));
+                        onWindow.accept(slice);
+                    }).slices().size();
         }
     }
 

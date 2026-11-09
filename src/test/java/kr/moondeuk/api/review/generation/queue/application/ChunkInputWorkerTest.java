@@ -262,6 +262,92 @@ class ChunkInputWorkerTest extends AbstractPersistenceTest {
         }
     }
 
+    // DEV-702: 자르는 동안(PREPARING·창 수 NULL)에도 끝난 창부터 소비한다 — 창 수를 모르니 마지막으로 보지 않는다.
+    // 다 소비한 뒤에 자르기가 끝나면(finishSlicing) 처리할 창이 없어도 신호 하나로 남은 구간을 내보낸다
+    @Nested
+    class 자르는_중 {
+
+        @Autowired
+        org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+        @BeforeEach
+        void slicing() {
+            jdbc.update("UPDATE generation_chunking SET status = 'PREPARING', windows_total = NULL "
+                    + "WHERE chunking_id = 'c-1'");
+        }
+
+        @Test
+        void 끝난_창을_소비하되_마지막으로_보지_않고_준비_중을_유지한다() {
+            // given
+            done(0);
+            done(1);
+            done(2);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            GenerationChunking chunking = chunkings.find("job-1", "file-1").orElseThrow();
+            assertThat(chunking.status()).isEqualTo(GenerationChunking.Status.PREPARING);
+            assertThat(chunking.nextWindow()).isEqualTo(3);
+            assertThat(chunking.windowsTotal()).isNull();
+            assertThat(savedChunkTexts()).hasSizeLessThan(batchChunkTexts().size());
+        }
+
+        @Test
+        void 다_소비한_뒤_자르기가_끝나면_신호_하나로_남은_구간을_내보내고_CHUNKED_다() {
+            // given
+            done(0);
+            done(1);
+            done(2);
+            worker(4).handle(signal(1));
+            chunkings.finishSlicing("c-1", 3);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            GenerationChunking chunking = chunkings.find("job-1", "file-1").orElseThrow();
+            assertThat(chunking.status()).isEqualTo(GenerationChunking.Status.CHUNKED);
+            assertThat(chunking.nextWindow()).isEqualTo(3);
+            assertThat(savedChunkTexts()).containsExactlyElementsOf(batchChunkTexts());
+            assertThat(chunking.chunksTotal()).isEqualTo(savedChunkTexts().size());
+        }
+
+        @Test
+        void 자르기가_끝나기_전에_받은_창과_뒤에_받은_창을_이어도_청크는_한_번에_받은_것과_같다() {
+            // given
+            done(0);
+            worker(4).handle(signal(1));
+            chunkings.finishSlicing("c-1", 3);
+            done(1);
+            done(2);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().status())
+                    .isEqualTo(GenerationChunking.Status.CHUNKED);
+            assertThat(savedChunkTexts()).containsExactlyElementsOf(batchChunkTexts());
+        }
+
+        @Test
+        void 창이_하나도_없이_자르기가_끝나면_파일을_실패시킨다() {
+            // given — 창 0개 PDF
+            jdbc.update("DELETE FROM generation_window WHERE job_id = 'job-1'");
+            chunkings.finishSlicing("c-1", 0);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().status())
+                    .isEqualTo(GenerationChunking.Status.CHUNKED);
+            verify(fileCompletion).fail(eq("job-1"), eq("file-1"), any(), any());
+        }
+    }
+
     @Nested
     class 마지막_창 {
 

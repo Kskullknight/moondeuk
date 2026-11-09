@@ -49,6 +49,8 @@ import lombok.extern.slf4j.Slf4j;
 //      상태 저장·청크 수 증가를 한 트랜잭션에.
 //   3) 커밋 뒤 새 청크마다 concept 을 내고, 임대를 푼 뒤 다음 창이 끝나 있으면 자기에게 신호를 한 번 더 낸다(트랜잭션을 짧게).
 //      처리할 창이 없으면 그냥 끝(ACK).
+// 창을 자르는 중(PREPARING, 창 수 NULL — DEV-702)에도 자른 창부터 소비하되 마지막으로 보지 않는다. 다 소비한 뒤 자르기가 끝나면
+// (창 수 확정, 커서가 끝) 처리할 창이 없어도 finish 만 해 남은 구간을 내보낸다.
 // 마지막 창까지 문장이 하나도 없으면 파일 실패(PDF 계열은 전사 결과 없음, md·txt 는 빈 자료). 처리 중 오류는 던져 재전달받되,
 // 같은 파일이 MAX_CHUNKING_ATTEMPTS 번 실패하면(판정 상태가 깨지는 등 결정적 오류) 파일을 실패로 끝낸다.
 @Slf4j
@@ -130,8 +132,8 @@ public class ChunkInputWorker {
         if (current == null || !current.acceptsWindows()) {
             return;
         }
-        boolean ready = windows.findByIndex(current.jobId(), current.fileId(), current.nextWindow())
-                .map(GenerationWindow::finished).orElse(false);
+        boolean ready = current.allWindowsConsumed() || windows.findByIndex(current.jobId(), current.fileId(),
+                current.nextWindow()).map(GenerationWindow::finished).orElse(false);
         if (ready) {
             taskQueue.publish(GenerationQueues.CHUNK_INPUT, QueueMessage.ofFile(current.jobId(), current.fileId()).toJson());
         }
@@ -145,12 +147,14 @@ public class ChunkInputWorker {
             }
             Prepared ready = prepare(current);
             List<PreparedWindow> prepared = ready.windows();
-            if (prepared.isEmpty()) {
+            // 처리할 창이 없어도 창을 다 소비한 뒤 자르기가 끝났으면(DEV-702) 남은 구간만 내보낸다
+            if (prepared.isEmpty() && !current.allWindowsConsumed()) {
                 return;
             }
             phase("split", ready.splitNanos());
             phase("embed", ready.embedNanos());
-            Outcome outcome = transaction.execute(status -> apply(current.jobId(), current.fileId(), prepared, ready));
+            Outcome outcome = transaction.execute(status -> apply(current.jobId(), current.fileId(),
+                    current.nextWindow(), prepared, ready));
             if (outcome == null || outcome.stale()) {
                 continue;
             }
@@ -163,7 +167,8 @@ public class ChunkInputWorker {
     private Prepared prepare(GenerationChunking chunking) {
         List<PreparedWindow> prepared = new ArrayList<>();
         long[] nanos = new long[2];
-        int total = chunking.windowsTotal() == null ? 0 : chunking.windowsTotal();
+        // 자르는 중(창 수 NULL)이면 있는 창까지만
+        int total = chunking.windowsTotal() == null ? Integer.MAX_VALUE : chunking.windowsTotal();
         for (int index = chunking.nextWindow(); index < total && prepared.size() < windowsPerTx; index++) {
             GenerationWindow window = windows.findByIndex(chunking.jobId(), chunking.fileId(), index).orElse(null);
             if (window == null || !window.finished()) {
@@ -196,7 +201,8 @@ public class ChunkInputWorker {
     }
 
     // 잠금 안 — 판정·청크 삽입·커서 전진
-    private Outcome apply(String jobId, String fileId, List<PreparedWindow> prepared, Prepared ready) {
+    private Outcome apply(String jobId, String fileId, int expectedNext, List<PreparedWindow> prepared,
+                          Prepared ready) {
         long lockStart = System.nanoTime();
         GenerationChunking locked = chunkings.lock(jobId, fileId).orElse(null);
         long lockWait = System.nanoTime() - lockStart;
@@ -204,7 +210,7 @@ public class ChunkInputWorker {
         if (locked == null || !locked.acceptsWindows()) {
             return Outcome.NONE;
         }
-        if (locked.nextWindow() != prepared.get(0).index()) {
+        if (locked.nextWindow() != expectedNext) {
             return Outcome.STALE;
         }
         long detectStart = System.nanoTime();
@@ -220,7 +226,8 @@ public class ChunkInputWorker {
             sentencesAdded += window.fragments().size();
         }
         int nextWindow = locked.nextWindow() + prepared.size();
-        boolean last = nextWindow >= locked.windowsTotal();
+        // 창 수를 모르면(자르는 중) 마지막이 아니다
+        boolean last = locked.windowsTotal() != null && nextWindow >= locked.windowsTotal();
         if (last) {
             IncrementalBoundaryDetector.Step finished = detector.finish(state);
             state = finished.state();
@@ -233,7 +240,7 @@ public class ChunkInputWorker {
         chunks.insertAll(rows);
         boolean empty = last && state.received() == 0;
         chunkings.advance(locked.id(), locked.nextWindow(), nextWindow, state.toJson(), rows.size(), sentencesAdded,
-                last ? GenerationChunking.Status.CHUNKED : GenerationChunking.Status.CHUNKING);
+                nextStatus(locked, last));
         boolean allChunksDone = last && !empty && chunkings.markAllChunksDone(locked.id());
         long write = System.nanoTime() - writeStart;
         phase("write", write);
@@ -243,6 +250,15 @@ public class ChunkInputWorker {
                         + "detectMs={}, writeMs={}]", locked.nextWindow(), nextWindow - 1, rows.size(), last, sentencesAdded,
                 ms(ready.splitNanos()), ms(ready.embedNanos()), ms(lockWait), ms(detect), ms(write));
         return new Outcome(false, rows.stream().map(GenerationChunk::id).toList(), empty, allChunksDone);
+    }
+
+    // 자르는 중(PREPARING)이면 그대로 — 자르기 끝(finishSlicing)이 창 수를 정하며 CHUNKING 으로 넘긴다
+    private static GenerationChunking.Status nextStatus(GenerationChunking locked, boolean last) {
+        if (last) {
+            return GenerationChunking.Status.CHUNKED;
+        }
+        return locked.status() == GenerationChunking.Status.PREPARING ? GenerationChunking.Status.PREPARING
+                : GenerationChunking.Status.CHUNKING;
     }
 
     private void afterCommit(GenerationChunking chunking, Outcome outcome) {

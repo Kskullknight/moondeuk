@@ -87,6 +87,27 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
         return job;
     }
 
+    // sliceWindows 페이크 — 창을 순서대로 넘기고(DEV-702 자르는 대로 공개), 창마다 before 를 먼저 부른다. 창 수를 돌려준다
+    @SuppressWarnings("unchecked")
+    private void slicing(java.util.function.IntConsumer before, PdfSliceArtifact... slices) {
+        org.mockito.Mockito.doAnswer(invocation -> {
+            java.util.function.Consumer<PdfSliceArtifact> onWindow = invocation.getArgument(2);
+            for (int i = 0; i < slices.length; i++) {
+                before.accept(i);
+                onWindow.accept(slices[i]);
+            }
+            return slices.length;
+        }).when(transcribeStage).sliceWindows(any(), any(), any());
+    }
+
+    private void slicing(PdfSliceArtifact... slices) {
+        slicing(i -> {
+        }, slices);
+    }
+
+    private static final PdfSliceArtifact W1 = new PdfSliceArtifact("", 1, 5, 100L, "k1");
+    private static final PdfSliceArtifact W2 = new PdfSliceArtifact("", 6, 8, 80L, "k2");
+
     private static TaskEnvelope envelope(int receiveCount) {
         return new TaskEnvelope(GenerationQueues.PREPARE_FILE, "m-1",
                 QueueMessage.ofFile("job-1", "file-1").toJson(), receiveCount);
@@ -100,8 +121,7 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
             // given
             contents.save(PDF);
             when(sourceText.transcribes(any())).thenReturn(true);
-            when(transcribeStage.sliceWindows(any(), any())).thenReturn(List.of(
-                    new PdfSliceArtifact("", 1, 5, 100L, "k1"), new PdfSliceArtifact("", 6, 8, 80L, "k2")));
+            slicing(W1, W2);
 
             // when
             worker.handle(envelope(1));
@@ -121,12 +141,108 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
         }
 
         @Test
+        void 창을_자르는_대로_넣고_다음_창을_자르기_전에_전사_메시지를_낸다() {
+            // given — 둘째 창을 넘기기 직전의 상태를 본다
+            contents.save(PDF);
+            when(sourceText.transcribes(any())).thenReturn(true);
+            List<Integer> publishedBeforeSecond = new java.util.ArrayList<>();
+            List<GenerationChunking.Status> statusBeforeSecond = new java.util.ArrayList<>();
+            slicing(i -> {
+                if (i == 1) {
+                    publishedBeforeSecond.add(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW).size());
+                    statusBeforeSecond.add(chunkings.find("job-1", "file-1").orElseThrow().status());
+                }
+            }, W1, W2);
+
+            // when
+            worker.handle(envelope(1));
+
+            // then — 자르는 동안은 준비 중(창 수 미정), 다 자르면 창 수 확정·청킹 신호
+            assertThat(publishedBeforeSecond).containsExactly(1);
+            assertThat(statusBeforeSecond).containsExactly(GenerationChunking.Status.PREPARING);
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow())
+                    .extracting(GenerationChunking::status, GenerationChunking::windowsTotal)
+                    .containsExactly(GenerationChunking.Status.TRANSCRIBING, 2);
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
+        }
+
+        @Test
+        void 자르는_도중_멈춘_파일을_다시_받으면_처음부터_자르되_이미_넣은_창은_다시_넣거나_내지_않는다() {
+            // given — 첫 수신: 첫 창을 넣고 둘째 창 전에 일시 오류(워커가 죽은 것과 같다)
+            contents.save(PDF);
+            when(sourceText.transcribes(any())).thenReturn(true);
+            slicing(i -> {
+                if (i == 1) {
+                    throw new IllegalStateException("일시 오류");
+                }
+            }, W1, W2);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> worker.handle(envelope(1)))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().status())
+                    .isEqualTo(GenerationChunking.Status.PREPARING);
+            String firstWindowId = windows.findByIndex("job-1", "file-1", 0).orElseThrow().id();
+            slicing(new PdfSliceArtifact("", 1, 5, 100L, "k1-again"), W2);
+
+            // when
+            worker.handle(envelope(2));
+
+            // then
+            List<GenerationWindow> rows = windows.findAllByFile("job-1", "file-1");
+            assertThat(rows).extracting(GenerationWindow::windowIndex, GenerationWindow::s3Key)
+                    .containsExactly(tuple(0, "k1"), tuple(1, "k2"));
+            assertThat(rows.get(0).id()).isEqualTo(firstWindowId);
+            assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).extracting(QueueMessage::fromJson)
+                    .extracting(QueueMessage::unitId).containsExactly(rows.get(0).id(), rows.get(1).id());
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().windowsTotal()).isEqualTo(2);
+        }
+
+        @Test
+        void 자르다_영구_오류면_이미_넣은_창은_두고_파일을_실패시킨다() {
+            // given — 둘째 창이 문서 한도 초과
+            contents.save(PDF);
+            when(sourceText.transcribes(any())).thenReturn(true);
+            slicing(i -> {
+                if (i == 1) {
+                    throw new PdfProcessingException("창이 한도 초과");
+                }
+            }, W1, W2);
+
+            // when
+            worker.handle(envelope(1));
+
+            // then
+            verify(fileCompletion).fail("job-1", "file-1", QuizGenerationFailureCode.PDF_PROCESSING_FAILED, "창이 한도 초과");
+            assertThat(windows.findAllByFile("job-1", "file-1")).hasSize(1);
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).isEmpty();
+        }
+
+        @Test
+        void 자르는_도중_파일이_끝나면_남은_창을_넣지_않고_조용히_멈춘다() {
+            // given — 첫 창 뒤 다른 경로가 파일을 실패로 끝냄
+            contents.save(PDF);
+            when(sourceText.transcribes(any())).thenReturn(true);
+            slicing(i -> {
+                if (i == 1) {
+                    chunkings.markFailed("c-1", "UNKNOWN", "다른 경로에서 실패");
+                }
+            }, W1, W2);
+
+            // when
+            worker.handle(envelope(1));
+
+            // then
+            assertThat(windows.findAllByFile("job-1", "file-1")).hasSize(1);
+            assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).hasSize(1);
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).isEmpty();
+            verify(fileCompletion, never()).fail(any(), any(), any(), any());
+        }
+
+        @Test
         void 다시_받으면_자르지_않고_아직_전사_전인_창의_메시지만_다시_낸다() {
             // given
             contents.save(PDF);
             when(sourceText.transcribes(any())).thenReturn(true);
-            when(transcribeStage.sliceWindows(any(), any())).thenReturn(List.of(
-                    new PdfSliceArtifact("", 1, 5, 100L, "k1"), new PdfSliceArtifact("", 6, 8, 80L, "k2")));
+            slicing(W1, W2);
             worker.handle(envelope(1));
             GenerationWindow first = windows.findByIndex("job-1", "file-1", 0).orElseThrow();
             windows.markDone(first.id(), "본문", 10L);
@@ -135,7 +251,7 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
             worker.handle(envelope(2));
 
             // then
-            verify(transcribeStage, org.mockito.Mockito.times(1)).sliceWindows(any(), any());
+            verify(transcribeStage, org.mockito.Mockito.times(1)).sliceWindows(any(), any(), any());
             assertThat(windows.findAllByFile("job-1", "file-1")).hasSize(2);
             assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).hasSize(3);
         }
@@ -145,7 +261,8 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
             // given
             contents.save(PDF);
             when(sourceText.transcribes(any())).thenReturn(true);
-            when(transcribeStage.sliceWindows(any(), any())).thenThrow(new PdfProcessingException("창이 한도 초과"));
+            org.mockito.Mockito.doThrow(new PdfProcessingException("창이 한도 초과")).when(transcribeStage)
+                    .sliceWindows(any(), any(), any());
 
             // when
             worker.handle(envelope(1));
@@ -166,7 +283,7 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
             worker.handle(envelope(1));
 
             // then
-            verify(transcribeStage, never()).sliceWindows(any(), any());
+            verify(transcribeStage, never()).sliceWindows(any(), any(), any());
             verify(fileCompletion).fail("job-1", "file-1", QuizGenerationFailureCode.UNKNOWN, "잡이 없음: job-1");
             assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).isEmpty();
         }
@@ -182,7 +299,7 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
             worker.handle(envelope(1));
 
             // then
-            verify(transcribeStage, never()).sliceWindows(any(), any());
+            verify(transcribeStage, never()).sliceWindows(any(), any(), any());
             verify(fileCompletion).fail("job-1", "file-1", QuizGenerationFailureCode.UNKNOWN,
                     "잡이 진행 중이 아님: job-1 (FAILED)");
             assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).isEmpty();
