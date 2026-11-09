@@ -416,6 +416,101 @@ class PdfSlicingServiceTest {
             assertThat(rendered).isEmpty();
         }
 
+        // DEV-701: 글자 레이어 쪽은 글자 방향으로 정하고 렌더·판정에서 뺀다 — 표본·전체 판정은 나머지(스캔·이미지) 쪽 사이에서만.
+        // spec 한 글자 = 한 쪽: T 정방향 본문, L 반시계 90 으로 누워 쓰인 본문, S 글자 없는 쪽(스캔 흉내)
+        private byte[] layered(String spec) throws IOException {
+            try (PDDocument document = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                for (char kind : spec.toCharArray()) {
+                    org.apache.pdfbox.pdmodel.PDPage page = new org.apache.pdfbox.pdmodel.PDPage();
+                    document.addPage(page);
+                    if (kind == 'S') {
+                        continue;
+                    }
+                    try (org.apache.pdfbox.pdmodel.PDPageContentStream content =
+                                 new org.apache.pdfbox.pdmodel.PDPageContentStream(document, page)) {
+                        for (int row = 0; row < 3; row++) {
+                            content.beginText();
+                            content.setFont(new org.apache.pdfbox.pdmodel.font.PDType1Font(
+                                    org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA), 10);
+                            content.setTextMatrix(kind == 'L'
+                                    ? org.apache.pdfbox.util.Matrix.getRotateInstance(Math.PI / 2, 300 + 14 * row, 100)
+                                    : org.apache.pdfbox.util.Matrix.getTranslateInstance(50, 700 - 14 * row));
+                            content.showText("The quick brown fox jumps over the lazy dog");
+                            content.endText();
+                        }
+                    }
+                }
+                document.save(out);
+                return out.toByteArray();
+            }
+        }
+
+        @Test
+        void 모든_쪽이_글자_레이어면_렌더도_판정도_하지_않고_생략을_로그로_남긴다() throws IOException {
+            byte[] bytes = layered("TTTTTTTTT");
+            ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+                    org.slf4j.LoggerFactory.getLogger(PdfSlicingService.class);
+            ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                    new ch.qos.logback.core.read.ListAppender<>();
+            appender.start();
+            logger.addAppender(appender);
+            PdfSplitPreviewResult result;
+            try {
+                result = slice(service(bytes), bytes, FileType.PDF);
+            } finally {
+                logger.detachAppender(appender);
+            }
+
+            assertThat(rendered).isEmpty();
+            assertThat(rotationsOf(result)).containsOnly(0);
+            assertThat(appender.list).extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                    .anyMatch(message -> message.contains("쪽 회전 판정 생략") && message.contains("reason=text-layer")
+                            && message.contains("pages=9"));
+        }
+
+        @Test
+        void 글자_레이어로_누운_쪽은_렌더_판정_없이_글자_방향으로_보정한다() throws IOException {
+            byte[] bytes = layered("TLT");
+
+            PdfSplitPreviewResult result = slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).isEmpty();
+            assertThat(rotationsOf(result)).containsExactly(0, 90, 0);
+        }
+
+        @Test
+        void 섞인_문서는_글자_레이어가_없는_쪽만_판정한다() throws IOException {
+            byte[] bytes = layered("TTSTTTTST");
+            verdicts.put(8, "rotated");
+
+            PdfSplitPreviewResult result = slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).containsExactly(3, 8);
+            assertThat(rotationsOf(result)).containsExactly(0, 0, 0, 0, 0, 0, 0, 90, 0);
+        }
+
+        @Test
+        void 표본은_글자_레이어가_없는_쪽_사이에서_고른다() throws IOException {
+            // 스캔 12쪽(3~14쪽) 중 균등 5쪽 — 스캔 순번 1·4·7·9·12
+            byte[] bytes = layered("TT" + "S".repeat(12));
+
+            slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).containsExactly(3, 6, 9, 11, 14);
+        }
+
+        @Test
+        void 표본에_누운_쪽이_있으면_나머지_스캔_쪽만_더_판정한다() throws IOException {
+            byte[] bytes = layered("TT" + "S".repeat(12));
+            verdicts.put(6, "rotated");
+
+            PdfSplitPreviewResult result = slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).containsExactlyInAnyOrderElementsOf(
+                    java.util.stream.IntStream.rangeClosed(3, 14).boxed().toList());
+            assertThat(rotationsOf(result).get(5)).isEqualTo(90);
+        }
+
         @Test
         void 생략한_문서는_판정_쪽수와_생략_쪽수를_로그로_남긴다() throws IOException {
             byte[] bytes = pages(9);
