@@ -17,12 +17,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.jayway.jsonpath.JsonPath;
 
 import kr.moondeuk.api.content.domain.Content;
 import kr.moondeuk.api.content.domain.FileType;
 import kr.moondeuk.api.content.repository.ContentRepository;
+import kr.moondeuk.api.review.generation.exception.InvalidQuizChoicesException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmClient;
 import kr.moondeuk.api.review.generation.queue.application.GenerationQueues;
 import kr.moondeuk.api.shared.infrastructure.queue.InMemoryTaskQueue;
@@ -52,6 +54,9 @@ class GenerationQueueE2eTest extends AbstractApiIntegrationTest {
     @Autowired
     @Qualifier("sdkBedrockLlmClient")
     LlmClient llmClient;
+
+    @Autowired
+    JdbcTemplate jdbcTemplate;
 
     private InMemoryTaskQueue queue;
     private FakeLlmClient fake;
@@ -85,6 +90,7 @@ class GenerationQueueE2eTest extends AbstractApiIntegrationTest {
     void tearDown() {
         queuePolicy.disable();
         fake.structuredResponses.clear();
+        fake.structuredErrors.clear();
     }
 
     private void respond(String schema, String... jsons) {
@@ -155,5 +161,97 @@ class GenerationQueueE2eTest extends AbstractApiIntegrationTest {
         queue.redeliverLast(GenerationQueues.FILTER);
         mockMvc.perform(get("/api/quiz-folders").header("Authorization", "Bearer " + accessToken))
                 .andExpect(jsonPath("$.folders[0].quizCount").value(2));
+    }
+
+    // DEV-698: 생성 중에는 회독 판정을 건너뛴다 — 잡이 성공해 표식이 풀리는 순간 한 번 판정해야, 다 풀어 둔 문제집이 멈추지 않는다
+    @Test
+    void 생성_중에_다_푼_문제집은_마지막_묶음이_0문항으로_끝나_잡이_성공하면_추가_채점_없이_회독이_완료된다() throws Exception {
+        // given — 첫 묶음 1문항은 공개되고, 마지막 묶음은 필터 단계에서 영구 실패해 0문항으로 끝난다
+        // (필터는 개념이 통째로 비면 상위 문항을 보충하므로 "전부 걸러짐"은 묶음 실패로 재현한다)
+        String accessToken = login("sub-queue-cycle-done");
+        String[] started = startUntilFirstBatchPublished(accessToken, "md-queue-cycle-1");
+        String jobId = started[0];
+        String folderId = started[1];
+        grade(accessToken, onlyQuizId(accessToken, folderId));
+        assertThat(completedReports(folderId)).isZero();
+        fake.structuredErrors.put("quiz_filter", new ArrayDeque<>(List.of(new InvalidQuizChoicesException())));
+
+        // when — 마지막 묶음 실패 → 잡 성공
+        queue.deliverNext(GenerationQueues.FILTER);
+
+        // then
+        mockMvc.perform(get("/api/reviews/jobs/" + jobId).header("Authorization", "Bearer " + accessToken))
+                .andExpect(jsonPath("$.status").value("SUCCEEDED"));
+        mockMvc.perform(get("/api/quiz-folders").header("Authorization", "Bearer " + accessToken))
+                .andExpect(jsonPath("$.folders[0].quizCount").value(1));
+        assertThat(completedReports(folderId)).isEqualTo(1);
+    }
+
+    @Test
+    void 잡이_성공할_때_아직_안_푼_문항이_있으면_회독이_완료되지_않는다() throws Exception {
+        // given — 첫 묶음 1문항만 풀고, 마지막 묶음 1문항이 더 붙는다
+        String accessToken = login("sub-queue-cycle-open");
+        String[] started = startUntilFirstBatchPublished(accessToken, "md-queue-cycle-2");
+        String folderId = started[1];
+        grade(accessToken, onlyQuizId(accessToken, folderId));
+
+        // when
+        queue.deliverNext(GenerationQueues.FILTER);
+
+        // then
+        mockMvc.perform(get("/api/quiz-folders").header("Authorization", "Bearer " + accessToken))
+                .andExpect(jsonPath("$.folders[0].generating").value(false))
+                .andExpect(jsonPath("$.folders[0].quizCount").value(2));
+        assertThat(completedReports(folderId)).isZero();
+    }
+
+    // 생성 요청부터 첫 묶음 필터까지 흘린다 — 잡은 RUNNING, 폴더엔 첫 묶음 문항이 붙어 있고 마지막 필터 메시지가 남는다
+    private String[] startUntilFirstBatchPublished(String accessToken, String contentId) throws Exception {
+        String memberId = subjectOf(accessToken);
+        String url = "https://test-bucket.s3.us-east-1.amazonaws.com/member/" + memberId + "/" + contentId + ".md";
+        s3ContentReader.register(url, TEXT.getBytes(StandardCharsets.UTF_8));
+        Content content = contentRepository.save(Content.create(contentId, memberId, "net.md", FileType.MD, 1L, url));
+        contentRepository.updateLlmInputTokens(content.getId(), 1_000);
+        String response = mockMvc.perform(post("/api/reviews")
+                        .header("Authorization", "Bearer " + accessToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"folders\":[{\"fileIds\":[\"" + content.getId() + "\"]}]}"))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        String jobId = JsonPath.read(response, "$.jobs[0].jobId");
+        String jobJson = mockMvc.perform(get("/api/reviews/jobs/" + jobId)
+                        .header("Authorization", "Bearer " + accessToken))
+                .andReturn().getResponse().getContentAsString();
+        String folderId = JsonPath.read(jobJson, "$.folderId");
+        queue.drain(GenerationQueues.PREPARE_FILE);
+        queue.drain(GenerationQueues.CHUNK_INPUT);
+        queue.drain(GenerationQueues.CONCEPT);
+        queue.drain(GenerationQueues.GENERATE);
+        queue.deliverNext(GenerationQueues.FILTER);
+        assertThat(queue.pending(GenerationQueues.FILTER)).hasSize(1);
+        return new String[] {jobId, folderId};
+    }
+
+    private String onlyQuizId(String accessToken, String folderId) throws Exception {
+        String json = mockMvc.perform(get("/api/quiz-folders/" + folderId + "/quizzes")
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(jsonPath("$.quizzes.length()").value(1))
+                .andReturn().getResponse().getContentAsString();
+        return JsonPath.read(json, "$.quizzes[0].quizId");
+    }
+
+    // 회독 풀이(attempt)로 채점 — 구채점(complete)은 완료 판정에 세지 않는다(DEV-649)
+    private void grade(String accessToken, String quizId) throws Exception {
+        mockMvc.perform(post("/api/reviews/cards/" + quizId + "/attempt")
+                        .header("Authorization", "Bearer " + accessToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"grade\":\"GOOD\",\"source\":\"APP\"}"))
+                .andExpect(status().isNoContent());
+    }
+
+    private int completedReports(String folderId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM folder_report WHERE folder_id = ? AND completed_at IS NOT NULL",
+                Integer.class, folderId);
     }
 }
