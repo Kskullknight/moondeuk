@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.generation.infrastructure.ai;
 import io.micrometer.core.instrument.MeterRegistry;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
 import kr.moondeuk.api.review.generation.exception.OpenAiApiException;
+import kr.moondeuk.api.review.generation.exception.OpenRouterApiException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.bedrock.BedrockTransientErrors;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import lombok.extern.slf4j.Slf4j;
@@ -14,6 +15,7 @@ import software.amazon.awssdk.core.exception.SdkClientException;
 import java.io.InterruptedIOException;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 
@@ -84,6 +86,9 @@ public class GenerationRetry {
         if (e instanceof OpenAiApiException openAi) {
             return openAiReason(openAi);
         }
+        if (e instanceof OpenRouterApiException openRouter) {
+            return openRouterReason(openRouter);
+        }
         if (e instanceof BedrockApiException && e.getCause() != null) {
             return bedrockReason(e.getCause());
         }
@@ -121,6 +126,23 @@ public class GenerationRetry {
         return null;
     }
 
+    // OpenRouter(DEV-700) — OpenAI 와 같은 HTTP 상태 기준. 5xx 에는 OpenRouter 고유 상태(502·529 업스트림 오류, 524 타임아웃)가 포함된다.
+    // 402(크레딧 소진)·404(고정한 업스트림에 가용 엔드포인트 없음)는 다시 불러도 같은 결과라 다른 4xx 와 함께 즉시 실패.
+    // 전송이 같은 Apache HttpClient 라 타임아웃 판정(isOpenAiTimeout)도 공유한다
+    private static String openRouterReason(OpenRouterApiException e) {
+        int status = e.statusCode();
+        if (status == 429) {
+            return "throttle";
+        }
+        if (status >= 500) {
+            return "server_error";
+        }
+        if (status == -1) {
+            return isOpenAiTimeout(e) ? null : "client_error";
+        }
+        return null;
+    }
+
     // 벤더 공통 타임아웃 판정 — 여기서는 재시도하지 않지만, 출력이 짧은 단계(route, DEV-630)가 스스로 다시 부를지 정할 때 쓴다
     public static boolean isTimeout(Throwable e) {
         return BedrockTransientErrors.isTimeout(e) || isOpenAiTimeout(e);
@@ -142,8 +164,13 @@ public class GenerationRetry {
     // Retry-After 는 MAX_RETRY_AFTER 까지만. Bedrock 스로틀은 헤더를 주지 않아 백오프만 쓴다.
     Duration waitBefore(RuntimeException e, int attempt) {
         Duration wait = backoff(attempt);
-        if (e instanceof OpenAiApiException openAi && openAi.retryAfter().isPresent()) {
-            Duration retryAfter = openAi.retryAfter().get();
+        Optional<Duration> vendorRetryAfter = switch (e) {
+            case OpenAiApiException openAi -> openAi.retryAfter();
+            case OpenRouterApiException openRouter -> openRouter.retryAfter();
+            default -> Optional.empty();
+        };
+        if (vendorRetryAfter.isPresent()) {
+            Duration retryAfter = vendorRetryAfter.get();
             if (retryAfter.compareTo(MAX_RETRY_AFTER) > 0) {
                 retryAfter = MAX_RETRY_AFTER;
             }

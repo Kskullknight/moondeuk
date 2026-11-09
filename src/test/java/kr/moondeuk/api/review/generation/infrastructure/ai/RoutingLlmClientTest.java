@@ -1,6 +1,7 @@
 package kr.moondeuk.api.review.generation.infrastructure.ai;
 
 import kr.moondeuk.api.review.generation.infrastructure.ai.openai.OpenAiLlmClient;
+import kr.moondeuk.api.review.generation.infrastructure.ai.openrouter.OpenRouterOpenAIClient;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -16,7 +17,8 @@ class RoutingLlmClientTest {
 
     private final LlmClient bedrock = mock(LlmClient.class);
     private final OpenAiLlmClient openAi = mock(OpenAiLlmClient.class);
-    private final RoutingLlmClient router = new RoutingLlmClient(bedrock, openAi);
+    private final OpenRouterOpenAIClient openRouter = mock(OpenRouterOpenAIClient.class);
+    private final RoutingLlmClient router = new RoutingLlmClient(bedrock, openAi, openRouter);
     private final QuizSourceDocument source = QuizSourceDocument.withoutImages("s3://doc.docx");
 
     @Test
@@ -85,6 +87,45 @@ class RoutingLlmClientTest {
 
         verify(bedrock).summarize("OpenAI:gpt", "s", "u", 1);
         verify(bedrock).summarize("openai-gpt", "s", "u", 1);
-        verifyNoInteractions(openAi);
+        verifyNoInteractions(openAi, openRouter);
+    }
+
+    // DEV-700 — openrouter: 접두사는 OpenRouter 클라이언트로. 모델 ID 의 나머지(openai/gpt-6-luna)에 슬래시가 있어도 접두사 판정에 영향 없다
+    @Test
+    void openrouter_접두사_모델은_모든_메서드가_OpenRouter_클라이언트로_간다() {
+        // given
+        String luna = "openrouter:openai/gpt-6-luna";
+
+        // when
+        router.generateQuizCommands(luna, source, "q");
+        router.summarize(luna, "s", "u", 100);
+        router.generateQuizCommandsFromMarkdown(luna, "md", "instr");
+        router.rateSegments(luna, "s", "u", 2);
+        router.extractConcepts(luna, "s", "u");
+        router.transcribeDocument(luna, "s3://doc", "s", "u", 100);
+        router.generateFolderTitle(luna, "s", "u");
+
+        // then
+        verify(openRouter).generateQuizCommands(luna, source, "q");
+        verify(openRouter).summarize(luna, "s", "u", 100);
+        verify(openRouter).generateQuizCommandsFromMarkdown(luna, "md", "instr");
+        verify(openRouter).rateSegments(luna, "s", "u", 2);
+        verify(openRouter).extractConcepts(luna, "s", "u");
+        verify(openRouter).transcribeDocument(luna, "s3://doc", "s", "u", 100);
+        verify(openRouter).generateFolderTitle(luna, "s", "u");
+        verifyNoInteractions(bedrock, openAi);
+    }
+
+    @Test
+    void openai_접두사는_OpenRouter_가_아니라_OpenAI_직접_호출로_남는다() {
+        // given — 회전 판정·롤백 경로용 OpenAI 직접 호출은 이번 전환에서 그대로 둔다
+        String direct = "openai:gpt-6-luna";
+
+        // when
+        router.summarize(direct, "s", "u", 1);
+
+        // then
+        verify(openAi).summarize(direct, "s", "u", 1);
+        verifyNoInteractions(openRouter, bedrock);
     }
 }

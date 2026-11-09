@@ -609,7 +609,7 @@
       <label class="inline">개념당 유지 수 <input id="sp-keepPerConcept" type="number" min="1" placeholder="1" class="w-6"></label>
       <span class="muted">필터 통과 문항을 개념별 점수(score)순으로 상위 M개만 남기고 나머지는 "초과"로 제거(추가 LLM 호출 없음). 비우면 기본 1 — 전부 남기려면 큰 값을 적는다</span>
     </div>
-    <h3>단계별 모델 <span class="muted">"(기본: …)" 은 서버 기본 — 네 단계 모두 app.workbench.staged.default-model-id(기본 openai:gpt-6-luna)</span></h3>
+    <h3>단계별 모델 <span class="muted">"(기본: …)" 은 서버 기본 — 네 단계 모두 app.workbench.staged.default-model-id(기본 openrouter:openai/gpt-6-luna — OpenRouter 경유, OpenAI 업스트림 고정)</span></h3>
     <div class="row">
       <label class="inline">전사 <select id="sp-m-transcribe"><option value="">(기본)</option></select></label>
       <label class="inline">개념 <select id="sp-m-concept"><option value="">(기본)</option></select></label>
