@@ -37,6 +37,18 @@ class QueueJsonTest {
     }
 
     @Test
+    void 모르는_필드가_있는_행_JSON_도_읽는다() {
+        // given — DEV-705: 다음 릴리스가 필드를 더해 저장한 행을 이번 릴리스 태스크가 이어서 처리하는 배포 구간
+        String json = "[{\"conceptId\":\"k-1\",\"index\":11,\"name\":\"세포\",\"definition\":\"생명의 단위\",\"source\":\"p3\"}]";
+
+        // when
+        List<QueueJson.BatchConcept> concepts = QueueJson.concepts(json);
+
+        // then
+        assertThat(concepts).containsExactly(new QueueJson.BatchConcept("k-1", 11, "세포", "생명의 단위"));
+    }
+
+    @Test
     void 깨진_JSON_은_상태로_읽지_않는다() {
         assertThatThrownBy(() -> QueueJson.quizzes("[{")).isInstanceOf(IllegalStateException.class);
     }
