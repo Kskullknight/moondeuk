@@ -28,6 +28,7 @@ import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
 // - 큐별 동시 처리 상한(Spec.concurrency)은 세마포어로 지킨다. 자리가 있는 만큼만(최대 10) 받아 메모리가 아니라 SQS 에서 기다리게 한다.
 // - 핸들러가 정상 반환하면 DeleteMessage(ACK). 던지면 지우지 않고 가시성을 30초×수신 횟수(가시성 상한)로 줄여 곧 재전달되게 한다(DEV-705);
 //   maxReceive 를 넘기면 인프라 redrive 가 DLQ 로. UnsupportedTaskException 은 가시성 0 — 이 태스크가 못 다루는 메시지를 다른 태스크에 넘긴다.
+//   TransientTaskException(일시 오류)은 가시성을 줄이지 않는다 — 수 분 뒤 재전달.
 // - 처리 중에는 가시성의 절반마다 ChangeMessageVisibility 로 연장한다(LLM 리미터·fanout 대기로 만료돼 중복 처리되는 것을 막는다).
 //   틱만 heartbeats 스케줄러가 쏘고 실제 SQS 호출은 workers(가상 스레드)에서 한다 — SQS 가 느려도 다른 메시지의 연장이 밀리지 않게.
 //   연장 실패는 task.queue.visibility_extend_failed{queue} 로 센다.
@@ -235,6 +236,11 @@ public class SqsPollingRunner implements SmartLifecycle {
             log.info("큐 메시지를 이 태스크가 처리할 수 없음 — 가시성 0 으로 반납 [queue={}, messageId={}]: {}",
                     flight.queue(), message.messageId(), e.getMessage());
             changeVisibility(flight, 0, "처리 불가 반납");
+            return;
+        } catch (TransientTaskException e) {
+            // 일시 오류(DB·벤더 흔들림) — 백오프로 당기지 않고 큐 가시성(수 분) 그대로 재전달. 짧은 장애에 3회 수신을 다 써서 DLQ 로 가지 않게
+            log.warn("큐 메시지 처리 일시 오류 — 가시성 만료 뒤 재전달 [queue={}, messageId={}, receiveCount={}]",
+                    flight.queue(), message.messageId(), receiveCount, e);
             return;
         } catch (RuntimeException e) {
             int backoff = retryBackoffSeconds(spec, receiveCount);
