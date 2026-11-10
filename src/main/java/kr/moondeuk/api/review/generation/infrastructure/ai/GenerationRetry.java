@@ -79,7 +79,8 @@ public class GenerationRetry {
     }
 
     // null 이면 재시도하지 않는다. Bedrock 은 원인(AWS 예외)으로, OpenAI 는 HTTP 상태로 판정한다.
-    static String retryReason(RuntimeException e) {
+    // 큐 워커의 실패 분류(QueueFailures)도 같은 기준으로 "벤더 일시 오류"를 가른다(DEV-705)
+    public static String retryReason(RuntimeException e) {
         if (e instanceof QuizJsonParseException) {
             return isTruncated(e.getMessage()) ? null : "json_parse";
         }
