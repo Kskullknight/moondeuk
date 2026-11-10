@@ -107,7 +107,7 @@ public class PrepareFileWorker {
             log.info("큐 파일 준비 중단 — 파일이 이미 준비 중이 아님 [file={}]", chunking.fileId());
         } catch (RuntimeException e) {
             if (!QueueFailures.isPermanent(e, envelope, maxReceive)) {
-                throw e;
+                throw QueueFailures.retryLater(e);
             }
             fileCompletion.fail(chunking.jobId(), chunking.fileId(), QuizGenerationFailureCode.from(e),
                     FileCompletion.messageOf(e));

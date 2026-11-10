@@ -98,10 +98,14 @@ class FilterWorkerTest extends AbstractPersistenceTest {
         job = BatchWorkerFixture.seed(jobRepository, folderRepository, contents, chunkings, chunks, batches);
         em.flush();
         em.clear();
+        worker = worker(llmClient);
+    }
+
+    private FilterWorker worker(FakeLlmClient llm) {
         QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
                 GenerationQueues.FILTER, new QueueProperties.Spec("", 4, Duration.ofSeconds(300), 3)));
-        worker = new FilterWorker(batches, chunks, jobRepository, contents, generatingFolders,
-                new ReviewCardService(cards), QueueTestSupport.stages(llmClient).runner(), QueueTestSupport.settings(),
+        return new FilterWorker(batches, chunks, chunkings, jobRepository, contents, generatingFolders,
+                new ReviewCardService(cards), QueueTestSupport.stages(llm).runner(), QueueTestSupport.settings(),
                 new ChunkCompletion(chunkings, chunks), fileCompletion, queue, properties, transactionManager,
                 registry, queueJobs, new QueueMetrics(registry));
     }
@@ -257,6 +261,60 @@ class FilterWorkerTest extends AbstractPersistenceTest {
             assertThat(folderQuizzes()).isEmpty();
             assertThat(batches.findById("b-1").orElseThrow().status()).isEqualTo(GenerationBatch.Status.FAILED);
             verify(fileCompletion).complete(job.getId(), "file-1");
+        }
+
+        // DEV-705: 파일이 이미 실패했으면 문항을 공개하면 안 된다 — 잡이 성공하면 그 파일은 removeSources + 환불되는데 문항만 남는다
+        @Test
+        void 파일이_이미_실패했으면_LLM_을_부르지_않고_첫_수신에_묶음을_실패시킨다() {
+            // given
+            batches.markGenerated("b-1", QueueJson.write(List.of(GOOD)), 0);
+            chunkings.markFailed("c-1", "UNKNOWN", "청킹이 거듭 실패");
+
+            // when
+            worker.handle(envelope(1));
+
+            // then
+            assertThat(llmClient.structuredPrompts).isEmpty();
+            assertThat(folderQuizzes()).isEmpty();
+            GenerationBatch batch = batches.findById("b-1").orElseThrow();
+            assertThat(batch.status()).isEqualTo(GenerationBatch.Status.FAILED);
+            assertThat(batch.errorMessage()).isEqualTo("파일이 이미 끝남: file-1 (FAILED)");
+            verify(fileCompletion, never()).complete(job.getId(), "file-1");
+        }
+
+        @Test
+        void 필터_중에_파일이_실패하면_묶음은_끝내되_문항과_카드를_공개하지_않는다() {
+            // given — 필터 LLM 이 도는 사이 파일이 실패로 끝난다(준비 정체 포기·청킹 거듭 실패)
+            batches.markGenerated("b-1", QueueJson.write(List.of(GOOD)), 0);
+            FakeLlmClient failingFile = new FakeLlmClient() {
+                @Override
+                public String completeStructured(String modelId, String systemPrompt, String userPrompt,
+                                                 String schemaName, String schemaJson, int maxOutputTokens) {
+                    chunkings.markFailed("c-1", "UNKNOWN", "파일 준비가 멈췼습니다.");
+                    return super.completeStructured(modelId, systemPrompt, userPrompt, schemaName, schemaJson,
+                            maxOutputTokens);
+                }
+            };
+            QueueTestSupport.respond(failingFile, "quiz_filter", """
+                    {"verdicts":[{"quiz":1,"keep":true,"reason":"ok","score":90}]}
+                    """);
+
+            // when
+            worker(failingFile).handle(envelope(1));
+
+            // then
+            assertThat(failingFile.structuredPrompts).hasSize(1);
+            assertThat(folderQuizzes()).isEmpty();
+            io.micrometer.core.instrument.Counter published = registry.find("quiz.generation.queue.published").counter();
+            assertThat(published == null ? 0 : published.count()).isZero();
+            GenerationBatch batch = batches.findById("b-1").orElseThrow();
+            assertThat(batch.status()).isEqualTo(GenerationBatch.Status.DONE);
+            assertThat(batch.kept()).isEqualTo(1);
+            assertThat(chunks.findById("ch-1").orElseThrow().status()).isEqualTo(GenerationChunk.Status.COMPLETED);
+            assertThat(chunkings.find(job.getId(), "file-1").orElseThrow().status())
+                    .isEqualTo(GenerationChunking.Status.FAILED);
+            assertThat(registry.get("quiz.generation.first_quiz").timer().count()).isZero();
+            verify(fileCompletion, never()).complete(job.getId(), "file-1");
         }
 
         @Test

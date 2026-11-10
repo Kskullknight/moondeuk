@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.InMemoryTaskQueue;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
+import kr.moondeuk.api.shared.infrastructure.queue.UnsupportedTaskException;
 
 // 큐 등록(DEV-694) — 워커 핸들러를 큐 이름에 등록하고, 메시지 하나를 처리할 때마다 그 잡의 진행률을 다시 계산한다.
 // 메시지마다 파일 트레이스 단계 스팬(QueueFileTrace, DEV-703)으로 감싼다.
@@ -126,5 +128,42 @@ class GenerationQueueRegistrarTest {
                 .extracting(span -> span.getName())
                 .containsExactly("stage." + GenerationQueues.GENERATE, "queue." + GenerationQueues.GENERATE,
                         "stage." + GenerationQueues.GENERATE);
+    }
+
+    @Test
+    void 모르는_버전의_메시지는_워커를_부르지_않고_처리할_수_없다고_던진다() {
+        // given — DEV-705: 구 태스크가 신 태스크의 메시지를 받으면 ACK 하지 않고 돌려놓아 신 태스크가 받게
+        InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
+        ConceptWorker concept = mock(ConceptWorker.class);
+        QueueProgress progress = mock(QueueProgress.class);
+        new GenerationQueueRegistrar(queue, mock(PrepareFileWorker.class), mock(TranscribeWindowWorker.class),
+                mock(ChunkInputWorker.class), concept, mock(GenerateWorker.class), mock(FilterWorker.class), progress,
+                new QueueMetrics(new SimpleMeterRegistry()), noopFileTrace()).register();
+        queue.publish(GenerationQueues.CONCEPT, "{\"jobId\":\"job-1\",\"fileId\":\"file-1\",\"unitId\":\"c-1\",\"version\":"
+                + (QueueMessage.VERSION + 1) + "}");
+
+        // when & then
+        assertThatThrownBy(() -> queue.deliverNext(GenerationQueues.CONCEPT))
+                .isInstanceOf(UnsupportedTaskException.class)
+                .hasMessageContaining("version");
+        verify(concept, never()).handle(any(TaskEnvelope.class));
+        verify(progress, never()).report(any());
+    }
+
+    @Test
+    void 읽을_수_없는_메시지는_원래_예외를_그대로_던지고_진행률은_건드리지_않는다() {
+        // given — 이전엔 finally 의 재파싱이 같은 예외를 다시 던져 원인을 가렸다
+        InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
+        QueueProgress progress = mock(QueueProgress.class);
+        new GenerationQueueRegistrar(queue, mock(PrepareFileWorker.class), mock(TranscribeWindowWorker.class),
+                mock(ChunkInputWorker.class), mock(ConceptWorker.class), mock(GenerateWorker.class), mock(FilterWorker.class),
+                progress, new QueueMetrics(new SimpleMeterRegistry()), noopFileTrace()).register();
+        queue.publish(GenerationQueues.CONCEPT, "{not json");
+
+        // when & then
+        assertThatThrownBy(() -> queue.deliverNext(GenerationQueues.CONCEPT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("큐 메시지를 읽을 수 없음");
+        verify(progress, never()).report(any());
     }
 }

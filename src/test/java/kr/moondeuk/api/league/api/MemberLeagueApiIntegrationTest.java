@@ -187,6 +187,19 @@ class MemberLeagueApiIntegrationTest extends AbstractApiIntegrationTest {
         return folder.getId();
     }
 
+    /** 큐 경로의 생성 중 폴더(DEV-694) — 첫 묶음 3문항이 붙고 generating_job_id 가 남아 있는 상태. */
+    String seedGeneratingFolder(String memberId, String jobId) {
+        QuizFolder base = QuizFolderFixtures.newFolder(memberId, "만드는 중 폴더", 3);
+        quizFolderRepository.save(QuizFolder.reconstitute(base.getId(), memberId, base.getSources(), base.getName(),
+                true, false, base.getCreatedAt(), base.getUpdatedAt(), base.getQuizzes(), jobId));
+        return base.getId();
+    }
+
+    /** 생성 잡 마무리가 하는 일 — 생성 중 표식을 푼다. */
+    void finishGenerating(String folderId) {
+        jdbcTemplate.update("UPDATE quiz_folder SET generating_job_id = NULL WHERE folder_id = ?", folderId);
+    }
+
     @Nested
     class 개설 {
         @Test
@@ -952,6 +965,42 @@ class MemberLeagueApiIntegrationTest extends AbstractApiIntegrationTest {
                     .andExpect(jsonPath("$.code").value("LEAGUE_FOLDER_TOO_SMALL"))
                     .andExpect(jsonPath("$.required").value(1))
                     .andExpect(jsonPath("$.actual").value(0));
+        }
+
+        // 생성 중 폴더로 열면 그 순간의 문항만 복사돼 이후 문항이 사본에 반영되지 않는다(DEV-705) — 편집과 같은 409 로 막는다
+        @Test
+        void 생성_중인_폴더로_열면_409_FOLDER_GENERATING_이고_리그도_사본도_없다() throws Exception {
+            // given
+            String token = newMember();
+            String memberId = subjectOf(token);
+            String jobId = UUID.randomUUID().toString();
+            String generatingId = seedGeneratingFolder(memberId, jobId);
+
+            // when & then
+            create(token, bodyWithFolder(false, inDays(1), inDays(4), generatingId))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("FOLDER_GENERATING"))
+                    .andExpect(jsonPath("$.jobId").value(jobId));
+            assertThat(leagueRepository.findOpenByCreator(memberId, Instant.now())).isEmpty();
+            assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM quiz_folder WHERE member_id = ?",
+                    Integer.class, memberId)).isEqualTo(1);
+        }
+
+        @Test
+        void 생성이_끝난_폴더는_문항_전부를_복사해_정상_개설된다() throws Exception {
+            // given
+            String token = newMember();
+            String sourceId = seedGeneratingFolder(subjectOf(token), UUID.randomUUID().toString());
+            finishGenerating(sourceId);
+
+            // when
+            String leagueId = createFromFolder(token, sourceId);
+
+            // then
+            League league = leagueRepository.findById(leagueId).orElseThrow();
+            assertThat(league.getLifecycle()).isEqualTo(LeagueLifecycle.READY);
+            assertThat(quizIdsOf(league.getFolderId())).hasSize(3);
+            detail(token, leagueId).andExpect(jsonPath("$.totalQuizzes").value(3));
         }
 
         @Test

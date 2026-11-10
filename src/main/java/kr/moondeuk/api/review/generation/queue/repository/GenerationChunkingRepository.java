@@ -103,13 +103,15 @@ public class GenerationChunkingRepository {
                 + "WHERE chunking_id = :id", id, query -> query);
     }
 
-    // 커서가 expectedNextWindow 일 때만 전진 — 잠금 아래에서도 이중 반영을 막는 마지막 가드
+    // 커서가 expectedNextWindow 일 때만 전진 — 잠금 아래에서도 이중 반영을 막는 마지막 가드.
+    // 전진은 성공이라 청킹 연속 실패 수를 0 으로 되돌린다(DEV-705) — 긴 문서에 흩어진 일시 오류가 쌓여 파일을 실패시키지 않게
     @Transactional
     public boolean advance(String id, int expectedNextWindow, int nextWindow, String stateJson, int chunksAdded,
                            int sentencesAdded, Status status) {
         return update("UPDATE generation_chunking SET next_window = :nextWindow, state_json = :stateJson, "
                 + "chunks_total = chunks_total + :chunksAdded, sentences_total = sentences_total + :sentencesAdded, "
-                + "status = :status, updated_at = :now WHERE chunking_id = :id AND next_window = :expected", id, query -> query
+                + "status = :status, chunking_attempts = 0, updated_at = :now "
+                + "WHERE chunking_id = :id AND next_window = :expected", id, query -> query
                 .setParameter("nextWindow", nextWindow)
                 .setParameter("stateJson", stateJson)
                 .setParameter("chunksAdded", chunksAdded)
@@ -137,7 +139,7 @@ public class GenerationChunkingRepository {
                 .executeUpdate();
     }
 
-    // 청킹 연속 실패 수를 올리고 새 값을 돌려준다(독 파일 차단)
+    // 청킹 연속 실패 수를 올리고 새 값을 돌려준다(독 파일 차단) — advance(성공)가 0 으로 되돌린다
     @Transactional
     public int recordChunkingFailure(String id) {
         update("UPDATE generation_chunking SET chunking_attempts = chunking_attempts + 1, updated_at = :now "

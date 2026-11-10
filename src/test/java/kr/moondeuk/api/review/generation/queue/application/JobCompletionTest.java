@@ -22,6 +22,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.transaction.PlatformTransactionManager;
 
+import ch.qos.logback.classic.spi.ILoggingEvent;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kr.moondeuk.api.billing.application.GenerationBillingService;
 import kr.moondeuk.api.push.application.PushRescheduler;
@@ -32,6 +33,12 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationSucceededEvent;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationBatch;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationChunk;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationWindow;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationBatchRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationWindowRepository;
 import kr.moondeuk.api.review.generation.queue.repository.QueueJobRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
@@ -66,18 +73,28 @@ class JobCompletionTest extends AbstractPersistenceTest {
     @Autowired
     TestEntityManager em;
 
+    @Autowired
+    GenerationWindowRepository windows;
+
+    @Autowired
+    GenerationChunkRepository chunks;
+
+    @Autowired
+    GenerationBatchRepository batches;
+
     final FolderTitleGenerator titleGenerator = mock(FolderTitleGenerator.class);
     final GenerationBillingService billing = mock(GenerationBillingService.class);
     final PostHogAnalytics analytics = mock(PostHogAnalytics.class);
     final PushRescheduler push = mock(PushRescheduler.class);
     final FolderReportTracker tracker = mock(FolderReportTracker.class);
     final List<Object> events = new ArrayList<>();
+    final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     JobCompletion completion;
 
     @BeforeEach
     void setUp() {
         completion = new JobCompletion(queueJobs, jobRepository, folderRepository, generatingFolders, titleGenerator,
-                billing, analytics, push, tracker, events::add, new SimpleMeterRegistry(), transactionManager);
+                billing, analytics, push, tracker, events::add, registry, new QueueMetrics(registry), transactionManager);
     }
 
     private QuizGenerationJob runningJob(GenerationSource source, FolderNameOrigin origin) {
@@ -159,6 +176,54 @@ class JobCompletionTest extends AbstractPersistenceTest {
             assertThat(events).singleElement().isEqualTo(new QuizGenerationSucceededEvent(job.getId(), "member-1",
                     job.getFolderId(), "1주차", kr.moondeuk.api.review.generation.domain.QuizGenerationMode.GENERATE));
             verify(titleGenerator, never()).generate(anyString(), anyList());
+        }
+
+        // "성공했지만 문항이 빠진" 잡을 로그 한 줄·지표 하나로 식별한다(DEV-705) — 기존 문구 "큐 생성 잡 성공" 은 유지
+        @Test
+        void 실패한_창_청크_묶음이_있으면_성공_로그에_그_수를_남기고_부분_성공으로_센다() {
+            // given — 성공 파일 둘, 그 안에서 창 1·묶음 1 이 실패로 흘렀다
+            QuizGenerationJob job = runningJob(GenerationSource.FILE, FolderNameOrigin.USER);
+            publishOneQuiz(job);
+            queueJobs.markFileSucceeded(job.getId(), "file-1");
+            queueJobs.markFileSucceeded(job.getId(), "file-2");
+            windows.insertAll(List.of(GenerationWindow.pending("w-1", job.getId(), "file-1", 0, 1, 5, "k0")));
+            windows.markFailed("w-1", "전사가 멈춤");
+            chunks.insertAll(List.of(GenerationChunk.pending("ch-1", job.getId(), "file-2", 1, "t", "[]")));
+            chunks.markConcepted("ch-1", "주제", null, "FACT", null, 2);
+            batches.insertAll(List.of(GenerationBatch.pending("b-1", "ch-1", job.getId(), "file-2", 0, "[]")));
+            batches.markFailed("b-1", "묶음이 멈춤");
+            QueueJobSweeperTest.MdcCapturingAppender appender =
+                    QueueJobSweeperTest.MdcCapturingAppender.attach(JobCompletion.class);
+
+            // when
+            try {
+                completion.complete(job.getId());
+            } finally {
+                appender.detach();
+            }
+
+            // then
+            assertThat(appender.events()).extracting(ILoggingEvent::getFormattedMessage)
+                    .anyMatch(message -> message.startsWith("큐 생성 잡 성공") && message.contains("failedUnits=2")
+                            && message.contains("failedWindows=1") && message.contains("failedChunks=0")
+                            && message.contains("failedBatches=1"));
+            assertThat(registry.get("quiz.generation.queue.job_partial").counter().count()).isEqualTo(1);
+        }
+
+        @Test
+        void 실패_단위가_없으면_부분_성공으로_세지_않는다() {
+            // given
+            QuizGenerationJob job = runningJob(GenerationSource.FILE, FolderNameOrigin.USER);
+            publishOneQuiz(job);
+            queueJobs.markFileSucceeded(job.getId(), "file-1");
+            queueJobs.markFileSucceeded(job.getId(), "file-2");
+
+            // when
+            completion.complete(job.getId());
+
+            // then
+            assertThat(reload(job.getId()).getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(registry.find("quiz.generation.queue.job_partial").counter()).isNull();
         }
 
         @Test

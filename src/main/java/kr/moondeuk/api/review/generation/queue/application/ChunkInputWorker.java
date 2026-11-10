@@ -52,7 +52,8 @@ import lombok.extern.slf4j.Slf4j;
 // 창을 자르는 중(PREPARING, 창 수 NULL — DEV-702)에도 자른 창부터 소비하되 마지막으로 보지 않는다. 다 소비한 뒤 자르기가 끝나면
 // (창 수 확정, 커서가 끝) 처리할 창이 없어도 finish 만 해 남은 구간을 내보낸다.
 // 마지막 창까지 문장이 하나도 없으면 파일 실패(PDF 계열은 전사 결과 없음, md·txt 는 빈 자료). 처리 중 오류는 던져 재전달받되,
-// 같은 파일이 MAX_CHUNKING_ATTEMPTS 번 실패하면(판정 상태가 깨지는 등 결정적 오류) 파일을 실패로 끝낸다.
+// 같은 파일이 연속 MAX_CHUNKING_ATTEMPTS 번 실패하면(판정 상태가 깨지는 등 결정적 오류) 파일을 실패로 끝낸다 — 커서 전진(성공)이
+// 수를 0 으로 되돌리고(DEV-705), 커밋 뒤 SQS 발행 실패는 청킹 실패가 아니라 수에 넣지 않는다(정체 감시가 PENDING 청크를 다시 낸다).
 @Slf4j
 @Component
 public class ChunkInputWorker {
@@ -135,7 +136,16 @@ public class ChunkInputWorker {
         boolean ready = current.allWindowsConsumed() || windows.findByIndex(current.jobId(), current.fileId(),
                 current.nextWindow()).map(GenerationWindow::finished).orElse(false);
         if (ready) {
-            taskQueue.publish(GenerationQueues.CHUNK_INPUT, QueueMessage.ofFile(current.jobId(), current.fileId()).toJson());
+            publishQuietly(GenerationQueues.CHUNK_INPUT, QueueMessage.ofFile(current.jobId(), current.fileId()));
+        }
+    }
+
+    // 커밋 뒤 발행 — 실패해도 던지지 않는다. 청킹 결과는 이미 커밋됐고 다시 받아도 다시 내지 않으므로, 유실은 정체 감시가 메운다
+    private void publishQuietly(String queue, QueueMessage message) {
+        try {
+            taskQueue.publish(queue, message.toJson());
+        } catch (RuntimeException e) {
+            log.warn("청킹 뒤 발행 실패 — 정체 감시가 다시 낸다 [queue={}, unit={}]", queue, message.unitId(), e);
         }
     }
 
@@ -263,8 +273,7 @@ public class ChunkInputWorker {
 
     private void afterCommit(GenerationChunking chunking, Outcome outcome) {
         for (String chunkId : outcome.chunkIds()) {
-            taskQueue.publish(GenerationQueues.CONCEPT,
-                    new QueueMessage(chunking.jobId(), chunking.fileId(), chunkId).toJson());
+            publishQuietly(GenerationQueues.CONCEPT, new QueueMessage(chunking.jobId(), chunking.fileId(), chunkId));
         }
         if (outcome.empty()) {
             boolean transcribed = windows.findByIndex(chunking.jobId(), chunking.fileId(), 0)

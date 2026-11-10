@@ -1243,7 +1243,7 @@ API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, A
 | folders[].cycleNo | int | **현재 회독 번호(DEV-682)** — 진행 중 회독이 있으면 그 번호, 없으면 마지막 완료 회독 + 1, 리포트가 없으면 1 |
 | folders[].cycleSolvedCount | int | **이번 회독에 푼 서로 다른 퀴즈 수(DEV-682)** — 회독 완료 판정과 같은 창(직전 회독 완료 시각·폴더 재생성 시각 중 늦은 쪽 이후, exclusive)의 회독 풀이(`/attempt`)만 센다. 같은 퀴즈를 여러 번 풀어도 1, 삭제된 퀴즈 제외, 구채점(`/complete`) 제외. `quizCount` 에 도달하면 회독 완료 |
 | folders[].lastSolvedAt | string(ISO-8601) \| null | **마지막 풀이 시각(DEV-682)** — 회독 풀이·복습 채점(구채점 포함) 중 가장 최근. 푼 적 없으면 null |
-| folders[].generating | boolean | **퀴즈를 만드는 중인 폴더(DEV-694)** — 큐 경로는 생성 잡 시작 때 폴더를 먼저 만들고 문항을 묶음마다 추가한다. `true` 인 동안 `quizCount` 가 늘어나며, 폴더·문항 편집(이름·활성·삭제·문항 추가/수정/삭제)은 **409 `FOLDER_GENERATING`**, 모의고사 출제·약점 재생성에서 빠지고 회독 완료 판정도 미룬다. 문항은 바로 풀 수 있다(복습 대기열 포함). 잡이 끝나면 `false`, 전부 실패하면 폴더가 사라진다 |
+| folders[].generating | boolean | **퀴즈를 만드는 중인 폴더(DEV-694)** — 큐 경로는 생성 잡 시작 때 폴더를 먼저 만들고 문항을 묶음마다 추가한다. `true` 인 동안 `quizCount` 가 늘어나며, 폴더·문항 편집(이름·활성·삭제·문항 추가/수정/삭제)과 **이 폴더로 리그 개설**(`POST /api/leagues` 의 `folder.folderId`, DEV-705)은 **409 `FOLDER_GENERATING`**, 모의고사 출제·약점 재생성에서 빠지고 회독 완료 판정도 미룬다. 문항은 바로 풀 수 있다(복습 대기열 포함). 잡이 끝나면 `false`, 전부 실패하면 폴더가 사라진다 |
 | folders[].generationJobId | string \| null | 만드는 중인 잡 ID(DEV-694) — `GET /api/reviews/jobs/{jobId}` 로 진행률을 본다. 만드는 중이 아니면 `null` |
 
 응답 예시 (200)
@@ -2114,13 +2114,13 @@ API 호출이 아니라 리마인더와 같은 채널(iOS `APNS_ALERT` 토큰, A
 - `joinMode`: `PUBLIC` | `CODE`(알 수 없는 값·누락 400).
 - `folder`: `fileIds`(+`sourceType`) 또는 `folderId` **둘 중 하나만**(둘 다·둘 다 없음 400).
   - `fileIds`: `POST /api/reviews` 의 `folders[]` 한 항목과 같은 의미(`name` 은 받지 않고 리그 제목을 쓴다). 문제 수 설정 없음.
-  - `folderId`: 내 문제집 id(`GET /api/quiz-folders` 의 것). 삭제된 폴더·리그 문제집은 없는 것으로 본다. 활성 문항 **1개 이상**. 사본 이름은 리그 제목.
+  - `folderId`: 내 문제집 id(`GET /api/quiz-folders` 의 것). 삭제된 폴더·리그 문제집은 없는 것으로 본다. **생성 중인 폴더**(`generating: true`, DEV-694)는 409 `FOLDER_GENERATING` — 그 순간의 문항만 복사되고 이후 문항이 사본에 반영되지 않으므로 생성이 끝난 뒤 다시 시도한다(DEV-705). 활성 문항 **1개 이상**. 사본 이름은 리그 제목.
 
 기존 문제집으로: `{ "title": "토익 단어 리그", "nickname": "문득이", "joinMode": "PUBLIC", "startNow": true, "endsAt": "2026-10-30T14:00:00Z", "folder": { "folderId": "<folderId>" } }`
 
 응답 `{ "leagueId": "...", "jobId": "...", "inviteCode": "K7Q2MX" }`(초대 코드는 PUBLIC·CODE 모두 발급) — `jobId` 는 `GET /api/reviews/jobs/{jobId}` 로 진행률을 볼 수 있다(성공 시 `folderId` 는 리그 문제집이라 폴더 API 로는 열 수 없다). 앱은 리그 상세/랭킹을 주기 재조회해 `PREPARING` 이 끝났는지 본다. **`folderId` 로 열면 `jobId` 가 없고**(필드 생략) 리그는 이미 READY 라 폴링이 필요 없다.
 
-에러: 400 `LEAGUE_INVALID_TITLE` · `LEAGUE_INVALID_PERIOD` · `LEAGUE_INVALID_NICKNAME` · `LEAGUE_FOLDER_TOO_SMALL`(`folderId` 활성 문항 0개, `required: 1, actual: 0`) · `folderId`/`fileIds` 둘 다 또는 둘 다 없음 · 생성 요청 검증 오류(기존 — `fileIds` 비어 있음 등) / 403 `INSUFFICIENT_CREDIT`·콘텐츠 소유자 아님(기존) · 남의 문제집(`folderId`) / 404 콘텐츠 없음(기존) · `folderId` 없음·삭제됨·리그 문제집 / 409 `LEAGUE_CREATE_LIMIT`(`limit: 3`) · `LLM_INPUT_TOKENS_MISSING`(기존) / 429·409 공정 사용(기존 코드). 검증 순서: 제목 → 기간 → 닉네임 → 참가 방식 → 동시 개설 → (`folderId` 면 폴더 404/403/400 · `fileIds` 면 생성 경로). 거절되면 리그·잡·차감·사본 모두 없다.
+에러: 400 `LEAGUE_INVALID_TITLE` · `LEAGUE_INVALID_PERIOD` · `LEAGUE_INVALID_NICKNAME` · `LEAGUE_FOLDER_TOO_SMALL`(`folderId` 활성 문항 0개, `required: 1, actual: 0`) · `folderId`/`fileIds` 둘 다 또는 둘 다 없음 · 생성 요청 검증 오류(기존 — `fileIds` 비어 있음 등) / 403 `INSUFFICIENT_CREDIT`·콘텐츠 소유자 아님(기존) · 남의 문제집(`folderId`) / 404 콘텐츠 없음(기존) · `folderId` 없음·삭제됨·리그 문제집 / 409 `LEAGUE_CREATE_LIMIT`(`limit: 3`) · `FOLDER_GENERATING`(`folderId` 가 생성 중인 폴더, `jobId` 속성 — DEV-705) · `LLM_INPUT_TOKENS_MISSING`(기존) / 429·409 공정 사용(기존 코드). 검증 순서: 제목 → 기간 → 닉네임 → 참가 방식 → 동시 개설 → (`folderId` 면 폴더 404/403/409 생성 중/400 빈 폴더 · `fileIds` 면 생성 경로). 거절되면 리그·잡·차감·사본 모두 없다.
 
 #### DELETE /api/leagues/{leagueId} (v3 — 사용자 리그 취소)
 개설자만, 시작 전(`PREPARING`·`UPCOMING`)만(바로 시작 리그는 PREPARING 동안만 — 기존 문제집으로 바로 시작한 리그는 즉시 RUNNING 이라 취소할 수 없다). 리그는 `CANCELED`. 리그 문제집은 **새로 생성한 것이면 내 일반 문제집**으로 옮겨지고 그때 복습 카드가 생기며(생성 중이었으면 생성이 끝날 때 옮겨진다), **기존 문제집을 복사한 것이면 사본을 지운다**(원본은 그대로). 이미 취소된 리그는 204(멱등). 수정 API 는 없다.

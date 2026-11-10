@@ -21,6 +21,7 @@ import io.micrometer.core.instrument.Timer;
 //   republished  정체 감시가 다시 낸 단위 {stage}, stuck 은 끝내 실패로 흘린 단위
 //   unit_failed  실패로 기록된 단위 {stage=window|chunk|batch|file}
 //   jobs.active  RUNNING 큐 잡 수(정체 감시가 1분마다 센다)
+//   job_partial  성공했지만 실패 단위(창·청크·묶음)가 있던 잡 — 문항이 빠진 문제집(DEV-705)
 //   first_quiz   잡 시작 → 첫 문항 공개
 @Component
 public class QueueMetrics {
@@ -77,6 +78,11 @@ public class QueueMetrics {
 
     public void unitFailed(String stage) {
         registry.counter("quiz.generation.queue.unit_failed", "stage", stage).increment();
+    }
+
+    // 성공으로 끝났지만 실패로 흘린 단위(창·청크·묶음)가 있던 잡 — 문항이 빠진 문제집(DEV-705)
+    public void jobPartial() {
+        registry.counter("quiz.generation.queue.job_partial").increment();
     }
 
     public void activeJobs(int count) {

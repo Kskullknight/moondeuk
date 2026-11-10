@@ -124,10 +124,12 @@ public class QueueJobSweeper {
         Duration threshold = effective(GenerationQueues.CHUNK_INPUT, CHUNK_INPUT);
         for (String status : new String[] {"TRANSCRIBING", "CHUNKING"}) {
             for (Stalled row : sweep.stalled(Table.CHUNKING, status, before(threshold), LIMIT)) {
-                if (sweep.claim(Table.CHUNKING, row.id(), status, before(threshold)).isPresent()) {
-                    metrics.republished(GenerationQueues.CHUNK_INPUT);
-                    publish(GenerationQueues.CHUNK_INPUT, QueueMessage.ofFile(row.jobId(), row.fileId()));
-                }
+                inContext(row, () -> {
+                    if (sweep.claim(Table.CHUNKING, row.id(), status, before(threshold)).isPresent()) {
+                        metrics.republished(GenerationQueues.CHUNK_INPUT);
+                        publish(GenerationQueues.CHUNK_INPUT, QueueMessage.ofFile(row.jobId(), row.fileId()));
+                    }
+                });
             }
         }
     }
@@ -161,22 +163,28 @@ public class QueueJobSweeper {
 
     private void sweepFinalizing() {
         for (Stalled row : sweep.stalled(Table.CHUNKING, "ALL_CHUNKS_DONE", before(ALL_CHUNKS_DONE), LIMIT)) {
-            if (sweep.claim(Table.CHUNKING, row.id(), "ALL_CHUNKS_DONE", before(ALL_CHUNKS_DONE)).isPresent()) {
-                fileCompletion.complete(row.jobId(), row.fileId());
-            }
+            inContext(row, () -> {
+                if (sweep.claim(Table.CHUNKING, row.id(), "ALL_CHUNKS_DONE", before(ALL_CHUNKS_DONE)).isPresent()) {
+                    fileCompletion.complete(row.jobId(), row.fileId());
+                }
+            });
         }
         for (Stalled row : sweep.stalled(Table.CHUNKING, "FINALIZING", before(FINALIZING), LIMIT)) {
-            if (sweep.revertFinalizing(row.id(), before(FINALIZING))) {
-                log.warn("멈춘 파일 마무리를 되돌려 다시 부른다 [job={}, file={}]", row.jobId(), row.fileId());
-                fileCompletion.complete(row.jobId(), row.fileId());
-            }
+            inContext(row, () -> {
+                if (sweep.revertFinalizing(row.id(), before(FINALIZING))) {
+                    log.warn("멈춘 파일 마무리를 되돌려 다시 부른다 [job={}, file={}]", row.jobId(), row.fileId());
+                    fileCompletion.complete(row.jobId(), row.fileId());
+                }
+            });
         }
     }
 
     private void sweepJobs() {
         for (String jobId : sweep.settledRunningJobs(before(JOB), LIMIT)) {
-            log.warn("모든 파일이 끝났는데 RUNNING 인 큐 잡 — 마무리를 다시 부른다 [job={}]", jobId);
-            jobCompletion.complete(jobId);
+            QueueWorkerContext.run(jobId, null, null, () -> {
+                log.warn("모든 파일이 끝났는데 RUNNING 인 큐 잡 — 마무리를 다시 부른다 [job={}]", jobId);
+                jobCompletion.complete(jobId);
+            });
         }
     }
 
@@ -184,22 +192,29 @@ public class QueueJobSweeper {
                            Consumer<Stalled> giveUp) {
         Duration threshold = effective(stage, stageThreshold);
         for (Stalled row : sweep.stalled(table, status, before(threshold), LIMIT)) {
-            OptionalInt count = sweep.claim(table, row.id(), status, before(threshold));
-            if (count.isEmpty()) {
-                continue;
-            }
-            if (count.getAsInt() > MAX_REPUBLISH) {
-                log.error("정체 단위 포기 — 실패로 흘린다 [table={}, id={}, republished={}]", table, row.id(),
-                        count.getAsInt() - 1);
-                metrics.stuck(stage);
-                giveUp.accept(row);
-            } else {
-                log.warn("정체 단위 재발행 [table={}, status={}, id={}, count={}]", table, status, row.id(),
-                        count.getAsInt());
-                metrics.republished(stage);
-                again.accept(row);
-            }
+            inContext(row, () -> {
+                OptionalInt count = sweep.claim(table, row.id(), status, before(threshold));
+                if (count.isEmpty()) {
+                    return;
+                }
+                if (count.getAsInt() > MAX_REPUBLISH) {
+                    log.error("정체 단위 포기 — 실패로 흘린다 [table={}, id={}, republished={}, job={}, file={}]", table,
+                            row.id(), count.getAsInt() - 1, row.jobId(), row.fileId());
+                    metrics.stuck(stage);
+                    giveUp.accept(row);
+                } else {
+                    log.warn("정체 단위 재발행 [table={}, status={}, id={}, count={}, job={}, file={}]", table, status,
+                            row.id(), count.getAsInt(), row.jobId(), row.fileId());
+                    metrics.republished(stage);
+                    again.accept(row);
+                }
+            });
         }
+    }
+
+    // 스케줄러 스레드엔 워커의 MDC 가 없다 — 단위를 다루는 동안(로그·그 안에서 부르는 파일/잡 마무리) 잡·파일·단위 ID 를 둔다(DEV-705)
+    private static void inContext(Stalled row, Runnable work) {
+        QueueWorkerContext.run(row.jobId(), row.fileId(), row.id(), work);
     }
 
     // 원래 큐에 메시지가 남아 있으면(대기·처리 중) 단위는 아직 차례를 기다리는 중일 수 있다 — 기준을 상한으로 늘린다.
