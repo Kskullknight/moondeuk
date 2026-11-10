@@ -90,7 +90,7 @@ public class TranscribeWindowWorker {
                     settings.prompts(), settings.models().transcribe());
         } catch (RuntimeException e) {
             if (!QueueFailures.isPermanent(e, envelope, maxReceive)) {
-                throw e;
+                throw QueueFailures.retryLater(e);
             }
             // 영구 실패 ERROR 는 QueueFailures 가 남긴다 — 빈 창으로 넘긴다
             markFailed(window, FileCompletion.messageOf(e));

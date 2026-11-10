@@ -12,11 +12,13 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.exception.S3DownloadException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.GenerationRetry;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
+import kr.moondeuk.api.shared.infrastructure.queue.TransientTaskException;
 import lombok.extern.slf4j.Slf4j;
 
 // 큐 워커 실패 분류(DEV-694·DEV-705). 세 갈래:
 //   콘텐츠 영구 — 빈 자료·파싱 불가·한도 초과 등 다시 해도 같은 결과. 첫 수신부터 단위를 실패로 기록하고 ACK 한다(재전달 낭비 방지).
 //   인프라 일시 — DB 커넥션·트랜잭션 시작·질의 타임아웃, 벤더 429/5xx·연결 오류·타임아웃, S3 읽기. 마지막 수신에도 던진다 —
+//     TransientTaskException 으로 감싸 던져 러너가 실패 백오프(30초×수신 횟수)를 하지 않고 큐 가시성(수 분) 그대로 재전달하게 한다 — 2분 흔들림에 3회를 다 쓰지 않게.
 //     SQS redrive 가 DLQ 로 옮기고(운영자가 redrive 가능), 단위는 PENDING 으로 남아 정체 감시가 다시 낸다. 영구 실패로 기록하면
 //     "잡은 성공인데 그 단위의 문항만 빠지는" 조용한 누락이 된다(벤더 10분 장애 = 진행 중 단위 전부 누락).
 //   그 외 — 알 수 없는 오류·응답 파싱. 던져서 재전달받되 마지막 수신이면 영구로 다룬다(DLQ 로 카운터가 멈추지 않게).
@@ -54,6 +56,14 @@ public final class QueueFailures {
                     message.unitId(), QuizGenerationFailureCode.from(failure), failure);
         }
         return permanent;
+    }
+
+    // 재전달할 때 던질 예외 — 인프라 일시 오류면 TransientTaskException 으로 감싸(러너는 가시성을 줄이지 않는다), 그 외는 그대로(30초×수신 횟수 백오프)
+    public static RuntimeException retryLater(RuntimeException failure) {
+        if (failure instanceof TransientTaskException || !isInfrastructure(failure)) {
+            return failure;
+        }
+        return new TransientTaskException("일시 오류 — 가시성 만료 뒤 재전달: " + failure.getMessage(), failure);
     }
 
     // 인프라 일시 오류 — 원인 체인 어디에 있어도(워커가 IllegalStateException 으로 감싸는 경우) 인프라로 본다
