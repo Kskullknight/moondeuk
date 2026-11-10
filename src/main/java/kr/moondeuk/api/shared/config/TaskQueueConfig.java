@@ -23,8 +23,9 @@ import software.amazon.awssdk.services.sqs.SqsClient;
 
 // 작업 큐 배선(DEV-694). app.queue.transport=sqs 면 SQS 발행기와 폴링 러너(SmartLifecycle — 기동 시 등록된 큐를 폴링),
 // 그 외(기본 memory)면 인메모리 큐 — 로컬은 자동 처리, 테스트는 수동 드레인(app.queue.memory-dispatch).
-// 메시지 처리는 virtualTaskExecutor(MDC·OTel 전파). 하트비트는 틱만 쏘는 가상 스레드 스케줄러 하나 — 크기 있는 풀이 아니라
-// "커스텀 풀 금지" 원칙의 virtualTaskExecutor 예외와 같은 성격이다. 러너 전용이라 빈으로 내놓지 않는다.
+// 메시지 처리는 virtualTaskExecutor(MDC·OTel 전파). 하트비트는 틱만 쏘는 가상 스레드 스케줄러 하나(실제 SQS 호출은 러너가 workers 로 넘긴다) —
+// 크기 있는 풀이 아니라 "커스텀 풀 금지" 원칙의 virtualTaskExecutor 예외와 같은 성격이다. 러너 전용이라 빈으로 내놓지 않는다.
+// 시작 지연(app.queue.start-delay)·종료 예산(app.queue.shutdown-grace)은 DEV-705 — 콜드 스타트 폭주·배포 시 처리 중 메시지 반납.
 @Configuration
 @EnableConfigurationProperties(QueueProperties.class)
 public class TaskQueueConfig {
@@ -55,10 +56,14 @@ public class TaskQueueConfig {
         @Bean(destroyMethod = "destroy")
         public SqsPollingRunner sqsPollingRunner(SqsClient sqsClient, SqsTaskQueue sqsTaskQueue,
                                                  QueueProperties properties,
-                                                 @Qualifier("virtualTaskExecutor") Executor workers) {
+                                                 @Qualifier("virtualTaskExecutor") Executor workers,
+                                                 MeterRegistry meterRegistry,
+                                                 @Value("${app.queue.start-delay:PT0S}") Duration startDelay,
+                                                 @Value("${app.queue.shutdown-grace:PT20S}") Duration shutdownGrace) {
             ScheduledExecutorService heartbeats =
                     Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("sqs-heartbeat").factory());
-            return new SqsPollingRunner(sqsClient, sqsTaskQueue, properties, workers, heartbeats);
+            return new SqsPollingRunner(sqsClient, sqsTaskQueue, properties, workers, heartbeats, meterRegistry,
+                    startDelay, shutdownGrace);
         }
 
         // 큐·DLQ 깊이 게이지(DEV-695) — 인메모리 큐는 재지 않는다(로컬·테스트)
