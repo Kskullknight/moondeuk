@@ -138,7 +138,7 @@ public class ConceptWorker {
             conceptualize(chunk, folderId, topic, result.learningGoal(), track);
         } catch (RuntimeException e) {
             if (!QueueFailures.isPermanent(e, envelope, maxReceive)) {
-                throw e;
+                throw QueueFailures.retryLater(e);
             }
             // 영구 실패 ERROR 는 QueueFailures 가 남긴다
             fail(chunk, FileCompletion.messageOf(e));

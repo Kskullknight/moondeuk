@@ -95,7 +95,7 @@ public class GenerateWorker {
                     chunk.seq());
         } catch (RuntimeException e) {
             if (!QueueFailures.isPermanent(e, envelope, maxReceive)) {
-                throw e;
+                throw QueueFailures.retryLater(e);
             }
             // 영구 실패 ERROR 는 QueueFailures 가 남긴다
             failBatch(batch, FileCompletion.messageOf(e), chunkCompletion, fileCompletion, batches, transaction, metrics);
