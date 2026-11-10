@@ -213,6 +213,22 @@ class SqsPollingRunnerTest {
             assertThat(change.receiptHandle()).isEqualTo("rh-m1");
             assertThat(change.visibilityTimeout()).isZero();
         }
+
+        @Test
+        void 핸들러가_일시_오류라고_하면_삭제도_백오프도_없이_큐_가시성_그대로_재전달되게_둔다() {
+            // given — DEV-705: 벤더 429·DB 커넥션 오류를 30초 간격으로 세 번 쳐서 DLQ 로 보내지 않는다
+            queue.register("concept", envelope -> {
+                throw new TransientTaskException("rate_limit", new IllegalStateException("429"));
+            });
+            receives(message("m1", "{}", 2));
+
+            // when
+            runnerRunningInline().pollOnce("concept");
+
+            // then
+            verify(sqsClient, never()).deleteMessage(any(DeleteMessageRequest.class));
+            verify(sqsClient, never()).changeMessageVisibility(any(ChangeMessageVisibilityRequest.class));
+        }
     }
 
     @Nested
