@@ -103,7 +103,7 @@ class ConceptWorkerTest extends AbstractPersistenceTest {
         QueueTestSupport.StagedLlm stages = QueueTestSupport.stages(llmClient);
         QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
                 GenerationQueues.CONCEPT, new QueueProperties.Spec("", 4, Duration.ofSeconds(180), 3)));
-        return new ConceptWorker(chunks, batches, jobRepository, topics, concepts, stages.concept(), stages.route(),
+        return new ConceptWorker(chunks, chunkings, batches, jobRepository, topics, concepts, stages.concept(), stages.route(),
                 stages.runner(), QueueTestSupport.settings(routerEnabled), new ChunkCompletion(chunkings, chunks),
                 fileCompletion, queue, properties, transactionManager, new QueueMetrics(registry));
     }
@@ -261,6 +261,27 @@ class ConceptWorkerTest extends AbstractPersistenceTest {
             assertThat(chunk.stage()).isEqualTo("concept");
             assertThat(chunkings.find(job.getId(), "file-1").orElseThrow().chunksDone()).isEqualTo(1);
             verify(fileCompletion).complete(job.getId(), "file-1");
+        }
+
+        // DEV-705: 파일이 이미 실패했으면 개념을 뽑아도 둘 곳이 없다 — 주제 행도 만들지 않고, 파일 마무리도 부르지 않는다
+        @Test
+        void 파일이_이미_실패했으면_LLM_을_부르지_않고_첫_수신에_개념_단계_실패로_끝낸다() {
+            // given
+            chunkings.markFailed("c-1", "UNKNOWN", "청킹이 거듭 실패");
+            QueueTestSupport.respond(llmClient, "concepts", conceptsJson(3));
+
+            // when
+            worker(true).handle(envelope(job.getId(), 1));
+
+            // then
+            assertThat(llmClient.structuredPrompts).isEmpty();
+            GenerationChunk chunk = chunks.findById("ch-1").orElseThrow();
+            assertThat(chunk.status()).isEqualTo(GenerationChunk.Status.FAILED);
+            assertThat(chunk.errorMessage()).isEqualTo("파일이 이미 끝남: file-1 (FAILED)");
+            assertThat(topics.findAllByFolderId(job.getFolderId())).isEmpty();
+            assertThat(chunkings.find(job.getId(), "file-1").orElseThrow().status())
+                    .isEqualTo(GenerationChunking.Status.FAILED);
+            verify(fileCompletion, never()).complete(job.getId(), "file-1");
         }
 
         @Test

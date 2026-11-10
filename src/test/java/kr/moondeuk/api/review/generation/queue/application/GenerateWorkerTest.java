@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.generation.queue.application;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import java.time.Duration;
@@ -22,6 +23,7 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.staged.ChunkOutcome.GeneratedQuiz;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationBatch;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationChunk;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationChunking;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationBatchRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
@@ -75,7 +77,7 @@ class GenerateWorkerTest extends AbstractPersistenceTest {
         em.clear();
         QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
                 GenerationQueues.GENERATE, new QueueProperties.Spec("", 4, Duration.ofSeconds(240), 3)));
-        worker = new GenerateWorker(batches, chunks, jobRepository, QueueTestSupport.stages(llmClient).runner(),
+        worker = new GenerateWorker(batches, chunks, chunkings, jobRepository, QueueTestSupport.stages(llmClient).runner(),
                 QueueTestSupport.settings(), new ChunkCompletion(chunkings, chunks), fileCompletion, queue, properties,
                 transactionManager, new QueueMetrics(registry));
     }
@@ -161,6 +163,28 @@ class GenerateWorkerTest extends AbstractPersistenceTest {
             assertThat(chunks.findById("ch-1").orElseThrow().status()).isEqualTo(GenerationChunk.Status.FAILED);
             assertThat(queue.pending(GenerationQueues.FILTER)).isEmpty();
             verify(fileCompletion).complete(job.getId(), "file-1");
+        }
+
+        // DEV-705: 파일이 이미 실패했으면 문항을 만들어도 공개할 수 없다 — LLM 비용만 든다
+        @Test
+        void 파일이_이미_실패했으면_LLM_을_부르지_않고_첫_수신에_묶음을_실패시킨다() {
+            // given
+            chunkings.markFailed("c-1", "UNKNOWN", "청킹이 거듭 실패");
+            QueueTestSupport.respond(llmClient, "quizzes_with_evidence", BatchWorkerFixture.GENERATED);
+
+            // when
+            worker.handle(envelope(1));
+
+            // then
+            assertThat(llmClient.structuredPrompts).isEmpty();
+            GenerationBatch batch = batches.findById("b-1").orElseThrow();
+            assertThat(batch.status()).isEqualTo(GenerationBatch.Status.FAILED);
+            assertThat(batch.errorMessage()).isEqualTo("파일이 이미 끝남: file-1 (FAILED)");
+            assertThat(chunks.findById("ch-1").orElseThrow().status()).isEqualTo(GenerationChunk.Status.FAILED);
+            assertThat(chunkings.find(job.getId(), "file-1").orElseThrow().status())
+                    .isEqualTo(GenerationChunking.Status.FAILED);
+            assertThat(queue.pending(GenerationQueues.FILTER)).isEmpty();
+            verify(fileCompletion, never()).complete(job.getId(), "file-1");
         }
 
         @Test

@@ -184,6 +184,23 @@ class TranscribeWindowWorkerTest extends AbstractPersistenceTest {
             assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
         }
 
+        // DEV-705: 파일이 이미 끝났으면(준비 영구 오류·청킹 거듭 실패·정체 포기) 그 파일의 창을 전사해도 둘 곳이 없다
+        @Test
+        void 파일이_이미_실패했으면_전사하지_않고_첫_수신에_빈_창으로_기록하고_청킹_신호를_낸다() {
+            // given
+            chunkings.markFailed("c-1", "UNKNOWN", "파일 준비가 멈췼습니다.");
+
+            // when
+            worker.handle(envelope(GenerationQueues.TRANSCRIBE_WINDOW, 1));
+
+            // then
+            verify(transcribeStage, never()).transcribeWindow(any(), any(), any());
+            GenerationWindow window = windows.findById("w-0").orElseThrow();
+            assertThat(window.status()).isEqualTo(GenerationWindow.Status.FAILED);
+            assertThat(window.errorMessage()).isEqualTo("파일이 이미 끝남: file-1 (FAILED)");
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
+        }
+
         @Test
         void DLQ_로_간_창은_빈_창으로_기록하고_청킹_신호를_낸다() {
             // when
