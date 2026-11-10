@@ -23,6 +23,7 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationMode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationSucceededEvent;
 import kr.moondeuk.api.review.generation.queue.repository.QueueJobRepository;
+import kr.moondeuk.api.review.generation.queue.repository.QueueJobRepository.FailedUnits;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
@@ -39,6 +40,8 @@ import lombok.extern.slf4j.Slf4j;
 //   문항은 이미 묶음마다 공개됐다(카드도 그때 만들었다). 표식이 풀린 뒤 회독 완료를 한 번 판정한다(DEV-698).
 // - 전부 실패: 폴더 soft delete(문항 0 개), 잡 실패(파일 사유가 하나로 모이면 그 사유), 전액 환불.
 // 폴더 애그리거트 save 는 쓰지 않는다 — 이름·소스·표식은 GeneratingFolderRepository 의 조건부 쓰기로만.
+// 완료 로그엔 실패로 흘린 단위 수(failedUnits: 창·청크·묶음 FAILED)를 싣고, 성공인데 그 수가 있으면 job_partial 로 센다(DEV-705) —
+// "성공했지만 문항이 빠진" 문제집을 로그 한 줄·지표 하나로 찾기 위해. 집계 실패는 종결·정산을 막지 않는다.
 @Slf4j
 @Component
 public class JobCompletion {
@@ -54,6 +57,7 @@ public class JobCompletion {
     private final FolderReportTracker folderReportTracker;
     private final ApplicationEventPublisher eventPublisher;
     private final MeterRegistry meterRegistry;
+    private final QueueMetrics metrics;
     private final TransactionTemplate transaction;
 
     public JobCompletion(QueueJobRepository queueJobs, QuizGenerationJobRepository jobRepository,
@@ -61,7 +65,8 @@ public class JobCompletion {
                          FolderTitleGenerator titleGenerator, GenerationBillingService billing,
                          PostHogAnalytics analytics, PushRescheduler pushRescheduler,
                          FolderReportTracker folderReportTracker, ApplicationEventPublisher eventPublisher,
-                         MeterRegistry meterRegistry, PlatformTransactionManager transactionManager) {
+                         MeterRegistry meterRegistry, QueueMetrics metrics,
+                         PlatformTransactionManager transactionManager) {
         this.queueJobs = queueJobs;
         this.jobRepository = jobRepository;
         this.folderRepository = folderRepository;
@@ -73,6 +78,7 @@ public class JobCompletion {
         this.folderReportTracker = folderReportTracker;
         this.eventPublisher = eventPublisher;
         this.meterRegistry = meterRegistry;
+        this.metrics = metrics;
         this.transaction = new TransactionTemplate(transactionManager);
     }
 
@@ -116,8 +122,13 @@ public class JobCompletion {
             return;
         }
         int quizCount = folder == null ? 0 : folder.getQuizzes().size();
-        log.info("큐 생성 잡 성공 [job={}, folder={}, quizzes={}, failedFiles={}]", job.getId(), folderId, quizCount,
-                failedFileIds.size());
+        FailedUnits failedUnits = failedUnits(job.getId());
+        log.info("큐 생성 잡 성공 [job={}, folder={}, quizzes={}, failedFiles={}, failedUnits={}, failedWindows={}, "
+                        + "failedChunks={}, failedBatches={}]", job.getId(), folderId, quizCount, failedFileIds.size(),
+                failedUnits.total(), failedUnits.windows(), failedUnits.chunks(), failedUnits.batches());
+        if (failedUnits.total() > 0) {
+            metrics.jobPartial();
+        }
         // 생성 중 채점은 판정을 건너뛰었다 — 다 풀어 둔 문제집은 더 풀 문제가 없어 채점이 안 오므로 여기서 판정한다(DEV-698).
         // 표식 해제가 커밋된 뒤라야 판정이 생성 중으로 보지 않는다
         quietly("회독 판정", () -> folderReportTracker.trackFolder(folderId));
@@ -148,7 +159,10 @@ public class JobCompletion {
             return;
         }
         String reason = code.name().toLowerCase(Locale.ROOT);
-        log.info("큐 생성 잡 실패 [job={}, reason={}]", job.getId(), reason);
+        FailedUnits failedUnits = failedUnits(job.getId());
+        log.info("큐 생성 잡 실패 [job={}, reason={}, failedUnits={}, failedWindows={}, failedChunks={}, failedBatches={}]",
+                job.getId(), reason, failedUnits.total(), failedUnits.windows(), failedUnits.chunks(),
+                failedUnits.batches());
         quietly("분석 이벤트", () -> analytics.quizGenerationFailed(job.getMemberId(), reason));
         meterRegistry.counter("quiz.generation.failed", "stage", "job", "reason", reason).increment();
         recordDuration(job, "failed");
@@ -192,6 +206,16 @@ public class JobCompletion {
 
     private static Duration elapsed(QuizGenerationJob job) {
         return Duration.between(job.getCreatedAt(), Instant.now());
+    }
+
+    // 실패 단위 집계는 로그·지표용 — 실패해도 종결·정산을 막지 않는다
+    private FailedUnits failedUnits(String jobId) {
+        try {
+            return queueJobs.countFailedUnits(jobId);
+        } catch (RuntimeException e) {
+            log.warn("큐 잡 실패 단위 집계 실패 [job={}]", jobId, e);
+            return new FailedUnits(0, 0, 0);
+        }
     }
 
     // 부가 효과는 정산을 막지 않는다

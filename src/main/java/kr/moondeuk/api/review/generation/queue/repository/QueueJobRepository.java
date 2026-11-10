@@ -81,6 +81,25 @@ public class QueueJobRepository {
                 .executeUpdate() == 1;
     }
 
+    // 잡 안에서 실패로 흘린 단위 수(DEV-705) — 창(빈 창)·청크·묶음의 FAILED 행. "성공했지만 문항이 빠진" 잡을 완료 로그 한 줄로 식별한다.
+    // 세 테이블 모두 (job_id, …) 인덱스가 있어 COUNT 만 한다(본문 컬럼 없음)
+    public record FailedUnits(int windows, int chunks, int batches) {
+
+        public int total() {
+            return windows + chunks + batches;
+        }
+    }
+
+    public FailedUnits countFailedUnits(String jobId) {
+        Object[] row = (Object[]) entityManager.createNativeQuery("SELECT "
+                        + "(SELECT COUNT(*) FROM generation_window WHERE job_id = :jobId AND status = 'FAILED'), "
+                        + "(SELECT COUNT(*) FROM generation_chunk WHERE job_id = :jobId AND status = 'FAILED'), "
+                        + "(SELECT COUNT(*) FROM generation_batch WHERE job_id = :jobId AND status = 'FAILED')")
+                .setParameter("jobId", jobId)
+                .getSingleResult();
+        return new FailedUnits(((Number) row[0]).intValue(), ((Number) row[1]).intValue(), ((Number) row[2]).intValue());
+    }
+
     // 파일 하나가 폴더에 공개한 문항 수(삭제 제외) — 파일 마무리의 성공·실패 판정. 같은 트랜잭션의 INSERT 도 센다
     public int countQuizzes(String folderId, String fileId) {
         return ((Number) entityManager.createNativeQuery("SELECT COUNT(*) FROM quiz WHERE folder_id = :folderId "
