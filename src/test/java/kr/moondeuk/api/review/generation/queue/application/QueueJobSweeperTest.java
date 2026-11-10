@@ -4,6 +4,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -12,15 +13,21 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.transaction.PlatformTransactionManager;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationBatch;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationChunk;
@@ -208,10 +215,100 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
             // then
             verify(fileCompletion).fail(eq("job-1"), eq("file-1"), eq(QuizGenerationFailureCode.UNKNOWN), any());
         }
+
+        // 스케줄러 스레드엔 워커의 MDC 가 없다 — 단위를 다루는 동안 잡·파일·단위 ID 를 MDC 에 두고 로그 문구에도 싣는다(DEV-705).
+        // Loki 대시보드 정규식("정체 단위")이 그대로 잡히도록 기존 문구는 유지한다
+        @Test
+        void 포기_재발행_로그와_그_안의_호출에_잡_파일_ID_가_실린다() {
+            // given
+            List<String> mdcSeen = new ArrayList<>();
+            doAnswer(invocation -> {
+                mdcSeen.add(MDC.get("jobId") + "/" + MDC.get("fileId") + "/" + MDC.get("unitId"));
+                return null;
+            }).when(fileCompletion).fail(any(), any(), any(), any());
+            MdcCapturingAppender appender = MdcCapturingAppender.attach(QueueJobSweeper.class);
+
+            // when
+            try {
+                for (int i = 0; i < QueueJobSweeper.MAX_REPUBLISH + 1; i++) {
+                    sweeper.sweep();
+                }
+            } finally {
+                appender.detach();
+            }
+
+            // then — 컨테이너 DB 에 다른 테스트의 정체 행이 남아 있을 수 있어 이 테스트 잡(job-1)의 로그만 본다
+            assertThat(mdcSeen).containsExactly("job-1/file-1/c-1");
+            assertThat(MDC.get("jobId")).isNull();
+            List<ILoggingEvent> mine = appender.events().stream()
+                    .filter(event -> event.getFormattedMessage().contains("job=job-1")).toList();
+            ILoggingEvent gaveUp = mine.stream()
+                    .filter(event -> event.getFormattedMessage().startsWith("정체 단위 포기")).findFirst().orElseThrow();
+            assertThat(gaveUp.getFormattedMessage()).contains("job=job-1", "file=file-1", "id=c-1");
+            assertThat(gaveUp.getMDCPropertyMap()).containsEntry("jobId", "job-1").containsEntry("fileId", "file-1");
+            assertThat(mine).filteredOn(event -> event.getFormattedMessage().startsWith("정체 단위 재발행"))
+                    .hasSize(QueueJobSweeper.MAX_REPUBLISH)
+                    .allSatisfy(event -> {
+                        assertThat(event.getFormattedMessage()).contains("job=job-1", "file=file-1");
+                        assertThat(event.getMDCPropertyMap()).containsEntry("jobId", "job-1");
+                    });
+        }
+    }
+
+    // ListAppender 는 MDC 를 나중에 읽는다(그때는 비어 있다) — 기록 시점에 고정한다
+    static final class MdcCapturingAppender extends ListAppender<ILoggingEvent> {
+
+        private final Logger logger;
+
+        private MdcCapturingAppender(Logger logger) {
+            this.logger = logger;
+        }
+
+        static MdcCapturingAppender attach(Class<?> type) {
+            Logger logger = (Logger) LoggerFactory.getLogger(type);
+            MdcCapturingAppender appender = new MdcCapturingAppender(logger);
+            appender.start();
+            logger.addAppender(appender);
+            return appender;
+        }
+
+        @Override
+        protected void append(ILoggingEvent event) {
+            event.prepareForDeferredProcessing();
+            super.append(event);
+        }
+
+        List<ILoggingEvent> events() {
+            return list;
+        }
+
+        void detach() {
+            logger.detachAppender(this);
+        }
     }
 
     @Nested
     class 마무리 {
+
+        @Test
+        void 마무리를_다시_부를_때도_잡_파일_ID_를_MDC_에_둔다() {
+            // given
+            chunkings.startWindows("c-1", 1, GenerationChunking.Status.TRANSCRIBING);
+            chunkings.advance("c-1", 0, 1, "{}", 0, 0, GenerationChunking.Status.CHUNKED);
+            chunkings.markAllChunksDone("c-1");
+            List<String> mdcSeen = new ArrayList<>();
+            doAnswer(invocation -> {
+                mdcSeen.add(MDC.get("jobId") + "/" + MDC.get("fileId"));
+                return null;
+            }).when(fileCompletion).complete(any(), any());
+
+            // when
+            sweeper.sweep();
+
+            // then
+            assertThat(mdcSeen).containsExactly("job-1/file-1");
+            assertThat(MDC.get("jobId")).isNull();
+        }
 
         @Test
         void 모든_청크가_끝났는데_마무리가_안_된_파일과_멈춘_마무리를_다시_부른다() {
