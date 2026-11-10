@@ -75,6 +75,15 @@ class QueueMetricsTest {
         }
 
         @Test
+        void 실패_단위를_품고_성공한_잡을_센다() {
+            // when
+            metrics.jobPartial();
+
+            // then
+            assertThat(registry.get("quiz.generation.queue.job_partial").counter().count()).isEqualTo(1);
+        }
+
+        @Test
         void 활성_잡_수는_마지막으로_센_값을_게이지로_보인다() {
             // when
             metrics.activeJobs(3);
