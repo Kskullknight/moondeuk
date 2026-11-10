@@ -34,6 +34,9 @@ import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.InMemoryTaskQueue;
 import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
+import kr.moondeuk.api.shared.infrastructure.queue.TransientTaskException;
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import kr.moondeuk.api.support.AbstractPersistenceTest;
 
 // ① 창 전사(DEV-694) — 창 하나를 전사해 DONE 으로 커밋한 뒤 청킹 신호를 낸다. 끝내 실패한 창(마지막 수신·DLQ)은 FAILED(빈 창)로
@@ -128,12 +131,16 @@ class TranscribeWindowWorkerTest extends AbstractPersistenceTest {
 
         @Test
         void 일시_오류는_던져서_재전달받고_창은_그대로다() {
-            // given
-            when(transcribeStage.transcribeWindow(any(), any(), any())).thenThrow(new BedrockApiException(new RuntimeException("throttled")));
+            // given — 벤더 스로틀(429)은 인프라 일시 오류: TransientTaskException 으로 감싸 러너가 가시성을 줄이지 않게(DEV-705)
+            AwsServiceException throttled = AwsServiceException.builder().statusCode(429)
+                    .awsErrorDetails(AwsErrorDetails.builder().errorCode("ThrottlingException").errorMessage("throttled").build())
+                    .build();
+            when(transcribeStage.transcribeWindow(any(), any(), any()))
+                    .thenThrow(new BedrockApiException("ThrottlingException", 429, throttled));
 
             // when & then
             assertThatThrownBy(() -> worker.handle(envelope(GenerationQueues.TRANSCRIBE_WINDOW, 1)))
-                    .isInstanceOf(BedrockApiException.class);
+                    .isInstanceOf(TransientTaskException.class).hasCauseInstanceOf(BedrockApiException.class);
             assertThat(windows.findById("w-0").orElseThrow().status()).isEqualTo(GenerationWindow.Status.PENDING);
             assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).isEmpty();
         }

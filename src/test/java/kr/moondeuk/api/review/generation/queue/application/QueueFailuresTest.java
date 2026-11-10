@@ -30,6 +30,7 @@ import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.generation.exception.S3DownloadException;
 import kr.moondeuk.api.review.generation.exception.TranscriptionEmptyException;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
+import kr.moondeuk.api.shared.infrastructure.queue.TransientTaskException;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 
@@ -70,6 +71,36 @@ class QueueFailuresTest {
             assertThat(permanent(new TranscriptionEmptyException(), received(1))).isTrue();
             assertThat(permanent(new PdfProcessingException("한도 초과"), received(1))).isTrue();
             assertThat(permanent(new InvalidQuizChoicesException(), received(1))).isTrue();
+        }
+    }
+
+    @Nested
+    class 재전달_신호 {
+
+        @Test
+        void 인프라_일시_오류는_TransientTaskException_으로_감싸_러너가_가시성을_줄이지_않게_한다() {
+            // given
+            OpenAiApiException throttle = new OpenAiApiException("rate_limit", 429, null);
+            CannotGetJdbcConnectionException noConnection = new CannotGetJdbcConnectionException("pool exhausted");
+
+            // when
+            RuntimeException fromThrottle = QueueFailures.retryLater(throttle);
+            RuntimeException fromDb = QueueFailures.retryLater(new IllegalStateException("감쌈", noConnection));
+
+            // then
+            assertThat(fromThrottle).isInstanceOf(TransientTaskException.class).hasCause(throttle);
+            assertThat(fromDb).isInstanceOf(TransientTaskException.class).hasCauseInstanceOf(IllegalStateException.class);
+        }
+
+        @Test
+        void 그_외_오류는_그대로_던져_짧은_백오프로_재전달된다() {
+            // given
+            IllegalStateException unknown = new IllegalStateException("알 수 없는 오류");
+            TransientTaskException already = new TransientTaskException("이미 감쌈", unknown);
+
+            // when & then
+            assertThat(QueueFailures.retryLater(unknown)).isSameAs(unknown);
+            assertThat(QueueFailures.retryLater(already)).isSameAs(already);
         }
     }
 

@@ -38,6 +38,7 @@ import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.InMemoryTaskQueue;
 import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
+import kr.moondeuk.api.shared.infrastructure.queue.TransientTaskException;
 import kr.moondeuk.api.support.AbstractPersistenceTest;
 
 // ⓪ 파일 준비(DEV-694) — PDF 계열은 창만 잘라 창 행(PENDING)을 두고 창마다 전사 메시지, md·txt 는 원문을 창 0(DONE)으로 두고
@@ -357,7 +358,7 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
             when(sourceText.readPlain(any())).thenThrow(new S3DownloadException(new RuntimeException("timeout")));
 
             // when & then
-            assertThatThrownBy(() -> worker.handle(envelope(1))).isInstanceOf(S3DownloadException.class);
+            assertThatThrownBy(() -> worker.handle(envelope(1))).isInstanceOf(TransientTaskException.class).hasCauseInstanceOf(S3DownloadException.class);
             assertThat(chunkings.find("job-1", "file-1").orElseThrow().status())
                     .isEqualTo(GenerationChunking.Status.PREPARING);
         }
@@ -372,7 +373,7 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
             when(sourceText.readPlain(any())).thenThrow(new S3DownloadException(new RuntimeException("timeout")));
 
             // when & then
-            assertThatThrownBy(() -> worker.handle(envelope(3))).isInstanceOf(S3DownloadException.class);
+            assertThatThrownBy(() -> worker.handle(envelope(3))).isInstanceOf(TransientTaskException.class).hasCauseInstanceOf(S3DownloadException.class);
             assertThat(chunkings.find("job-1", "file-1").orElseThrow().status())
                     .isEqualTo(GenerationChunking.Status.PREPARING);
             verify(fileCompletion, org.mockito.Mockito.never()).fail(any(), any(), any(), any());
