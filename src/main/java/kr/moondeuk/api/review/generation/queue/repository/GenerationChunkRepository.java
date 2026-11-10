@@ -64,6 +64,21 @@ public class GenerationChunkRepository {
         return rows.stream().map(GenerationChunkRepository::toChunk).toList();
     }
 
+    // 진행률 집계(DEV-705) — 잡의 청크를 (파일, 상태, 묶음 수, 끝난 묶음 수) 로 묶어 개수만 읽는다. 진행률(QueueProgress)은 메시지마다
+    // 불리는데 이 넷만 쓰므로 본문(text·sentences_json·vocab_json, mediumtext)을 파일 전 청크만큼 읽지 않는다. uk(job_id, file_id, seq) 로 잡 범위만 훑는다
+    public record ProgressGroup(String fileId, Status status, int batchesTotal, int batchesDone, int count) {
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<ProgressGroup> progressGroupsByJob(String jobId) {
+        List<Object[]> rows = entityManager.createNativeQuery("SELECT file_id, status, batches_total, batches_done, COUNT(*) "
+                        + "FROM generation_chunk WHERE job_id = :jobId GROUP BY file_id, status, batches_total, batches_done")
+                .setParameter("jobId", jobId)
+                .getResultList();
+        return rows.stream().map(row -> new ProgressGroup(str(row[0]), Status.valueOf(str(row[1])), intOf(row[2]),
+                intOf(row[3]), intOf(row[4]))).toList();
+    }
+
     // 개념 추출 완료 — 묶음 수를 확정한다. title 은 varchar(100)(주제 제목과 같은 상한)
     @Transactional
     public boolean markConcepted(String id, String title, String learningGoal, String knowledgeType, String routeReason,
