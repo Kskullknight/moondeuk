@@ -81,7 +81,7 @@ public class LeagueCreationService {
     }
 
     // 검증 순서: 제목 400 → 기간 400 → 닉네임 400 → 참가 방식 400 → 동시 개설 409
-    // → 기존 문제집이면 폴더(404 없음/삭제/리그 문제집 · 403 남의 것 · 400 빈 폴더), 아니면 생성 경로(소유·공정 사용·크레딧 등 기존 코드)
+    // → 기존 문제집이면 폴더(404 없음/삭제/리그 문제집 · 403 남의 것 · 409 생성 중 · 400 빈 폴더), 아니면 생성 경로(소유·공정 사용·크레딧 등 기존 코드)
     public Created create(String memberId, CreateCommand command) {
         Instant now = clock.instant();
         String title = League.validTitle(command.title());
@@ -118,6 +118,9 @@ public class LeagueCreationService {
         if (!source.isOwnedBy(memberId)) {
             throw new QuizFolderAccessDeniedException();
         }
+        // 생성 중 폴더(DEV-694)는 그 순간의 문항만 복사돼 이후 문항이 사본에 반영되지 않는다(DEV-705) —
+        // 편집과 같은 409 FOLDER_GENERATING. 빈 폴더 400 보다 먼저: 문항이 아직 없어도 "곧 생긴다"가 맞는 안내다.
+        source.requireNotGenerating();
         long active = source.getQuizzes().stream().filter(Quiz::isActive).count();
         if (active < FOLDER_MIN_QUIZ_COUNT) {
             throw new LeagueFolderTooSmallException(FOLDER_MIN_QUIZ_COUNT, (int) active);
