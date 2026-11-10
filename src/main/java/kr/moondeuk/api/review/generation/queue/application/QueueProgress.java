@@ -1,13 +1,16 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.stereotype.Component;
 
 import kr.moondeuk.api.review.generation.queue.domain.GenerationChunk;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationChunking;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository.ProgressGroup;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobProgressRepository;
 import lombok.extern.slf4j.Slf4j;
@@ -17,6 +20,8 @@ import lombok.extern.slf4j.Slf4j;
 //   청크 단계: 끝난 청크 3, 개념 뒤 1 + 2 × 끝난 묶음 / 묶음 수, 대기 0.
 //   잡: ⌊95 × 파일 평균 / 100⌋ — 100 은 잡 성공(QueueJobRepository.succeed)에서만. 올릴 때만 저장(raiseProgress, 원자적).
 // 등록기가 메시지 하나를 처리할 때마다 부른다. 실패는 진행률 표시만 늦을 뿐이라 삼킨다.
+// 청크 단계는 청크 행을 읽지 않고 (파일, 상태, 묶음 카운터)별 개수 집계 한 번으로 계산한다(DEV-705) — 메시지마다 파일 전 청크의
+// 본문(mediumtext)을 읽던 비용(125쪽 ≈ 0.5MB/메시지)을 없앤다. 수치는 청크 목록 기반(filePercent(…, List))과 같다.
 @Slf4j
 @Component
 public class QueueProgress {
@@ -36,21 +41,38 @@ public class QueueProgress {
 
     public void report(String jobId) {
         try {
-            List<Integer> files = new ArrayList<>();
-            for (GenerationChunking chunking : chunkings.findAllByJob(jobId)) {
-                List<GenerationChunk> fileChunks = chunking.status() == GenerationChunking.Status.CHUNKED
-                        ? chunks.findAllByFile(chunking.jobId(), chunking.fileId()) : List.of();
-                files.add(filePercent(chunking, fileChunks));
+            List<GenerationChunking> jobFiles = chunkings.findAllByJob(jobId);
+            if (jobFiles.isEmpty()) {
+                return;
             }
-            if (!files.isEmpty()) {
-                progressRepository.raiseProgress(jobId, jobPercent(files));
+            boolean anyChunked = jobFiles.stream().anyMatch(chunking -> chunking.status() == GenerationChunking.Status.CHUNKED);
+            Map<String, Double> steps = anyChunked ? stepsByFile(chunks.progressGroupsByJob(jobId)) : Map.of();
+            List<Integer> files = new ArrayList<>(jobFiles.size());
+            for (GenerationChunking chunking : jobFiles) {
+                files.add(filePercent(chunking, steps.getOrDefault(chunking.fileId(), 0.0)));
             }
+            progressRepository.raiseProgress(jobId, jobPercent(files));
         } catch (RuntimeException e) {
             log.warn("큐 잡 진행률 갱신 실패 [job={}]", jobId, e);
         }
     }
 
+    // 파일별 청크 단계 합 — 집계 묶음마다 (단계 × 개수)
+    static Map<String, Double> stepsByFile(List<ProgressGroup> groups) {
+        Map<String, Double> steps = new HashMap<>();
+        for (ProgressGroup group : groups) {
+            steps.merge(group.fileId(), group.count() * chunkSteps(group.status(), group.batchesTotal(), group.batchesDone()),
+                    Double::sum);
+        }
+        return steps;
+    }
+
+    // 청크 목록 기반 — 집계 기반과 같은 값이어야 한다(테스트가 동치를 고정)
     static int filePercent(GenerationChunking chunking, List<GenerationChunk> fileChunks) {
+        return filePercent(chunking, fileChunks.stream().mapToDouble(QueueProgress::chunkSteps).sum());
+    }
+
+    static int filePercent(GenerationChunking chunking, double chunkSteps) {
         return switch (chunking.status()) {
             case PREPARING -> 0;
             case TRANSCRIBING, CHUNKING -> {
@@ -62,8 +84,7 @@ public class QueueProgress {
                 if (chunking.chunksTotal() == 0) {
                     yield 50;
                 }
-                double steps = fileChunks.stream().mapToDouble(QueueProgress::chunkSteps).sum();
-                yield (int) Math.floor(50 + 50 * steps / (3.0 * chunking.chunksTotal()));
+                yield (int) Math.floor(50 + 50 * chunkSteps / (3.0 * chunking.chunksTotal()));
             }
             default -> 100;
         };
@@ -78,11 +99,15 @@ public class QueueProgress {
     }
 
     private static double chunkSteps(GenerationChunk chunk) {
-        if (chunk.status().terminal()) {
+        return chunkSteps(chunk.status(), chunk.batchesTotal(), chunk.batchesDone());
+    }
+
+    private static double chunkSteps(GenerationChunk.Status status, int batchesTotal, int batchesDone) {
+        if (status.terminal()) {
             return 3;
         }
-        if (chunk.status() == GenerationChunk.Status.CONCEPTED && chunk.batchesTotal() > 0) {
-            return 1 + 2.0 * chunk.batchesDone() / chunk.batchesTotal();
+        if (status == GenerationChunk.Status.CONCEPTED && batchesTotal > 0) {
+            return 1 + 2.0 * batchesDone / batchesTotal;
         }
         return 0;
     }

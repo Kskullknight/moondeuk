@@ -44,6 +44,62 @@ class GenerationChunkRepositoryTest extends AbstractPersistenceTest {
         }
     }
 
+    // 진행률(QueueProgress)은 메시지마다 불린다 — 본문(text·sentences_json·vocab_json) 없이 상태·묶음 카운터별 개수만 읽는다(DEV-705)
+    @Nested
+    class 진행률_집계 {
+
+        @Test
+        void 잡의_청크를_파일_상태_묶음_카운터별_개수로_묶어_돌려준다() {
+            // given — file-1: 끝난 청크 2(COMPLETED·SKIPPED), 개념 뒤 묶음 3개 중 1개 끝 1, 개념 뒤 묶음 2개 중 1개 끝 2, 대기 1 / file-2: 대기 1
+            repository.insertAll(List.of(pending("ch-1", 1), pending("ch-2", 2), pending("ch-3", 3), pending("ch-4", 4),
+                    pending("ch-5", 5), pending("ch-6", 6)));
+            repository.insertAll(List.of(GenerationChunk.pending("ch-x", "job-1", "file-2", 1, "다른 파일", "[]"),
+                    GenerationChunk.pending("ch-y", "job-2", "file-1", 1, "다른 잡", "[]")));
+            repository.markConcepted("ch-1", "A", null, "FACT", null, 1);
+            repository.batchFinished("ch-1", false);
+            repository.completeIfAllBatches("ch-1");
+            repository.markSkipped("ch-2", "목차", null, "FACT", null);
+            repository.markConcepted("ch-3", "B", null, "FACT", null, 3);
+            repository.batchFinished("ch-3", false);
+            repository.markConcepted("ch-4", "C", null, "FACT", null, 2);
+            repository.batchFinished("ch-4", true);
+            repository.markConcepted("ch-5", "D", null, "FACT", null, 2);
+            repository.batchFinished("ch-5", false);
+
+            // when
+            List<GenerationChunkRepository.ProgressGroup> groups = repository.progressGroupsByJob("job-1");
+
+            // then
+            assertThat(groups).containsExactlyInAnyOrder(
+                    new GenerationChunkRepository.ProgressGroup("file-1", Status.COMPLETED, 1, 1, 1),
+                    new GenerationChunkRepository.ProgressGroup("file-1", Status.SKIPPED, 0, 0, 1),
+                    new GenerationChunkRepository.ProgressGroup("file-1", Status.CONCEPTED, 3, 1, 1),
+                    new GenerationChunkRepository.ProgressGroup("file-1", Status.CONCEPTED, 2, 1, 2),
+                    new GenerationChunkRepository.ProgressGroup("file-1", Status.PENDING, 0, 0, 1),
+                    new GenerationChunkRepository.ProgressGroup("file-2", Status.PENDING, 0, 0, 1));
+        }
+
+        @Test
+        void 집계는_파일_전체_조회와_같은_청크를_센다() {
+            // given
+            repository.insertAll(List.of(pending("ch-1", 1), pending("ch-2", 2), pending("ch-3", 3)));
+            repository.markConcepted("ch-1", "A", null, "FACT", null, 4);
+            repository.batchFinished("ch-1", true);
+            repository.markFailed("ch-2", "concept", "오류");
+
+            // when
+            List<GenerationChunkRepository.ProgressGroup> groups = repository.progressGroupsByJob("job-1");
+            List<GenerationChunk> all = repository.findAllByFile("job-1", "file-1");
+
+            // then
+            assertThat(groups.stream().mapToInt(GenerationChunkRepository.ProgressGroup::count).sum()).isEqualTo(all.size());
+            for (GenerationChunk chunk : all) {
+                assertThat(groups).contains(new GenerationChunkRepository.ProgressGroup(chunk.fileId(), chunk.status(),
+                        chunk.batchesTotal(), chunk.batchesDone(), 1));
+            }
+        }
+    }
+
     @Nested
     class 개념_단계 {
 

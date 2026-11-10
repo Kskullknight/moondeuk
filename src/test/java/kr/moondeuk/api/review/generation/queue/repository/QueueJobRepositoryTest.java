@@ -14,6 +14,9 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFileStatus;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationBatch;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationChunk;
+import kr.moondeuk.api.review.generation.queue.domain.GenerationWindow;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.support.AbstractPersistenceTest;
 
@@ -30,6 +33,15 @@ class QueueJobRepositoryTest extends AbstractPersistenceTest {
     @Autowired
     TestEntityManager em;
 
+    @Autowired
+    GenerationWindowRepository windows;
+
+    @Autowired
+    GenerationChunkRepository chunks;
+
+    @Autowired
+    GenerationBatchRepository batches;
+
     private QuizGenerationJob runningJob() {
         QuizGenerationJob job = QuizGenerationJob.start("member-1", "1주차", List.of(
                 new QuizGenerationJob.JobFile("file-1", "a.pdf", 3), new QuizGenerationJob.JobFile("file-2", "b.pdf", 2)));
@@ -45,6 +57,38 @@ class QueueJobRepositoryTest extends AbstractPersistenceTest {
     private QuizGenerationJob reload(String jobId) {
         em.clear();
         return jobRepository.findById(jobId).orElseThrow();
+    }
+
+    // 잡 완료 로그의 failedUnits(DEV-705) — 창·청크·묶음 FAILED 수를 잡 단위로 한 번에 센다(COUNT 만, 본문 컬럼 없음)
+    @Nested
+    class 실패_단위_집계 {
+
+        @Test
+        void 잡의_실패한_창_청크_묶음_수를_센다() {
+            // given — job-1: 창 2개 중 1개 실패, 청크 2개 중 1개 실패, 묶음 3개 중 2개 실패 / job-2 의 실패는 세지 않는다
+            windows.insertAll(List.of(GenerationWindow.pending("w-1", "job-1", "file-1", 0, 1, 5, "k0"),
+                    GenerationWindow.pending("w-2", "job-1", "file-1", 1, 6, 10, "k1"),
+                    GenerationWindow.pending("w-9", "job-2", "file-1", 0, 1, 5, "k0")));
+            windows.markFailed("w-1", "전사가 멈춤");
+            windows.markFailed("w-9", "다른 잡");
+            chunks.insertAll(List.of(GenerationChunk.pending("ch-1", "job-1", "file-1", 1, "t", "[]"),
+                    GenerationChunk.pending("ch-2", "job-1", "file-1", 2, "t", "[]")));
+            chunks.markFailed("ch-1", "concept", "개념 단계가 멈춤");
+            chunks.markConcepted("ch-2", "주제", null, "FACT", null, 3);
+            batches.insertAll(List.of(GenerationBatch.pending("b-1", "ch-2", "job-1", "file-1", 0, "[]"),
+                    GenerationBatch.pending("b-2", "ch-2", "job-1", "file-1", 1, "[]"),
+                    GenerationBatch.pending("b-3", "ch-2", "job-1", "file-1", 2, "[]")));
+            batches.markFailed("b-1", "묶음이 멈춤");
+            batches.markFailed("b-2", "생성 실패");
+
+            // when
+            QueueJobRepository.FailedUnits failed = repository.countFailedUnits("job-1");
+
+            // then
+            assertThat(failed).isEqualTo(new QueueJobRepository.FailedUnits(1, 1, 2));
+            assertThat(failed.total()).isEqualTo(4);
+            assertThat(repository.countFailedUnits("job-none")).isEqualTo(new QueueJobRepository.FailedUnits(0, 0, 0));
+        }
     }
 
     @Nested
