@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -39,6 +41,7 @@ import kr.moondeuk.api.review.generation.queue.repository.GenerationWindowReposi
 import kr.moondeuk.api.shared.infrastructure.queue.InMemoryTaskQueue;
 import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
+import kr.moondeuk.api.shared.infrastructure.queue.TaskQueue;
 import kr.moondeuk.api.support.AbstractPersistenceTest;
 
 // ② 청킹(DEV-694) — chunk-input 은 창 번호 없는 깨우기 신호다. 순서가 안 맞으면 되돌리지 않고 바로 ACK 하고(SQS 는 되돌림도
@@ -62,11 +65,13 @@ class ChunkInputWorkerTest extends AbstractPersistenceTest {
     final InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
     final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     final List<String> embedded = new ArrayList<>();
+    // "임베딩실패" 문장이 몇 번 더 실패할지 — 기본은 늘 실패, 테스트가 유한한 수로 바꾸면 그만큼 실패한 뒤 성공한다
+    final AtomicInteger embeddingFailuresLeft = new AtomicInteger(Integer.MAX_VALUE);
 
     // 문장 텍스트로 정해지는 8차원 벡터 — 같은 문장은 같은 벡터(재임베딩 결정성), 실패 주입 가능
     final EmbeddingClient embeddings = text -> {
         embedded.add(text);
-        if (text.contains("임베딩실패")) {
+        if (text.contains("임베딩실패") && embeddingFailuresLeft.getAndDecrement() > 0) {
             throw new IllegalStateException("임베딩 실패");
         }
         Random random = new Random(text.hashCode());
@@ -101,10 +106,14 @@ class ChunkInputWorkerTest extends AbstractPersistenceTest {
     }
 
     private ChunkInputWorker worker(int windowsPerTx) {
+        return worker(windowsPerTx, queue);
+    }
+
+    private ChunkInputWorker worker(int windowsPerTx, TaskQueue taskQueue) {
         QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
                 GenerationQueues.CHUNK_INPUT, new QueueProperties.Spec("", 2, Duration.ofSeconds(300), 3)));
         return new ChunkInputWorker(chunkings, windows, chunks, embeddings, QueueTestSupport.settings(), fileCompletion,
-                queue, properties, transactionManager, windowsPerTx, registry);
+                taskQueue, properties, transactionManager, windowsPerTx, registry);
     }
 
     private static TaskEnvelope signal(int receiveCount) {
@@ -462,6 +471,82 @@ class ChunkInputWorkerTest extends AbstractPersistenceTest {
             assertThat(chunks.findAllByFile("job-1", "file-1")).isEmpty();
             verify(fileCompletion).fail(eq("job-1"), eq("file-1"), eq(QuizGenerationFailureCode.TRANSCRIPTION_EMPTY),
                     any());
+        }
+    }
+
+    // DEV-705: 실패 수는 "연속" 실패다. 성공(커서 전진)이 0 으로 되돌리므로 긴 문서에 흩어진 일시 오류는 파일을 실패시키지 않고,
+    // 커밋 뒤 SQS 발행 실패는 청킹 실패가 아니라(정체 감시가 PENDING 청크를 다시 낸다) 수에 넣지 않는다
+    @Nested
+    class 연속_실패 {
+
+        private static final String FLAKY_TEXT = "임베딩실패 문장이다. " + "가".repeat(40) + ".";
+
+        // 신호를 times 번 받아 모두 임베딩 실패로 던진다 — 몇 번 더 실패할지는 호출자가 embeddingFailuresLeft 로 정한다
+        private void failTimes(int times) {
+            for (int i = 0; i < times; i++) {
+                assertThatThrownBy(() -> worker(4).handle(signal(1))).isInstanceOf(IllegalStateException.class);
+            }
+        }
+
+        private int attempts() {
+            return chunkings.find("job-1", "file-1").orElseThrow().chunkingAttempts();
+        }
+
+        @Test
+        void 성공_사이에_흩어진_실패는_상한을_넘어도_파일을_실패시키지_않는다() {
+            // given — 창 0 에서 4번 실패 뒤 성공, 창 1 에서 다시 4번 실패 뒤 성공(실패 합계 8, 연속은 4)
+            windows.markDone("w-0", FLAKY_TEXT, 10L);
+            embeddingFailuresLeft.set(ChunkInputWorker.MAX_CHUNKING_ATTEMPTS - 1);
+            failTimes(ChunkInputWorker.MAX_CHUNKING_ATTEMPTS - 1);
+            worker(4).handle(signal(1));
+            int afterFirstSuccess = attempts();
+            windows.markDone("w-1", FLAKY_TEXT, 10L);
+            embeddingFailuresLeft.set(ChunkInputWorker.MAX_CHUNKING_ATTEMPTS - 1);
+            failTimes(ChunkInputWorker.MAX_CHUNKING_ATTEMPTS - 1);
+
+            // when
+            worker(4).handle(signal(1));
+
+            // then
+            assertThat(afterFirstSuccess).isZero();
+            assertThat(attempts()).isZero();
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().nextWindow()).isEqualTo(2);
+            verify(fileCompletion, never()).fail(any(), any(), any(), any());
+        }
+
+        @Test
+        void 연속으로_상한만큼_실패하면_파일을_실패시킨다() {
+            // given — 임베딩이 5번 연속 실패한다
+            windows.markDone("w-0", FLAKY_TEXT, 10L);
+            embeddingFailuresLeft.set(ChunkInputWorker.MAX_CHUNKING_ATTEMPTS);
+            failTimes(ChunkInputWorker.MAX_CHUNKING_ATTEMPTS - 1);
+
+            // when — 5번째 실패는 던지지 않고 파일 실패로 끝낸다
+            worker(4).handle(signal(1));
+
+            // then
+            assertThat(attempts()).isEqualTo(ChunkInputWorker.MAX_CHUNKING_ATTEMPTS);
+            verify(fileCompletion).fail(eq("job-1"), eq("file-1"), eq(QuizGenerationFailureCode.UNKNOWN), any());
+        }
+
+        @Test
+        void 커밋_뒤_발행이_실패해도_청크는_남고_실패_수에_넣지_않으며_던지지_않는다() {
+            // given
+            done(0);
+            done(1);
+            done(2);
+            TaskQueue failing = mock(TaskQueue.class);
+            doThrow(new IllegalStateException("SQS 발행 실패")).when(failing).publish(any(), any());
+
+            // when
+            worker(4, failing).handle(signal(1));
+
+            // then
+            GenerationChunking chunking = chunkings.find("job-1", "file-1").orElseThrow();
+            assertThat(chunking.status()).isEqualTo(GenerationChunking.Status.CHUNKED);
+            assertThat(chunking.chunkingAttempts()).isZero();
+            assertThat(savedChunkTexts()).containsExactlyElementsOf(batchChunkTexts());
+            verify(fileCompletion, never()).fail(any(), any(), any(), any());
         }
     }
 
