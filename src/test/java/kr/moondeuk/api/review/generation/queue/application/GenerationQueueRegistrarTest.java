@@ -120,9 +120,11 @@ class GenerationQueueRegistrarTest {
         // then
         String expectedTraceId = QueueFileTrace.traceId("job-1", "file-1");
         assertThat(traceIdSeenByWorker.get()).isEqualTo(expectedTraceId);
-        assertThat(exporter.getFinishedSpanItems()).singleElement().satisfies(span -> {
-            assertThat(span.getName()).isEqualTo("queue." + GenerationQueues.GENERATE);
-            assertThat(span.getTraceId()).isEqualTo(expectedTraceId);
-        });
+        // 단계 묶음 스팬(stage.generate, DEV-704 — 메시지 시작·종료 때 한 번씩)과 그 아래 메시지 스팬 — 모두 같은 파일 트레이스
+        assertThat(exporter.getFinishedSpanItems())
+                .allSatisfy(span -> assertThat(span.getTraceId()).isEqualTo(expectedTraceId))
+                .extracting(span -> span.getName())
+                .containsExactly("stage." + GenerationQueues.GENERATE, "queue." + GenerationQueues.GENERATE,
+                        "stage." + GenerationQueues.GENERATE);
     }
 }
