@@ -24,6 +24,7 @@ import kr.moondeuk.api.review.generation.queue.domain.GenerationBatch;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationChunk;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationBatchRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.topic.domain.Concept;
 import kr.moondeuk.api.review.topic.domain.ConceptRepository;
@@ -50,6 +51,7 @@ public class ConceptWorker {
     private static final int BATCH_CONCEPTS = StagedChunkRunner.GENERATE_BATCH_CONCEPTS;
 
     private final GenerationChunkRepository chunks;
+    private final GenerationChunkingRepository chunkings;
     private final GenerationBatchRepository batches;
     private final QuizGenerationJobRepository jobRepository;
     private final TopicRepository topics;
@@ -65,13 +67,15 @@ public class ConceptWorker {
     private final TransactionTemplate transaction;
     private final QueueMetrics metrics;
 
-    public ConceptWorker(GenerationChunkRepository chunks, GenerationBatchRepository batches,
+    public ConceptWorker(GenerationChunkRepository chunks, GenerationChunkingRepository chunkings,
+                         GenerationBatchRepository batches,
                          QuizGenerationJobRepository jobRepository, TopicRepository topics, ConceptRepository concepts,
                          ConceptStage conceptStage, RouteStage routeStage, StagedChunkRunner runner,
                          StagedSettings settings, ChunkCompletion chunkCompletion, FileCompletion fileCompletion,
                          TaskQueue taskQueue, QueueProperties properties, PlatformTransactionManager transactionManager,
                          QueueMetrics metrics) {
         this.chunks = chunks;
+        this.chunkings = chunkings;
         this.batches = batches;
         this.jobRepository = jobRepository;
         this.topics = topics;
@@ -104,9 +108,10 @@ public class ConceptWorker {
     }
 
     private void extract(TaskEnvelope envelope, GenerationChunk chunk) {
-        // 잡이 진행 중이 아니면 분류·개념 LLM 을 부르기 전에 재전달 없이 실패로 끝낸다(DEV-697)
+        // 잡이 진행 중이 아니거나 파일이 이미 끝났으면 분류·개념 LLM 을 부르기 전에 재전달 없이 실패로 끝낸다(DEV-697·DEV-705)
         Optional<QuizGenerationJob> job = jobRepository.findById(chunk.jobId());
-        String stop = QueueJobGuard.stopReason(job, chunk.jobId());
+        String stop = QueueJobGuard.stopReason(job, chunk.jobId(), chunkings.find(chunk.jobId(), chunk.fileId()),
+                chunk.fileId());
         if (stop != null) {
             log.warn("청크 개념 단계 중단 — {} [chunk={}]", stop, chunk.seq());
             fail(chunk, stop);
@@ -133,9 +138,9 @@ public class ConceptWorker {
             conceptualize(chunk, folderId, topic, result.learningGoal(), track);
         } catch (RuntimeException e) {
             if (!QueueFailures.isPermanent(e, envelope, maxReceive)) {
-                throw e;
+                throw QueueFailures.retryLater(e);
             }
-            log.warn("청크 개념 단계 실패 [chunk={}]", chunk.seq(), e);
+            // 영구 실패 ERROR 는 QueueFailures 가 남긴다
             fail(chunk, FileCompletion.messageOf(e));
         }
     }

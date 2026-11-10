@@ -161,6 +161,38 @@ class GenerationChunkingRepositoryTest extends AbstractPersistenceTest {
             assertThat(first).isEqualTo(1);
             assertThat(second).isEqualTo(2);
         }
+
+        // DEV-705: 실패 수는 "연속" 실패다 — 커서가 전진(성공)하면 0 으로 돌아가, 긴 문서에 흩어진 일시 오류가 쌓여 파일을 실패시키지 않는다
+        @Test
+        void 커서가_전진하면_청킹_실패_횟수가_0_으로_돌아간다() {
+            // given
+            preparing();
+            repository.startWindows("c-1", 3, Status.TRANSCRIBING);
+            repository.recordChunkingFailure("c-1");
+            repository.recordChunkingFailure("c-1");
+
+            // when
+            repository.advance("c-1", 0, 1, "{}", 1, 10, Status.CHUNKING);
+
+            // then
+            assertThat(repository.find("job-1", "file-1").orElseThrow().chunkingAttempts()).isZero();
+            assertThat(repository.recordChunkingFailure("c-1")).isEqualTo(1);
+        }
+
+        @Test
+        void 전진하지_못한_갱신은_실패_횟수를_건드리지_않는다() {
+            // given
+            preparing();
+            repository.startWindows("c-1", 3, Status.TRANSCRIBING);
+            repository.recordChunkingFailure("c-1");
+
+            // when — 기대한 커서가 아니라 0행
+            boolean stale = repository.advance("c-1", 1, 2, "{}", 1, 10, Status.CHUNKING);
+
+            // then
+            assertThat(stale).isFalse();
+            assertThat(repository.find("job-1", "file-1").orElseThrow().chunkingAttempts()).isEqualTo(1);
+        }
     }
 
     @Nested

@@ -34,6 +34,9 @@ import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.InMemoryTaskQueue;
 import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
+import kr.moondeuk.api.shared.infrastructure.queue.TransientTaskException;
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import kr.moondeuk.api.support.AbstractPersistenceTest;
 
 // ① 창 전사(DEV-694) — 창 하나를 전사해 DONE 으로 커밋한 뒤 청킹 신호를 낸다. 끝내 실패한 창(마지막 수신·DLQ)은 FAILED(빈 창)로
@@ -128,12 +131,16 @@ class TranscribeWindowWorkerTest extends AbstractPersistenceTest {
 
         @Test
         void 일시_오류는_던져서_재전달받고_창은_그대로다() {
-            // given
-            when(transcribeStage.transcribeWindow(any(), any(), any())).thenThrow(new BedrockApiException(new RuntimeException("throttled")));
+            // given — 벤더 스로틀(429)은 인프라 일시 오류: TransientTaskException 으로 감싸 러너가 가시성을 줄이지 않게(DEV-705)
+            AwsServiceException throttled = AwsServiceException.builder().statusCode(429)
+                    .awsErrorDetails(AwsErrorDetails.builder().errorCode("ThrottlingException").errorMessage("throttled").build())
+                    .build();
+            when(transcribeStage.transcribeWindow(any(), any(), any()))
+                    .thenThrow(new BedrockApiException("ThrottlingException", 429, throttled));
 
             // when & then
             assertThatThrownBy(() -> worker.handle(envelope(GenerationQueues.TRANSCRIBE_WINDOW, 1)))
-                    .isInstanceOf(BedrockApiException.class);
+                    .isInstanceOf(TransientTaskException.class).hasCauseInstanceOf(BedrockApiException.class);
             assertThat(windows.findById("w-0").orElseThrow().status()).isEqualTo(GenerationWindow.Status.PENDING);
             assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).isEmpty();
         }
@@ -181,6 +188,23 @@ class TranscribeWindowWorkerTest extends AbstractPersistenceTest {
             GenerationWindow window = windows.findById("w-0").orElseThrow();
             assertThat(window.status()).isEqualTo(GenerationWindow.Status.FAILED);
             assertThat(window.errorMessage()).isEqualTo("잡이 진행 중이 아님: job-1 (FAILED)");
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
+        }
+
+        // DEV-705: 파일이 이미 끝났으면(준비 영구 오류·청킹 거듭 실패·정체 포기) 그 파일의 창을 전사해도 둘 곳이 없다
+        @Test
+        void 파일이_이미_실패했으면_전사하지_않고_첫_수신에_빈_창으로_기록하고_청킹_신호를_낸다() {
+            // given
+            chunkings.markFailed("c-1", "UNKNOWN", "파일 준비가 멈췼습니다.");
+
+            // when
+            worker.handle(envelope(GenerationQueues.TRANSCRIBE_WINDOW, 1));
+
+            // then
+            verify(transcribeStage, never()).transcribeWindow(any(), any(), any());
+            GenerationWindow window = windows.findById("w-0").orElseThrow();
+            assertThat(window.status()).isEqualTo(GenerationWindow.Status.FAILED);
+            assertThat(window.errorMessage()).isEqualTo("파일이 이미 끝남: file-1 (FAILED)");
             assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
         }
 

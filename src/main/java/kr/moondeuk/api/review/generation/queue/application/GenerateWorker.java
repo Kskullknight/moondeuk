@@ -14,6 +14,7 @@ import kr.moondeuk.api.review.generation.queue.domain.GenerationBatch;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationChunk;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationBatchRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
@@ -29,6 +30,7 @@ public class GenerateWorker {
 
     private final GenerationBatchRepository batches;
     private final GenerationChunkRepository chunks;
+    private final GenerationChunkingRepository chunkings;
     private final QuizGenerationJobRepository jobRepository;
     private final StagedChunkRunner runner;
     private final StagedSettings settings;
@@ -40,12 +42,14 @@ public class GenerateWorker {
     private final QueueMetrics metrics;
 
     public GenerateWorker(GenerationBatchRepository batches, GenerationChunkRepository chunks,
+                          GenerationChunkingRepository chunkings,
                           QuizGenerationJobRepository jobRepository, StagedChunkRunner runner,
                           StagedSettings settings, ChunkCompletion chunkCompletion, FileCompletion fileCompletion,
                           TaskQueue taskQueue, QueueProperties properties, PlatformTransactionManager transactionManager,
                           QueueMetrics metrics) {
         this.batches = batches;
         this.chunks = chunks;
+        this.chunkings = chunkings;
         this.jobRepository = jobRepository;
         this.runner = runner;
         this.settings = settings;
@@ -75,8 +79,9 @@ public class GenerateWorker {
     private void generate(TaskEnvelope envelope, GenerationBatch batch) {
         GenerationChunk chunk = chunks.findById(batch.chunkId())
                 .orElseThrow(() -> new IllegalStateException("묶음의 청크가 없음: " + batch.chunkId()));
-        // 잡이 진행 중이 아니면 생성 LLM 을 부르기 전에 재전달 없이 묶음 실패(DEV-697)
-        String stop = QueueJobGuard.stopReason(jobRepository.findById(batch.jobId()), batch.jobId());
+        // 잡이 진행 중이 아니거나 파일이 이미 끝났으면 생성 LLM 을 부르기 전에 재전달 없이 묶음 실패(DEV-697·DEV-705)
+        String stop = QueueJobGuard.stopReason(jobRepository.findById(batch.jobId()), batch.jobId(),
+                chunkings.find(batch.jobId(), batch.fileId()), batch.fileId());
         if (stop != null) {
             log.warn("묶음 생성 중단 — {} [chunk={}, batch={}]", stop, chunk.seq(), batch.batchIndex());
             failBatch(batch, stop, chunkCompletion, fileCompletion, batches, transaction, metrics);
@@ -90,9 +95,9 @@ public class GenerateWorker {
                     chunk.seq());
         } catch (RuntimeException e) {
             if (!QueueFailures.isPermanent(e, envelope, maxReceive)) {
-                throw e;
+                throw QueueFailures.retryLater(e);
             }
-            log.warn("묶음 생성 실패 [chunk={}, batch={}]", chunk.seq(), batch.batchIndex(), e);
+            // 영구 실패 ERROR 는 QueueFailures 가 남긴다
             failBatch(batch, FileCompletion.messageOf(e), chunkCompletion, fileCompletion, batches, transaction, metrics);
             return;
         }
