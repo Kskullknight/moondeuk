@@ -3,6 +3,7 @@ package kr.moondeuk.api.review.generation.infrastructure.ai;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
 import kr.moondeuk.api.review.generation.exception.OpenAiApiException;
+import kr.moondeuk.api.review.generation.exception.OpenRouterApiException;
 import kr.moondeuk.api.review.generation.exception.QuizJsonParseException;
 import kr.moondeuk.api.review.quiz.exception.NoValidQuizException;
 import org.junit.jupiter.api.Test;
@@ -103,6 +104,24 @@ class GenerationRetryTest {
 
     private static OpenAiApiException openAiBadRequest() {
         return new OpenAiApiException("invalid_request_error", 400, null);
+    }
+
+    // OpenRouter(DEV-700) — HTTP 상태로 판정하는 점은 OpenAI 와 같고, 402(크레딧 소진)·404(고정 업스트림에 가용 엔드포인트 없음)는 즉시 실패
+    private static OpenRouterApiException openRouterStatus(int status) {
+        return new OpenRouterApiException("HTTP_" + status, status, null);
+    }
+
+    private static OpenRouterApiException openRouterThrottled(Duration retryAfter) {
+        return new OpenRouterApiException("HTTP_429", 429, retryAfter, null);
+    }
+
+    private static OpenRouterApiException openRouterConnectionRefused() {
+        return new OpenRouterApiException(new ResourceAccessException("I/O error", new ConnectException("refused")));
+    }
+
+    private static OpenRouterApiException openRouterReadTimeout() {
+        return new OpenRouterApiException(new ResourceAccessException("I/O error",
+                new java.net.SocketTimeoutException("Read timed out")));
     }
 
     private double retried(String reason) {
@@ -262,6 +281,77 @@ class GenerationRetryTest {
 
         assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(failure);
         assertThat(flaky.calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void OpenRouter_429_는_재시도_후_성공하고_throttle_사유로_계측된다() {
+        // given
+        Flaky flaky = new Flaky(openRouterStatus(429));
+
+        // when & then
+        assertThat(retry(2).run("generate", flaky::call)).isEqualTo("ok");
+        assertThat(flaky.calls.get()).isEqualTo(2);
+        assertThat(retried("throttle")).isEqualTo(1);
+    }
+
+    @Test
+    void OpenRouter_5xx_와_업스트림_오류_502_524_529_는_server_error_사유로_재시도한다() {
+        // given — 502/529 는 업스트림(공급자) 오류, 524 는 OpenRouter 쪽 타임아웃 상태 코드
+        for (int status : new int[]{500, 502, 503, 524, 529}) {
+            Flaky flaky = new Flaky(openRouterStatus(status));
+
+            // when & then
+            assertThat(retry(2).run("generate", flaky::call)).as("HTTP " + status).isEqualTo("ok");
+            assertThat(flaky.calls.get()).as("HTTP " + status).isEqualTo(2);
+        }
+        assertThat(retried("server_error")).isEqualTo(5);
+    }
+
+    @Test
+    void OpenRouter_연결_거부는_client_error_사유로_재시도한다() {
+        // given
+        Flaky flaky = new Flaky(openRouterConnectionRefused());
+
+        // when & then
+        assertThat(retry(2).run("generate", flaky::call)).isEqualTo("ok");
+        assertThat(flaky.calls.get()).isEqualTo(2);
+        assertThat(retried("client_error")).isEqualTo(1);
+    }
+
+    @Test
+    void OpenRouter_크레딧_소진_402_와_가용_엔드포인트_없음_404_는_즉시_실패한다() {
+        // given — 다시 불러도 같은 결과(크레딧·고정 업스트림 설정 문제)라 과금 위험만 있다
+        for (int status : new int[]{402, 404, 400}) {
+            OpenRouterApiException failure = openRouterStatus(status);
+            Flaky flaky = new Flaky(failure);
+
+            // when & then
+            assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).as("HTTP " + status).isSameAs(failure);
+            assertThat(flaky.calls.get()).as("HTTP " + status).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void OpenRouter_읽기_타임아웃은_재시도하지_않는다() {
+        // given
+        OpenRouterApiException failure = openRouterReadTimeout();
+        Flaky flaky = new Flaky(failure);
+
+        // when & then
+        assertThatThrownBy(() -> retry(2).run("generate", flaky::call)).isSameAs(failure);
+        assertThat(flaky.calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void OpenRouter_429_의_Retry_After_가_백오프보다_길면_그만큼_기다린다() {
+        // given
+        GenerationRetry retry = new GenerationRetry(2, Duration.ofMillis(10), meterRegistry);
+
+        // when
+        Duration wait = retry.waitBefore(openRouterThrottled(Duration.ofSeconds(3)), 1);
+
+        // then
+        assertThat(wait).isEqualTo(Duration.ofSeconds(3));
     }
 
     @Test

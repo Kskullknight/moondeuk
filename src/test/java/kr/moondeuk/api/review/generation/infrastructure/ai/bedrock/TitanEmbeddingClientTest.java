@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.infrastructure.ai.bedrock;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import org.junit.jupiter.api.Nested;
@@ -16,8 +17,12 @@ class TitanEmbeddingClientTest {
 
     // Bedrock 호출 없이 embedAll의 순서·실패 전파만 본다 — embed를 텍스트 길이 벡터로 흉내낸다
     private static TitanEmbeddingClient client(List<String> calls) {
+        return client(calls, new SimpleMeterRegistry());
+    }
+
+    private static TitanEmbeddingClient client(List<String> calls, SimpleMeterRegistry registry) {
         return new TitanEmbeddingClient(null, "test-model", new SyncTaskExecutor(),
-                new kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter(8)) {
+                new kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingConcurrencyLimiter(8), registry) {
             @Override
             public float[] embed(String text) {
                 calls.add(text);
@@ -50,6 +55,20 @@ class TitanEmbeddingClientTest {
             // when & then — CompletionException으로 감싸지 않고 BedrockApiException이 나온다
             assertThatThrownBy(() -> client(new CopyOnWriteArrayList<>()).embedAll(List.of("a", "실패", "c")))
                     .isInstanceOf(BedrockApiException.class);
+        }
+
+        // LLM 리미터 자리 대기와 Titan 호출 자체를 나눠 잰다(DEV-695) — 임베딩이 LLM 호출 뒤에 줄을 서는지 보려고
+        @Test
+        void 문장마다_리미터_대기와_호출_시간을_나눠_남긴다() {
+            // given
+            SimpleMeterRegistry registry = new SimpleMeterRegistry();
+
+            // when
+            client(new CopyOnWriteArrayList<>(), registry).embedAll(List.of("a", "bb", "ccc"));
+
+            // then
+            assertThat(registry.get("quiz.generation.embedding").tag("part", "wait").timer().count()).isEqualTo(3);
+            assertThat(registry.get("quiz.generation.embedding").tag("part", "call").timer().count()).isEqualTo(3);
         }
 
         @Test

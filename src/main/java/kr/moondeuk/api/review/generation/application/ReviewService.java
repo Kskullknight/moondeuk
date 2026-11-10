@@ -19,6 +19,7 @@ import kr.moondeuk.api.review.generation.exception.TokenCountException;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.generation.exception.QuizGenerationJobNotFoundException;
 import kr.moondeuk.api.shared.analytics.PostHogAnalytics;
+import kr.moondeuk.api.review.quiz.domain.QuizFolderPurpose;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -32,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -44,7 +46,7 @@ public class ReviewService {
 
     private final ContentRepository contentRepository;
     private final QuizGenerationJobRepository jobRepository;
-    private final QuizGenerationService generationService;
+    private final GenerationLauncher generationLauncher;
     private final FolderNamingPolicy namingPolicy;
     private final GenerationBillingService generationBillingService;
     private final CreditPricing pricing;
@@ -53,11 +55,28 @@ public class ReviewService {
     private final PostHogAnalytics analytics;
     private final MeterRegistry meterRegistry;
     private final Clock clock;
+    // 생성 잡을 지켜보는 확장점(리그 v3) — 리그 문제집이 될 잡을 진행 중 중복 판정에서 빼는 데 쓴다
+    private final List<QuizGenerationHook> hooks;
 
     // 이미 업로드된 file(콘텐츠)들로부터 폴더 단위로 퀴즈 생성을 시작한다.
     // 검증은 원자적 — 전 폴더의 전 파일을 먼저 확인하고, 하나라도 실패하면 잡을 전혀 만들지 않는다.
     // 트랜잭션을 걸지 않아 각 save가 즉시 커밋되고, 그 뒤에 비동기를 발사해도 잡 조회 레이스가 없다.
     public List<StartedJob> startGeneration(String memberId, List<FolderPlan> folders) {
+        return startGeneration(memberId, folders, true, started -> {
+        });
+    }
+
+    // beforeDispatch: 잡 저장 뒤·비동기 발사 전에 부른다 — 생성 결과를 받을 쪽(리그 v3 사용자 리그)이 잡 ID 로 자기 기록을
+    // 먼저 남겨 두게 한다(발사 뒤면 빠른 잡이 기록보다 먼저 끝날 수 있다). 여기서 예외가 나면 잡을 발사하지 않고
+    // 실패로 닫아 선차감 크레딧을 전액 환불한 뒤 예외를 그대로 던진다.
+    // 이 경로는 진행 중 중복 판정을 하지 않는다 — 호출부(리그)는 자기 잡 ID 로 기록을 남겨야 해서 기존 잡을 받을 수 없다.
+    public List<StartedJob> startGeneration(String memberId, List<FolderPlan> folders,
+                                            Consumer<List<StartedJob>> beforeDispatch) {
+        return startGeneration(memberId, folders, false, beforeDispatch);
+    }
+
+    private List<StartedJob> startGeneration(String memberId, List<FolderPlan> folders, boolean reuseUnfinished,
+                                             Consumer<List<StartedJob>> beforeDispatch) {
         if (folders == null || folders.isEmpty()) {
             throw new IllegalArgumentException("folders는 비어 있을 수 없습니다.");
         }
@@ -85,9 +104,12 @@ public class ReviewService {
         // 소유권 검증 뒤에 판정해 남의 파일 ID 로 잡을 받아가는 경로가 없고, 조회도 본인 잡으로 한정한다.
         // 판정·저장이 원자적이지 않아 동시 요청은 막지 못한다 — 순차 재요청만 대상이다.
         Map<Set<String>, QuizGenerationJob> unfinishedByFiles = new HashMap<>();
-        for (QuizGenerationJob job : jobRepository.findAllUnfinishedByMemberId(memberId)) {
+        List<QuizGenerationJob> unfinished = reuseUnfinished
+                ? jobRepository.findAllUnfinishedByMemberId(memberId) : List.of();
+        for (QuizGenerationJob job : unfinished) {
             // 재생성 잡은 사용자가 고른 파일 묶음이 아니라 같은 요청이 될 수 없다.
-            if (job.isRegeneration()) {
+            // 리그 문제집이 될 잡(리그 v3)도 아니다 — 받아 가면 숨겨진 리그 문제집을 기다리게 된다.
+            if (job.isRegeneration() || isLeagueJob(job.getId())) {
                 continue;
             }
             Set<String> fileIds = job.getFiles().stream()
@@ -165,12 +187,27 @@ public class ReviewService {
             throw e;
         }
 
-        started.forEach(job -> generationService.generateAsync(job.jobId()));
+        try {
+            beforeDispatch.accept(List.copyOf(started));
+        } catch (RuntimeException e) {
+            for (QuizGenerationJob job : jobs) {
+                job.fail("생성 요청을 마무리하지 못했습니다.");
+                jobRepository.save(job);
+                generationBillingService.settle(memberId, job.getId(), job.totalCredits());
+            }
+            throw e;
+        }
+
+        started.forEach(job -> generationLauncher.launch(job.jobId()));
         // 응답은 요청 폴더 순서 — 중복 폴더 자리에는 기존 잡이 이미 들어 있다.
         for (int i = 0; i < started.size(); i++) {
             results[newFolderIndexes.get(i)] = started.get(i);
         }
         return List.of(results);
+    }
+
+    private boolean isLeagueJob(String jobId) {
+        return hooks.stream().anyMatch(hook -> hook.folderPurpose(jobId) == QuizFolderPurpose.LEAGUE);
     }
 
     // 저장된 토큰이 있으면 그대로, 없으면 지금 잰다. 측정 실패는 잡이 없어 잡 실패 계측을 못 타므로 거절로 남긴다.

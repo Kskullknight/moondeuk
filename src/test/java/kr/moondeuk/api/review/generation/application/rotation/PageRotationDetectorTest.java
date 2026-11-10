@@ -124,4 +124,114 @@ class PageRotationDetectorTest {
         assertThat(PageRotationDetector.cellRotations(1)).containsExactly(270, 0, 90, 180);
         assertThat(PageRotationDetector.cellRotations(3)).containsExactly(90, 180, 270, 0);
     }
+
+    // 두 단계 판정 — 질문 이름으로 1단계(upright)·2단계(rotation) 응답을 나눠 주는 페이크
+    private final List<String> questions = new ArrayList<>();
+
+    private PageRotationDetector screening(ChoiceDecision screen, ChoiceDecision compare) {
+        DecisionClient client = (modelId, input, detail, question) -> {
+            inputs.add(input);
+            questions.add(question.name());
+            if (question.name().equals("upright")) {
+                if (screen == null) {
+                    throw new IllegalStateException("Decisions 장애");
+                }
+                return screen;
+            }
+            return compare;
+        };
+        return new PageRotationDetector(client, new LlmConcurrencyLimiter(8), new SyncTaskExecutor(),
+                new PdfRotationProperties(true, 0.7, null, null, null, null), meters, true, 0.9);
+    }
+
+    private static long images(List<InputPart> input) {
+        return input.stream().filter(ImagePart.class::isInstance).count();
+    }
+
+    @org.junit.jupiter.api.Nested
+    class 두_단계 {
+
+        @Test
+        void 원본_1장이_확신_있게_정방향이면_4방향_비교를_건너뛴다() throws IOException {
+            // given
+            PageRotationDetector detector = screening(decision("upright", 0.97), decision("A", 0.9));
+
+            // when
+            List<PageRotation> result = detector.detect("c1", pages(1), detector.defaultSettings());
+
+            // then — 호출 1번, 이미지 1장
+            assertThat(questions).containsExactly("upright");
+            assertThat(images(inputs.get(0))).isEqualTo(1);
+            assertThat(result).singleElement().satisfies(r -> {
+                assertThat(r.choice()).isEqualTo("upright");
+                assertThat(r.angle()).isZero();
+                assertThat(r.applied()).isFalse();
+                assertThat(r.outcome()).isEqualTo("upright");
+                assertThat(r.inputTokens()).isEqualTo(3164);
+            });
+            assertThat(meters.counter("pdf.rotation.screen", "result", "upright").count()).isEqualTo(1);
+        }
+
+        @Test
+        void 누웠다고_하면_4방향_비교로_각도를_정하고_토큰과_소요를_합친다() throws IOException {
+            // given — 1쪽 원본 칸은 B, C 를 고르면 시계 90
+            PageRotationDetector detector = screening(decision("rotated", 0.95), decision("C", 0.9));
+
+            // when
+            List<PageRotation> result = detector.detect("c1", pages(1), detector.defaultSettings());
+
+            // then
+            assertThat(questions).containsExactly("upright", "rotation");
+            assertThat(images(inputs.get(1))).isEqualTo(4);
+            assertThat(result).singleElement().satisfies(r -> {
+                assertThat(r.angle()).isEqualTo(90);
+                assertThat(r.applied()).isTrue();
+                assertThat(r.inputTokens()).isEqualTo(2 * 3164);
+                assertThat(r.durationMs()).isEqualTo(2 * 900);
+            });
+            assertThat(meters.counter("pdf.rotation.screen", "result", "escalated").count()).isEqualTo(1);
+        }
+
+        @Test
+        void 정방향이라도_확신이_문턱_미만이면_4방향_비교로_간다() throws IOException {
+            PageRotationDetector detector = screening(decision("upright", 0.6), decision("B", 0.9));
+
+            List<PageRotation> result = detector.detect("c1", pages(1), detector.defaultSettings());
+
+            assertThat(questions).containsExactly("upright", "rotation");
+            assertThat(result).singleElement().satisfies(r -> assertThat(r.outcome()).isEqualTo("upright"));
+        }
+
+        @Test
+        void 판단_불가면_4방향_비교로_간다() throws IOException {
+            PageRotationDetector detector = screening(decision("unreadable", 0.95), decision("unreadable", 0.9));
+
+            List<PageRotation> result = detector.detect("c1", pages(1), detector.defaultSettings());
+
+            assertThat(questions).containsExactly("upright", "rotation");
+            assertThat(result).singleElement().satisfies(r -> assertThat(r.outcome()).isEqualTo("undecided"));
+        }
+
+        @Test
+        void 첫_단계_호출이_실패하면_4방향_비교로_간다() throws IOException {
+            PageRotationDetector detector = screening(null, decision("C", 0.9));
+
+            List<PageRotation> result = detector.detect("c1", pages(1), detector.defaultSettings());
+
+            assertThat(questions).containsExactly("upright", "rotation");
+            assertThat(result).singleElement().satisfies(r -> assertThat(r.applied()).isTrue());
+            assertThat(meters.counter("pdf.rotation.screen", "result", "error").count()).isEqualTo(1);
+        }
+
+        @Test
+        void 워크벤치_조건은_1단계_없이_4방향_비교만_한다() throws IOException {
+            PageRotationDetector detector = screening(decision("upright", 0.99), decision("B", 0.9));
+            PageRotationDetector.Settings workbench = new PageRotationDetector.Settings("openai:gpt-6-luna", 0.7,
+                    "high", PageRotationDetector.DEFAULT_PROMPT, PageRotationDetector.DEFAULT_INSTRUCTIONS);
+
+            detector.detect("c1", pages(1), workbench);
+
+            assertThat(questions).containsExactly("rotation");
+        }
+    }
 }

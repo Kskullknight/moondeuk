@@ -69,8 +69,72 @@ class TranscribeStageTest {
         when(slicing.slice(eq("m"), eq(PDF), eq(prepared), any())).thenReturn(new PdfSplitPreviewResult("p", List.of(slices)));
     }
 
+    // 창을 넘기며 자르는 경로(DEV-702) — 창마다 콜백을 부르고 결과를 돌려준다
+    @SuppressWarnings("unchecked")
+    private void stubStreamedSlices(PdfSliceArtifact... slices) {
+        when(slicing.slice(eq("m"), eq(PDF), eq(prepared), any(), any())).thenAnswer(invocation -> {
+            java.util.function.Consumer<PdfSliceArtifact> onSlice = invocation.getArgument(4);
+            for (PdfSliceArtifact slice : slices) {
+                onSlice.accept(slice);
+            }
+            return new PdfSplitPreviewResult("p", List.of(slices));
+        });
+    }
+
     private static StagedOptions options(int pages, int overlap) {
         return StagedOptions.of(pages, overlap, null, null, null, null, null, null, null, null);
+    }
+
+    // 큐 경로(DEV-694) — 파일 준비 워커가 창만 잘라 S3 에 두고, 전사 워커가 창 하나씩 전사한다
+    @Nested
+    class 창_단위_호출 {
+
+        @Test
+        void 창을_자르는_대로_넘기고_준비_PDF_를_정리하며_창_수를_돌려준다() {
+            // given
+            stubStreamedSlices(slice(1, 5, "k1", 10L), slice(6, 9, "k2", 10L));
+            List<String> received = new java.util.ArrayList<>();
+
+            // when
+            int count = stage.sliceWindows(PDF, options(5, 0), window -> received.add(window.s3Key()));
+
+            // then
+            assertThat(count).isEqualTo(2);
+            assertThat(received).containsExactly("k1", "k2");
+            org.mockito.Mockito.verify(prepared).close();
+            assertThat(llmClient.transcribedUrls).isEmpty();
+            // 창 예산은 주입값(setUp 의 100) — 상수 4.5MB 가 아니다
+            verify(slicing).slice(eq("m"), eq(PDF), eq(prepared), eq(PdfSliceParams.fixedPages(5, 0, 100L)), any());
+        }
+
+        @Test
+        void 창이_문서_한도를_넘으면_그_창을_넘기기_전에_실패한다() {
+            // given — 한도 100 바이트, 둘째 창이 초과
+            stubStreamedSlices(slice(1, 5, "k1", 10L), slice(6, 9, "k2", 101L));
+            List<String> received = new java.util.ArrayList<>();
+
+            // when & then
+            assertThatThrownBy(() -> stage.sliceWindows(PDF, options(5, 0), window -> received.add(window.s3Key())))
+                    .isInstanceOf(kr.moondeuk.api.review.generation.exception.PdfProcessingException.class);
+            assertThat(received).containsExactly("k1");
+        }
+
+        @Test
+        void 창_하나를_전사해_실제_쪽수_구분자를_단_본문을_돌려준다() {
+            // given — 창 위치·쪽수만 있으면 된다(미리보기 텍스트·바이트 크기는 저장하지 않는다)
+            PdfSliceArtifact window = new PdfSliceArtifact("", 6, 10, null, "k2");
+            llmClient.transcripts.put(sliceStore.urlOf("k2"), "B");
+            StagedPrompts custom = new StagedPrompts("sys", "페이지 {n}장", "cs", "c", "g", "gu", "fs", "f");
+
+            // when
+            TranscribeStage.WindowTranscript transcript = stage.transcribeWindow(window, custom, MODEL);
+
+            // then
+            assertThat(transcript.body()).isEqualTo("<<<PAGE 6>>>\nB");
+            assertThat(transcript.durationMs()).isGreaterThanOrEqualTo(0);
+            assertThat(llmClient.transcribeUserPrompts).containsExactly("페이지 5장");
+            assertThat(llmClient.transcribeModelIds).containsExactly(MODEL);
+        }
     }
 
     @Nested

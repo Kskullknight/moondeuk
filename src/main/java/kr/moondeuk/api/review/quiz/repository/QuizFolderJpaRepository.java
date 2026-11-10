@@ -20,11 +20,12 @@ public interface QuizFolderJpaRepository extends JpaRepository<QuizFolderJpaEnti
     List<QuizFolderJpaEntity> findAllByMemberId(@Param("memberId") String memberId);
 
 
-    // 목록 화면용 — 퀴즈 컬렉션을 fetch join으로 함께 로드해 N+1을 피한다
+    // 목록 화면용 — 퀴즈 컬렉션을 fetch join으로 함께 로드해 N+1을 피한다. 리그 문제집(LEAGUE)은 숨긴다(리그 v3)
     @Query("""
             SELECT DISTINCT f FROM QuizFolderJpaEntity f
             LEFT JOIN FETCH f.quizzes
             WHERE f.memberId = :memberId AND f.deleted = false
+              AND f.purpose = kr.moondeuk.api.review.quiz.domain.QuizFolderPurpose.NORMAL
             ORDER BY f.updatedAt DESC
             """)
     List<QuizFolderJpaEntity> findAllActiveByMemberId(@Param("memberId") String memberId);
@@ -60,9 +61,11 @@ public interface QuizFolderJpaRepository extends JpaRepository<QuizFolderJpaEnti
 
     @Modifying
     // regenerated_at 가드 — 검증 뒤 앞선 재생성이 끝났으면(이 리포트 완료 이후 재생성) 선점하지 않는다.
+    // 생성 중 폴더(DEV-694, generating_job_id)도 선점하지 않는다 — 문항이 아직 다 붙지 않았다.
     // 경계는 RegenerationAccessPolicy.alreadyRegenerated(regenerated_at ≥ completed_at)와 같다.
     @Query(value = "UPDATE quiz_folder SET regeneration_job_id = :jobId WHERE folder_id = :folderId "
             + "AND (regenerated_at IS NULL OR regenerated_at < :reportCompletedAt) "
+            + "AND generating_job_id IS NULL "
             + "AND NOT EXISTS (SELECT 1 FROM quiz_generation_job j WHERE j.job_id = quiz_folder.regeneration_job_id "
             + "AND j.status IN ('PENDING','RUNNING'))", nativeQuery = true)
     int claimRegeneration(@Param("folderId") String folderId, @Param("jobId") String jobId,
@@ -76,4 +79,20 @@ public interface QuizFolderJpaRepository extends JpaRepository<QuizFolderJpaEnti
     @Modifying
     @Query(value = "UPDATE quiz_folder SET regenerated_at = :now WHERE folder_id = :folderId", nativeQuery = true)
     int markRegenerated(@Param("folderId") String folderId, @Param("now") LocalDateTime now);
+
+    // 생성 중 폴더(DEV-694) — 그 잡이 걸어 둔 표식일 때만 푼다
+    @Modifying
+    @Query(value = "UPDATE quiz_folder SET generating_job_id = NULL "
+            + "WHERE folder_id = :folderId AND generating_job_id = :jobId", nativeQuery = true)
+    int releaseGenerating(@Param("folderId") String folderId, @Param("jobId") String jobId);
+
+    @Modifying
+    @Query(value = "UPDATE quiz_folder SET name = :name, updated_at = :now WHERE folder_id = :folderId",
+            nativeQuery = true)
+    int rename(@Param("folderId") String folderId, @Param("name") String name, @Param("now") LocalDateTime now);
+
+    @Modifying
+    @Query(value = "DELETE FROM quiz_folder_source WHERE folder_id = :folderId AND file_id IN (:fileIds)",
+            nativeQuery = true)
+    int removeSources(@Param("folderId") String folderId, @Param("fileIds") List<String> fileIds);
 }

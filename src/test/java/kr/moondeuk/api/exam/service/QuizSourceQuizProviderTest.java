@@ -87,6 +87,20 @@ class QuizSourceQuizProviderTest {
     }
 
     @Test
+    void 생성_중인_폴더는_출제하지_않는다() {
+        // DEV-694: 큐 경로는 문항을 묶음마다 붙인다 — 생성이 끝나기 전 일부 문항만으로 모의고사를 만들지 않는다
+        QuizFolder done = saveFolder("owner-1", "완성", mcq("q", "a"));
+        QuizFolder generating = QuizFolder.reconstitute("folder-gen", "owner-1", List.of(), "생성 중", true, false,
+                java.time.Instant.now(), java.time.Instant.now(), done.getQuizzes(), "job-gen");
+        folderRepository.save(generating);
+
+        ExamSource src = provider.fetchQuizzes("owner-1", List.of(generating.getId()));
+
+        assertThat(src.folderNames()).isEmpty();
+        assertThat(src.sourceQuizzes()).isEmpty();
+    }
+
+    @Test
     void 비활성_폴더의_퀴즈도_출제한다() {
         // DEV-344: 활성 토글은 복습 큐 제외 용도 — 모의고사 출제와 무관.
         QuizFolder folder = saveFolder("owner-1", "비활성", mcq("q", "a"));

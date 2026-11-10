@@ -78,7 +78,7 @@ public class StagedRunService {
     private final TrackRouting routing;
     private final TaskExecutor executor;
     private final Clock clock;
-    // 단계 4개 공통 기본 모델 — 2026-10-16 실험 설정(전 단계 gpt-6-luna). 운영 전사·생성 모델 설정과 따로 둔다
+    // 단계 4개 공통 기본 모델 — 2026-10-16 실험 설정(전 단계 gpt-6-luna), 2026-11-09 부터 OpenRouter 경유(DEV-700). 운영 전사·생성 모델 설정과 따로 둔다
     private final String defaultModel;
 
     public StagedRunService(ContentRepository contentRepository,
@@ -91,7 +91,7 @@ public class StagedRunService {
                             TrackPromptDefaults trackPromptDefaults,
                             @Qualifier("virtualTaskExecutor") TaskExecutor executor,
                             Clock clock,
-                            @Value("${app.workbench.staged.default-model-id:openai:gpt-6-luna}") String defaultModel) {
+                            @Value("${app.workbench.staged.default-model-id:openrouter:openai/gpt-6-luna}") String defaultModel) {
         this.contentRepository = contentRepository;
         this.transcribeStage = transcribeStage;
         this.sentenceChunker = sentenceChunker;

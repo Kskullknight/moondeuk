@@ -1,9 +1,13 @@
 package kr.moondeuk.api.review.generation.infrastructure.ai.bedrock;
 
+import java.util.concurrent.TimeUnit;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import kr.moondeuk.api.review.generation.exception.BedrockApiException;
-import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
+import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingConcurrencyLimiter;
 import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -35,26 +39,33 @@ public class TitanEmbeddingClient implements EmbeddingClient {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final String modelId;
     private final TaskExecutor executor;
-    private final LlmConcurrencyLimiter limiter;
+    private final EmbeddingConcurrencyLimiter limiter;
+    // 임베딩 리미터 자리 대기 / Titan 호출 자체 (DEV-695)
+    private final Timer waitTimer;
+    private final Timer callTimer;
 
     public TitanEmbeddingClient(BedrockRuntimeClient bedrockClient,
                                 @Value("${app.ai.bedrock.stacked.embedding-model-id:amazon.titan-embed-text-v2:0}")
                                 String modelId,
                                 @Qualifier("virtualTaskExecutor") TaskExecutor executor,
-                                LlmConcurrencyLimiter limiter) {
+                                EmbeddingConcurrencyLimiter limiter, MeterRegistry meterRegistry) {
         this.bedrockClient = bedrockClient;
         this.modelId = modelId;
         this.executor = executor;
         this.limiter = limiter;
+        this.waitTimer = Timer.builder("quiz.generation.embedding").tag("part", "wait")
+                .description("임베딩 요청이 임베딩 리미터 자리를 얻기까지").register(meterRegistry);
+        this.callTimer = Timer.builder("quiz.generation.embedding").tag("part", "call")
+                .description("Titan 임베딩 호출 자체").register(meterRegistry);
     }
 
     // Titan은 배치 API가 없어 요청을 병렬로 낸다 (DEV-441). 각 청크가 독립이라 순서 의존이 없고, 결과는 입력 순서로 모은다.
     // 하나라도 실패하면 그 원인 예외를 그대로 던진다 — 나머지 요청은 취소하지 않는다 (짧은 호출이라 비용이 미미).
-    // 동시 호출 수는 LlmConcurrencyLimiter가 제한한다 (연결 풀 고갈 방지).
+    // 동시 호출 수는 EmbeddingConcurrencyLimiter(임베딩 전용, DEV-695)가 제한한다 (연결 풀 고갈 방지). LLM 리미터와 줄을 나눠 쓴다.
     @Override
     public List<float[]> embedAll(List<String> texts) {
         List<CompletableFuture<float[]>> futures = texts.stream()
-                .map(text -> CompletableFuture.supplyAsync(() -> limiter.run(() -> embed(text)), executor))
+                .map(text -> CompletableFuture.supplyAsync(() -> timedEmbed(text), executor))
                 .toList();
         try {
             return futures.stream().map(CompletableFuture::join).toList();
@@ -64,6 +75,19 @@ public class TitanEmbeddingClient implements EmbeddingClient {
             }
             throw e;
         }
+    }
+
+    private float[] timedEmbed(String text) {
+        long queued = System.nanoTime();
+        return limiter.run(() -> {
+            long started = System.nanoTime();
+            waitTimer.record(started - queued, TimeUnit.NANOSECONDS);
+            try {
+                return embed(text);
+            } finally {
+                callTimer.record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
+            }
+        });
     }
 
     // Titan 입력 한도(8,192토큰)를 문자 상한으로 방어한다. 한국어는 Titan 토크나이저에서 1자가 1토큰을

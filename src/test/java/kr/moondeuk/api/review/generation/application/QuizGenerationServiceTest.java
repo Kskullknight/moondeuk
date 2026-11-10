@@ -25,6 +25,7 @@ import kr.moondeuk.api.review.generation.exception.ConceptExtractionEmptyExcepti
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.quiz.domain.QuizFolderPurpose;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.generation.domain.FolderNameOrigin;
 import kr.moondeuk.api.review.generation.domain.FolderNamingPolicy;
@@ -111,6 +112,10 @@ class QuizGenerationServiceTest {
     Tracer spanTracer;
     LlmFileTrace fileTrace;
     GenerationBillingService billingService;
+    // 잡 결과 확장점(리그 v3) — 기본은 없음
+    List<QuizGenerationHook> hooks = new ArrayList<>();
+    kr.moondeuk.api.push.application.PushRescheduler pushRescheduler =
+            mock(kr.moondeuk.api.push.application.PushRescheduler.class);
     QuizGenerationService generationService;
 
     Content content;
@@ -178,8 +183,8 @@ class QuizGenerationServiceTest {
                 notionImageRepository, client,
                 new ReviewCardService(reviewCardRepository), analytics, billingService,
                 router, clusterGenerator, pdfGenerator, pdfTranscribeGenerator, stagedGenerator, meterRegistry,
-                mock(kr.moondeuk.api.push.application.PushRescheduler.class), executor, limiter, fileTrace,
-                titleGenerator, MODELS, progressRepository, publisher, PROGRESS_SAVE_STEP);
+                pushRescheduler, executor, limiter, fileTrace,
+                titleGenerator, MODELS, progressRepository, publisher, PROGRESS_SAVE_STEP, hooks);
     }
 
     // 운영 역할별 모델 — 통째 생성은 generation, 폴더 제목은 folderTitle 로 호출된다 (DEV-596)
@@ -585,6 +590,123 @@ class QuizGenerationServiceTest {
             // then
             assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
             assertThat(MDC.get("jobId")).isNull();
+        }
+    }
+
+    // 리그 v3 — 사용자 리그의 생성 잡: 폴더 용도를 확장점에 묻고, 결과를 알린다
+    static class RecordingHook implements QuizGenerationHook {
+        QuizFolderPurpose purpose = QuizFolderPurpose.NORMAL;
+        final List<String> events = new ArrayList<>();
+        RuntimeException failOnNotify;
+
+        @Override
+        public QuizFolderPurpose folderPurpose(String jobId) {
+            events.add("purpose:" + jobId);
+            return purpose;
+        }
+
+        @Override
+        public void onSucceeded(String jobId, String folderId) {
+            events.add("succeeded:" + jobId + ":" + folderId);
+            if (failOnNotify != null) {
+                throw failOnNotify;
+            }
+        }
+
+        @Override
+        public void onFailed(String jobId) {
+            events.add("failed:" + jobId);
+        }
+    }
+
+    @Nested
+    class 잡_결과_확장점 {
+
+        RecordingHook hook;
+
+        @BeforeEach
+        void addHook() {
+            hook = new RecordingHook();
+            hooks.add(hook);
+            generationService = serviceWith(new RecordingAnalytics());
+        }
+
+        @Test
+        void LEAGUE_용도면_리그_문제집으로_만들고_복습_카드와_즉시_푸시를_건너뛴다() {
+            // given
+            hook.purpose = QuizFolderPurpose.LEAGUE;
+            llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            QuizFolder folder = folderRepository.findById(job.getFolderId()).orElseThrow();
+            assertThat(folder.isLeagueFolder()).isTrue();
+            assertThat(reviewCardRepository.findByQuizId(folder.getQuizzes().get(0).getId())).isEmpty();
+            org.mockito.Mockito.verifyNoInteractions(pushRescheduler);
+            assertThat(hook.events).containsExactly("purpose:" + job.getId(),
+                    "succeeded:" + job.getId() + ":" + folder.getId());
+        }
+
+        @Test
+        void NORMAL_용도면_평소처럼_카드를_만들고_성공을_알린다() {
+            // given
+            llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            QuizFolder folder = folderRepository.findById(job.getFolderId()).orElseThrow();
+            assertThat(folder.isLeagueFolder()).isFalse();
+            assertThat(reviewCardRepository.findByQuizId(folder.getQuizzes().get(0).getId())).isPresent();
+            verify(pushRescheduler).scheduleImmediate("member-1");
+            assertThat(hook.events).contains("succeeded:" + job.getId() + ":" + folder.getId());
+        }
+
+        @Test
+        void 전_파일이_실패하면_정산_뒤에_실패를_알린다() {
+            // given
+            llmClient.error = new RuntimeException("LLM 장애");
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(hook.events).containsExactly("failed:" + job.getId());
+            verify(billingService).settle("member-1", job.getId(), job.totalCredits());
+        }
+
+        @Test
+        void 폴더_생성_단계에서_실패해도_실패를_알린다() {
+            // given
+            llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
+            folderRepository.error = new RuntimeException("DB 장애");
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            assertThat(hook.events).containsExactly("purpose:" + job.getId(), "failed:" + job.getId());
+        }
+
+        @Test
+        void 통지가_실패해도_잡은_SUCCEEDED_그대로다() {
+            // given
+            llmClient.commands = List.of(mcq("DDD란?", "도메인 주도 설계"));
+            hook.failOnNotify = new IllegalStateException("리그 저장 실패");
+
+            // when
+            generationService.generateAsync(job.getId());
+
+            // then
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.SUCCEEDED);
+            assertThat(jobRepository.findById(job.getId()).orElseThrow().getStatus())
+                    .isEqualTo(QuizGenerationStatus.SUCCEEDED);
         }
     }
 

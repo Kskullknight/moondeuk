@@ -59,6 +59,14 @@ public class ApiTestConfig {
         return new FailableReportFreeTrialRepository(delegate);
     }
 
+    // 생성 큐 경로(DEV-694) — 기본 꺼짐. 큐 경로 종단 테스트가 켜고 끈다(컨텍스트를 새로 띄우지 않게)
+    @Bean
+    @Primary
+    public ToggleableQueueLaunchPolicy toggleableQueueLaunchPolicy(
+            kr.moondeuk.api.review.generation.application.GenerationRouter router) {
+        return new ToggleableQueueLaunchPolicy(router);
+    }
+
     // 운영 빈 이름을 그대로 덮어쓴다 — allow-bean-definition-overriding=true 필요
     @Bean("sdkBedrockLlmClient")
     public LlmClient sdkBedrockLlmClient() {
@@ -93,6 +101,13 @@ public class ApiTestConfig {
     @Primary
     public FakeS3ContentWriter fakeS3ContentWriter() {
         return new FakeS3ContentWriter();
+    }
+
+    // 퀴즈 가져가기(리그 v3)의 원본 파일 복사 — 실 CopyObject 대신 기록
+    @Bean
+    @Primary
+    public FakeS3ObjectCopier fakeS3ObjectCopier(FakeS3ContentWriter fakeS3ContentWriter) {
+        return new FakeS3ObjectCopier(fakeS3ContentWriter);
     }
 
     // 업로드 완료 시점의 원본 읽기(슬라이드 렌더링) — 키별 등록 바이트 반환

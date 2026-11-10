@@ -54,6 +54,16 @@ public class FolderReportQueryReader {
         return ids.isEmpty() ? null : ids.get(0);
     }
 
+    /** 큐 경로가 아직 문항을 붙이는 중인 폴더인가(DEV-694, quiz_folder.generating_job_id). */
+    public boolean isGenerating(String folderId) {
+        Number count = (Number) entityManager
+                .createNativeQuery("SELECT COUNT(*) FROM quiz_folder WHERE folder_id = :folderId "
+                        + "AND generating_job_id IS NOT NULL")
+                .setParameter("folderId", folderId)
+                .getSingleResult();
+        return count.intValue() > 0;
+    }
+
     /** 완료 판정 분모 — 현재 폴더에 존재하는(삭제 안 된) 퀴즈 수. */
     public int countCurrentQuizzes(String folderId) {
         Number count = (Number) entityManager

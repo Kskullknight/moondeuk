@@ -30,6 +30,47 @@ class QuizFolderServiceTest {
         return folderRepository.save(folder);
     }
 
+    // 생성 중 폴더(DEV-694) — 큐 경로가 문항을 붙이는 동안 애그리거트를 다시 저장하면 새 문항이 지워진다. 끝날 때까지 편집을 막는다
+    @Nested
+    class 생성_중_폴더 {
+
+        private QuizFolder generatingFolder() {
+            return folderRepository.save(QuizFolder.createEmpty("member-1", "생성 중", List.of(), "job-1"));
+        }
+
+        @Test
+        void 이름을_바꿀_수_없다() {
+            // given
+            QuizFolder folder = generatingFolder();
+
+            // when & then
+            assertThatThrownBy(() -> folderService.update("member-1", folder.getId(), "새 이름", null))
+                    .isInstanceOf(kr.moondeuk.api.review.quiz.exception.QuizFolderGeneratingException.class);
+            assertThat(folderRepository.findById(folder.getId()).orElseThrow().getName()).isEqualTo("생성 중");
+        }
+
+        @Test
+        void 활성을_바꿀_수_없다() {
+            // given
+            QuizFolder folder = generatingFolder();
+
+            // when & then
+            assertThatThrownBy(() -> folderService.update("member-1", folder.getId(), null, false))
+                    .isInstanceOf(kr.moondeuk.api.review.quiz.exception.QuizFolderGeneratingException.class);
+        }
+
+        @Test
+        void 삭제할_수_없다() {
+            // given
+            QuizFolder folder = generatingFolder();
+
+            // when & then
+            assertThatThrownBy(() -> folderService.delete("member-1", folder.getId()))
+                    .isInstanceOf(kr.moondeuk.api.review.quiz.exception.QuizFolderGeneratingException.class);
+            assertThat(folderRepository.findById(folder.getId())).isPresent();
+        }
+    }
+
     @Nested
     class 폴더_목록_조회 {
 

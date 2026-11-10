@@ -25,7 +25,8 @@ import java.util.List;
 public class SentryMdcContextProcessor implements EventProcessor {
 
     static final String USER_ID_KEY = "userId";
-    static final List<String> TAG_KEYS = List.of("traceId", "jobId", "workbench_run_id", "workbench_pipeline");
+    static final List<String> TAG_KEYS = List.of("traceId", "jobId", "workbench_run_id", "workbench_pipeline",
+            "queue", "messageId", "fileId", "unitId");
 
     @Override
     public SentryEvent process(SentryEvent event, Hint hint) {

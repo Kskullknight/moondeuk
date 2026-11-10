@@ -6,6 +6,7 @@ Spring Boot 4.1 / Java 21 앱을 Docker 로 실행한다. 두 가지 구성을 �
 |------|------|------|
 | `docker-compose.yml` | **app + MySQL 번들** | 로컬에서 원스톱 실행. MySQL 스키마 자동 적용 |
 | `docker-compose.app-only.yml` | **앱 컨테이너만** | 외부 DB(호스트 MySQL / RDS)에 연결 |
+| `docker-compose.queue.yml` | **로컬 SQS(ElasticMQ) + UI** | 생성 큐 경로를 실제 SQS 러너로 확인 (§5-1) |
 
 S3 / Bedrock 은 두 구성 모두 **실 AWS**를 사용한다(컨테이너로 띄우지 않음). dev 는 `S3_BUCKET` 으로 운영과 다른 버킷을 가리킨다.
 
@@ -148,6 +149,31 @@ docker compose down
 ```
 
 ---
+
+## 5-1. 로컬 SQS 에뮬레이터 (ElasticMQ) — DEV-695
+
+생성 큐 경로(DEV-694, SQS 6단계 워커)를 운영과 같은 SQS 러너로 돌려 본다. 폴링, 가시성 연장(하트비트), 수신 횟수,
+3회 실패 뒤 DLQ 이동, 큐 깊이 지표(`task_queue_depth`)까지 같은 코드 경로를 탄다. 아무것도 설정하지 않으면 앱은
+인메모리 큐(발행 즉시 자동 처리)로 돌고, 이 스택은 필요 없다.
+
+```bash
+cd docker
+docker compose -f docker-compose.queue.yml up -d     # 큐 12개(본 큐 6 + DLQ 6)를 elasticmq/elasticmq.conf 로 자동 생성
+open http://localhost:9325                            # UI — 큐별 메시지 수·DLQ·메시지 보내기
+docker compose -f docker-compose.queue.yml down       # 메시지는 메모리에만 있다 — 내리면 사라진다
+```
+
+앱 환경변수는 `.env.example` 의 "생성 큐" 블록을 주석 해제해서 쓴다.
+- `QUEUE_TRANSPORT=sqs`, `SQS_ENDPOINT_OVERRIDE`, 큐 URL 7개(본 큐 6 + transcribe-window DLQ)
+- `GENERATION_QUEUE_ENABLED=true`
+- `GENERATION_PIPELINE=staged`: 큐 경로는 staged 일 때만 탄다
+
+- 앱을 호스트(IDE·`./gradlew bootRun`)에서 띄우면 `localhost:9324`, `docker-compose.yml` 의 앱 컨테이너면
+  `host.docker.internal:9324` 를 가리킨다(별도 compose 라 네트워크가 다르다).
+- 큐 이름 규칙은 운영과 같다: `<prefix>-gen-<논리 이름>`, DLQ 는 `<큐 이름>-dlq`. 앱의 깊이 측정기가 이 규칙으로 DLQ 를 찾는다.
+  가시성·maxReceiveCount(3)는 `application.properties` 와 인프라 `modules/queues` 에 맞춰 두었다. 바꾸면 세 곳을 같이 바꾼다.
+- AWS 자격증명은 실값(S3·Bedrock 용)을 그대로 둔다. ElasticMQ 는 서명을 검사하지 않는다.
+- 큐에 쌓인 메시지는 남았는데 DB 를 비우면, 워커가 행이 없다고 경고하고 메시지를 버린다(정상). 깨끗이 시작하려면 스택을 내렸다 올린다.
 
 ## 6. Flyway 운영 규칙
 

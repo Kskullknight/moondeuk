@@ -10,9 +10,16 @@ public interface QuizFolderRepository {
 
     QuizFolder save(QuizFolder folder);
 
+    // 소유자 경로용 — 삭제된 폴더와 리그 문제집(LEAGUE)은 empty(리그 v3)
     Optional<QuizFolder> findById(String folderId);
 
-    // 회원의 폴더 목록 — 삭제된 폴더 제외, 최근 수정순
+    // 리그 경로용 — 리그 문제집까지 읽는다(삭제된 폴더·null id 는 empty). 리그 패키지 밖에서 쓰지 않는다.
+    // 기본 구현은 용도를 구분하지 않는 테스트 대역용이다 — 운영 구현이 재정의한다.
+    default Optional<QuizFolder> findIncludingLeagueById(String folderId) {
+        return folderId == null ? Optional.empty() : findById(folderId);
+    }
+
+    // 회원의 폴더 목록 — 삭제된 폴더·리그 문제집 제외, 최근 수정순
     List<QuizFolder> findAllByMemberId(String memberId);
 
     // 폴더와 포함된 퀴즈 전체를 soft-delete 한다 (FR-QUIZ-13, NFR-08)

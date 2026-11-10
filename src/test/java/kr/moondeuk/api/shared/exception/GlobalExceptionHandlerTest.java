@@ -36,6 +36,24 @@ class GlobalExceptionHandlerTest {
     // 크기 초과 예외는 소스별 하위 클래스로 나뉘지만 응답 계약은 하나다.
     // 하위 예외가 늘어도 부모 타입 핸들러가 잡아 같은 code로 나가야 한다.
     @Nested
+    class 생성_중_폴더 {
+
+        @Test
+        void 생성_중_폴더_편집은_409_FOLDER_GENERATING_과_잡_ID_로_응답한다() {
+            // given — 앱은 code 로 분기하고 jobId 로 진행률을 이어서 본다(DEV-694)
+            var e = new kr.moondeuk.api.review.quiz.exception.QuizFolderGeneratingException("folder-1", "job-1");
+
+            // when
+            ProblemDetail problem = sut.handleQuizFolderGenerating(e);
+
+            // then
+            assertThat(problem.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
+            assertThat(problem.getProperties()).containsEntry("code", "FOLDER_GENERATING")
+                    .containsEntry("jobId", "job-1");
+        }
+    }
+
+    @Nested
     class 크기_초과_응답 {
 
         @Test

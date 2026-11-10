@@ -36,6 +36,65 @@ class QuizGenerationJobTest {
     }
 
     @Nested
+    class 큐_경로 {
+
+        @Test
+        void 기본_실행_경로는_ASYNC_이고_큐_경로로_바꿀_수_있다() {
+            // given
+            QuizGenerationJob job = job();
+
+            // when
+            QuizGenerationJob.Pipeline before = job.getPipeline();
+            job.useQueuePipeline();
+
+            // then
+            assertThat(before).isEqualTo(QuizGenerationJob.Pipeline.ASYNC);
+            assertThat(job.getPipeline()).isEqualTo(QuizGenerationJob.Pipeline.QUEUE);
+        }
+
+        @Test
+        void 진행_중에_폴더를_붙이면_상태와_진행률은_그대로_폴더_ID_만_응답에_나간다() {
+            // given — 큐 경로는 잡 시작 시 폴더를 먼저 만들고 문항을 묶음마다 공개한다(DEV-694)
+            QuizGenerationJob job = job();
+            job.useQueuePipeline();
+            job.run();
+
+            // when
+            job.attachFolder("folder-1");
+
+            // then
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.RUNNING);
+            assertThat(job.getProgress()).isZero();
+            assertThat(job.getFolderId()).isEqualTo("folder-1");
+        }
+
+        @Test
+        void 폴더를_붙인_잡이_실패하면_폴더_ID_는_지워진다() {
+            // given
+            QuizGenerationJob job = job();
+            job.useQueuePipeline();
+            job.run();
+            job.attachFolder("folder-1");
+
+            // when
+            job.fail(QuizGenerationFailureCode.AI_ERROR, "실패");
+
+            // then
+            assertThat(job.getFolderId()).isNull();
+        }
+
+        @Test
+        void ASYNC_잡에는_진행_중_폴더를_붙일_수_없다() {
+            // given
+            QuizGenerationJob job = job();
+            job.run();
+
+            // when & then
+            assertThatThrownBy(() -> job.attachFolder("folder-1")).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Nested
     class 상태_전이 {
 
         @Test

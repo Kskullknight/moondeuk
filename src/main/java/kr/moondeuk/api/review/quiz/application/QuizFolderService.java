@@ -51,6 +51,7 @@ public class QuizFolderService {
             throw new IllegalArgumentException("name과 active 중 최소 하나는 포함해야 합니다.");
         }
         QuizFolder folder = loadOwnedFolder(memberId, folderId);
+        folder.requireNotGenerating();
         if (name != null) {
             folder.rename(name);
         }
@@ -68,6 +69,7 @@ public class QuizFolderService {
     @Transactional
     public void delete(String memberId, String folderId) {
         QuizFolder folder = loadOwnedFolder(memberId, folderId);
+        folder.requireNotGenerating();
         folderRepository.delete(folder);
     }
 

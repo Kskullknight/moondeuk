@@ -2,9 +2,11 @@ package kr.moondeuk.api.shared.config;
 
 import kr.moondeuk.api.content.infrastructure.S3.PresignedS3UploadUrlIssuer;
 import kr.moondeuk.api.content.infrastructure.S3.PrivateS3ContentWriter;
+import kr.moondeuk.api.content.infrastructure.S3.PrivateS3ObjectCopier;
 import kr.moondeuk.api.content.infrastructure.S3.PrivateS3ObjectReader;
 import kr.moondeuk.api.content.infrastructure.S3.S3ObjectReader;
 import kr.moondeuk.api.content.infrastructure.S3.S3ContentWriter;
+import kr.moondeuk.api.content.infrastructure.S3.S3ObjectCopier;
 import kr.moondeuk.api.content.infrastructure.S3.S3FileDeleter;
 import kr.moondeuk.api.content.infrastructure.S3.S3UploadUrlIssuer;
 import org.springframework.beans.factory.annotation.Value;
@@ -31,6 +33,12 @@ public class S3Config {
     @Bean
     public S3ContentWriter s3ContentWriter(S3Client s3Client, @Value("${app.s3.bucket}") String bucket) {
         return new PrivateS3ContentWriter(s3Client, bucket);
+    }
+
+    // 리그 v3 퀴즈 가져가기 — 원본 파일 복사
+    @Bean
+    public S3ObjectCopier s3ObjectCopier(S3Client s3Client, @Value("${app.s3.bucket}") String bucket) {
+        return new PrivateS3ObjectCopier(s3Client, bucket);
     }
 
     @Bean

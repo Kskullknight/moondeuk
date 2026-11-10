@@ -1,5 +1,12 @@
 package kr.moondeuk.api;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.LoggingEvent;
+import ch.qos.logback.core.ConsoleAppender;
+import net.logstash.logback.encoder.LogstashEncoder;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import ch.qos.logback.classic.Logger;
@@ -63,6 +70,23 @@ class LokiLoggingConfigTest {
 
 		assertThat(rootLogger().getAppender("JSON")).isNotNull();
 		assertThat(rootLogger().getAppender("LOKI")).isInstanceOf(Loki4jAppender.class);
+	}
+
+	// 생성 큐 워커(DEV-694)가 MDC 에 두는 큐·메시지·잡·파일·단위 ID 가 로그 줄에 실려야 jobId 로 찾을 수 있다 (DEV-695)
+	@Test
+	void jsonConsoleIncludesGenerationQueueMdcKeys() {
+		initialize();
+		LogstashEncoder encoder = (LogstashEncoder) ((ConsoleAppender<ILoggingEvent>) rootLogger().getAppender("JSON"))
+				.getEncoder();
+		LoggingEvent event = new LoggingEvent("test", rootLogger(), Level.INFO, "묶음 공개", null, null);
+		event.setMDCPropertyMap(Map.of("queue", "filter", "messageId", "m-1", "jobId", "job-1", "fileId", "file-1",
+				"unitId", "b-1", "other", "x"));
+
+		String line = new String(encoder.encode(event), StandardCharsets.UTF_8);
+
+		assertThat(line).contains("\"queue\":\"filter\"", "\"messageId\":\"m-1\"", "\"jobId\":\"job-1\"",
+				"\"fileId\":\"file-1\"", "\"unitId\":\"b-1\"");
+		assertThat(line).doesNotContain("\"other\"");
 	}
 
 	private void initialize(String... profiles) {

@@ -15,6 +15,7 @@ import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.quiz.domain.QuizFolderPurpose;
 import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 
@@ -46,6 +47,14 @@ public class QuizFolderJpaEntity {
     // 가입 시 시드되는 예시 폴더 여부(DEV-394)
     @Column(name = "is_example", nullable = false)
     boolean example;
+
+    // 리그 문제집 여부(리그 v3, V21). 소유자 조회는 NORMAL 만 본다
+    @Enumerated(EnumType.STRING)
+    @Column(name = "purpose", nullable = false, length = 20)
+    QuizFolderPurpose purpose = QuizFolderPurpose.NORMAL;
+    // V27(DEV-694) — 생성 중 표식. 저장(save)·updateFrom 은 건드리지 않고 생성 시 값과 releaseGenerating(네이티브)으로만 바뀐다
+    @Column(name = "generating_job_id", length = 36, updatable = false)
+    String generatingJobId;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     Instant createdAt;
@@ -113,9 +122,12 @@ public class QuizFolderJpaEntity {
         List<QuizFolderSourceEmbeddable> sourceEntities = folder.getSources().stream()
                 .map(QuizFolderSourceEmbeddable::from)
                 .collect(Collectors.toCollection(ArrayList::new));
-        return new QuizFolderJpaEntity(folder.getId(), folder.getMemberId(), sourceEntities,
+        QuizFolderJpaEntity entity = new QuizFolderJpaEntity(folder.getId(), folder.getMemberId(), sourceEntities,
                 folder.getName(), folder.isActive(), folder.isExample(),
                 folder.getCreatedAt(), folder.getUpdatedAt(), quizEntities);
+        entity.purpose = folder.getPurpose();
+        entity.generatingJobId = folder.getGeneratingJobId();
+        return entity;
     }
 
     QuizFolder toQuizFolder() {
@@ -126,8 +138,8 @@ public class QuizFolderJpaEntity {
         List<QuizFolderSource> domainSources = sources.stream()
                 .map(QuizFolderSourceEmbeddable::toDomain)
                 .toList();
-        return QuizFolder.reconstitute(id, memberId, domainSources, name, active, example,
-                createdAt, updatedAt, activeQuizzes);
+        return QuizFolder.reconstitute(id, memberId, domainSources, name, active, example, purpose,
+                createdAt, updatedAt, activeQuizzes, generatingJobId);
     }
 
     /** 폴더와 포함된 퀴즈 전체를 soft-delete 한다. 복습 대기열 쿼리가 deleted를 필터링한다. */
@@ -145,9 +157,10 @@ public class QuizFolderJpaEntity {
     }
 
     /** 관리 엔티티의 스칼라 필드를 in-place 업데이트한다. 퀴즈 컬렉션은 Impl에서 diff로 반영한다. */
-    void updateFrom(String name, boolean active, Instant updatedAt) {
+    void updateFrom(String name, boolean active, QuizFolderPurpose purpose, Instant updatedAt) {
         this.name = name;
         this.active = active;
+        this.purpose = purpose;
         this.updatedAt = updatedAt;
     }
 }

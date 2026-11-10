@@ -16,6 +16,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.QuizSourceImage;
 import kr.moondeuk.api.review.quiz.domain.Quiz;
 import kr.moondeuk.api.review.quiz.domain.QuizCommand;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
+import kr.moondeuk.api.review.quiz.domain.QuizFolderPurpose;
 import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
@@ -103,6 +104,8 @@ public class QuizGenerationService {
     private final QuizGenerationJobProgressRepository progressRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final int progressSaveStep;
+    // 잡 결과 통지(리그 v3) — 리그 문제집 용도 판정·성공/실패 반영
+    private final List<QuizGenerationHook> hooks;
 
     public QuizGenerationService(QuizGenerationJobRepository jobRepository,
                                  QuizFolderRepository folderRepository,
@@ -128,7 +131,8 @@ public class QuizGenerationService {
                                  GenerationModels models,
                                  QuizGenerationJobProgressRepository progressRepository,
                                  ApplicationEventPublisher eventPublisher,
-                                 @Value("${app.review.generation.progress.save-step}") int progressSaveStep) {
+                                 @Value("${app.review.generation.progress.save-step}") int progressSaveStep,
+                                 List<QuizGenerationHook> hooks) {
         this.jobRepository = jobRepository;
         this.eventPublisher = eventPublisher;
         this.folderRepository = folderRepository;
@@ -154,6 +158,7 @@ public class QuizGenerationService {
         this.models = models;
         this.progressRepository = progressRepository;
         this.progressSaveStep = progressSaveStep;
+        this.hooks = List.copyOf(hooks);
         Gauge.builder("quiz.generation.jobs.active", activeJobs, AtomicInteger::get)
                 .description("진행 중인 퀴즈 생성 잡 수").register(meterRegistry);
     }
@@ -231,6 +236,8 @@ public class QuizGenerationService {
                 recordFailure(job);
             }
             settle(job, refundOf(job), settled);
+            // 안전망으로 끝난 잡도 확장점(리그 v3)에 알린다 — 사용자 리그가 준비 중으로 남지 않게
+            notifyHooks(job);
         } catch (Throwable cleanup) {
             cause.addSuppressed(cleanup);
             log.error("퀴즈 생성 잡 실패 정리 실패: {}", job.getId(), cleanup);
@@ -307,6 +314,7 @@ public class QuizGenerationService {
             jobRepository.save(job);
             recordFailure(job);
             settle(job, job.totalCredits(), settled);
+            notifyHooks(job);
             throwIfFatal(fatal);
             return;
         }
@@ -327,12 +335,18 @@ public class QuizGenerationService {
             }
             QuizFolder folder = QuizFolder.create(job.getMemberId(), job.getFolderName(),
                     sources, commands).folder();
+            // 리그 문제집(리그 v3)은 소유자에게도 숨기고 복습 카드를 만들지 않는다 — 리그가 취소되면 그때 초기화한다
+            if (folderPurposeOf(jobId) == QuizFolderPurpose.LEAGUE) {
+                folder.markAsLeagueFolder();
+            }
             // 주제·개념을 폴더(퀴즈)보다 먼저 저장한다 — 퀴즈가 topic_id·concept_id 를 가리킨다. 폴더 저장이 실패하면
             // 읽히지 않는 고아 주제만 남지만, 반대 순서면 없는 주제를 가리키는 퀴즈가 남는다(DEV-627, 트랜잭션 없음은 기존과 같다)
             saveTopics(folder.getId(), outcomes);
             folderRepository.save(folder);
-            reviewCardService.initializeCards(
-                    folder.getQuizzes().stream().map(Quiz::getId).toList(), Instant.now());
+            if (!folder.isLeagueFolder()) {
+                reviewCardService.initializeCards(
+                        folder.getQuizzes().stream().map(Quiz::getId).toList(), Instant.now());
+            }
             job.succeed(folder.getId());
             double durationSeconds = (System.nanoTime() - startNanos) / 1_000_000_000.0;
             // 노션은 서버가 콘텐츠로 판정하므로 우선. 아니면 클라이언트가 선언한 출처(file·image)를 그대로 계측한다(DEV-571).
@@ -340,7 +354,9 @@ public class QuizGenerationService {
             analytics.quizGenerationCompleted(job.getMemberId(), folder.getQuizzes().size(),
                     durationSeconds, sourceType);
             // 새 카드는 즉시 due — 앱이 죽어 있어도 다음 발사 틱에 푸시로 잠금화면을 깨운다 (DEV-528)
-            pushRescheduler.scheduleImmediate(job.getMemberId());
+            if (!folder.isLeagueFolder()) {
+                pushRescheduler.scheduleImmediate(job.getMemberId());
+            }
         } catch (Throwable e) {
             log.error("퀴즈 폴더 생성 실패: {}", jobId, e);
             job.fail(QuizGenerationFailureCode.from(e), failureMessageOf(e));
@@ -363,12 +379,34 @@ public class QuizGenerationService {
         // 정산 — 실패 파일분 크레딧을 차감된 버킷으로 환불한다. 잡 상태 저장 후 수행해
         // 정산 실패가 잡 결과를 깨지 않게 한다. 폴더 생성 실패(전체 실패)면 전량 환불.
         settle(job, refundOf(job), settled);
+        notifyHooks(job);
         throwIfFatal(fatal);
     }
 
     private static void throwIfFatal(Error fatal) {
         if (fatal != null) {
             throw fatal;
+        }
+    }
+
+    private QuizFolderPurpose folderPurposeOf(String jobId) {
+        return hooks.stream().map(hook -> hook.folderPurpose(jobId))
+                .filter(purpose -> purpose == QuizFolderPurpose.LEAGUE)
+                .findFirst().orElse(QuizFolderPurpose.NORMAL);
+    }
+
+    // 잡 결과를 확장점에 알린다(리그 v3). 통지 실패는 잡 결과·정산을 되돌리지 않는다 — 로그만 남긴다.
+    private void notifyHooks(QuizGenerationJob job) {
+        for (QuizGenerationHook hook : hooks) {
+            try {
+                if (job.getStatus() == QuizGenerationStatus.SUCCEEDED) {
+                    hook.onSucceeded(job.getId(), job.getFolderId());
+                } else {
+                    hook.onFailed(job.getId());
+                }
+            } catch (RuntimeException e) {
+                log.error("생성 잡 결과 통지 실패 [job={}, hook={}]", job.getId(), hook.getClass().getSimpleName(), e);
+            }
         }
     }
 

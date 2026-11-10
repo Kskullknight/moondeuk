@@ -88,6 +88,11 @@ public class PageImageRenderer {
         return rotations;
     }
 
+    // 렌더 결과와 같은 품질의 JPEG — 렌더 없이 만든 판정 이미지(JpxPageImageSource)도 같은 바이트 규격으로 맞춘다
+    public static byte[] toJpeg(BufferedImage image) {
+        return encode(image, JPEG_QUALITY);
+    }
+
     // 화면 확인용 작은 JPEG
     public static byte[] preview(byte[] jpeg, int longEdgePx) {
         return encode(scaleToLongEdge(decode(jpeg), longEdgePx), PREVIEW_QUALITY);

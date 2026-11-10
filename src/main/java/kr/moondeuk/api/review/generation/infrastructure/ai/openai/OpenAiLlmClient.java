@@ -328,7 +328,8 @@ public class OpenAiLlmClient implements LlmClient {
                     "app.ai.openai.api-key(OPENAI_API_KEY)가 설정되지 않아 openai: 모델을 쓸 수 없습니다");
         }
         String model = bareModelId(modelId);
-        Span span = tracer.spanBuilder("chat " + model).startSpan();
+        // 스팬 이름은 "<용도> <모델>" — 구조화 호출은 스키마 이름, 그 밖엔 호출 종류. 한 단계 안의 여러 호출이 트리에서 구분된다
+        Span span = tracer.spanBuilder((schemaName != null ? schemaName : operation) + " " + model).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "openai");

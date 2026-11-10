@@ -29,7 +29,9 @@ public record QuizFoldersResponse(
             @Schema(description = "마지막 수정 시각") Instant updatedAt,
             @Schema(description = "현재 회독 번호(1부터, DEV-682) — 진행 중 회독이 있으면 그 번호, 없으면 마지막 완료 회독 + 1, 리포트가 없으면 1") int cycleNo,
             @Schema(description = "이번 회독에 푼 서로 다른 퀴즈 수(DEV-682) — 회독 완료 판정과 같은 창(직전 회독 완료·재생성 이후)의 회독 풀이만, 삭제된 퀴즈 제외. quizCount 에 도달하면 회독 완료") int cycleSolvedCount,
-            @Schema(description = "마지막 풀이 시각(DEV-682) — 회독 풀이·복습 채점 중 가장 최근. 푼 적 없으면 null", nullable = true) Instant lastSolvedAt) {
+            @Schema(description = "마지막 풀이 시각(DEV-682) — 회독 풀이·복습 채점 중 가장 최근. 푼 적 없으면 null", nullable = true) Instant lastSolvedAt,
+            @Schema(description = "퀴즈를 만드는 중인 폴더(DEV-694) — 문항이 묶음마다 늘어난다. 이 동안 폴더·문항 편집은 409 FOLDER_GENERATING") boolean generating,
+            @Schema(description = "만드는 중인 잡 ID(DEV-694) — GET /api/reviews/jobs/{jobId} 로 진행률을 본다. 생성 중이 아니면 null", nullable = true) String generationJobId) {
 
         public static QuizFolderSummaryResponse from(FolderSummary summary) {
             QuizFolder folder = summary.folder();
@@ -39,7 +41,8 @@ public record QuizFoldersResponse(
             FolderCycleProgress cycle = summary.cycle();
             return new QuizFolderSummaryResponse(folder.getId(), folder.getName(),
                     folder.isActive(), quizCount, progress, folder.isExample(), folder.getUpdatedAt(),
-                    cycle.cycleNo(), cycle.cycleSolvedCount(), cycle.lastSolvedAt());
+                    cycle.cycleNo(), cycle.cycleSolvedCount(), cycle.lastSolvedAt(), folder.isGenerating(),
+                    folder.getGeneratingJobId());
         }
     }
 }

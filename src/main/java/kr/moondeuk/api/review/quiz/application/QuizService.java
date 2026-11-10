@@ -28,6 +28,7 @@ public class QuizService {
 
     public QuizDetail addQuiz(String memberId, String folderId, String question, String answer) {
         QuizFolder folder = loadOwnedFolder(memberId, folderId);
+        folder.requireNotGenerating();
         Quiz quiz = folder.addQuiz(new QuizCommand(question, answer));
         folderRepository.save(folder);
         // 추가된 퀴즈는 즉시 복습 대상 — 카드 생성 연계 (UC-15, FR-QUIZ-07)
@@ -61,6 +62,7 @@ public class QuizService {
             throw new IllegalArgumentException("question과 answer 중 최소 하나는 포함해야 합니다.");
         }
         QuizFolder folder = loadOwnedFolder(memberId, folderId);
+        folder.requireNotGenerating();
         if (question != null) {
             folder.editQuizQuestion(quizId, question);
         }
@@ -75,6 +77,7 @@ public class QuizService {
 
     public void deleteQuiz(String memberId, String folderId, String quizId) {
         QuizFolder folder = loadOwnedFolder(memberId, folderId);
+        folder.requireNotGenerating();
         folder.removeQuiz(quizId);
         folderRepository.save(folder);
         // TODO(DEV-191): FSRS 복습 카드 도메인 도입 후 연관 카드 정리 연계 (인수 조건 2)

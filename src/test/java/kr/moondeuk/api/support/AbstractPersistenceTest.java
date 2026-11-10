@@ -15,12 +15,23 @@ import kr.moondeuk.api.member.infrastructure.persistence.JpaMemberRepository;
 import kr.moondeuk.api.member.infrastructure.persistence.JpaRefreshTokenRepository;
 import kr.moondeuk.api.push.reminder.repository.ReminderSegmentReaderImpl;
 import kr.moondeuk.api.push.restart.repository.LockscreenRestartTargetReaderImpl;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationBatchRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
+import kr.moondeuk.api.review.generation.queue.repository.GenerationWindowRepository;
+import kr.moondeuk.api.review.generation.queue.repository.QueueJobRepository;
+import kr.moondeuk.api.review.generation.queue.repository.QueueSweepRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobProgressRepositoryImpl;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepositoryImpl;
 import kr.moondeuk.api.review.quiz.repository.FolderProgressReaderImpl;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepositoryImpl;
 import kr.moondeuk.api.review.report.repository.FolderReportRepositoryImpl;
 import kr.moondeuk.api.review.report.repository.ReportFreeTrialRepositoryImpl;
+import kr.moondeuk.api.league.repository.LeagueRepositoryImpl;
+import kr.moondeuk.api.league.repository.LeagueParticipantRepositoryImpl;
+import kr.moondeuk.api.league.repository.LeagueAttemptRepositoryImpl;
+import kr.moondeuk.api.league.repository.LeagueFolderReaderImpl;
+import kr.moondeuk.api.league.repository.LeagueImportRepositoryImpl;
 import kr.moondeuk.api.review.reviewcard.repository.QuizReviewAccessReaderImpl;
 import kr.moondeuk.api.review.reviewcard.repository.ReviewCardRepositoryImpl;
 import kr.moondeuk.api.review.reviewcard.repository.TodayReviewReaderImpl;
@@ -72,7 +83,18 @@ import org.springframework.context.annotation.Import;
         TopicRepositoryImpl.class,
         ConceptRepositoryImpl.class,
         FolderReportRepositoryImpl.class,
-        ReportFreeTrialRepositoryImpl.class
+        ReportFreeTrialRepositoryImpl.class,
+        LeagueRepositoryImpl.class,
+        LeagueParticipantRepositoryImpl.class,
+        LeagueAttemptRepositoryImpl.class,
+        LeagueFolderReaderImpl.class,
+        LeagueImportRepositoryImpl.class,
+        GenerationWindowRepository.class,
+        GenerationChunkingRepository.class,
+        GenerationChunkRepository.class,
+        GenerationBatchRepository.class,
+        QueueJobRepository.class,
+        QueueSweepRepository.class
 })
 public abstract class AbstractPersistenceTest extends AbstractIntegrationTest {
 }

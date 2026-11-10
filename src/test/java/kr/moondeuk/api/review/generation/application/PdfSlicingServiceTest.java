@@ -231,6 +231,47 @@ class PdfSlicingServiceTest {
         }
 
         @Test
+        void 직접_디코드된_쪽은_렌더하지_않고_그_이미지로_판정한다() throws IOException {
+            // given — 홀수 쪽만 직접 디코드가 되는 문서(JPX 스캔 쪽과 일반 쪽이 섞인 경우)
+            byte[] bytes = pages(9);
+            List<Integer> direct = new ArrayList<>();
+            kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.JpxPageImageSource source =
+                    new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.JpxPageImageSource(
+                            (jpx, reduce) -> java.util.Optional.empty(), true) {
+                        @Override
+                        public java.util.Optional<kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer.PageImage> extract(PDDocument document, int page, int longEdgePx) {
+                            if (page % 2 == 0) {
+                                return java.util.Optional.empty();
+                            }
+                            direct.add(page);
+                            return java.util.Optional.of(new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer.PageImage(page, 0, 8, 8,
+                                    kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PageImageRenderer
+                                            .toJpeg(new java.awt.image.BufferedImage(8, 8,
+                                                    java.awt.image.BufferedImage.TYPE_INT_RGB))));
+                        }
+                    };
+            kr.moondeuk.api.review.generation.application.rotation.PageRotationDetector detector =
+                    new kr.moondeuk.api.review.generation.application.rotation.PageRotationDetector(
+                            (model, input, detail, question) -> decision("unreadable", 0.9),
+                            new kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter(8),
+                            new org.springframework.core.task.SyncTaskExecutor(),
+                            new kr.moondeuk.api.review.generation.application.rotation.PdfRotationProperties(
+                                    true, 0.7, null, 128, null, 9),
+                            new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+            PdfSlicingService service = new PdfSlicingService(url -> bytes, store, new FileFanoutLimiter(1), detector,
+                    recordingRenderer(), source,
+                    new kr.moondeuk.api.review.generation.infrastructure.ai.splitter.pdf.PdfPageRotator(), null,
+                    true, 1754, 1169, 0.7f);
+
+            // when
+            slice(service, bytes, FileType.PDF);
+
+            // then — 직접 디코드된 쪽(홀수)은 렌더되지 않는다
+            assertThat(direct).containsExactly(1, 3, 5, 7, 9);
+            assertThat(rendered).containsExactly(2, 4, 6, 8);
+        }
+
+        @Test
         void 균등_표본이_모두_정방향이면_나머지_쪽은_렌더도_판정도_하지_않는다() throws IOException {
             byte[] bytes = pages(9);
 
@@ -373,6 +414,101 @@ class PdfSlicingServiceTest {
             slice(service(bytes), bytes, FileType.PPTX);
 
             assertThat(rendered).isEmpty();
+        }
+
+        // DEV-701: 글자 레이어 쪽은 글자 방향으로 정하고 렌더·판정에서 뺀다 — 표본·전체 판정은 나머지(스캔·이미지) 쪽 사이에서만.
+        // spec 한 글자 = 한 쪽: T 정방향 본문, L 반시계 90 으로 누워 쓰인 본문, S 글자 없는 쪽(스캔 흉내)
+        private byte[] layered(String spec) throws IOException {
+            try (PDDocument document = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                for (char kind : spec.toCharArray()) {
+                    org.apache.pdfbox.pdmodel.PDPage page = new org.apache.pdfbox.pdmodel.PDPage();
+                    document.addPage(page);
+                    if (kind == 'S') {
+                        continue;
+                    }
+                    try (org.apache.pdfbox.pdmodel.PDPageContentStream content =
+                                 new org.apache.pdfbox.pdmodel.PDPageContentStream(document, page)) {
+                        for (int row = 0; row < 3; row++) {
+                            content.beginText();
+                            content.setFont(new org.apache.pdfbox.pdmodel.font.PDType1Font(
+                                    org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA), 10);
+                            content.setTextMatrix(kind == 'L'
+                                    ? org.apache.pdfbox.util.Matrix.getRotateInstance(Math.PI / 2, 300 + 14 * row, 100)
+                                    : org.apache.pdfbox.util.Matrix.getTranslateInstance(50, 700 - 14 * row));
+                            content.showText("The quick brown fox jumps over the lazy dog");
+                            content.endText();
+                        }
+                    }
+                }
+                document.save(out);
+                return out.toByteArray();
+            }
+        }
+
+        @Test
+        void 모든_쪽이_글자_레이어면_렌더도_판정도_하지_않고_생략을_로그로_남긴다() throws IOException {
+            byte[] bytes = layered("TTTTTTTTT");
+            ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+                    org.slf4j.LoggerFactory.getLogger(PdfSlicingService.class);
+            ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                    new ch.qos.logback.core.read.ListAppender<>();
+            appender.start();
+            logger.addAppender(appender);
+            PdfSplitPreviewResult result;
+            try {
+                result = slice(service(bytes), bytes, FileType.PDF);
+            } finally {
+                logger.detachAppender(appender);
+            }
+
+            assertThat(rendered).isEmpty();
+            assertThat(rotationsOf(result)).containsOnly(0);
+            assertThat(appender.list).extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                    .anyMatch(message -> message.contains("쪽 회전 판정 생략") && message.contains("reason=text-layer")
+                            && message.contains("pages=9"));
+        }
+
+        @Test
+        void 글자_레이어로_누운_쪽은_렌더_판정_없이_글자_방향으로_보정한다() throws IOException {
+            byte[] bytes = layered("TLT");
+
+            PdfSplitPreviewResult result = slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).isEmpty();
+            assertThat(rotationsOf(result)).containsExactly(0, 90, 0);
+        }
+
+        @Test
+        void 섞인_문서는_글자_레이어가_없는_쪽만_판정한다() throws IOException {
+            byte[] bytes = layered("TTSTTTTST");
+            verdicts.put(8, "rotated");
+
+            PdfSplitPreviewResult result = slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).containsExactly(3, 8);
+            assertThat(rotationsOf(result)).containsExactly(0, 0, 0, 0, 0, 0, 0, 90, 0);
+        }
+
+        @Test
+        void 표본은_글자_레이어가_없는_쪽_사이에서_고른다() throws IOException {
+            // 스캔 12쪽(3~14쪽) 중 균등 5쪽 — 스캔 순번 1·4·7·9·12
+            byte[] bytes = layered("TT" + "S".repeat(12));
+
+            slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).containsExactly(3, 6, 9, 11, 14);
+        }
+
+        @Test
+        void 표본에_누운_쪽이_있으면_나머지_스캔_쪽만_더_판정한다() throws IOException {
+            byte[] bytes = layered("TT" + "S".repeat(12));
+            verdicts.put(6, "rotated");
+
+            PdfSplitPreviewResult result = slice(service(bytes), bytes, FileType.PDF);
+
+            assertThat(rendered).containsExactlyInAnyOrderElementsOf(
+                    java.util.stream.IntStream.rangeClosed(3, 14).boxed().toList());
+            assertThat(rotationsOf(result).get(5)).isEqualTo(90);
         }
 
         @Test

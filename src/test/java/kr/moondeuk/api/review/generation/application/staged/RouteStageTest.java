@@ -16,6 +16,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.web.client.ResourceAccessException;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.context.Scope;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmConcurrencyLimiter;
 import kr.moondeuk.api.review.topic.domain.KnowledgeType;
 import kr.moondeuk.api.support.FakeLlmClient;
@@ -206,6 +213,50 @@ class RouteStageTest {
                     () -> single.run(DOCUMENT, SYSTEM, USER, MODEL, 1));
 
             assertThat(result.knowledgeType()).isEqualTo(KnowledgeType.FACT);
+        }
+    }
+
+    @Nested
+    class 컨텍스트_전파 {
+
+        // LLM 클라이언트처럼 현재 컨텍스트에서 스팬을 여는 클라이언트 — 타임아웃용 별도 스레드에서 불려도 바깥 스팬의 자식이어야 한다
+        class TracingClient extends FakeLlmClient {
+            final Tracer tracer;
+
+            TracingClient(Tracer tracer) {
+                this.tracer = tracer;
+            }
+
+            @Override
+            public String completeStructured(String modelId, String systemPrompt, String userPrompt, String schemaName,
+                                             String schemaJson, int maxOutputTokens) {
+                tracer.spanBuilder("chat route").startSpan().end();
+                return super.completeStructured(modelId, systemPrompt, userPrompt, schemaName, schemaJson,
+                        maxOutputTokens);
+            }
+        }
+
+        @Test
+        void 분류_호출_스팬은_호출자의_현재_스팬_아래에_붙는다() {
+            // given — DEV-703: callWithTimeout 이 새 가상 스레드를 만들어도 OTel 컨텍스트가 따라가야 파일 트레이스에 묶인다
+            InMemorySpanExporter exporter = InMemorySpanExporter.create();
+            Tracer tracer = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build().get("test");
+            TracingClient tracing = new TracingClient(tracer);
+            tracing.structuredResponses.put(RouteStage.SCHEMA_NAME, new ArrayDeque<>(List.of(type("RULE"))));
+            RouteStage traced = new RouteStage(tracing, new LlmConcurrencyLimiter(8), meterRegistry);
+            Span file = tracer.spanBuilder("quiz_generation.file").startSpan();
+
+            // when
+            try (Scope ignored = file.makeCurrent()) {
+                traced.run(DOCUMENT, SYSTEM, USER, MODEL, 1);
+            }
+            file.end();
+
+            // then
+            SpanData chat = exporter.getFinishedSpanItems().stream().filter(s -> s.getName().equals("chat route")).findFirst().orElseThrow();
+            SpanData parent = exporter.getFinishedSpanItems().stream().filter(s -> s.getName().equals("quiz_generation.file")).findFirst().orElseThrow();
+            assertThat(chat.getTraceId()).isEqualTo(parent.getTraceId());
+            assertThat(chat.getParentSpanId()).isEqualTo(parent.getSpanId());
         }
     }
 

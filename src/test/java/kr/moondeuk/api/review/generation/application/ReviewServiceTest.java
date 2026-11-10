@@ -52,7 +52,7 @@ class ReviewServiceTest {
 
     InMemoryContentRepository contentRepository;
     InMemoryJobRepository jobRepository;
-    RecordingGenerationService generationService;
+    RecordingGenerationLauncher generationService;
     GenerationBillingService billingService;
     CreditPricing pricing;
     LlmInputTokenPolicy tokenPolicy;
@@ -68,7 +68,7 @@ class ReviewServiceTest {
     void setUp() {
         contentRepository = new InMemoryContentRepository();
         jobRepository = new InMemoryJobRepository();
-        generationService = new RecordingGenerationService();
+        generationService = new RecordingGenerationLauncher();
         billingService = mock(GenerationBillingService.class);
         // 운영 기본값 — 1크레딧 = 1만 토큰. fixture 기본 토큰(1천)은 최소 1크레딧으로 환산된다.
         pricing = new CreditPricing(10_000);
@@ -85,9 +85,32 @@ class ReviewServiceTest {
     }
 
     ReviewService serviceWith(int dailyFileLimit, java.time.Clock clock) {
+        return serviceWith(dailyFileLimit, clock, List.of());
+    }
+
+    ReviewService serviceWith(int dailyFileLimit, java.time.Clock clock, List<QuizGenerationHook> hooks) {
         return new ReviewService(contentRepository, jobRepository, generationService,
                 new FolderNamingPolicy(255, "제목 없음"), billingService, pricing, tokenPolicy,
-                new FairUsePolicy(jobRepository, clock, dailyFileLimit), analytics, meterRegistry, clock);
+                new FairUsePolicy(jobRepository, clock, dailyFileLimit), analytics, meterRegistry, clock, hooks);
+    }
+
+    // 지정한 잡을 리그 문제집 잡으로 보는 훅(리그 v3 LeagueGenerationHook 대역)
+    static QuizGenerationHook leagueHookFor(java.util.Set<String> leagueJobIds) {
+        return new QuizGenerationHook() {
+            @Override
+            public kr.moondeuk.api.review.quiz.domain.QuizFolderPurpose folderPurpose(String jobId) {
+                return leagueJobIds.contains(jobId) ? kr.moondeuk.api.review.quiz.domain.QuizFolderPurpose.LEAGUE
+                        : kr.moondeuk.api.review.quiz.domain.QuizFolderPurpose.NORMAL;
+            }
+
+            @Override
+            public void onSucceeded(String jobId, String folderId) {
+            }
+
+            @Override
+            public void onFailed(String jobId) {
+            }
+        };
     }
 
     // 업로드(complete·노션 가져오기) 때 토큰이 재어 저장된 파일(DEV-645) — 생성 요청은 이 값으로만 과금한다.
@@ -95,6 +118,70 @@ class ReviewServiceTest {
                           int llmInputTokens) {
         return Content.reconstitute(id, memberId, name, fileType, fileSize, url,
                 java.time.Instant.parse("2026-10-20T00:00:00Z"), null, llmInputTokens);
+    }
+
+    // 리그 v3 — 사용자 리그가 잡 발사 전에 잡 ID 로 자기 기록을 남기는 지점
+    @Nested
+    class 발사_전_콜백 {
+
+        @Test
+        void 잡_저장_뒤_발사_전에_시작된_잡을_넘겨_부른다() {
+            // given
+            List<String> seenAtCallback = new ArrayList<>();
+            List<String> firedAtCallback = new ArrayList<>();
+
+            // when
+            List<StartedJob> started = reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan("리그", List.of(file1.getId()))), jobs -> {
+                        jobs.forEach(job -> seenAtCallback.add(job.jobId()));
+                        // 콜백 시점엔 잡이 저장돼 있고 아직 발사되지 않았다
+                        assertThat(jobRepository.findById(jobs.getFirst().jobId())).isPresent();
+                        firedAtCallback.addAll(generationService.firedJobIds);
+                    });
+
+            // then
+            assertThat(seenAtCallback).containsExactly(started.getFirst().jobId());
+            assertThat(firedAtCallback).isEmpty();
+            assertThat(generationService.firedJobIds).containsExactly(started.getFirst().jobId());
+        }
+
+        // 리그 개설은 자기 잡이 있어야 리그를 기록한다 — 같은 파일의 진행 중 일반 잡이 있어도 중복으로 보지 않는다
+        @Test
+        void 같은_파일의_진행_중_잡이_있어도_새_잡을_만들고_콜백을_부른다() {
+            // given — 같은 파일로 일반 생성이 진행 중
+            List<StartedJob> normal = reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId()))));
+            List<String> seenAtCallback = new ArrayList<>();
+
+            // when
+            List<StartedJob> league = reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan("리그", List.of(file1.getId()))),
+                    jobs -> jobs.forEach(job -> seenAtCallback.add(job.jobId())));
+
+            // then
+            assertThat(league.getFirst().jobId()).isNotEqualTo(normal.getFirst().jobId());
+            assertThat(seenAtCallback).containsExactly(league.getFirst().jobId());
+            assertThat(jobRepository.count()).isEqualTo(2);
+            assertThat(generationService.firedJobIds).containsExactly(normal.getFirst().jobId(), league.getFirst().jobId());
+        }
+
+        @Test
+        void 콜백이_실패하면_잡을_발사하지_않고_실패로_닫아_전액_환불한다() {
+            // given
+            RuntimeException boom = new IllegalStateException("리그 저장 실패");
+            List<String> jobIds = new ArrayList<>();
+
+            // when & then
+            assertThatThrownBy(() -> reviewService.startGeneration("member-1",
+                    List.of(new FolderPlan("리그", List.of(file1.getId()))), jobs -> {
+                        jobIds.add(jobs.getFirst().jobId());
+                        throw boom;
+                    })).isSameAs(boom);
+            assertThat(generationService.firedJobIds).isEmpty();
+            QuizGenerationJob job = jobRepository.findById(jobIds.getFirst()).orElseThrow();
+            assertThat(job.getStatus()).isEqualTo(QuizGenerationStatus.FAILED);
+            verify(billingService).settle("member-1", job.getId(), job.totalCredits());
+        }
     }
 
     @Nested
@@ -882,6 +969,23 @@ class ReviewServiceTest {
             assertThat(jobRepository.count()).isEqualTo(2);
         }
 
+        // 리그 문제집이 될 잡(리그 v3)은 일반 생성 요청의 중복 대상이 아니다 — 받아 가면 숨겨진 리그 문제집을 기다리게 된다
+        @Test
+        void 진행_중인_리그_문제집_잡은_파일_집합이_같아도_중복으로_보지_않는다() {
+            // given
+            QuizGenerationJob leagueJob = seedJob("member-1", "리그", QuizGenerationStatus.RUNNING, file1.getId());
+            ReviewService service = serviceWith(50, fixedClock, List.of(leagueHookFor(java.util.Set.of(leagueJob.getId()))));
+
+            // when
+            List<StartedJob> started = service.startGeneration("member-1",
+                    List.of(new FolderPlan(null, List.of(file1.getId()))));
+
+            // then
+            assertThat(started.get(0).jobId()).isNotEqualTo(leagueJob.getId());
+            assertThat(chargedJobs()).containsExactly(new JobCharge(started.get(0).jobId(), 1));
+            assertThat(jobRepository.count()).isEqualTo(2);
+        }
+
         // 섞인 요청 — 새 폴더만 차감·발사, 반환은 요청 폴더 순서
         @Test
         void 중복_폴더와_새_폴더가_섞이면_새_폴더만_차감하고_요청_순서대로_돌려준다() {
@@ -995,19 +1099,17 @@ class ReviewServiceTest {
         return captor.getValue();
     }
 
-    static class RecordingGenerationService extends QuizGenerationService {
+    // 발사 기록(DEV-694) — 큐·비동기 경로 선택은 GenerationLauncherTest 가 본다
+    static class RecordingGenerationLauncher extends GenerationLauncher {
 
         final List<String> firedJobIds = new ArrayList<>();
 
-        RecordingGenerationService() {
-            // 16번째 인자(MeterRegistry)는 생성자에서 게이지를 등록하므로 null 이면 안 된다 (quiz.generation.jobs.active)
-            super(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                    new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), null, null, null, null, null, null,
-                    null, null, 0);
+        RecordingGenerationLauncher() {
+            super(null, null, null, List.of());
         }
 
         @Override
-        public void generateAsync(String jobId) {
+        public void launch(String jobId) {
             firedJobIds.add(jobId);
         }
     }

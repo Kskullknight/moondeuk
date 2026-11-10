@@ -94,7 +94,8 @@ public class SdkBedrockLlmClient implements LlmClient {
 
     @Override
     public List<QuizCommand> generateQuizCommands(String modelId, QuizSourceDocument source, String query) {
-        Span span = tracer.spanBuilder("chat " + modelId).startSpan();
+        // 스팬 이름은 "<용도> <모델>" — 용도는 응답 스키마 이름(없으면 호출 종류). 한 단계 안의 여러 호출이 관측 화면 트리에서 구분된다
+        Span span = tracer.spanBuilder("quizzes " + modelId).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
@@ -148,7 +149,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     // 요약 1회 시도 — 텍스트 블록이 없으면 null (호출자가 재시도·실패 판단)
     private String trySummarize(String summaryModelId, String systemPrompt, String userPrompt,
                                 int effectiveMaxTokens) {
-        Span span = tracer.spanBuilder("chat " + summaryModelId).startSpan();
+        Span span = tracer.spanBuilder("summarize " + summaryModelId).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
@@ -227,7 +228,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     private LlmResponseParser.ParsedTranscription transcribe(String transcribeModelId, String documentUrl,
                                                              String systemPrompt, String userPrompt,
                                                              int maxOutputTokens, String schemaJson) {
-        Span span = tracer.spanBuilder("chat " + transcribeModelId).startSpan();
+        Span span = tracer.spanBuilder("transcription " + transcribeModelId).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
@@ -322,7 +323,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     }
 
     private List<QuizCommand> generateFromMarkdown(String generationModelId, String markdown, String userPromptText) {
-        Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
+        Span span = tracer.spanBuilder("quizzes " + generationModelId).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
@@ -385,7 +386,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     @Override
     public List<SegmentImportance> rateSegments(String generationModelId, String systemPrompt, String userPrompt,
                                                 int segmentCount) {
-        Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
+        Span span = tracer.spanBuilder("importance " + generationModelId).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
@@ -450,7 +451,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     // 클러스터 실험(DEV-417) — 문서 전문 1회 호출로 학습 목표·개념 목록을 JSON 스키마로 강제 추출.
     @Override
     public ConceptExtraction extractConcepts(String generationModelId, String systemPrompt, String userPrompt) {
-        Span span = tracer.spanBuilder("chat " + generationModelId).startSpan();
+        Span span = tracer.spanBuilder("concepts " + generationModelId).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
@@ -503,7 +504,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     @Override
     public String completeStructured(String modelId, String systemPrompt, String userPrompt, String schemaName,
                                      String schemaJson, int maxOutputTokens) {
-        Span span = tracer.spanBuilder("chat " + modelId).startSpan();
+        Span span = tracer.spanBuilder(schemaName + " " + modelId).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");
@@ -563,7 +564,7 @@ public class SdkBedrockLlmClient implements LlmClient {
     // 폴더 제목 생성(DEV-567) — 퀴즈 질문 목록 1회 호출로 제목 하나를 JSON 스키마로 강제 추출.
     @Override
     public String generateFolderTitle(String titleModelId, String systemPrompt, String userPrompt) {
-        Span span = tracer.spanBuilder("chat " + titleModelId).startSpan();
+        Span span = tracer.spanBuilder("folder_title " + titleModelId).startSpan();
         metadata.tagWorkbench(span);
         try (Scope ignored = span.makeCurrent()) {
             span.setAttribute("gen_ai.system", "aws.bedrock");

@@ -311,6 +311,19 @@ class SdkBedrockLlmClientTest {
         }
 
         @Test
+        void 구조화_호출의_스팬_이름은_스키마_이름과_모델이다() {
+            // given — 단계들(route·concept·generate·filter)이 모두 completeStructured 를 쓰므로 스키마 이름이 용도를 가른다
+            converse가_응답하도록(정상_응답("{\"groups\":[]}", 기본_사용량()));
+
+            // when
+            llmClient.completeStructured("test-model-id", "system", "user", "knowledge_type",
+                    LlmSchemas.CONCEPT_MERGE_SCHEMA, 777);
+
+            // then
+            assertThat(유일한_스팬().getName()).isEqualTo("knowledge_type test-model-id");
+        }
+
+        @Test
         void converse_성공_시_gen_ai_토큰_사용량_태그를_스팬에_기록한다() {
             // given
             converse가_응답하도록(정상_응답(퀴즈_JSON(1), TokenUsage.builder()
@@ -321,7 +334,8 @@ class SdkBedrockLlmClientTest {
 
             // then
             SpanData span = 유일한_스팬();
-            assertThat(span.getName()).isEqualTo("chat test-model-id");
+            // 스팬 이름은 "<용도(응답 스키마 이름, 없으면 호출 종류)> <모델>" — 한 단계 안의 여러 호출(분류·개념 추출 등)이 관측 화면 트리에서 구분되게
+            assertThat(span.getName()).isEqualTo("quizzes test-model-id");
             assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.system"))).isEqualTo("aws.bedrock");
             assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.operation.name"))).isEqualTo("chat");
             assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.request.model"))).isEqualTo("test-model-id");

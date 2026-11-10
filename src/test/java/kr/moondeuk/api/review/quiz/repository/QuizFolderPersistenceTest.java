@@ -277,6 +277,55 @@ class QuizFolderPersistenceTest extends AbstractPersistenceTest {
     }
 
     @Nested
+    class 리그_문제집 {
+
+        QuizFolder leagueFolder(String memberId) {
+            QuizFolder folder = QuizFolder.create(memberId, SourceType.FILE, "file-1",
+                    "리그 문제집", List.of(new QuizCommand("q", "a"))).folder();
+            folder.markAsLeagueFolder();
+            return folder;
+        }
+
+        @Test
+        void 소유자_조회와_목록에서는_없는_폴더처럼_숨고_리그_경로로만_읽힌다() {
+            // given
+            String memberId = java.util.UUID.randomUUID().toString();
+            QuizFolder folder = leagueFolder(memberId);
+            folderRepository.save(folder);
+            em.flush();
+            em.clear();
+
+            // when & then
+            assertThat(folderRepository.findById(folder.getId())).isEmpty();
+            assertThat(folderRepository.findAllByMemberId(memberId)).isEmpty();
+            assertThat(folderRepository.findIncludingLeagueById(folder.getId()))
+                    .map(QuizFolder::isLeagueFolder).contains(true);
+        }
+
+        @Test
+        void 일반_문제집으로_돌리면_재저장에_반영돼_소유자에게_보인다() {
+            // given
+            String memberId = java.util.UUID.randomUUID().toString();
+            QuizFolder folder = leagueFolder(memberId);
+            folderRepository.save(folder);
+            em.flush();
+            em.clear();
+
+            // when
+            QuizFolder loaded = folderRepository.findIncludingLeagueById(folder.getId()).orElseThrow();
+            loaded.releaseFromLeague();
+            folderRepository.save(loaded);
+            em.flush();
+            em.clear();
+
+            // then
+            assertThat(folderRepository.findById(folder.getId())).map(QuizFolder::isLeagueFolder).contains(false);
+            assertThat(folderRepository.findAllByMemberId(memberId)).extracting(QuizFolder::getId)
+                    .containsExactly(folder.getId());
+        }
+    }
+
+    @Nested
     class 폴더_목록_조회 {
 
         @Test

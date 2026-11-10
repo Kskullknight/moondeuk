@@ -57,6 +57,7 @@ public class LangSmithTracingConfig implements DisposableBean {
                 .addHeader("Langsmith-Project", project)
                 .build();
         tracerProvider = SdkTracerProvider.builder()
+                .setIdGenerator(PinnedSpanIds.idGenerator()) // 큐 파일 트레이스 루트 스팬을 결정론 id 로 export (DEV-704)
                 .setResource(Resource.getDefault().toBuilder()
                         .put("service.name", "moondeuk-api")
                         .build())
