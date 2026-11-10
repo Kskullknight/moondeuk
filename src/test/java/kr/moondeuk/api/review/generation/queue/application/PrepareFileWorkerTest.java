@@ -362,19 +362,35 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
                     .isEqualTo(GenerationChunking.Status.PREPARING);
         }
 
+        // DEV-705: 저장소 읽기 실패는 인프라 오류 — 마지막 수신에도 던져 DLQ 로 보낸다(운영자가 redrive). 파일은 PREPARING 으로 남아
+        // 정체 감시가 다시 내거나 포기한다. 영구 실패로 기록하면 S3 가 잠깐 막힌 것으로 파일이 조용히 빠진다
         @Test
-        void 마지막_수신이면_일시_오류도_파일_실패로_끝낸다() {
+        void 저장소_읽기_실패는_마지막_수신에도_던져_파일을_실패시키지_않는다() {
             // given
             contents.save(MD);
             when(sourceText.transcribes(any())).thenReturn(false);
             when(sourceText.readPlain(any())).thenThrow(new S3DownloadException(new RuntimeException("timeout")));
+
+            // when & then
+            assertThatThrownBy(() -> worker.handle(envelope(3))).isInstanceOf(S3DownloadException.class);
+            assertThat(chunkings.find("job-1", "file-1").orElseThrow().status())
+                    .isEqualTo(GenerationChunking.Status.PREPARING);
+            verify(fileCompletion, org.mockito.Mockito.never()).fail(any(), any(), any(), any());
+        }
+
+        @Test
+        void 마지막_수신이면_알_수_없는_오류는_파일_실패로_끝낸다() {
+            // given
+            contents.save(MD);
+            when(sourceText.transcribes(any())).thenReturn(false);
+            when(sourceText.readPlain(any())).thenThrow(new IllegalStateException("판정 상태 깨짐"));
 
             // when
             worker.handle(envelope(3));
 
             // then
             verify(fileCompletion).fail(org.mockito.ArgumentMatchers.eq("job-1"), org.mockito.ArgumentMatchers.eq("file-1"),
-                    org.mockito.ArgumentMatchers.eq(QuizGenerationFailureCode.SOURCE_UNAVAILABLE), any());
+                    org.mockito.ArgumentMatchers.eq(QuizGenerationFailureCode.UNKNOWN), any());
         }
     }
 }
