@@ -113,6 +113,20 @@ class TaskQueueConfigTest {
         }
 
         @Test
+        void SqsClient_는_호출_타임아웃을_롱폴링보다_길게_둔다() {
+            // given — DEV-705: 매달린 호출이 하트비트·반납을 막지 않게. 단 ReceiveMessage 롱폴링(wait-seconds, 기본 20초)은 걸리지 않아야 한다
+            runner.withPropertyValues("app.queue.transport=sqs")
+                    .run(ctx -> {
+                        // when
+                        var override = ctx.getBean(SqsClient.class).serviceClientConfiguration().overrideConfiguration();
+
+                        // then
+                        assertThat(override.apiCallTimeout()).contains(Duration.ofSeconds(30));
+                        assertThat(override.apiCallAttemptTimeout()).contains(Duration.ofSeconds(25));
+                    });
+        }
+
+        @Test
         void 엔드포인트_오버라이드를_주면_그_주소로_보낸다() {
             runner.withPropertyValues("app.queue.transport=sqs", "app.sqs.endpoint-override=http://localhost:9324")
                     .run(ctx -> assertThat(ctx.getBean(SqsClient.class).serviceClientConfiguration().endpointOverride())
