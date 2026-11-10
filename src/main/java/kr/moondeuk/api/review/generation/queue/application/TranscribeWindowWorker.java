@@ -75,8 +75,9 @@ public class TranscribeWindowWorker {
     }
 
     private void transcribe(TaskEnvelope envelope, GenerationWindow window) {
-        // 잡이 진행 중이 아니면 전사 LLM 을 부르기 전에 빈 창으로 넘긴다(DEV-697)
-        String stop = QueueJobGuard.stopReason(jobRepository.findById(window.jobId()), window.jobId());
+        // 잡이 진행 중이 아니거나 파일이 이미 끝났으면 전사 LLM 을 부르기 전에 빈 창으로 넘긴다(DEV-697·DEV-705)
+        String stop = QueueJobGuard.stopReason(jobRepository.findById(window.jobId()), window.jobId(), chunkingOf(window),
+                window.fileId());
         if (stop != null) {
             log.warn("창 전사 중단 — {} [window={}]", stop, window.windowIndex());
             markFailed(window, stop);
@@ -91,8 +92,7 @@ public class TranscribeWindowWorker {
             if (!QueueFailures.isPermanent(e, envelope, maxReceive)) {
                 throw e;
             }
-            log.warn("창 전사 끝내 실패 — 빈 창으로 넘긴다 [window={}, pages={}-{}]", window.windowIndex(),
-                    window.pageStart(), window.pageEnd(), e);
+            // 영구 실패 ERROR 는 QueueFailures 가 남긴다 — 빈 창으로 넘긴다
             markFailed(window, FileCompletion.messageOf(e));
             return;
         }
