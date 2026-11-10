@@ -267,7 +267,7 @@ class OpenAiLlmClientTest {
         client().generateQuizCommandsFromMarkdown("openai:gpt-6.1-sol", "본문", null);
 
         SpanData span = span();
-        assertThat(span.getName()).isEqualTo("chat gpt-6.1-sol");
+        assertThat(span.getName()).isEqualTo("quizzes gpt-6.1-sol");
         assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.system"))).isEqualTo("openai");
         assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.operation.name"))).isEqualTo("chat");
         assertThat(span.getAttributes().get(AttributeKey.stringKey("gen_ai.request.model"))).isEqualTo("gpt-6.1-sol");
@@ -630,6 +630,30 @@ class OpenAiLlmClientTest {
         assertThat(body().get("text").get("format").get("name").asText()).isEqualTo("concept_merge");
         assertThat(body().get("text").get("format").get("strict").asBoolean()).isTrue();
         assertThat(body().get("max_output_tokens").asInt()).isEqualTo(777);
+    }
+
+    @Test
+    void 구조화_호출의_스팬_이름은_스키마_이름과_모델이다() {
+        // given — 단계들(route·concept·generate·filter)이 모두 completeStructured 를 쓰므로 스키마 이름이 용도를 가른다
+        responseBody.set(completed("{\"groups\":[]}", 10, 20, 0));
+
+        // when
+        client().completeStructured("openai:gpt-6-luna", "sys", "usr", "knowledge_type", LlmSchemas.CONCEPT_MERGE_SCHEMA, 777);
+
+        // then
+        assertThat(span().getName()).isEqualTo("knowledge_type gpt-6-luna");
+    }
+
+    @Test
+    void 스키마_이름이_없는_호출의_스팬_이름은_호출_종류와_모델이다() {
+        // given
+        responseBody.set(completed("요약문", 3, 4, 0));
+
+        // when
+        client().summarize("openai:gpt-6-luna", "sys", "usr", 100);
+
+        // then
+        assertThat(span().getName()).isEqualTo("summarize gpt-6-luna");
     }
 
     @Test

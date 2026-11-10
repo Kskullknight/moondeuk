@@ -432,7 +432,9 @@ class OpenRouterOpenAIClientTest {
 
             // then
             SpanData span = span();
-            assertThat(span.getName()).isEqualTo("chat openai/gpt-6-luna");
+            // 스팬 이름은 "<용도(응답 스키마 이름, 없으면 호출 종류)> <모델>" — 한 단계 안의 여러 호출(분류·개념 추출 등)이 관측 화면 트리에서 구분되게
+            assertThat(span.getName()).isEqualTo("quizzes openai/gpt-6-luna");
+            assertThat(str(span, "gen_ai.operation.name")).isEqualTo("chat");
             assertThat(str(span, "gen_ai.system")).isEqualTo("openrouter");
             assertThat(str(span, "gen_ai.request.model")).isEqualTo("openai/gpt-6-luna");
             assertThat(lng(span, "gen_ai.usage.input_tokens")).isEqualTo(85L);
@@ -551,6 +553,18 @@ class OpenRouterOpenAIClientTest {
             assertThat(json).isEqualTo("{\"groups\":[]}");
             assertThat(body().at("/text/format/name").asText()).isEqualTo("concept_merge");
             assertThat(body().get("max_output_tokens").asInt()).isEqualTo(777);
+        }
+
+        @Test
+        void 구조화_호출의_스팬_이름은_스키마_이름과_모델이다() {
+            // given — 단계들(route·concept·generate·filter)이 모두 completeStructured 를 쓰므로 스키마 이름이 용도를 가른다
+            responseBody.set(completed("{\"groups\":[]}", 10, 20, 0));
+
+            // when
+            client().completeStructured(LUNA, "sys", "usr", "knowledge_type", LlmSchemas.CONCEPT_MERGE_SCHEMA, 777);
+
+            // then
+            assertThat(span().getName()).isEqualTo("knowledge_type openai/gpt-6-luna");
         }
 
         @Test
