@@ -9,6 +9,7 @@ import io.opentelemetry.api.trace.TraceState;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
+import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.infrastructure.ai.LlmFileTrace;
 import kr.moondeuk.api.review.generation.infrastructure.ai.PinnedSpanIds;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
@@ -38,6 +39,7 @@ import java.util.function.Supplier;
  * 합성 부모는 파일의 첫 단계(prepare-file) 메시지를 받자마자, 작업 전에 같은 id 의 루트 스팬 quiz_generation.file 로 열고 바로 닫아
  * export 한다(DEV-704) — 그래야 Langfuse 에서 단계 스팬들이 평평하지 않고 루트 아래에 놓인다. 파일 완료 때 내면 중간에 죽은 파일은
  * 루트가 영영 없으므로 시작에 낸다(루트 막대가 짧은 대신 파일 전체 시간은 트레이스 latency 로 본다). 재전달마다 다시 내도 같은 id 다.
+ * 루트에는 파일의 LLM 입력 토큰 수도 싣는다(DEV-710) — 파일 조회가 필요한 값이라 메시지마다가 아니라 이때 한 번만 읽는다.
  *
  * 루트와 메시지 스팬 사이에는 단계 묶음 스팬 stage.<단계> 를 둔다(DEV-704) — 전사 창 수십 개·개념·생성이 한 줄로 섞이지 않고 단계끼리
  * 모이게. span id 를 (jobId, fileId, 단계) 에서 결정론적으로 만들어, 메시지마다 같은 id 로 열고 바로 닫아 export 하고 그 아래에
@@ -72,10 +74,12 @@ public class QueueFileTrace {
 
     private final Tracer tracer;
     private final QuizGenerationJobRepository jobs;
+    private final ContentRepository contents;
 
-    public QueueFileTrace(Tracer tracer, QuizGenerationJobRepository jobs) {
+    public QueueFileTrace(Tracer tracer, QuizGenerationJobRepository jobs, ContentRepository contents) {
         this.tracer = tracer;
         this.jobs = jobs;
+        this.contents = contents;
     }
 
     public void inFileTrace(String queue, TaskEnvelope envelope, Runnable work) {
@@ -126,7 +130,20 @@ public class QueueFileTrace {
         SpanBuilder builder = tracer.spanBuilder(ROOT_SPAN_NAME);
         Span root = PinnedSpanIds.startRoot(builder, traceId, rootSpanId);
         tagTrace(root, message, memberId);
+        tagLlmInputTokens(root, message.fileId());
         root.end();
+    }
+
+    // 파일에 저장된 LLM 입력 토큰 수(업로드 때 측정) — 기존 경로의 LlmFileTrace.tagLlmInputTokens 와 같은 키다(DEV-710).
+    // 트레이스 메타데이터는 어느 스팬에 실어도 트레이스에 합쳐지므로, 메시지마다 파일을 읽지 않고 루트를 낼 때 한 번만 읽는다.
+    // 측정 전이거나 내용이 바뀌어 비었으면 남기지 않는다
+    private void tagLlmInputTokens(Span root, String fileId) {
+        if (fileId == null) {
+            return;
+        }
+        contents.findById(fileId)
+                .map(content -> content.getLlmInputTokens())
+                .ifPresent(tokens -> root.setAttribute(TRACE_METADATA + "llm_input_tokens", tokens.longValue()));
     }
 
     // 단계의 첫 메시지 시각 ~ 지금 으로 열고 바로 닫는다 — 작업 전에도 내므로 프로세스가 중간에 죽어도 묶음은 이미 나가 있다
