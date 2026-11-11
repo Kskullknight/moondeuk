@@ -19,6 +19,7 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 
 import java.util.concurrent.atomic.AtomicReference;
 
+import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.InMemoryTaskQueue;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
@@ -29,7 +30,8 @@ import kr.moondeuk.api.shared.infrastructure.queue.UnsupportedTaskException;
 class GenerationQueueRegistrarTest {
 
     private static QueueFileTrace noopFileTrace() {
-        return new QueueFileTrace(OpenTelemetry.noop().getTracer("test"), mock(QuizGenerationJobRepository.class));
+        return new QueueFileTrace(OpenTelemetry.noop().getTracer("test"), mock(QuizGenerationJobRepository.class),
+                mock(ContentRepository.class));
     }
 
     @Test
@@ -103,7 +105,7 @@ class GenerationQueueRegistrarTest {
         InMemorySpanExporter exporter = InMemorySpanExporter.create();
         QueueFileTrace fileTrace = new QueueFileTrace(
                 SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build().get("test"),
-                mock(QuizGenerationJobRepository.class));
+                mock(QuizGenerationJobRepository.class), mock(ContentRepository.class));
         InMemoryTaskQueue queue = InMemoryTaskQueue.manual();
         GenerateWorker generate = mock(GenerateWorker.class);
         AtomicReference<String> traceIdSeenByWorker = new AtomicReference<>();
