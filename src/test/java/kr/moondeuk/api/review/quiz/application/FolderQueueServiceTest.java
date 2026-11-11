@@ -17,6 +17,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.Collection;
+import kr.moondeuk.api.review.quiz.application.dto.FolderCycleProgress;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -26,7 +29,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class FolderQueueServiceTest {
 
     final InMemoryFolderRepository folders = new InMemoryFolderRepository();
-    final FolderQueueService service = new FolderQueueService(folders);
+    final FakeCycleProgressReader progress = new FakeCycleProgressReader();
+    final FolderQueueService service = new FolderQueueService(folders, progress);
 
     @Nested
     class 내_폴더 {
@@ -68,6 +72,33 @@ class FolderQueueServiceTest {
                 assertThat(quiz.sourceFileId()).isEqualTo("file-1");   // 회독 순환 큐 파일 그룹핑 키 (DEV-649)
                 assertThat(quiz.example()).isFalse();
             });
+        }
+
+        @Test
+        void 이번_회독에_푼_퀴즈만_solvedInCycle_true() {
+            // given — 리더가 "이번 회독에 푼 퀴즈 id" 를 준다(판정 규칙은 리포트 모듈 몫)
+            QuizFolder folder = folders.save(folderOf("member-1", "q0", "q1", "q2"));
+            String solvedId = folder.getQuizzes().get(1).getId();
+            progress.solved.put(folder.getId(), Set.of(solvedId));
+
+            // when
+            List<FolderQueueQuiz> queue = service.queue("member-1", folder.getId());
+
+            // then
+            assertThat(queue).filteredOn(FolderQueueQuiz::solvedInCycle)
+                    .extracting(FolderQueueQuiz::quizId).containsExactly(solvedId);
+        }
+
+        @Test
+        void 풀이_기록이_없으면_전부_false() {
+            // given
+            QuizFolder folder = folders.save(folderOf("member-1", "q0", "q1"));
+
+            // when
+            List<FolderQueueQuiz> queue = service.queue("member-1", folder.getId());
+
+            // then
+            assertThat(queue).extracting(FolderQueueQuiz::solvedInCycle).containsOnly(false);
         }
 
         @Test
@@ -125,6 +156,21 @@ class FolderQueueServiceTest {
                 .map(q -> new QuizCommand(q, "a-" + q, List.of("a-" + q, "b-" + q, "c-" + q, "d-" + q)))
                 .toList();
         return QuizFolder.create(memberId, SourceType.FILE, "file-1", "폴더", commands).folder();
+    }
+
+    static class FakeCycleProgressReader implements FolderCycleProgressReader {
+
+        final Map<String, Set<String>> solved = new HashMap<>();
+
+        @Override
+        public Map<String, FolderCycleProgress> progressOf(Collection<String> folderIds) {
+            return Map.of();
+        }
+
+        @Override
+        public Set<String> solvedQuizIdsInCycle(String folderId) {
+            return solved.getOrDefault(folderId, Set.of());
+        }
     }
 
     // 실제 저장소처럼 소프트 삭제 폴더는 findById 에서 빠진다(여기선 저장하지 않는 것으로 표현).
