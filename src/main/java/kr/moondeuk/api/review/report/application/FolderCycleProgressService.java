@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -46,5 +47,19 @@ public class FolderCycleProgressService implements FolderCycleProgressReader {
                     .count();
             return new FolderCycleProgress(cycle.cycleNo(), solvedCount, lastSolvedAtByFolder.get(folderId));
         }));
+    }
+
+    // 폴더 큐의 solvedInCycle — 분자(cycleSolvedCount)를 세던 퀴즈 집합을 그대로 낸다. 클라가 로컬 회독 진행을
+    // 잃어도(로그아웃·재설치·기기 교차) 서버 기록으로 이어풀기를 복원하기 위한 것.
+    @Override
+    public Set<String> solvedQuizIdsInCycle(String folderId) {
+        List<String> folderIds = List.of(folderId);
+        FolderReport.CurrentCycle cycle = FolderReport.currentCycle(
+                folderReportRepository.findAllByFolderIdIn(folderIds),
+                reader.regeneratedAtByFolder(folderIds).get(folderId));
+        return reader.lastCycleSolvesByQuiz(folderIds).stream()
+                .filter(solve -> solve.lastSolvedAt().isAfter(cycle.windowFrom()))
+                .map(LastCycleSolve::quizId)
+                .collect(Collectors.toSet());
     }
 }
