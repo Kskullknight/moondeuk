@@ -838,6 +838,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 | quizzes[].sourceType | `SourceType` \| null | 생성 원본 소스 타입. 출처 미기록 퀴즈면 `null` |
 | quizzes[].example | boolean | 예시 폴더의 퀴즈 여부 |
 | quizzes[].choices | string[] | 객관식 보기(저장 순서) |
+| quizzes[].solvedInCycle | boolean | **이번 회독에 1회 이상 풀었는가** — 폴더 목록 `cycleSolvedCount` 와 같은 창(직전 회독 완료·재생성 이후)·같은 기준(회독 풀이 `attempt` 만, 구채점 제외). 클라는 로컬 회독 진행(기기 메모 — 로그아웃·재설치·기기 교차로 유실)을 이 값과 **합집합**으로 시드해 이어풀기를 복원한다. `true` 인 퀴즈 수 = `cycleSolvedCount` |
 
 `today`·`practice` 응답과 달리 **`dueAt`·`gradedCount` 가 없다** — FSRS 를 쓰지 않고 항상 객관식으로 출제하는 큐이기 때문이다.
 
@@ -845,7 +846,7 @@ S3에 올린 파일의 존재를 검증하고 콘텐츠를 생성(DB 확정)한�
 ```json
 {
   "quizzes": [
-    { "quizId": "quiz-1", "question": "FSRS의 S는?", "answer": "Stability", "sourceFileId": "file-1", "sourceName": "운영체제 3장", "sourceType": "NOTION", "example": false, "choices": ["Stability", "Retrievability", "Difficulty", "Interval"] }
+    { "quizId": "quiz-1", "question": "FSRS의 S는?", "answer": "Stability", "sourceFileId": "file-1", "sourceName": "운영체제 3장", "sourceType": "NOTION", "example": false, "choices": ["Stability", "Retrievability", "Difficulty", "Interval"], "solvedInCycle": false }
   ]
 }
 ```
