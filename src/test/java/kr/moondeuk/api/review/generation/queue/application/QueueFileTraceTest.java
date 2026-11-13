@@ -7,6 +7,8 @@ import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import kr.moondeuk.api.content.domain.Content;
+import kr.moondeuk.api.content.repository.ContentRepository;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.infrastructure.ai.PinnedSpanIds;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
@@ -19,7 +21,10 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 // 큐 파이프라인(DEV-694)에서 파일 하나의 메시지들이 서로 다른 워커·스레드·태스크에서 처리돼도 Langfuse 트레이스 하나로 모이게 한다(DEV-703).
@@ -36,7 +41,8 @@ class QueueFileTraceTest {
             .build()
             .get("test");
     private final QuizGenerationJobRepository jobs = mock(QuizGenerationJobRepository.class);
-    private final QueueFileTrace fileTrace = new QueueFileTrace(tracer, jobs);
+    private final ContentRepository contents = mock(ContentRepository.class);
+    private final QueueFileTrace fileTrace = new QueueFileTrace(tracer, jobs, contents);
 
     private static TaskEnvelope envelope(String queue, String jobId, String fileId, String unitId, int receiveCount) {
         return new TaskEnvelope(queue, "msg-" + queue, new QueueMessage(jobId, fileId, unitId).toJson(), receiveCount);
@@ -70,6 +76,12 @@ class QueueFileTraceTest {
         QuizGenerationJob job = mock(QuizGenerationJob.class);
         when(job.getMemberId()).thenReturn(memberId);
         when(jobs.findById(JOB)).thenReturn(Optional.of(job));
+    }
+
+    private void fileOf(Integer llmInputTokens) {
+        Content content = mock(Content.class);
+        when(content.getLlmInputTokens()).thenReturn(llmInputTokens);
+        when(contents.findById(FILE)).thenReturn(Optional.of(content));
     }
 
     @Nested
@@ -205,6 +217,48 @@ class QueueFileTraceTest {
             assertThat(attr(root, "langfuse.session.id")).isEqualTo(JOB);
             assertThat(attr(root, "langfuse.user.id")).isEqualTo("member-1");
             assertThat(attr(root, "langfuse.trace.metadata.file_id")).isEqualTo(FILE);
+        }
+
+        // 기존 경로(LlmFileTrace.tagLlmInputTokens, DEV-606)처럼 트레이스를 문서 크기로 거르고 정렬할 수 있게 한다 (DEV-710)
+        @Test
+        void 루트_스팬에_파일에_저장된_LLM_입력_토큰_수를_싣는다() {
+            // given
+            jobOf("member-1");
+            fileOf(48_210);
+
+            // when
+            fileTrace.inFileTrace(GenerationQueues.PREPARE_FILE, envelope(GenerationQueues.PREPARE_FILE, JOB, FILE, null, 1), () -> { });
+
+            // then
+            SpanData root = span(QueueFileTrace.ROOT_SPAN_NAME);
+            assertThat(root.getAttributes().get(AttributeKey.longKey("langfuse.trace.metadata.llm_input_tokens")))
+                    .isEqualTo(48_210L);
+        }
+
+        @Test
+        void 저장된_토큰_수가_없으면_토큰_수_태그를_남기지_않는다() {
+            // given — 측정 전이거나 내용이 바뀌어 비어 있는 파일
+            jobOf("member-1");
+            fileOf(null);
+
+            // when
+            fileTrace.inFileTrace(GenerationQueues.PREPARE_FILE, envelope(GenerationQueues.PREPARE_FILE, JOB, FILE, null, 1), () -> { });
+
+            // then
+            SpanData root = span(QueueFileTrace.ROOT_SPAN_NAME);
+            assertThat(root.getAttributes().get(AttributeKey.longKey("langfuse.trace.metadata.llm_input_tokens"))).isNull();
+        }
+
+        @Test
+        void 다른_큐_메시지는_파일을_조회하지_않는다() {
+            // given — 메시지마다 파일을 읽으면 전사 창·묶음 수만큼 조회가 늘어난다
+            jobOf("member-1");
+
+            // when
+            fileTrace.inFileTrace(GenerationQueues.GENERATE, envelope(GenerationQueues.GENERATE, JOB, FILE, "b-1", 1), () -> { });
+
+            // then
+            verify(contents, never()).findById(any());
         }
 
         @Test
