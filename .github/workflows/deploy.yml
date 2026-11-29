@@ -1,6 +1,6 @@
 # ECS 배포 파이프라인 — Jenkins(moondeuk-infra/jenkins/Jenkinsfile*)를 대체한다.
 #
-# 잡 구성: build(빌드·테스트 + prod 배포) 와 deploy-dev(develop 푸시에서만, 파이 러너).
+# 잡 구성: 단일 잡(build). 빌드와 배포를 한 러너에서 이어서 수행한다.
 #   변경 감지 : 문서·팀 공유 문서·로컬 docker 구성처럼 산출물과 무관한 파일만 바뀐 커밋은 첫 단계의
 #              변경 감지(dorny/paths-filter)가 걸러내어 컴파일·테스트·배포를 모두 건너뛴다. 워크플로는 뜨되
 #              수십 초 만에 성공으로 끝나므로 체크가 Pending으로 남지 않고, 건너뛴 사실을 run summary·
@@ -8,21 +8,21 @@
 #              한 곳에만 두고, 어떤 파일 때문에 건너뛰었는지 보여 주기 위해서다.)
 #   빌드     : 모든 PR과 develop/main 푸시, workflow_dispatch에서 실행. gradlew build(컴파일·테스트·bootJar).
 #              AWS를 건드리지 않아 어느 브랜치에서든 안전하게 돈다.
-#   배포     : develop/main 푸시에서만.
+#   배포     : develop/main 푸시에서만. 같은 러너의 build/libs jar 를 쓴다.
 #              main    → moondeuk-prod: 본인 계정(222222222222) 단일 서버(EC2 t4g.small, arm64).
-#                        build 잡이 이어서 한다 — 같은 러너의 build/libs jar로 런타임 이미지를 만들어 ECR push 후
-#                        SSM 으로 서버의 deploy.sh 를 실행한다 (2026-11-28 계정 이전).
-#                        deploy.sh 가 한 서버 안에서 blue/green 자리를 바꿔 무중단으로 교체한다.
+#                        런타임 이미지를 만들어 ECR push 후 SSM 으로 서버의 deploy.sh 를 실행한다 (2026-11-28 계정 이전).
 #              develop → dev: 집의 라즈베리파이(devlab)에서 돈다 (2026-11-29, 구 계정 종료).
-#                        deploy-dev 잡이 파이의 self-hosted 러너에서 jar 를 다시 만들고(테스트는 build 잡이 이미 통과)
-#                        이미지를 빌드해 같은 blue/green 방식으로 교체한다 (moondeuk-infra ops/pi-dev).
+#                        jar 와 Dockerfile.runtime 을 SSH 로 파이에 보내면 파이가 이미지를 만들어 배포한다
+#                        (기반 레이어가 캐시돼 있어 수 초. 저장소(ECR)를 거치지 않는다). moondeuk-infra ops/pi-dev.
+#              두 환경 모두 서버의 deploy.sh 가 blue/green 자리를 바꿔 무중단으로 교체한다.
 #
 # 왜 잡을 나누지 않는가 — 잡을 나누면 jar를 GitHub 아티팩트로 넘겨야 하는데, 150MB jar는 Free 플랜의
 # 스토리지 예산(500MB·월 = 372 GB·h)을 며칠 만에 소진하고, 한도를 넘으면 upload-artifact 자체가
 # 거부되어 배포가 멈춘다 (DEV-458: 8·9월 연속 발생). 한 잡에서 이어 돌리면 아티팩트를 아예 쓰지 않는다.
-# 대신 prod 배포 단계만 재실행할 수는 없다 — "Re-run failed jobs"는 빌드부터 다시 돈다(캐시 덕에 수 분).
-# deploy-dev 도 같은 이유로 아티팩트를 받지 않고 파이에서 bootJar 를 다시 만든다(파이의 gradle 캐시로 수 분).
+# 대신 배포 단계만 재실행할 수는 없다 — "Re-run failed jobs"는 빌드부터 다시 돈다(캐시 덕에 수 분).
 #
+# 자격(dev): 레포 시크릿 DEV_DEPLOY_SSH_KEY — 파이의 배포 전용 계정(ghdeploy) 키. 그 키로는 "deploy <태그>" 만 실행되고
+# 셸·포트 전달은 막혀 있다(authorized_keys 강제 명령). 호스트 키는 DEV_DEPLOY_KNOWN_HOSTS 로 고정한다.
 # 자격(prod): GitHub OIDC → moondeuk-github-deploy-prod 롤 assume. 액세스 키 없음.
 # 롤 신뢰 정책이 브랜치까지 고정돼 있어 다른 브랜치·PR·포크에서는 assume 자체가 거부된다.
 # (롤 생성: moondeuk-infra/iam/create-moondeuk-github-oidc-roles.sh)
@@ -57,8 +57,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45   # 빌드(~6분) + 배포 대기(최대 15분) + 여유
-    outputs:
-      deploy_dev: ${{ steps.decide.outputs.deploy_dev }}
     steps:
       - uses: actions/checkout@v4
 
@@ -91,7 +89,7 @@ jobs:
 
       # needed : 빌드할 것인가. workflow_dispatch는 비교할 변경이 없으므로 항상 빌드한다.
       # deploy : prod 에 배포할 것인가. 빌드가 필요한 main 푸시에서만 true — 아래 배포 단계들이 이 값 하나로 게이트된다.
-      # deploy_dev : dev 에 배포할 것인가. 빌드가 필요한 develop 푸시에서만 true — deploy-dev 잡이 이 값을 본다.
+      # deploy_dev : dev 에 배포할 것인가. 빌드가 필요한 develop 푸시에서만 true.
       - name: Decide
         id: decide
         run: |
@@ -176,7 +174,7 @@ jobs:
         id: env
         if: steps.decide.outputs.deploy == 'true'
         run: |
-          # prod 는 본인 계정 단일 서버(arm64). dev 는 deploy-dev 잡(파이)이 한다.
+          # prod 는 본인 계정 단일 서버(arm64). dev 는 아래 "Deploy (dev — 파이)" 단계가 따로 한다.
           case "${{ github.ref_name }}" in
             main)    ENV=prod; ACCOUNT=222222222222; PLATFORM=linux/arm64
                      SMOKE_URL=https://api.moondeuk.kr/actuator/health ;;
@@ -267,53 +265,39 @@ jobs:
           fi
           echo "배포 완료: $TAG"
 
+      # --- 배포 (dev — 파이, SSH) --------------------------------------------------
+      # jar 와 Dockerfile.runtime 을 tar 로 묶어 파이의 배포 전용 계정에 보낸다. 파이가 받아서 이미지 빌드 →
+      # 쉬는 자리(blue/green)에 기동 → healthy 대기(최대 5분) → Caddy 전환 → 기존 자리 종료까지 하고 그 출력이 여기 찍힌다.
+      # healthy 가 못 되면 전환하지 않고 0 이 아닌 코드로 끝난다(기존 버전이 계속 서비스).
+      # 파이가 꺼져 있거나 집 인터넷이 끊겨 있으면 접속 단계에서 실패한다 — prod 배포(main)와는 무관하다.
+      - name: Deploy (dev — 파이)
+        if: steps.decide.outputs.deploy_dev == 'true'
+        env:
+          SSH_KEY: ${{ secrets.DEV_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEV_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          TAG=$(git rev-parse --short=8 HEAD)
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/dev_deploy && chmod 600 ~/.ssh/dev_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/dev_known_hosts
+          ls -l build/libs/
+          tar cf - Dockerfile.runtime Dockerfile.runtime.dockerignore build/libs/*.jar \
+            | ssh -i ~/.ssh/dev_deploy -p 17022 -o IdentitiesOnly=yes -o BatchMode=yes \
+                  -o UserKnownHostsFile="$HOME/.ssh/dev_known_hosts" -o StrictHostKeyChecking=yes \
+                  -o ConnectTimeout=20 -o ServerAliveInterval=30 \
+                  deploy@deploy-host.example.com "deploy $TAG"
+          rm -f ~/.ssh/dev_deploy
+          echo "배포 완료: $TAG"
+
       # --- 스모크 ------------------------------------------------------------------
       # 전환 직후 일시적 실패만 흡수하는 짧은 재시도. 기동 직후 죽는 태스크는 위 단계가 이미 걸러냈다.
       - name: Smoke test
-        if: steps.decide.outputs.deploy == 'true'
+        if: steps.decide.outputs.deploy == 'true' || steps.decide.outputs.deploy_dev == 'true'
+        env:
+          SMOKE_URL: ${{ steps.decide.outputs.deploy_dev == 'true' && 'https://api-dev.moondeuk.kr/actuator/health' || steps.env.outputs.smoke_url }}
         run: |
           for i in 1 2 3; do
-            if curl -sf -m 10 "${{ steps.env.outputs.smoke_url }}" | grep -q '"status":"UP"'; then
-              echo "Smoke test OK"; exit 0
-            fi
-            [ "$i" -lt 3 ] && sleep 2
-          done
-          echo "::error::Smoke test FAILED"; exit 1
-
-  # --- dev 배포 (develop 푸시만) — 파이(devlab) self-hosted 러너 ---------------------------
-  # 러너 계정(ghrunner)은 docker·sudo 권한이 없고 /usr/local/sbin/moondeuk-dev-deploy 하나만 sudo 로 부를 수 있다.
-  # 그 스크립트가 이미지 빌드(Dockerfile.runtime, 파이가 arm64 라 에뮬레이션 없음)와 무중단 교체를 한다:
-  # 쉬는 자리(blue/green)에 기동 → healthy 대기(최대 5분) → Caddy 전환 → 기존 자리 종료. healthy 가 못 되면
-  # 전환하지 않고 실패로 끝난다(기존 버전이 계속 서비스). 환경변수·시크릿은 파이의 ~/moondeuk-dev 에 있다.
-  # 파이가 꺼져 있으면 이 잡은 러너를 기다리며 대기한다 — prod 배포(main)와는 무관하다.
-  deploy-dev:
-    needs: build
-    if: needs.build.outputs.deploy_dev == 'true'
-    runs-on: [self-hosted, devlab]
-    timeout-minutes: 30   # bootJar(~5분) + 이미지 빌드 + healthy 대기(최대 5분) + 기존 자리 종료(최대 2분)
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-
-      # 테스트는 build 잡이 같은 커밋으로 이미 통과했다 — 여기서는 jar 만 만든다.
-      - name: Build jar
-        run: |
-          ./gradlew --no-daemon bootJar -x test
-          ls -l build/libs/
-
-      - name: Deploy (dev — 파이)
-        run: |
-          TAG=$(git rev-parse --short=8 HEAD)
-          sudo /usr/local/sbin/moondeuk-dev-deploy "$TAG" "$GITHUB_WORKSPACE"
-
-      - name: Smoke test
-        run: |
-          for i in 1 2 3; do
-            if curl -sf -m 10 https://api-dev.moondeuk.kr/actuator/health | grep -q '"status":"UP"'; then
+            if curl -sf -m 10 "$SMOKE_URL" | grep -q '"status":"UP"'; then
               echo "Smoke test OK"; exit 0
             fi
             [ "$i" -lt 3 ] && sleep 2
