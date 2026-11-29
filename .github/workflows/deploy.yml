@@ -8,18 +8,22 @@
 #              한 곳에만 두고, 어떤 파일 때문에 건너뛰었는지 보여 주기 위해서다.)
 #   빌드     : 모든 PR과 develop/main 푸시, workflow_dispatch에서 실행. gradlew build(컴파일·테스트·bootJar).
 #              AWS를 건드리지 않아 어느 브랜치에서든 안전하게 돈다.
-#   배포     : develop/main 푸시에서만. 같은 러너의 build/libs jar로 런타임 이미지를 만들어 ECR push →
-#              ECS 네이티브 블루/그린. develop → moondeuk-dev, main → moondeuk-prod.
+#   배포     : develop/main 푸시에서만. 같은 러너의 build/libs jar 를 쓴다.
+#              main    → moondeuk-prod: 본인 계정(222222222222) 단일 서버(EC2 t4g.small, arm64).
+#                        런타임 이미지를 만들어 ECR push 후 SSM 으로 서버의 deploy.sh 를 실행한다 (2026-11-28 계정 이전).
+#              develop → dev: 집의 라즈베리파이(devlab)에서 돈다 (2026-11-29, 구 계정 종료).
+#                        jar 와 Dockerfile.runtime 을 SSH 로 파이에 보내면 파이가 이미지를 만들어 배포한다
+#                        (기반 레이어가 캐시돼 있어 수 초. 저장소(ECR)를 거치지 않는다). moondeuk-infra ops/pi-dev.
+#              두 환경 모두 서버의 deploy.sh 가 blue/green 자리를 바꿔 무중단으로 교체한다.
 #
 # 왜 잡을 나누지 않는가 — 잡을 나누면 jar를 GitHub 아티팩트로 넘겨야 하는데, 150MB jar는 Free 플랜의
 # 스토리지 예산(500MB·월 = 372 GB·h)을 며칠 만에 소진하고, 한도를 넘으면 upload-artifact 자체가
 # 거부되어 배포가 멈춘다 (DEV-458: 8·9월 연속 발생). 한 잡에서 이어 돌리면 아티팩트를 아예 쓰지 않는다.
 # 대신 배포 단계만 재실행할 수는 없다 — "Re-run failed jobs"는 빌드부터 다시 돈다(캐시 덕에 수 분).
 #
-# 배포 단계는 prod Jenkinsfile의 "트래픽 전환까지 대기" 방식을 두 환경에 공통 적용한다
-# (dev는 bake 0분이라 BAKE_TIME 없이 바로 SUCCESSFUL).
-#
-# 자격: GitHub OIDC → moondeuk-github-deploy-{dev,prod} 롤 assume. 액세스 키 없음.
+# 자격(dev): 레포 시크릿 DEV_DEPLOY_SSH_KEY — 파이의 배포 전용 계정(ghdeploy) 키. 그 키로는 "deploy <태그>" 만 실행되고
+# 셸·포트 전달은 막혀 있다(authorized_keys 강제 명령). 호스트 키는 DEV_DEPLOY_KNOWN_HOSTS 로 고정한다.
+# 자격(prod): GitHub OIDC → moondeuk-github-deploy-prod 롤 assume. 액세스 키 없음.
 # 롤 신뢰 정책이 브랜치까지 고정돼 있어 다른 브랜치·PR·포크에서는 assume 자체가 거부된다.
 # (롤 생성: moondeuk-infra/iam/create-moondeuk-github-oidc-roles.sh)
 name: deploy
@@ -44,7 +48,10 @@ concurrency:
 
 env:
   AWS_REGION: ap-northeast-2
-  ECR_REGISTRY: 111111111111.dkr.ecr.ap-northeast-2.amazonaws.com
+  # prod 단일 서버 (moondeuk-infra envs/prod-ec2 의 terraform output: instance_id · config_bucket).
+  # 배포 롤은 이 인스턴스에만 ssm:SendCommand 할 수 있다 — 서버를 새로 만들면 여기도 바꿀 것.
+  PROD_INSTANCE_ID: i-0d48d9a97ceccbf39
+  PROD_CONFIG_BUCKET: moondeuk-prod-config-222222222222
 
 jobs:
   build:
@@ -81,7 +88,8 @@ jobs:
               - '**'
 
       # needed : 빌드할 것인가. workflow_dispatch는 비교할 변경이 없으므로 항상 빌드한다.
-      # deploy : 배포할 것인가. 빌드가 필요한 develop/main 푸시에서만 true — 아래 배포 단계들이 이 값 하나로 게이트된다.
+      # deploy : prod 에 배포할 것인가. 빌드가 필요한 main 푸시에서만 true — 아래 배포 단계들이 이 값 하나로 게이트된다.
+      # deploy_dev : dev 에 배포할 것인가. 빌드가 필요한 develop 푸시에서만 true.
       - name: Decide
         id: decide
         run: |
@@ -91,12 +99,17 @@ jobs:
             NEEDED=false
           fi
           DEPLOY=false
+          DEPLOY_DEV=false
           if [ "$NEEDED" = "true" ] && [ "${{ github.event_name }}" = "push" ]; then
-            case "${{ github.ref_name }}" in develop|main) DEPLOY=true ;; esac
+            case "${{ github.ref_name }}" in
+              main)    DEPLOY=true ;;
+              develop) DEPLOY_DEV=true ;;
+            esac
           fi
           echo "needed=$NEEDED" >> "$GITHUB_OUTPUT"
           echo "deploy=$DEPLOY" >> "$GITHUB_OUTPUT"
-          echo "needed=$NEEDED deploy=$DEPLOY"
+          echo "deploy_dev=$DEPLOY_DEV" >> "$GITHUB_OUTPUT"
+          echo "needed=$NEEDED deploy=$DEPLOY deploy_dev=$DEPLOY_DEV"
 
       # 건너뛴 사실을 세 곳에 남긴다: 체크 화면 annotation, run summary, (PR이면) 코멘트.
       - name: Report skip
@@ -154,16 +167,17 @@ jobs:
         if: steps.decide.outputs.needed == 'true'
         run: ./gradlew --no-daemon build
 
-      # --- 배포 (develop/main 푸시만) -------------------------------------------
+      # --- prod 배포 (main 푸시만) ------------------------------------------------
       # 여기부터는 전부 steps.decide.outputs.deploy 로 게이트. jar는 위 Build & Test가 남긴 build/libs를 그대로 쓴다.
 
       - name: Resolve environment
         id: env
         if: steps.decide.outputs.deploy == 'true'
         run: |
+          # prod 는 본인 계정 단일 서버(arm64). dev 는 아래 "Deploy (dev — 파이)" 단계가 따로 한다.
           case "${{ github.ref_name }}" in
-            develop) ENV=dev;  SMOKE_URL=https://api-dev.moondeuk.kr/actuator/health ;;
-            main)    ENV=prod; SMOKE_URL=https://api.moondeuk.kr/actuator/health ;;
+            main)    ENV=prod; ACCOUNT=222222222222; PLATFORM=linux/arm64
+                     SMOKE_URL=https://api.moondeuk.kr/actuator/health ;;
             *) echo "unsupported branch"; exit 1 ;;
           esac
           NAME="moondeuk-$ENV"
@@ -171,9 +185,10 @@ jobs:
           {
             echo "env=$ENV"
             echo "name=$NAME"
-            echo "role=arn:aws:iam::111111111111:role/moondeuk-github-deploy-$ENV"
+            echo "role=arn:aws:iam::$ACCOUNT:role/moondeuk-github-deploy-$ENV"
             echo "tag=$TAG"
-            echo "image=$ECR_REGISTRY/$NAME:$TAG"
+            echo "platform=$PLATFORM"
+            echo "image=$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/$NAME:$TAG"
             echo "smoke_url=$SMOKE_URL"
           } >> "$GITHUB_OUTPUT"
           ls -l build/libs/
@@ -188,92 +203,101 @@ jobs:
       - uses: aws-actions/amazon-ecr-login@v2
         if: steps.decide.outputs.deploy == 'true'
 
+      # 러너는 amd64 — arm64 이미지는 QEMU 에뮬레이션으로 만든다. Dockerfile.runtime 은 apt 설치와 jar 복사뿐이라
+      # 컴파일은 없지만, 패키지 설치가 에뮬레이션으로 돌아 amd64 빌드보다 몇 분 더 걸린다.
+      - uses: docker/setup-qemu-action@v3
+        if: steps.decide.outputs.deploy == 'true' && steps.env.outputs.platform == 'linux/arm64'
+        with:
+          platforms: arm64
+
+      # prod ECR 은 태그 불변(IMMUTABLE)이라 같은 커밋을 다시 돌리면 push 가 거부된다 —
+      # 이미 올라간 태그면 빌드·push 를 건너뛰고 배포만 다시 한다.
       - name: Docker build & push
         if: steps.decide.outputs.deploy == 'true'
-        run: |
-          DOCKER_BUILDKIT=1 docker build --platform linux/amd64 \
-            -f Dockerfile.runtime -t "${{ steps.env.outputs.image }}" .
-          docker push "${{ steps.env.outputs.image }}"
-
-      # --- 태스크 정의 ------------------------------------------------------------
-      # family 최신 ACTIVE 리비전을 템플릿으로 사용 → terraform apply로 바뀐 환경변수도 자동 반영.
-      # APP_VERSION은 sentry.release가 읽는 값 — 빌드 시점에만 확정되므로 여기서 주입(멱등).
-      - name: Register task definition
-        id: taskdef
-        if: steps.decide.outputs.deploy == 'true'
         env:
           NAME: ${{ steps.env.outputs.name }}
+          TAG: ${{ steps.env.outputs.tag }}
           IMAGE: ${{ steps.env.outputs.image }}
+          PLATFORM: ${{ steps.env.outputs.platform }}
+        run: |
+          FOUND=$(aws ecr batch-get-image --repository-name "$NAME" --image-ids imageTag="$TAG" \
+                    --query 'length(images)' --output text 2>/dev/null || echo 0)
+          if [ "$FOUND" = "1" ]; then
+            echo "이미 올라간 이미지 — 빌드 생략: $IMAGE"; exit 0
+          fi
+          DOCKER_BUILDKIT=1 docker build --platform "$PLATFORM" \
+            -f Dockerfile.runtime -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      # --- 배포 (prod — 단일 서버, SSM) ---------------------------------------------
+      # 서버에서 설정 버킷을 내려받고 deploy.sh <태그> 를 실행한다. deploy.sh 가 이미지 pull → 시크릿 주입 →
+      # 쉬는 자리(blue/green)에 새 컨테이너 기동 → healthy 대기(최대 5분) → Caddy 프록시 대상 전환 → 기존 자리 종료.
+      # 새 컨테이너가 healthy 가 되지 못하면 전환하지 않고 0 이 아닌 코드로 끝난다(기존 버전이 계속 서비스).
+      # 환경변수·시크릿 이름은 moondeuk-infra envs/prod-ec2 의 terraform apply 가 설정 버킷에 올린 값을 쓴다.
+      - name: Deploy (prod — SSM)
+        if: steps.decide.outputs.deploy == 'true' && steps.env.outputs.env == 'prod'
+        env:
           TAG: ${{ steps.env.outputs.tag }}
         run: |
-          aws ecs describe-task-definition --task-definition "$NAME" \
-              --query taskDefinition --output json \
-          | jq --arg IMAGE "$IMAGE" --arg TAG "$TAG" '
-              .containerDefinitions[0].image = $IMAGE
-              | .containerDefinitions[0].environment |=
-                  (map(select(.name != "APP_VERSION")) + [{name: "APP_VERSION", value: $TAG}])
-              | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
-                    .compatibilities, .registeredAt, .registeredBy)
-            ' > taskdef-new.json
-          ARN=$(aws ecs register-task-definition --cli-input-json file://taskdef-new.json \
-                  --query 'taskDefinition.taskDefinitionArn' --output text)
-          echo "arn=$ARN" >> "$GITHUB_OUTPUT"
-          echo "registered $ARN"
+          jq -n --arg cmd "aws s3 sync s3://$PROD_CONFIG_BUCKET/ /opt/moondeuk/ --only-show-errors && bash /opt/moondeuk/deploy.sh $TAG" \
+            '{commands: [$cmd], executionTimeout: ["900"]}' > ssm-params.json
+          CID=$(aws ssm send-command --instance-ids "$PROD_INSTANCE_ID" \
+                  --document-name AWS-RunShellScript --comment "deploy $TAG" \
+                  --parameters file://ssm-params.json \
+                  --query 'Command.CommandId' --output text)
+          echo "SSM 명령: $CID"
 
-      # --- 배포 (ECS 네이티브 블루/그린) --------------------------------------------
-      # update-service 하나로 ECS가 green 기동 → 리스너 전환 → bake → blue 종료를 오케스트레이션.
-      # 파이프라인은 "신버전이 트래픽 100%를 받는 상태"(BAKE_TIME 또는 SUCCESSFUL)까지만 기다린다.
-      # prod bake(5분) 중 알람 롤백은 ECS가 백그라운드에서 수행하고 deploy-notify Lambda가 Slack에 알린다.
-      # ROLLBACK_*/STOPPED는 즉시 실패 — circuit breaker 롤백을 성공으로 오판하지 않는다.
-      - name: Deploy
-        if: steps.decide.outputs.deploy == 'true'
-        env:
-          NAME: ${{ steps.env.outputs.name }}
-          TD_ARN: ${{ steps.taskdef.outputs.arn }}
-        run: |
-          latest_deployment() {
-            aws ecs list-service-deployments --cluster "$NAME" --service "$NAME" --max-results 1 \
-              --query 'serviceDeployments[0].serviceDeploymentArn' --output text
-          }
-          # update-service 직후엔 목록 최신 항목이 아직 이전 배포일 수 있다 — 이전 ARN을 기억해 두고 새 ARN을 기다린다.
-          PREV=$(latest_deployment)
-          aws ecs update-service --cluster "$NAME" --service "$NAME" --task-definition "$TD_ARN" \
-              --query 'service.serviceArn' --output text
-
-          DEP="$PREV"
-          for i in $(seq 1 12); do
-            DEP=$(latest_deployment)
-            [ "$DEP" != "$PREV" ] && [ "$DEP" != "None" ] && break
-            sleep 5
-          done
-          if [ "$DEP" = "$PREV" ] || [ "$DEP" = "None" ] || [ -z "$DEP" ]; then
-            echo "::error::새 배포가 60초 내 시작되지 않음"; exit 1
-          fi
-          echo "배포 추적: $DEP"
-
-          # 15초 × 60 = 최대 15분 (green 기동 ~2분 + 헬스체크 + 전환)
-          for i in $(seq 1 60); do
-            STATUS=$(aws ecs describe-service-deployments --service-deployment-arns "$DEP" \
-                       --query 'serviceDeployments[0].status' --output text)
+          # 10초 × 90 = 최대 15분 (pull ~1분 + healthy 대기 최대 5분 + 기존 자리 종료 최대 2분 + 메모리 대기 최대 10분은 드묾)
+          STATUS=Pending
+          for i in $(seq 1 90); do
+            sleep 10
+            STATUS=$(aws ssm get-command-invocation --command-id "$CID" --instance-id "$PROD_INSTANCE_ID" \
+                       --query 'Status' --output text 2>/dev/null || echo Pending)
             case "$STATUS" in
-              BAKE_TIME|SUCCESSFUL)
-                echo "트래픽 전환 완료 ($STATUS): $TD_ARN"; exit 0 ;;
-              ROLLBACK_*|STOPPED|STOP_REQUESTED)
-                REASON=$(aws ecs describe-service-deployments --service-deployment-arns "$DEP" \
-                           --query 'serviceDeployments[0].statusReason' --output text)
-                echo "::error::배포 실패 ($STATUS): $REASON"; exit 1 ;;
+              Pending|InProgress|Delayed) echo "대기 중 ($STATUS) $i/90" ;;
+              *) break ;;
             esac
-            echo "대기 중 ($STATUS) $i/60"; sleep 15
           done
-          echo "::error::15분 내 트래픽 전환이 완료되지 않음"; exit 1
+          aws ssm get-command-invocation --command-id "$CID" --instance-id "$PROD_INSTANCE_ID" \
+            --query '[StandardOutputContent, StandardErrorContent]' --output text | tail -n 40 || true
+          if [ "$STATUS" != "Success" ]; then
+            echo "::error::배포 실패 ($STATUS)"; exit 1
+          fi
+          echo "배포 완료: $TAG"
+
+      # --- 배포 (dev — 파이, SSH) --------------------------------------------------
+      # jar 와 Dockerfile.runtime 을 tar 로 묶어 파이의 배포 전용 계정에 보낸다. 파이가 받아서 이미지 빌드 →
+      # 쉬는 자리(blue/green)에 기동 → healthy 대기(최대 5분) → Caddy 전환 → 기존 자리 종료까지 하고 그 출력이 여기 찍힌다.
+      # healthy 가 못 되면 전환하지 않고 0 이 아닌 코드로 끝난다(기존 버전이 계속 서비스).
+      # 파이가 꺼져 있거나 집 인터넷이 끊겨 있으면 접속 단계에서 실패한다 — prod 배포(main)와는 무관하다.
+      - name: Deploy (dev — 파이)
+        if: steps.decide.outputs.deploy_dev == 'true'
+        env:
+          SSH_KEY: ${{ secrets.DEV_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEV_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          TAG=$(git rev-parse --short=8 HEAD)
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/dev_deploy && chmod 600 ~/.ssh/dev_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/dev_known_hosts
+          ls -l build/libs/
+          tar cf - Dockerfile.runtime Dockerfile.runtime.dockerignore build/libs/*.jar \
+            | ssh -i ~/.ssh/dev_deploy -p 17022 -o IdentitiesOnly=yes -o BatchMode=yes \
+                  -o UserKnownHostsFile="$HOME/.ssh/dev_known_hosts" -o StrictHostKeyChecking=yes \
+                  -o ConnectTimeout=20 -o ServerAliveInterval=30 \
+                  deploy@deploy-host.example.com "deploy $TAG"
+          rm -f ~/.ssh/dev_deploy
+          echo "배포 완료: $TAG"
 
       # --- 스모크 ------------------------------------------------------------------
       # 전환 직후 일시적 실패만 흡수하는 짧은 재시도. 기동 직후 죽는 태스크는 위 단계가 이미 걸러냈다.
       - name: Smoke test
-        if: steps.decide.outputs.deploy == 'true'
+        if: steps.decide.outputs.deploy == 'true' || steps.decide.outputs.deploy_dev == 'true'
+        env:
+          SMOKE_URL: ${{ steps.decide.outputs.deploy_dev == 'true' && 'https://api-dev.moondeuk.kr/actuator/health' || steps.env.outputs.smoke_url }}
         run: |
           for i in 1 2 3; do
-            if curl -sf -m 10 "${{ steps.env.outputs.smoke_url }}" | grep -q '"status":"UP"'; then
+            if curl -sf -m 10 "$SMOKE_URL" | grep -q '"status":"UP"'; then
               echo "Smoke test OK"; exit 0
             fi
             [ "$i" -lt 3 ] && sleep 2
