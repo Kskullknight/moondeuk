@@ -81,6 +81,20 @@ public class OpenRouterConfig {
                 .build();
     }
 
+    // 임베딩 전용 — 같은 풀·클라이언트를 쓰되 응답 타임아웃만 짧게 건다. 임베딩 묶음은 몇 초면 끝나는데 LLM 용 3분을 그대로 쓰면
+    // 응답이 멈춘 요청 하나가 임베딩 리미터 자리와 풀 연결을 3분 쥔다.
+    @Bean
+    public RestClient openRouterEmbeddingRestClient(
+            CloseableHttpClient openRouterHttpClient, OpenRouterProperties properties,
+            @Value("${app.ai.embedding.openrouter.read-timeout:PT30S}") Duration readTimeout) {
+        HttpComponentsClientHttpRequestFactory factory = new HttpComponentsClientHttpRequestFactory(openRouterHttpClient);
+        factory.setReadTimeout(readTimeout);
+        return RestClient.builder()
+                .baseUrl(properties.baseUrl())
+                .requestFactory(factory)
+                .build();
+    }
+
     private static Timeout timeout(Duration duration) {
         return Timeout.ofMilliseconds(duration.toMillis());
     }
