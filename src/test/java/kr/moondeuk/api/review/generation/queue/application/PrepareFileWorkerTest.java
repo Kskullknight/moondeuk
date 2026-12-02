@@ -69,12 +69,18 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
 
     @BeforeEach
     void setUp() {
+        when(jobRepository.findById("job-1")).thenReturn(Optional.of(job(true)));
+        worker = worker(0);
+        chunkings.insert(GenerationChunking.preparing("c-1", "job-1", "file-1"));
+    }
+
+    // inLine — 퀴즈 생성 작업마다 큐에 세워 둘 창 수. 0 이면 자르는 대로 전부 세운다
+    private PrepareFileWorker worker(int inLine) {
         QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
                 GenerationQueues.PREPARE_FILE, new QueueProperties.Spec("", 1, Duration.ofSeconds(600), 3)));
-        when(jobRepository.findById("job-1")).thenReturn(Optional.of(job(true)));
-        worker = new PrepareFileWorker(chunkings, windows, jobRepository, contents, sourceText, transcribeStage,
-                QueueTestSupport.settings(), fileCompletion, queue, properties, transactionManager);
-        chunkings.insert(GenerationChunking.preparing("c-1", "job-1", "file-1"));
+        return new PrepareFileWorker(chunkings, windows, jobRepository, contents, sourceText, transcribeStage,
+                QueueTestSupport.settings(), fileCompletion, queue, properties, transactionManager,
+                new TranscribeWindowReleaser(windows, queue, inLine));
     }
 
     private static QuizGenerationJob job(boolean running) {
@@ -139,6 +145,27 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
             assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).extracting(QueueMessage::fromJson)
                     .extracting(QueueMessage::unitId)
                     .containsExactly(rows.get(0).id(), rows.get(1).id());
+        }
+
+        @Test
+        void 큐에는_창_하나만_세우고_나머지는_창_행으로_차례를_기다린다() {
+            // given — 퀴즈 생성 작업마다 큐에 창 하나
+            contents.save(PDF);
+            when(sourceText.transcribes(any())).thenReturn(true);
+            slicing(W1, W2);
+
+            // when
+            worker(1).handle(envelope(1));
+
+            // then
+            List<GenerationWindow> rows = windows.findAllByFile("job-1", "file-1");
+            assertThat(rows).extracting(GenerationWindow::status)
+                    .containsExactly(GenerationWindow.Status.PENDING, GenerationWindow.Status.PENDING);
+            assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).extracting(QueueMessage::fromJson)
+                    .extracting(QueueMessage::unitId).containsExactly(rows.get(0).id());
+            assertThat(rows.get(0).publishedAt()).isNotNull();
+            assertThat(rows.get(1).publishedAt()).isNull();
+            assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
         }
 
         @Test

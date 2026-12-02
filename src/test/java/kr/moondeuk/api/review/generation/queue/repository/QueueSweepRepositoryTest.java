@@ -53,6 +53,7 @@ class QueueSweepRepositoryTest extends AbstractPersistenceTest {
             windows.insertAll(List.of(GenerationWindow.pending("w-old", "j", "f", 0, 1, 5, "k0"),
                     GenerationWindow.pending("w-older", "j", "f", 1, 6, 10, "k1"),
                     GenerationWindow.pending("w-new", "j", "f", 2, 11, 15, "k2")));
+            windows.release("j", 0);
             backdate("generation_window", "window_id", "w-old", NOW.minusSeconds(600));
             backdate("generation_window", "window_id", "w-older", NOW.minusSeconds(900));
 
@@ -67,12 +68,35 @@ class QueueSweepRepositoryTest extends AbstractPersistenceTest {
     }
 
     @Nested
+    class 큐_밖_창 {
+
+        @Test
+        void 큐_밖에서_차례를_기다리는_창은_오래돼도_정체가_아니다() {
+            // given — w-0 만 큐에 세웠다
+            windows.insertAll(List.of(GenerationWindow.pending("w-0", "j", "f", 0, 1, 5, "k0"),
+                    GenerationWindow.pending("w-1", "j", "f", 1, 6, 10, "k1")));
+            windows.release("j", 1);
+            backdate("generation_window", "window_id", "w-0", NOW.minusSeconds(600));
+            backdate("generation_window", "window_id", "w-1", NOW.minusSeconds(600));
+
+            // when
+            List<QueueSweepRepository.Stalled> stalled = sweep.stalled(Table.WINDOW, "PENDING", NOW.minusSeconds(360), 10);
+            OptionalInt held = sweep.claim(Table.WINDOW, "w-1", "PENDING", NOW.minusSeconds(360));
+
+            // then
+            assertThat(stalled).extracting(QueueSweepRepository.Stalled::id).containsExactly("w-0");
+            assertThat(held).isEmpty();
+        }
+    }
+
+    @Nested
     class 선점 {
 
         @Test
         void 재발행은_한_번만_선점되고_횟수를_돌려준다() {
             // given
             windows.insertAll(List.of(GenerationWindow.pending("w-0", "j", "f", 0, 1, 5, "k0")));
+            windows.release("j", 0);
             backdate("generation_window", "window_id", "w-0", NOW.minusSeconds(600));
 
             // when
