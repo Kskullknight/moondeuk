@@ -65,7 +65,7 @@ class TranscribeWindowWorkerTest extends AbstractPersistenceTest {
                 GenerationQueues.TRANSCRIBE_WINDOW_DLQ, new QueueProperties.Spec("", 1, Duration.ofSeconds(60), 3)));
         when(jobRepository.findById("job-1")).thenReturn(Optional.of(job(true)));
         worker = new TranscribeWindowWorker(chunkings, windows, jobRepository, transcribeStage, QueueTestSupport.settings(), queue,
-                properties, transactionManager, new QueueMetrics(registry));
+                properties, transactionManager, new QueueMetrics(registry), new TranscribeWindowReleaser(windows, queue, 1));
         chunkings.insert(GenerationChunking.preparing("c-1", "job-1", "file-1"));
         chunkings.startWindows("c-1", 2, GenerationChunking.Status.TRANSCRIBING);
         windows.insertAll(List.of(GenerationWindow.pending("w-0", "job-1", "file-1", 0, 1, 5, "k0")));
@@ -123,6 +123,54 @@ class TranscribeWindowWorkerTest extends AbstractPersistenceTest {
             // then
             verify(transcribeStage, never()).transcribeWindow(any(), any(), any());
             assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
+        }
+    }
+
+    @Nested
+    class 다음_창_세우기 {
+
+        @Test
+        void 창을_꺼내면_전사하기_전에_같은_퀴즈_생성_작업의_다음_창을_큐에_세운다() {
+            // given — w-0 이 큐에 서 있고 w-1 은 큐 밖에서 기다린다
+            windows.insertAll(List.of(GenerationWindow.pending("w-1", "job-1", "file-1", 1, 6, 10, "k1")));
+            windows.release("job-1", 1);
+            List<Integer> queuedDuringTranscribe = new java.util.ArrayList<>();
+            when(transcribeStage.transcribeWindow(any(), any(), any())).thenAnswer(invocation -> {
+                queuedDuringTranscribe.add(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW).size());
+                return new TranscribeStage.WindowTranscript("본문", 10L);
+            });
+
+            // when
+            worker.handle(envelope(GenerationQueues.TRANSCRIBE_WINDOW, 1));
+
+            // then
+            assertThat(queuedDuringTranscribe).containsExactly(1);
+            assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).extracting(QueueMessage::fromJson)
+                    .containsExactly(new QueueMessage("job-1", "file-1", "w-1"));
+            assertThat(windows.findById("w-0").orElseThrow().startedAt()).isNotNull();
+            assertThat(registry.get("quiz.generation.queue.window_wait").timer().count()).isEqualTo(1);
+        }
+
+        @Test
+        void 재전달로_다시_받은_창은_다음_창을_또_세우지_않는다() {
+            // given — 첫 수신이 일시 오류로 끝나 w-1 이 이미 큐에 서 있다
+            windows.insertAll(List.of(GenerationWindow.pending("w-1", "job-1", "file-1", 1, 6, 10, "k1"),
+                    GenerationWindow.pending("w-2", "job-1", "file-1", 2, 11, 15, "k2")));
+            windows.release("job-1", 1);
+            when(transcribeStage.transcribeWindow(any(), any(), any()))
+                    .thenThrow(new IllegalStateException("일시 오류"))
+                    .thenReturn(new TranscribeStage.WindowTranscript("본문", 10L));
+            assertThatThrownBy(() -> worker.handle(envelope(GenerationQueues.TRANSCRIBE_WINDOW, 1)))
+                    .isInstanceOf(RuntimeException.class);
+
+            // when
+            worker.handle(envelope(GenerationQueues.TRANSCRIBE_WINDOW, 2));
+
+            // then — 큐에는 여전히 w-1 하나, 기다린 시간도 한 번만 잰다
+            assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).extracting(QueueMessage::fromJson)
+                    .extracting(QueueMessage::unitId).containsExactly("w-1");
+            assertThat(windows.findById("w-2").orElseThrow().publishedAt()).isNull();
+            assertThat(registry.get("quiz.generation.queue.window_wait").timer().count()).isEqualTo(1);
         }
     }
 

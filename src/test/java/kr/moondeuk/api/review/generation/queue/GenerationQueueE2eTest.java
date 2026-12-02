@@ -286,18 +286,18 @@ class GenerationQueueE2eTest extends AbstractApiIntegrationTest {
         // when — 파일 준비
         queue.drain(GenerationQueues.PREPARE_FILE);
 
-        // then — 창마다 전사 메시지 하나, 창 수 확정, 청킹 신호
+        // then — 큐에는 이 퀴즈 생성 작업의 창 하나만 서고(나머지는 꺼낼 때마다 이어 선다), 창 수 확정, 청킹 신호
         Integer windowCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM generation_window WHERE job_id = ?", Integer.class, jobId);
         assertThat(windowCount).isGreaterThan(1);
-        assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).hasSize(windowCount);
+        assertThat(queue.pending(GenerationQueues.TRANSCRIBE_WINDOW)).hasSize(1);
         assertThat(jdbcTemplate.queryForMap(
                 "SELECT status, windows_total FROM generation_chunking WHERE job_id = ?", jobId))
                 .containsEntry("status", "TRANSCRIBING").containsEntry("windows_total", windowCount);
         assertThat(queue.pending(GenerationQueues.CHUNK_INPUT)).hasSize(1);
 
         // 나머지 단계 → 잡 성공
-        queue.drain(GenerationQueues.TRANSCRIBE_WINDOW);
+        assertThat(queue.drain(GenerationQueues.TRANSCRIBE_WINDOW)).isEqualTo(windowCount);
         queue.drain(GenerationQueues.CHUNK_INPUT);
         queue.drain(GenerationQueues.CONCEPT);
         queue.drain(GenerationQueues.GENERATE);
