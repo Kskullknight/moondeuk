@@ -59,12 +59,20 @@ public class GenerationRetry {
 
     // call 은 "converse + 응답 파싱" 한 단위. 준비 단계(S3 다운로드 등)는 밖에 두어 다시 하지 않는다.
     public <T> T run(String operation, Supplier<T> call) {
+        return run(operation, call, false);
+    }
+
+    // retryTimeouts: 타임아웃도 다시 부른다 — 짧고 싼 호출(임베딩 묶음)용. 생성·전사는 오래 걸린 호출을 통째로 반복하게 돼 쓰지 않는다
+    public <T> T run(String operation, Supplier<T> call, boolean retryTimeouts) {
         int retries = 0;
         while (true) {
             try {
                 return call.get();
             } catch (RuntimeException e) {
                 String reason = retryReason(e);
+                if (reason == null && retryTimeouts && isTimeout(e)) {
+                    reason = "timeout";
+                }
                 if (reason == null || retries >= maxRetries) {
                     throw e;
                 }

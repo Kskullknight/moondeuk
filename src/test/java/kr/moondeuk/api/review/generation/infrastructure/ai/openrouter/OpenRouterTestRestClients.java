@@ -19,12 +19,17 @@ final class OpenRouterTestRestClients {
     }
 
     static RestClient create(OpenRouterProperties properties) {
+        return new OpenRouterConfig().openRouterRestClient(httpClient(properties), properties);
+    }
+
+    // 임베딩처럼 RestClient 를 따로 조립하는 테스트용 — 닫기는 closeAll() 이 맡는다
+    static CloseableHttpClient httpClient(OpenRouterProperties properties) {
         OpenRouterConfig config = new OpenRouterConfig();
         CloseableHttpClient http = config.openRouterHttpClient(
                 config.openRouterConnectionManager(properties, properties.maxConnections()), properties,
                 new SimpleMeterRegistry());
         OPEN.add(http);
-        return config.openRouterRestClient(http, properties);
+        return http;
     }
 
     static void closeAll() throws IOException {
