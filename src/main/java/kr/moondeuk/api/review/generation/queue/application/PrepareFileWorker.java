@@ -26,7 +26,8 @@ import kr.moondeuk.api.shared.infrastructure.queue.TaskQueue;
 import lombok.extern.slf4j.Slf4j;
 
 // ⓪ 파일 준비 워커(DEV-694, prepare-file). 파일 청킹 행이 PREPARING 일 때:
-//   PDF 계열 — 창을 자르는 대로(DEV-702) 창 행을 PENDING 으로 넣고 바로 transcribe-window 를 낸다 — 마지막 창을 자르기 전에
+//   PDF 계열 — 창을 자르는 대로(DEV-702) 창 행을 PENDING 으로 넣고 내보내기 규칙(TranscribeWindowReleaser)을 부른다 — 이 퀴즈 생성
+//             작업의 창이 큐에 서 있지 않으면 transcribe-window 를 내고, 서 있으면 창 행만 두고 차례를 기다린다. 마지막 창을 자르기 전에
 //             앞 창의 전사·청킹이 시작된다(224쪽 자르기 54초를 첫 창이 기다리던 것). 자르는 동안 청킹 행은 PREPARING·창 수 NULL 이고,
 //             창마다 updated_at 을 갱신한다(정체 감시 기준). 다 자르면 창 수를 확정하며(finishSlicing) 청킹 신호를 낸다.
 //             창 행은 없을 때만 넣는다 — 자르다 멈춘 파일을 다시 받으면(재전달·정체 감시) 처음부터 다시 자르고 이미 있는 창은 건너뛴다.
@@ -47,6 +48,7 @@ public class PrepareFileWorker {
     private final StagedSettings settings;
     private final FileCompletion fileCompletion;
     private final TaskQueue taskQueue;
+    private final TranscribeWindowReleaser releaser;
     private final int maxReceive;
     private final TransactionTemplate transaction;
 
@@ -54,7 +56,8 @@ public class PrepareFileWorker {
                              QuizGenerationJobRepository jobRepository, ContentRepository contents,
                              StagedSourceText sourceText, TranscribeStage transcribeStage,
                              StagedSettings settings, FileCompletion fileCompletion, TaskQueue taskQueue,
-                             QueueProperties properties, PlatformTransactionManager transactionManager) {
+                             QueueProperties properties, PlatformTransactionManager transactionManager,
+                             TranscribeWindowReleaser releaser) {
         this.chunkings = chunkings;
         this.windows = windows;
         this.jobRepository = jobRepository;
@@ -64,6 +67,7 @@ public class PrepareFileWorker {
         this.settings = settings;
         this.fileCompletion = fileCompletion;
         this.taskQueue = taskQueue;
+        this.releaser = releaser;
         this.maxReceive = properties.spec(GenerationQueues.PREPARE_FILE).maxReceive();
         this.transaction = new TransactionTemplate(transactionManager);
     }
@@ -128,7 +132,7 @@ public class PrepareFileWorker {
                 throw new SlicingClosed();
             }
             if (inserted) {
-                publishTranscribe(row);
+                releaser.release(chunking.jobId());
                 if (published[0]++ == 0) {
                     log.info("큐 파일 준비 — 첫 창 공개 [window={}, pages={}-{}, ms={}]", index, slice.pageStart(),
                             slice.pageEnd(), ms(start));
@@ -171,10 +175,12 @@ public class PrepareFileWorker {
         }
     }
 
+    // 이미 큐에 세운 창만 다시 낸다(커밋 뒤 발행 유실 복구) — 큐 밖에서 기다리는 창은 내보내기 규칙이 차례대로 세운다
     private void republishPendingWindows(GenerationChunking chunking) {
         windows.findAllByFile(chunking.jobId(), chunking.fileId()).stream()
-                .filter(window -> window.status() == GenerationWindow.Status.PENDING)
+                .filter(window -> window.status() == GenerationWindow.Status.PENDING && window.publishedAt() != null)
                 .forEach(this::publishTranscribe);
+        releaser.release(chunking.jobId());
     }
 
     private void publishTranscribe(GenerationWindow window) {

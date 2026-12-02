@@ -1,5 +1,8 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import java.time.Duration;
+import java.time.Instant;
+
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -22,6 +25,8 @@ import lombok.extern.slf4j.Slf4j;
 // next_window 부터 연속으로 끝난 창을 이어서 처리하므로, 어떤 창의 신호든 그때까지 끝난 창을 모두 소비한다.
 // 끝내 실패한 창(마지막 수신의 오류·DLQ 리스너)은 FAILED 로 기록하고 역시 신호를 낸다 — 청킹은 그 창을 빈 창으로 넘긴다.
 // 이미 끝난 창을 다시 받으면 신호만 다시 낸다(커밋 뒤 발행 유실 복구). 전사 LLM 리미터는 TranscribeStage 가 잡는다.
+// 창을 꺼내면 전사하기 전에 같은 퀴즈 생성 작업의 다음 창을 큐에 세운다(TranscribeWindowReleaser) — 큐에 선 창이 퀴즈 생성 작업마다
+// 같은 수라 여러 작업이 번갈아 처리된다.
 @Slf4j
 @Component
 public class TranscribeWindowWorker {
@@ -35,12 +40,13 @@ public class TranscribeWindowWorker {
     private final int maxReceive;
     private final TransactionTemplate transaction;
     private final QueueMetrics metrics;
+    private final TranscribeWindowReleaser releaser;
 
     public TranscribeWindowWorker(GenerationChunkingRepository chunkings, GenerationWindowRepository windows,
                                   QuizGenerationJobRepository jobRepository, TranscribeStage transcribeStage,
                                   StagedSettings settings, TaskQueue taskQueue,
                                   QueueProperties properties, PlatformTransactionManager transactionManager,
-                                  QueueMetrics metrics) {
+                                  QueueMetrics metrics, TranscribeWindowReleaser releaser) {
         this.chunkings = chunkings;
         this.windows = windows;
         this.jobRepository = jobRepository;
@@ -50,6 +56,7 @@ public class TranscribeWindowWorker {
         this.maxReceive = properties.spec(GenerationQueues.TRANSCRIBE_WINDOW).maxReceive();
         this.transaction = new TransactionTemplate(transactionManager);
         this.metrics = metrics;
+        this.releaser = releaser;
     }
 
     public void handle(TaskEnvelope envelope) {
@@ -60,6 +67,7 @@ public class TranscribeWindowWorker {
                 return;
             }
             if (window.status() == GenerationWindow.Status.PENDING) {
+                started(window);
                 transcribe(envelope, window);
             }
             publishChunkInput(window);
@@ -72,6 +80,15 @@ public class TranscribeWindowWorker {
             markFailed(window, "전사 메시지가 DLQ 로 이동");
             publishChunkInput(window);
         }));
+    }
+
+    // 꺼낸 시각을 남기고(처음 꺼낼 때만) 이 퀴즈 생성 작업의 다음 창을 세운다. 재전달로 다시 받은 창도 다음 창 세우기는 부른다 —
+    // 큐에 이미 서 있으면 아무것도 안 하고, 앞선 수신이 세우기 전에 죽었으면 여기서 잇는다
+    private void started(GenerationWindow window) {
+        if (windows.markStarted(window.id()) && window.publishedAt() != null) {
+            metrics.windowWait(Duration.between(window.publishedAt(), Instant.now()));
+        }
+        releaser.release(window.jobId());
     }
 
     private void transcribe(TaskEnvelope envelope, GenerationWindow window) {
