@@ -42,8 +42,9 @@
     </springProfile>
 
     <!--
-      모니터링 3단계: ops 서버 Loki로 직접 push. 프로파일 loki가 없으면 이 블록은 통째로 무시된다.
-      stdout(위 어펜더) → CloudWatch 경로는 그대로 두고 여기에 추가로 보낸다 — CloudWatch가 백스톱.
+      Loki로 직접 push (LOKI_PUSH_URL — 지금은 파이의 Loki, moondeuk-infra ops/pi-monitoring). 프로파일 loki가 없으면 이 블록은 통째로 무시된다.
+      stdout(위 어펜더)은 그대로 두고 여기에 추가로 보낸다 — Loki 가 닿지 않는 동안의 로그는 서버의 docker logs 에만 남는다
+      (2026-11 계정 이전 전에는 CloudWatch Logs 가 그 자리였다).
       라벨은 job·env 둘뿐(스트림 수 고정). 나머지는 구조화 메타데이터로 보내 `| level="ERROR"`처럼 거른다.
       job=moondeuk-api 는 Prometheus 메트릭의 job 라벨과 같은 이름 — Grafana에서 메트릭·로그 셀렉터를 공유한다.
     -->
@@ -102,10 +103,10 @@
                 <!-- Loki 장기 다운 시 이 이상 쌓이면 드롭 — 힙을 먹지 않는다 -->
                 <sendQueueMaxBytes>10485760</sendQueueMaxBytes>
                 <!-- 종료 시 drain은 상한이 없다: 배치마다 1+재시도 횟수만큼 재시도가 붙고,
-                     가득 찬 큐(10MB)는 배치 5개분이라 응답 없이 막힌 호스트(예: 인스턴스
-                     재생성 뒤 옛 ops IP) 상대로는 drain에 ~80초가 걸려 ECS stop
-                     timeout(30초)을 넘겨 SIGKILL을 맞을 수 있다. CloudWatch가 stdout으로
-                     마지막 줄까지 이미 갖고 있으니 drain 대신 드롭한다. -->
+                     가득 찬 큐(10MB)는 배치 5개분이라 응답 없이 막힌 호스트(예: 꺼져 있는
+                     파이) 상대로는 drain에 ~80초가 걸려 배포의 정상 종료 대기를 그만큼
+                     늘린다. stdout(docker logs)이 마지막 줄까지 이미 갖고 있으니
+                     drain 대신 드롭한다. -->
                 <drainOnStop>false</drainOnStop>
             </batch>
         </appender>
