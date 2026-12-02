@@ -12,6 +12,7 @@ import kr.moondeuk.api.review.generation.infrastructure.ai.EmbeddingClient;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Component;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
@@ -26,8 +27,10 @@ import java.util.concurrent.CompletionException;
 
 // DEV-415 적층 실험 — Titan Text Embeddings V2로 세그먼트 경계 판정용 임베딩을 구한다.
 // Converse 미지원 모델이라 InvokeModel(JSON body)을 쓴다. normalize=true라 코사인 = 내적.
+// app.ai.embedding.provider=bedrock(기본)일 때 뜬다 — openrouter 면 OpenRouterEmbeddingClient 가 대신한다.
 @Slf4j
 @Component
+@ConditionalOnProperty(name = "app.ai.embedding.provider", havingValue = "bedrock", matchIfMissing = true)
 public class TitanEmbeddingClient implements EmbeddingClient {
 
     // Titan V2 입력 한도(8,192토큰) 방어 — 임베딩은 경계 "판정"용이라 앞부분만으로 충분하다.
