@@ -2,6 +2,10 @@
 
 환경·런 스크립트는 moondeuk-infra `envs/loadtest`·`ops/loadtest.sh` 에 있다. 이 폴더는 앱과 같이 바뀌어야 하는 것만 둔다.
 
+> **2026-11 계정 이전 뒤**: `envs/loadtest`·`ops/loadtest.sh` 는 구 AWS 계정 전용이라 더 이상 동작하지 않는다(moondeuk-infra README 의
+> "구 계정용 코드"). 아래의 `./ops/loadtest.sh …` 명령과 "내부 ALB 경유"·"태스크 직결" 같은 설명은 그 환경 기준의 기록이다.
+> 이 폴더의 시드 SQL 과 k6 시나리오는 그대로 쓸 수 있다 — k6 를 직접 실행하고 대상 주소만 바꾸면 된다.
+
 ```
 loadtest/
 ├── seed/   prepare 단계가 사전순으로 실행하는 시드 SQL (SET @seed_users := N; 이 앞에 붙는다)

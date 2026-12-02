@@ -7,7 +7,7 @@ stdout JSON Lines (dev 프로파일만 텍스트). 필드: `@timestamp`, `level`
 
 ## 조회
 
-로컬: `docker/README.md`의 모니터링 스택 절 참조. 운영: Phase B(모니터링 호스트) 구축 후 Grafana.
+로컬: `docker/README.md`의 모니터링 스택 절 참조. 운영·dev: 파이의 Grafana — Tailscale 연결 후 `http://grafana.moondeuk.kr:3000`, Loki 에서 `{job="moondeuk-api", env="prod"}`(dev 는 `env="dev"`). 구성은 moondeuk-infra `ops/pi-monitoring`.
 요청 하나 추적: 응답 헤더 `X-Trace-Id` 값으로 `{...} | json | traceId="..."`.
 
 ## 작성 규칙 (코드 리뷰 체크 항목)
@@ -25,10 +25,10 @@ jcmd `GC.class_histogram` 과 같은 출력을 WARN **한 이벤트**로 남긴�
 이어서 히스토그램 헤더 2줄 + 상위 N줄(`순번: 인스턴스수 바이트 클래스명`), 마지막에 `GC.heap_info` 요약.
 클래스 이름·수·바이트만 담겨 규칙 1(원문 금지)에 저촉되지 않는다.
 
-읽는 법 — CloudWatch Logs Insights(`/ecs/moondeuk-<env>`):
+읽는 법 — Grafana Explore 의 Loki(CloudWatch Logs 는 2026-11 계정 이전 뒤로 쓰지 않는다):
 
 ```
-fields @timestamp, message | filter message like "힙 히스토그램" | sort @timestamp asc
+{job="moondeuk-api", env="prod"} | level="WARN" |= "힙 히스토그램"
 ```
 
 시간대별 이벤트를 나란히 놓고 `#bytes` 가 단조 증가하는 클래스를 찾는다. `[B`·`String` 만 늘면 함께 느는
