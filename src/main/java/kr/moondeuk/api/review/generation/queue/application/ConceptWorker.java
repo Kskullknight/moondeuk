@@ -33,7 +33,7 @@ import kr.moondeuk.api.review.topic.domain.Topic;
 import kr.moondeuk.api.review.topic.domain.TopicRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
-import kr.moondeuk.api.shared.infrastructure.queue.TaskQueue;
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository.Stage;
 import lombok.extern.slf4j.Slf4j;
 
 // ③ 개념 워커(DEV-694, concept). PENDING 청크 하나:
@@ -62,7 +62,7 @@ public class ConceptWorker {
     private final StagedSettings settings;
     private final ChunkCompletion chunkCompletion;
     private final FileCompletion fileCompletion;
-    private final TaskQueue taskQueue;
+    private final FairReleaser releaser;
     private final int maxReceive;
     private final TransactionTemplate transaction;
     private final QueueMetrics metrics;
@@ -72,7 +72,7 @@ public class ConceptWorker {
                          QuizGenerationJobRepository jobRepository, TopicRepository topics, ConceptRepository concepts,
                          ConceptStage conceptStage, RouteStage routeStage, StagedChunkRunner runner,
                          StagedSettings settings, ChunkCompletion chunkCompletion, FileCompletion fileCompletion,
-                         TaskQueue taskQueue, QueueProperties properties, PlatformTransactionManager transactionManager,
+                         FairReleaser releaser, QueueProperties properties, PlatformTransactionManager transactionManager,
                          QueueMetrics metrics) {
         this.chunks = chunks;
         this.chunkings = chunkings;
@@ -86,7 +86,7 @@ public class ConceptWorker {
         this.settings = settings;
         this.chunkCompletion = chunkCompletion;
         this.fileCompletion = fileCompletion;
-        this.taskQueue = taskQueue;
+        this.releaser = releaser;
         this.maxReceive = properties.spec(GenerationQueues.CONCEPT).maxReceive();
         this.transaction = new TransactionTemplate(transactionManager);
         this.metrics = metrics;
@@ -100,6 +100,8 @@ public class ConceptWorker {
                 return;
             }
             if (chunk.status() == GenerationChunk.Status.PENDING) {
+                // 청크를 꺼냈다 — 같은 퀴즈 생성 작업의 다음 청크를 개념 큐에 세운다
+                releaser.started(Stage.CONCEPT, chunk.id(), chunk.jobId());
                 extract(envelope, chunk);
             } else if (chunk.status() == GenerationChunk.Status.CONCEPTED) {
                 republishBatches(chunk);
@@ -191,7 +193,7 @@ public class ConceptWorker {
         });
         if (Boolean.TRUE.equals(won)) {
             log.info("청크 개념 [chunk={}, concepts={}, batches={}]", chunk.seq(), topicConcepts.size(), rows.size());
-            rows.forEach(batch -> publish(GenerationQueues.GENERATE, batch));
+            releaser.release(Stage.GENERATE, chunk.jobId());
         }
     }
 
@@ -230,17 +232,9 @@ public class ConceptWorker {
         }
     }
 
+    // 개념이 끝난 청크를 다시 받았다 — 묶음을 세운 뒤 발행이 유실됐을 수 있으니 생성·필터 큐에 세운 묶음을 다시 내고 모자라면 더 세운다
     private void republishBatches(GenerationChunk chunk) {
-        for (GenerationBatch batch : batches.findAllByChunk(chunk.id())) {
-            if (batch.status() == GenerationBatch.Status.PENDING) {
-                publish(GenerationQueues.GENERATE, batch);
-            } else if (batch.status() == GenerationBatch.Status.GENERATED) {
-                publish(GenerationQueues.FILTER, batch);
-            }
-        }
-    }
-
-    private void publish(String queue, GenerationBatch batch) {
-        taskQueue.publish(queue, new QueueMessage(batch.jobId(), batch.fileId(), batch.id()).toJson());
+        releaser.resend(Stage.GENERATE, chunk.jobId());
+        releaser.resend(Stage.FILTER, chunk.jobId());
     }
 }

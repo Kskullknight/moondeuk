@@ -18,7 +18,7 @@ import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepo
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
-import kr.moondeuk.api.shared.infrastructure.queue.TaskQueue;
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository.Stage;
 import lombok.extern.slf4j.Slf4j;
 
 // ④ 생성 워커(DEV-694, generate). PENDING 묶음 하나의 개념(묶음 안 번호 1..k 로 다시 매겨)으로 청크 러너와 같은 규칙의 문항을 만들고
@@ -36,7 +36,7 @@ public class GenerateWorker {
     private final StagedSettings settings;
     private final ChunkCompletion chunkCompletion;
     private final FileCompletion fileCompletion;
-    private final TaskQueue taskQueue;
+    private final FairReleaser releaser;
     private final int maxReceive;
     private final TransactionTemplate transaction;
     private final QueueMetrics metrics;
@@ -45,7 +45,7 @@ public class GenerateWorker {
                           GenerationChunkingRepository chunkings,
                           QuizGenerationJobRepository jobRepository, StagedChunkRunner runner,
                           StagedSettings settings, ChunkCompletion chunkCompletion, FileCompletion fileCompletion,
-                          TaskQueue taskQueue, QueueProperties properties, PlatformTransactionManager transactionManager,
+                          FairReleaser releaser, QueueProperties properties, PlatformTransactionManager transactionManager,
                           QueueMetrics metrics) {
         this.batches = batches;
         this.chunks = chunks;
@@ -55,7 +55,7 @@ public class GenerateWorker {
         this.settings = settings;
         this.chunkCompletion = chunkCompletion;
         this.fileCompletion = fileCompletion;
-        this.taskQueue = taskQueue;
+        this.releaser = releaser;
         this.maxReceive = properties.spec(GenerationQueues.GENERATE).maxReceive();
         this.transaction = new TransactionTemplate(transactionManager);
         this.metrics = metrics;
@@ -69,9 +69,12 @@ public class GenerateWorker {
                 return;
             }
             if (batch.status() == GenerationBatch.Status.PENDING) {
+                // 묶음을 꺼냈다 — 같은 퀴즈 생성 작업의 다음 묶음을 생성 큐에 세운다
+                releaser.started(Stage.GENERATE, batch.id(), batch.jobId());
                 generate(envelope, batch);
             } else if (batch.status() == GenerationBatch.Status.GENERATED) {
-                publishFilter(batch);
+                // 생성이 끝난 묶음을 다시 받았다 — 필터 큐 발행이 유실됐을 수 있다
+                releaser.resend(Stage.FILTER, batch.jobId());
             }
         });
     }
@@ -102,7 +105,7 @@ public class GenerateWorker {
             return;
         }
         if (batches.markGenerated(batch.id(), QueueJson.write(generated.quizzes()), generated.dropped())) {
-            publishFilter(batch);
+            releaser.release(Stage.FILTER, batch.jobId());
         }
     }
 
@@ -132,7 +135,4 @@ public class GenerateWorker {
         }
     }
 
-    private void publishFilter(GenerationBatch batch) {
-        taskQueue.publish(GenerationQueues.FILTER, new QueueMessage(batch.jobId(), batch.fileId(), batch.id()).toJson());
-    }
 }

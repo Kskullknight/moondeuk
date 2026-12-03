@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -40,6 +41,9 @@ import kr.moondeuk.api.support.FakeLlmClient;
 class GenerateWorkerTest extends AbstractPersistenceTest {
 
     @Autowired
+    FairReleaseRepository fairRelease;
+
+    @Autowired
     GenerationChunkingRepository chunkings;
 
     @Autowired
@@ -78,7 +82,7 @@ class GenerateWorkerTest extends AbstractPersistenceTest {
         QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
                 GenerationQueues.GENERATE, new QueueProperties.Spec("", 4, Duration.ofSeconds(240), 3)));
         worker = new GenerateWorker(batches, chunks, chunkings, jobRepository, QueueTestSupport.stages(llmClient).runner(),
-                QueueTestSupport.settings(), new ChunkCompletion(chunkings, chunks), fileCompletion, queue, properties,
+                QueueTestSupport.settings(), new ChunkCompletion(chunkings, chunks), fileCompletion, QueueTestSupport.releaser(fairRelease, queue, 0), properties,
                 transactionManager, new QueueMetrics(registry));
     }
 

@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository;
 import java.time.Instant;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,6 +49,9 @@ import kr.moondeuk.api.support.AbstractPersistenceTest;
 // 수신 횟수로 세어 멀쩡한 창이 DLQ 로 간다), 잠근 파일 행의 next_window 부터 연속으로 끝난 창을 이어서 처리한다.
 // 청크 경계는 문서 전체를 한 번에 판정한 streaming 배치 결과와 같아야 한다.
 class ChunkInputWorkerTest extends AbstractPersistenceTest {
+
+    @Autowired
+    FairReleaseRepository fairRelease;
 
     @Autowired
     GenerationChunkingRepository chunkings;
@@ -113,7 +117,8 @@ class ChunkInputWorkerTest extends AbstractPersistenceTest {
         QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
                 GenerationQueues.CHUNK_INPUT, new QueueProperties.Spec("", 2, Duration.ofSeconds(300), 3)));
         return new ChunkInputWorker(chunkings, windows, chunks, embeddings, QueueTestSupport.settings(), fileCompletion,
-                taskQueue, properties, transactionManager, windowsPerTx, registry);
+                taskQueue, properties, transactionManager, windowsPerTx, registry,
+                QueueTestSupport.releaser(fairRelease, taskQueue, 0));
     }
 
     private static TaskEnvelope signal(int receiveCount) {

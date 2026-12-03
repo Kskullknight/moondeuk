@@ -14,6 +14,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import kr.moondeuk.api.review.generation.domain.QuizGenerationFailureCode;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationBatch;
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository;
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository.Stage;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationBatchRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
@@ -31,7 +33,8 @@ import lombok.extern.slf4j.Slf4j;
 // 같은 단위를 MAX_REPUBLISH 번 다시 내도 그대로면 그 단위를 실패로 흘린다(창은 빈 창, 청크·묶음은 실패, 준비는 파일 실패) —
 // 카운터가 멈추지 않게. 청킹 신호는 처리할 창이 없으면 아무것도 안 하므로 횟수를 세지 않는다.
 // 재발행·포기 수는 다시 낸 큐 이름을 stage 로 세고, 끝에 RUNNING 큐 잡 수를 게이지로 올린다(DEV-695).
-// 큐 밖에서 기다리는 창이 남은 퀴즈 생성 작업은 내보내기 규칙을 다시 부른다 — 워커가 창을 꺼내고 다음 창을 세우기 전에 죽으면 끊긴다.
+// 번갈아 내보내는 단계(FairReleaser — 파일 준비·전사·개념·생성·필터)마다, 큐 밖에서 기다리는 단위가 남은 퀴즈 생성 작업은 내보내기 규칙을
+// 다시 부른다 — 워커가 단위를 꺼내고 다음 단위를 세우기 전에 죽으면 끊긴다. 큐 밖 단위는 정체로 보지 않는다(QueueSweepRepository).
 // 모든 청크가 끝났는데 마무리가 안 된 파일, 마무리 선점 뒤 멈춘 파일, 모든 파일이 끝났는데 RUNNING 인 잡은 마무리를 다시 부른다.
 @Slf4j
 @Component
@@ -65,13 +68,15 @@ public class QueueJobSweeper {
     private final TransactionTemplate transaction;
     private final Clock clock;
     private final QueueMetrics metrics;
-    private final TranscribeWindowReleaser releaser;
+    private final FairReleaser releaser;
+    private final FairReleaseRepository fairRelease;
 
     public QueueJobSweeper(QueueSweepRepository sweep, GenerationWindowRepository windows,
                     GenerationChunkingRepository chunkings, GenerationChunkRepository chunks,
                     GenerationBatchRepository batches, ChunkCompletion chunkCompletion, FileCompletion fileCompletion,
                     JobCompletion jobCompletion, TaskQueue taskQueue, PlatformTransactionManager transactionManager,
-                    Clock clock, QueueMetrics metrics, TranscribeWindowReleaser releaser) {
+                    Clock clock, QueueMetrics metrics, FairReleaser releaser,
+                    FairReleaseRepository fairRelease) {
         this.sweep = sweep;
         this.windows = windows;
         this.chunkings = chunkings;
@@ -85,6 +90,7 @@ public class QueueJobSweeper {
         this.clock = clock;
         this.metrics = metrics;
         this.releaser = releaser;
+        this.fairRelease = fairRelease;
     }
 
     @Scheduled(fixedDelayString = "${app.review.generation.queue.sweeper.interval:PT1M}",
@@ -92,10 +98,11 @@ public class QueueJobSweeper {
     public void sweep() {
         section("파일 준비", this::sweepPreparing);
         section("창 전사", this::sweepWindows);
-        section("창 내보내기", this::sweepHeldWindows);
         section("청킹 신호", this::sweepChunking);
         section("개념", this::sweepChunks);
         section("생성·필터", this::sweepBatches);
+        // 멈춘 단위를 포기해 자리가 난 작업도 같은 주기에 이어지도록 정체 단계들 뒤에 둔다
+        section("끊긴 내보내기", this::sweepHeld);
         section("파일 마무리", this::sweepFinalizing);
         section("잡 마무리", this::sweepJobs);
         section("활성 잡 수", () -> metrics.activeJobs(sweep.countRunningJobs()));
@@ -123,13 +130,15 @@ public class QueueJobSweeper {
                 });
     }
 
-    // 큐 밖 창이 남은 퀴즈 생성 작업 — 큐에 선 창이 있으면 아무것도 안 하므로 정상 진행 중인 작업에는 영향이 없다
-    private void sweepHeldWindows() {
-        for (String jobId : windows.jobsWithHeld(LIMIT)) {
-            int released = releaser.release(jobId);
-            if (released > 0) {
-                log.warn("끊긴 창 내보내기를 이음 [job={}, released={}]", jobId, released);
-                metrics.republished("transcribe-window-release");
+    // 큐 밖 단위가 남은 퀴즈 생성 작업 — 큐에 선 단위가 있으면 아무것도 안 하므로 정상 진행 중인 작업에는 영향이 없다
+    private void sweepHeld() {
+        for (Stage stage : Stage.values()) {
+            for (String jobId : fairRelease.jobsWithHeld(stage, LIMIT)) {
+                int released = releaser.release(stage, jobId);
+                if (released > 0) {
+                    log.warn("끊긴 내보내기를 이음 [stage={}, job={}, released={}]", stage, jobId, released);
+                    metrics.republished(FairReleaser.queueOf(stage) + "-release");
+                }
             }
         }
     }

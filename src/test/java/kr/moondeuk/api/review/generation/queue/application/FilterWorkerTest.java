@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import kr.moondeuk.api.review.generation.queue.repository.QueueJobRepository;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,6 +46,9 @@ import kr.moondeuk.api.support.FakeLlmClient;
 // ⑤ 필터·공개(DEV-694) — 첫 문항이 사용자에게 보이는 단계. 묶음 문항을 필터해 유지 문항을 그 자리에서 폴더에 붙이고 복습 카드를 만든다.
 // 묶음 DONE·문항 행·카드·청크/파일 카운터를 한 트랜잭션에 — 재전달되면 DONE 을 보고 아무것도 다시 붙이지 않는다.
 class FilterWorkerTest extends AbstractPersistenceTest {
+
+    @Autowired
+    FairReleaseRepository fairRelease;
 
     @Autowired
     GenerationChunkingRepository chunkings;
@@ -106,7 +110,7 @@ class FilterWorkerTest extends AbstractPersistenceTest {
                 GenerationQueues.FILTER, new QueueProperties.Spec("", 4, Duration.ofSeconds(300), 3)));
         return new FilterWorker(batches, chunks, chunkings, jobRepository, contents, generatingFolders,
                 new ReviewCardService(cards), QueueTestSupport.stages(llm).runner(), QueueTestSupport.settings(),
-                new ChunkCompletion(chunkings, chunks), fileCompletion, queue, properties, transactionManager,
+                new ChunkCompletion(chunkings, chunks), fileCompletion, QueueTestSupport.releaser(fairRelease, queue, 0), properties, transactionManager,
                 registry, queueJobs, new QueueMetrics(registry));
     }
 

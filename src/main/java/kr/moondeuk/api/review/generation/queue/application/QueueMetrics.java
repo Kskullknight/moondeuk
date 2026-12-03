@@ -23,7 +23,7 @@ import io.micrometer.core.instrument.Timer;
 //   jobs.active  RUNNING 큐 잡 수(정체 감시가 1분마다 센다)
 //   job_partial  성공했지만 실패 단위(창·청크·묶음)가 있던 잡 — 문항이 빠진 문제집(DEV-705)
 //   first_quiz   잡 시작 → 첫 문항 공개
-//   window_wait  전사 창이 큐에 선 때 → 워커가 처음 꺼낸 때
+//   release_wait 단위가 큐에 선 때 → 워커가 처음 꺼낸 때 {queue} — 번갈아 내보내는 단계(FairReleaser)
 @Component
 public class QueueMetrics {
 
@@ -31,7 +31,6 @@ public class QueueMetrics {
     private final Map<String, AtomicInteger> inflight = new ConcurrentHashMap<>();
     private final AtomicInteger activeJobs = new AtomicInteger();
     private final Timer firstQuiz;
-    private final Timer windowWait;
 
     public QueueMetrics(MeterRegistry registry) {
         this.registry = registry;
@@ -42,11 +41,6 @@ public class QueueMetrics {
                 .description("큐 잡 시작부터 첫 문항 공개까지")
                 .serviceLevelObjectives(Duration.ofSeconds(30), Duration.ofSeconds(60), Duration.ofSeconds(120),
                         Duration.ofSeconds(180), Duration.ofSeconds(300), Duration.ofSeconds(600), Duration.ofSeconds(1800))
-                .register(registry);
-        this.windowWait = Timer.builder("quiz.generation.queue.window_wait")
-                .description("전사 창이 큐에 선 때부터 워커가 처음 꺼낼 때까지")
-                .serviceLevelObjectives(Duration.ofSeconds(5), Duration.ofSeconds(30), Duration.ofSeconds(60),
-                        Duration.ofSeconds(120), Duration.ofSeconds(300), Duration.ofSeconds(600))
                 .register(registry);
     }
 
@@ -100,7 +94,12 @@ public class QueueMetrics {
         firstQuiz.record(elapsed);
     }
 
-    public void windowWait(Duration waited) {
-        windowWait.record(waited);
+    public void releaseWait(String queue, Duration waited) {
+        Timer.builder("quiz.generation.queue.release_wait").tag("queue", queue)
+                .description("단위가 큐에 선 때부터 워커가 처음 꺼낼 때까지")
+                .serviceLevelObjectives(Duration.ofSeconds(5), Duration.ofSeconds(30), Duration.ofSeconds(60),
+                        Duration.ofSeconds(120), Duration.ofSeconds(300), Duration.ofSeconds(600))
+                .register(registry)
+                .record(waited);
     }
 }

@@ -16,20 +16,22 @@ import jakarta.persistence.PersistenceContext;
 public class QueueSweepRepository {
 
     public enum Table {
-        // 큐 밖에서 차례를 기다리는 창(published_at NULL)은 멈춘 게 아니다 — 큐에 세운 창만 정체로 본다
-        WINDOW("generation_window", "window_id", " AND published_at IS NOT NULL"),
-        CHUNKING("generation_chunking", "chunking_id", ""),
-        CHUNK("generation_chunk", "chunk_id", ""),
-        BATCH("generation_batch", "batch_id", "");
+        WINDOW("generation_window", "window_id"),
+        CHUNKING("generation_chunking", "chunking_id"),
+        CHUNK("generation_chunk", "chunk_id"),
+        BATCH("generation_batch", "batch_id");
 
         private final String table;
         private final String idColumn;
-        private final String extra;
 
-        Table(String table, String idColumn, String extra) {
+        Table(String table, String idColumn) {
             this.table = table;
             this.idColumn = idColumn;
-            this.extra = extra;
+        }
+
+        // 번갈아 내보내는 단계의 상태면 큐에 세운 단위만 — 큐 밖에서 차례를 기다리는 단위는 멈춘 게 아니다
+        private String heldExcluded(String status) {
+            return FairReleaseRepository.Stage.stalledFilter(table, status);
         }
     }
 
@@ -43,7 +45,7 @@ public class QueueSweepRepository {
     @SuppressWarnings("unchecked")
     public List<Stalled> stalled(Table table, String status, Instant before, int limit) {
         List<Object[]> rows = entityManager.createNativeQuery("SELECT " + table.idColumn + ", job_id, file_id FROM "
-                        + table.table + " WHERE status = :status AND updated_at < :before" + table.extra
+                        + table.table + " WHERE status = :status AND updated_at < :before" + table.heldExcluded(status)
                         + " ORDER BY updated_at LIMIT :limit")
                 .setParameter("status", status)
                 .setParameter("before", before)
@@ -57,7 +59,7 @@ public class QueueSweepRepository {
     public OptionalInt claim(Table table, String id, String status, Instant before) {
         int updated = entityManager.createNativeQuery("UPDATE " + table.table + " SET republish_count = republish_count + 1, "
                         + "updated_at = :now WHERE " + table.idColumn + " = :id AND status = :status AND updated_at < :before"
-                        + table.extra)
+                        + table.heldExcluded(status))
                 .setParameter("now", Instant.now())
                 .setParameter("id", id)
                 .setParameter("status", status)

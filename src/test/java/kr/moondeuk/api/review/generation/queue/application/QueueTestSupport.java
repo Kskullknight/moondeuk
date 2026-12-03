@@ -41,6 +41,12 @@ final class QueueTestSupport {
         return new StagedLlm(concept, route, runner);
     }
 
+    // 번갈아 내보내기 — inLine 은 퀴즈 생성 작업마다 큐에 세워 둘 메시지 수. 0 이면 만드는 대로 전부 세운다(예전 방식)
+    static FairReleaser releaser(kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository repository,
+                                 kr.moondeuk.api.shared.infrastructure.queue.TaskQueue queue, int inLine) {
+        return new FairReleaser(repository, queue, new QueueMetrics(new SimpleMeterRegistry()), inLine);
+    }
+
     record StagedLlm(ConceptStage concept, RouteStage route, StagedChunkRunner runner) {
     }
 

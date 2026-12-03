@@ -1,5 +1,6 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
@@ -33,6 +34,9 @@ import kr.moondeuk.api.support.AbstractPersistenceTest;
 class QueueJobLauncherTest extends AbstractPersistenceTest {
 
     @Autowired
+    FairReleaseRepository fairRelease;
+
+    @Autowired
     QuizGenerationJobRepository jobRepository;
 
     @Autowired
@@ -58,8 +62,13 @@ class QueueJobLauncherTest extends AbstractPersistenceTest {
     }
 
     private QueueJobLauncher launcher(TaskQueue taskQueue) {
-        return new QueueJobLauncher(jobRepository, contentRepository, folderRepository, chunkings, taskQueue,
-                transactionManager);
+        return launcher(taskQueue, 0);
+    }
+
+    // inLine — 퀴즈 생성 작업마다 큐에 세워 둘 메시지 수. 0 이면 파일마다 전부 세운다
+    private QueueJobLauncher launcher(TaskQueue taskQueue, int inLine) {
+        return new QueueJobLauncher(jobRepository, contentRepository, folderRepository, chunkings,
+                QueueTestSupport.releaser(fairRelease, taskQueue, inLine), transactionManager);
     }
 
     private QuizGenerationJob pendingJob(String... fileIds) {
@@ -83,6 +92,19 @@ class QueueJobLauncherTest extends AbstractPersistenceTest {
 
     @Nested
     class 시작 {
+
+        @Test
+        void 파일이_여럿이어도_파일_준비_큐에는_하나만_세운다() {
+            // given
+            QuizGenerationJob job = pendingJob("file-1", "page-1");
+
+            // when
+            launcher(queue, 1).start(job.getId());
+
+            // then — 나머지 파일은 준비 워커가 앞 파일을 꺼낼 때 선다
+            assertThat(chunkings.findAllByJob(job.getId())).hasSize(2);
+            assertThat(queue.pending(GenerationQueues.PREPARE_FILE)).hasSize(1);
+        }
 
         @Test
         void 생성_중_폴더를_먼저_만들고_잡을_큐_경로로_돌리며_파일마다_준비_메시지를_낸다() {
