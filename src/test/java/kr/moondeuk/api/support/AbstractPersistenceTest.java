@@ -90,6 +90,7 @@ import org.springframework.context.annotation.Import;
         LeagueFolderReaderImpl.class,
         LeagueImportRepositoryImpl.class,
         GenerationWindowRepository.class,
+        kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository.class,
         GenerationChunkingRepository.class,
         GenerationChunkRepository.class,
         GenerationBatchRepository.class,

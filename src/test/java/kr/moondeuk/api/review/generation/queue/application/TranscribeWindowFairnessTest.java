@@ -1,5 +1,7 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository;
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository.Stage;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -32,6 +34,9 @@ import kr.moondeuk.api.support.AbstractPersistenceTest;
 // 전사 창 번갈아 내보내기 — 큰 문서(창 5개)가 먼저 들어온 뒤 작은 문서(창 2개)가 들어왔을 때 워커 하나가 꺼내는 순서.
 // 큐에 퀴즈 생성 작업마다 창 하나만 서 있으면 번갈아 처리되고, 전부 세우면(예전 방식) 큰 문서가 끝날 때까지 작은 문서가 기다린다.
 class TranscribeWindowFairnessTest extends AbstractPersistenceTest {
+
+    @Autowired
+    FairReleaseRepository fairRelease;
 
     @Autowired
     GenerationChunkingRepository chunkings;
@@ -70,7 +75,7 @@ class TranscribeWindowFairnessTest extends AbstractPersistenceTest {
 
     // 큰 문서의 창을 전부 자른 뒤 작은 문서의 창을 자른다 — 파일 준비 워커가 창마다 내보내기 규칙을 부르는 것과 같다
     private void arrive(int inLine) {
-        TranscribeWindowReleaser releaser = new TranscribeWindowReleaser(windows, queue, inLine);
+        FairReleaser releaser = QueueTestSupport.releaser(fairRelease, queue, inLine);
         QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
                 GenerationQueues.TRANSCRIBE_WINDOW, new QueueProperties.Spec("", 1, Duration.ofSeconds(300), 3)));
         TranscribeWindowWorker worker = new TranscribeWindowWorker(chunkings, windows, jobRepository, transcribeStage,
@@ -81,11 +86,11 @@ class TranscribeWindowFairnessTest extends AbstractPersistenceTest {
         slice(releaser, "small", 2);
     }
 
-    private void slice(TranscribeWindowReleaser releaser, String name, int count) {
+    private void slice(FairReleaser releaser, String name, int count) {
         for (int i = 0; i < count; i++) {
             windows.insertIfAbsent(GenerationWindow.pending(name + "-w" + i, "job-" + name, "file-" + name, i, i + 1,
                     i + 1, name + i));
-            releaser.release("job-" + name);
+            releaser.release(Stage.TRANSCRIBE, "job-" + name);
         }
     }
 
@@ -117,7 +122,7 @@ class TranscribeWindowFairnessTest extends AbstractPersistenceTest {
     @Test
     void 혼자일_때는_창을_꺼낼_때마다_다음_창이_서서_끊기지_않고_끝까지_전사한다() {
         // given
-        TranscribeWindowReleaser releaser = new TranscribeWindowReleaser(windows, queue, 1);
+        FairReleaser releaser = QueueTestSupport.releaser(fairRelease, queue, 1);
         QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
                 GenerationQueues.TRANSCRIBE_WINDOW, new QueueProperties.Spec("", 1, Duration.ofSeconds(300), 3)));
         queue.register(GenerationQueues.TRANSCRIBE_WINDOW, new TranscribeWindowWorker(chunkings, windows, jobRepository,

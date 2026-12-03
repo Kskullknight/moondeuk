@@ -1,5 +1,7 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository;
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository.Stage;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -47,6 +49,9 @@ import kr.moondeuk.api.support.AbstractPersistenceTest;
 class QueueJobSweeperTest extends AbstractPersistenceTest {
 
     @Autowired
+    FairReleaseRepository fairRelease;
+
+    @Autowired
     QueueSweepRepository sweep;
 
     @Autowired
@@ -83,8 +88,11 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
     void setUp() {
         Clock later = Clock.fixed(Instant.now().plus(Duration.ofHours(1)), ZoneOffset.UTC);
         sweeper = new QueueJobSweeper(sweep, windows, chunkings, chunks, batches, new ChunkCompletion(chunkings, chunks),
-                fileCompletion, jobCompletion, queue, transactionManager, later, new QueueMetrics(registry), new TranscribeWindowReleaser(windows, queue, 1));
+                fileCompletion, jobCompletion, queue, transactionManager, later, new QueueMetrics(registry),
+                QueueTestSupport.releaser(fairRelease, queue, 1), fairRelease);
         chunkings.insert(GenerationChunking.preparing("c-1", "job-1", "file-1"));
+        // 런처가 파일 준비 큐에 세운 상태 — 큐 밖에서 기다리는 단위는 정체로 보지 않는다
+        fairRelease.release(Stage.PREPARE, "job-1", 0);
     }
 
     @Nested
@@ -108,7 +116,7 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
             // given
             chunkings.startWindows("c-1", 1, GenerationChunking.Status.TRANSCRIBING);
             windows.insertAll(List.of(GenerationWindow.pending("w-0", "job-1", "file-1", 0, 1, 5, "k0")));
-            windows.release("job-1", 0);
+            fairRelease.release(Stage.TRANSCRIBE, "job-1", 0);
 
             // when
             sweeper.sweep();
@@ -128,6 +136,10 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
             batches.insertAll(List.of(GenerationBatch.pending("b-1", "ch-2", "job-1", "file-1", 0, "[]"),
                     GenerationBatch.pending("b-2", "ch-2", "job-1", "file-1", 1, "[]")));
             batches.markGenerated("b-2", "[]", 0);
+            // 만든 쪽이 각 큐에 세운 상태
+            for (Stage stage : new Stage[] {Stage.CONCEPT, Stage.GENERATE, Stage.FILTER}) {
+                fairRelease.release(stage, "job-1", 0);
+            }
 
             // when
             sweeper.sweep();
@@ -151,7 +163,7 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
             chunkings.startWindows("c-1", 2, GenerationChunking.Status.TRANSCRIBING);
             windows.insertAll(List.of(GenerationWindow.pending("w-0", "job-1", "file-1", 0, 1, 5, "k0"),
                     GenerationWindow.pending("w-1", "job-1", "file-1", 1, 6, 10, "k1")));
-            windows.release("job-1", 1);
+            fairRelease.release(Stage.TRANSCRIBE, "job-1", 1);
 
             // when
             for (int i = 0; i < QueueJobSweeper.MAX_REPUBLISH + 1; i++) {
@@ -171,8 +183,8 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
             chunkings.startWindows("c-1", 2, GenerationChunking.Status.TRANSCRIBING);
             windows.insertAll(List.of(GenerationWindow.pending("w-0", "job-1", "file-1", 0, 1, 5, "k0"),
                     GenerationWindow.pending("w-1", "job-1", "file-1", 1, 6, 10, "k1")));
-            windows.release("job-1", 1);
-            windows.markStarted("w-0");
+            fairRelease.release(Stage.TRANSCRIBE, "job-1", 1);
+            fairRelease.markStarted(Stage.TRANSCRIBE, "w-0");
 
             // when
             sweeper.sweep();
@@ -184,12 +196,52 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
     }
 
     @Nested
+    class 끊긴_내보내기 {
+
+        @Test
+        void 개념_워커가_청크를_꺼내고_다음_청크를_세우기_전에_죽었으면_다음_청크를_세운다() {
+            // given — ch-1 은 꺼냈는데 ch-2 가 큐 밖에 그대로다
+            chunks.insertAll(List.of(GenerationChunk.pending("ch-1", "job-1", "file-1", 1, "t", "[]"),
+                    GenerationChunk.pending("ch-2", "job-1", "file-1", 2, "t", "[]")));
+            fairRelease.release(Stage.CONCEPT, "job-1", 1);
+            fairRelease.markStarted(Stage.CONCEPT, "ch-1");
+
+            // when
+            sweeper.sweep();
+
+            // then
+            assertThat(mine(GenerationQueues.CONCEPT)).extracting(QueueMessage::unitId).contains("ch-2");
+        }
+
+        @Test
+        void 큐_밖에서_기다리는_묶음은_정체로_보지_않아_실패로_흘리지_않는다() {
+            // given — b-1 만 생성 큐에 서 있고 b-2 는 차례를 기다린다
+            chunks.insertAll(List.of(GenerationChunk.pending("ch-1", "job-1", "file-1", 1, "t", "[]")));
+            chunks.markConcepted("ch-1", "주제", null, "FACT", null, 2);
+            batches.insertAll(List.of(GenerationBatch.pending("b-1", "ch-1", "job-1", "file-1", 0, "[]"),
+                    GenerationBatch.pending("b-2", "ch-1", "job-1", "file-1", 1, "[]")));
+            fairRelease.release(Stage.GENERATE, "job-1", 1);
+
+            // when — 멈춘 b-1 을 다시 내다 포기할 때까지
+            for (int i = 0; i < QueueJobSweeper.MAX_REPUBLISH + 1; i++) {
+                sweeper.sweep();
+            }
+
+            // then — b-1 만 실패로 흘리고, 자리가 나자 b-2 를 세운다
+            assertThat(batches.findById("b-1").orElseThrow().status()).isEqualTo(GenerationBatch.Status.FAILED);
+            assertThat(batches.findById("b-2").orElseThrow().status()).isEqualTo(GenerationBatch.Status.PENDING);
+            assertThat(mine(GenerationQueues.GENERATE)).extracting(QueueMessage::unitId).endsWith("b-2");
+        }
+    }
+
+    @Nested
     class 큐_적체 {
 
         private QueueJobSweeper sweeperAt(Duration later) {
             return new QueueJobSweeper(sweep, windows, chunkings, chunks, batches, new ChunkCompletion(chunkings, chunks),
                     fileCompletion, jobCompletion, queue, transactionManager,
-                    Clock.fixed(Instant.now().plus(later), ZoneOffset.UTC), new QueueMetrics(registry), new TranscribeWindowReleaser(windows, queue, 1));
+                    Clock.fixed(Instant.now().plus(later), ZoneOffset.UTC), new QueueMetrics(registry),
+                QueueTestSupport.releaser(fairRelease, queue, 1), fairRelease);
         }
 
         @Test
@@ -197,7 +249,7 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
             // given — 창 50개를 전사 동시 4개로 처리하면 뒤쪽 창은 큐에서 6분 넘게 기다린다(2026-11-03 L3_250 실측)
             chunkings.startWindows("c-1", 1, GenerationChunking.Status.TRANSCRIBING);
             windows.insertAll(List.of(GenerationWindow.pending("w-0", "job-1", "file-1", 0, 1, 5, "k0")));
-            windows.release("job-1", 0);
+            fairRelease.release(Stage.TRANSCRIBE, "job-1", 0);
             queue.publish(GenerationQueues.TRANSCRIBE_WINDOW, new QueueMessage("job-other", "file-9", "w-9").toJson());
 
             // when
@@ -214,7 +266,7 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
             // given
             chunkings.startWindows("c-1", 1, GenerationChunking.Status.TRANSCRIBING);
             windows.insertAll(List.of(GenerationWindow.pending("w-0", "job-1", "file-1", 0, 1, 5, "k0")));
-            windows.release("job-1", 0);
+            fairRelease.release(Stage.TRANSCRIBE, "job-1", 0);
             queue.publish(GenerationQueues.TRANSCRIBE_WINDOW, new QueueMessage("job-other", "file-9", "w-9").toJson());
 
             // when
@@ -233,7 +285,7 @@ class QueueJobSweeperTest extends AbstractPersistenceTest {
             // given
             chunkings.startWindows("c-1", 1, GenerationChunking.Status.TRANSCRIBING);
             windows.insertAll(List.of(GenerationWindow.pending("w-0", "job-1", "file-1", 0, 1, 5, "k0")));
-            windows.release("job-1", 0);
+            fairRelease.release(Stage.TRANSCRIBE, "job-1", 0);
 
             // when
             for (int i = 0; i < QueueJobSweeper.MAX_REPUBLISH + 1; i++) {

@@ -1,5 +1,7 @@
 package kr.moondeuk.api.review.generation.queue.repository;
 
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository;
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository.Stage;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Instant;
@@ -21,6 +23,9 @@ import kr.moondeuk.api.support.AbstractPersistenceTest;
 
 // 정체 감시 조회·선점(DEV-694) — 상태가 오래 그대로인 단위를 찾고, 재발행은 updated_at 조건부 선점으로 여러 태스크 중 한 번만 이긴다.
 class QueueSweepRepositoryTest extends AbstractPersistenceTest {
+
+    @Autowired
+    FairReleaseRepository fairRelease;
 
     @Autowired
     QueueSweepRepository sweep;
@@ -53,7 +58,7 @@ class QueueSweepRepositoryTest extends AbstractPersistenceTest {
             windows.insertAll(List.of(GenerationWindow.pending("w-old", "j", "f", 0, 1, 5, "k0"),
                     GenerationWindow.pending("w-older", "j", "f", 1, 6, 10, "k1"),
                     GenerationWindow.pending("w-new", "j", "f", 2, 11, 15, "k2")));
-            windows.release("j", 0);
+            fairRelease.release(Stage.TRANSCRIBE, "j", 0);
             backdate("generation_window", "window_id", "w-old", NOW.minusSeconds(600));
             backdate("generation_window", "window_id", "w-older", NOW.minusSeconds(900));
 
@@ -75,7 +80,7 @@ class QueueSweepRepositoryTest extends AbstractPersistenceTest {
             // given — w-0 만 큐에 세웠다
             windows.insertAll(List.of(GenerationWindow.pending("w-0", "j", "f", 0, 1, 5, "k0"),
                     GenerationWindow.pending("w-1", "j", "f", 1, 6, 10, "k1")));
-            windows.release("j", 1);
+            fairRelease.release(Stage.TRANSCRIBE, "j", 1);
             backdate("generation_window", "window_id", "w-0", NOW.minusSeconds(600));
             backdate("generation_window", "window_id", "w-1", NOW.minusSeconds(600));
 
@@ -96,7 +101,7 @@ class QueueSweepRepositoryTest extends AbstractPersistenceTest {
         void 재발행은_한_번만_선점되고_횟수를_돌려준다() {
             // given
             windows.insertAll(List.of(GenerationWindow.pending("w-0", "j", "f", 0, 1, 5, "k0")));
-            windows.release("j", 0);
+            fairRelease.release(Stage.TRANSCRIBE, "j", 0);
             backdate("generation_window", "window_id", "w-0", NOW.minusSeconds(600));
 
             // when

@@ -1,5 +1,7 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository.Stage;
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
@@ -46,6 +48,9 @@ import kr.moondeuk.api.support.AbstractPersistenceTest;
 class PrepareFileWorkerTest extends AbstractPersistenceTest {
 
     @Autowired
+    FairReleaseRepository fairRelease;
+
+    @Autowired
     GenerationChunkingRepository chunkings;
 
     @Autowired
@@ -80,7 +85,7 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
                 GenerationQueues.PREPARE_FILE, new QueueProperties.Spec("", 1, Duration.ofSeconds(600), 3)));
         return new PrepareFileWorker(chunkings, windows, jobRepository, contents, sourceText, transcribeStage,
                 QueueTestSupport.settings(), fileCompletion, queue, properties, transactionManager,
-                new TranscribeWindowReleaser(windows, queue, inLine));
+                QueueTestSupport.releaser(fairRelease, queue, inLine));
     }
 
     private static QuizGenerationJob job(boolean running) {
@@ -336,6 +341,23 @@ class PrepareFileWorkerTest extends AbstractPersistenceTest {
 
     @Nested
     class 원문_형식 {
+
+        @Test
+        void 파일을_꺼내면_같은_퀴즈_생성_작업의_다음_파일을_준비_큐에_세운다() {
+            // given — file-1 이 준비 큐에 서 있고 file-2 는 큐 밖에서 기다린다
+            chunkings.insert(GenerationChunking.preparing("c-2", "job-1", "file-2"));
+            fairRelease.release(Stage.PREPARE, "job-1", 1);
+            contents.save(MD);
+            when(sourceText.transcribes(any())).thenReturn(false);
+            when(sourceText.readPlain(any())).thenReturn("# 세포\n\n세포는 기본 단위다.");
+
+            // when
+            worker(1).handle(envelope(1));
+
+            // then
+            assertThat(queue.pending(GenerationQueues.PREPARE_FILE)).extracting(QueueMessage::fromJson)
+                    .containsExactly(QueueMessage.ofFile("job-1", "file-2"));
+        }
 
         @Test
         void 원문을_창_0_으로_두고_청킹_신호를_낸다() {

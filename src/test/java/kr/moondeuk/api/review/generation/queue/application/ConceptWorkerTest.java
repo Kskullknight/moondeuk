@@ -1,5 +1,7 @@
 package kr.moondeuk.api.review.generation.queue.application;
 
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository.Stage;
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -43,6 +45,9 @@ import kr.moondeuk.api.support.FakeLlmClient;
 // ③ 개념(DEV-694) — 청크에서 개념을 뽑아 주제·개념 행을 만들고(문항이 그 ID 를 가리킨다) 개념 10개마다 묶음을 두어 생성 메시지를 낸다.
 // 개념이 없으면 건너뜀, 라우트가 단어장이면 단어 항목만. 종결(건너뜀·단어장·실패)은 파일 카운터를 올린다.
 class ConceptWorkerTest extends AbstractPersistenceTest {
+
+    @Autowired
+    FairReleaseRepository fairRelease;
 
     @Autowired
     GenerationChunkingRepository chunkings;
@@ -100,12 +105,18 @@ class ConceptWorkerTest extends AbstractPersistenceTest {
     }
 
     private ConceptWorker worker(boolean routerEnabled) {
+        return worker(routerEnabled, 0);
+    }
+
+    // inLine — 퀴즈 생성 작업마다 큐에 세워 둘 메시지 수. 0 이면 만드는 대로 전부 세운다
+    private ConceptWorker worker(boolean routerEnabled, int inLine) {
         QueueTestSupport.StagedLlm stages = QueueTestSupport.stages(llmClient);
         QueueProperties properties = new QueueProperties(QueueProperties.Transport.MEMORY, 20, Map.of(
                 GenerationQueues.CONCEPT, new QueueProperties.Spec("", 4, Duration.ofSeconds(180), 3)));
         return new ConceptWorker(chunks, chunkings, batches, jobRepository, topics, concepts, stages.concept(), stages.route(),
                 stages.runner(), QueueTestSupport.settings(routerEnabled), new ChunkCompletion(chunkings, chunks),
-                fileCompletion, queue, properties, transactionManager, new QueueMetrics(registry));
+                fileCompletion, QueueTestSupport.releaser(fairRelease, queue, inLine), properties, transactionManager,
+                new QueueMetrics(registry));
     }
 
     private static TaskEnvelope envelope(String jobId, int receiveCount) {
@@ -151,6 +162,26 @@ class ConceptWorkerTest extends AbstractPersistenceTest {
                     .containsExactly("개념11", "개념12");
             assertThat(queue.pending(GenerationQueues.GENERATE)).extracting(QueueMessage::fromJson)
                     .extracting(QueueMessage::unitId).containsExactly(rows.get(0).id(), rows.get(1).id());
+        }
+
+        @Test
+        void 청크를_꺼내면_다음_청크를_개념_큐에_세우고_묶음은_생성_큐에_하나만_세운다() {
+            // given — ch-1 이 개념 큐에 서 있고 ch-2 는 큐 밖에서 기다린다
+            chunks.insertAll(List.of(GenerationChunk.pending("ch-2", job.getId(), "file-1", 2, TEXT,
+                    QueueJson.write(SENTENCES))));
+            fairRelease.release(Stage.CONCEPT, job.getId(), 1);
+            QueueTestSupport.respond(llmClient, "concepts", conceptsJson(12));
+
+            // when
+            worker(false, 1).handle(envelope(job.getId(), 1));
+
+            // then — 묶음은 2개 만들었지만 생성 큐에는 첫 묶음만
+            assertThat(queue.pending(GenerationQueues.CONCEPT)).extracting(QueueMessage::fromJson)
+                    .extracting(QueueMessage::unitId).containsExactly("ch-2");
+            List<GenerationBatch> rows = batches.findAllByChunk("ch-1");
+            assertThat(rows).hasSize(2);
+            assertThat(queue.pending(GenerationQueues.GENERATE)).extracting(QueueMessage::fromJson)
+                    .extracting(QueueMessage::unitId).containsExactly(rows.get(0).id());
         }
 
         @Test

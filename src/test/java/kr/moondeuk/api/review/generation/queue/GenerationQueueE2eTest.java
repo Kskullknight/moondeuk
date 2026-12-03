@@ -127,8 +127,9 @@ class GenerationQueueE2eTest extends AbstractApiIntegrationTest {
         queue.drain(GenerationQueues.PREPARE_FILE);
         queue.drain(GenerationQueues.CHUNK_INPUT);
         queue.drain(GenerationQueues.CONCEPT);
-        queue.drain(GenerationQueues.GENERATE);
-        assertThat(queue.pending(GenerationQueues.FILTER)).hasSize(2);
+        assertThat(queue.drain(GenerationQueues.GENERATE)).isEqualTo(2);
+        // 필터 큐에는 이 퀴즈 생성 작업의 묶음 하나만 선다 — 워커가 꺼낼 때 다음 묶음이 선다
+        assertThat(queue.pending(GenerationQueues.FILTER)).hasSize(1);
         queue.deliverNext(GenerationQueues.FILTER);
 
         // then — 잡은 RUNNING 인데 폴더에 첫 문항이 보이고, 폴더는 만드는 중이라 편집이 막힌다
