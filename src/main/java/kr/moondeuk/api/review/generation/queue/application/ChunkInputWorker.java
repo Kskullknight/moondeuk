@@ -33,6 +33,7 @@ import kr.moondeuk.api.review.generation.queue.domain.GenerationChunking;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationWindow;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkRepository;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository.Stage;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationWindowRepository;
 import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
@@ -72,6 +73,7 @@ public class ChunkInputWorker {
     private final FragmentSplitter splitter;
     private final FileCompletion fileCompletion;
     private final TaskQueue taskQueue;
+    private final FairReleaser releaser;
     private final TransactionTemplate transaction;
     private final int windowsPerTx;
     private final MeterRegistry meterRegistry;
@@ -82,7 +84,7 @@ public class ChunkInputWorker {
                             FileCompletion fileCompletion, TaskQueue taskQueue, QueueProperties properties,
                             PlatformTransactionManager transactionManager,
                             @Value("${app.review.generation.queue.chunking.windows-per-tx:4}") int windowsPerTx,
-                            MeterRegistry meterRegistry) {
+                            MeterRegistry meterRegistry, FairReleaser releaser) {
         this.chunkings = chunkings;
         this.windows = windows;
         this.chunks = chunks;
@@ -91,6 +93,7 @@ public class ChunkInputWorker {
         this.splitter = new FragmentSplitter(FragmentSplitter.Unit.SENTENCE, settings.minFragmentChars());
         this.fileCompletion = fileCompletion;
         this.taskQueue = taskQueue;
+        this.releaser = releaser;
         this.transaction = new TransactionTemplate(transactionManager);
         this.windowsPerTx = Math.max(1, windowsPerTx);
         this.meterRegistry = meterRegistry;
@@ -272,8 +275,9 @@ public class ChunkInputWorker {
     }
 
     private void afterCommit(GenerationChunking chunking, Outcome outcome) {
-        for (String chunkId : outcome.chunkIds()) {
-            publishQuietly(GenerationQueues.CONCEPT, new QueueMessage(chunking.jobId(), chunking.fileId(), chunkId));
+        // 개념 큐에는 이 퀴즈 생성 작업의 청크를 하나만 세운다 — 개념 워커가 꺼낼 때 다음 청크가 선다(FairReleaser)
+        if (!outcome.chunkIds().isEmpty()) {
+            releaser.releaseQuietly(Stage.CONCEPT, chunking.jobId());
         }
         if (outcome.empty()) {
             boolean transcribed = windows.findByIndex(chunking.jobId(), chunking.fileId(), 0)

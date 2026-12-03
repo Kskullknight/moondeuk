@@ -32,7 +32,7 @@ import kr.moondeuk.api.review.quiz.repository.GeneratingFolderRepository;
 import kr.moondeuk.api.review.reviewcard.application.ReviewCardService;
 import kr.moondeuk.api.shared.infrastructure.queue.QueueProperties;
 import kr.moondeuk.api.shared.infrastructure.queue.TaskEnvelope;
-import kr.moondeuk.api.shared.infrastructure.queue.TaskQueue;
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository.Stage;
 import lombok.extern.slf4j.Slf4j;
 
 // ⑤ 필터·공개 워커(DEV-694, filter) — 사용자가 첫 문항을 받는 단계. GENERATED 묶음 하나를 청크 러너와 같은 규칙으로 필터하고
@@ -58,7 +58,7 @@ public class FilterWorker {
     private final StagedSettings settings;
     private final ChunkCompletion chunkCompletion;
     private final FileCompletion fileCompletion;
-    private final TaskQueue taskQueue;
+    private final FairReleaser releaser;
     private final int maxReceive;
     private final TransactionTemplate transaction;
     private final MeterRegistry meterRegistry;
@@ -70,7 +70,7 @@ public class FilterWorker {
                         QuizGenerationJobRepository jobRepository, ContentRepository contents,
                         GeneratingFolderRepository generatingFolders, ReviewCardService reviewCardService,
                         StagedChunkRunner runner, StagedSettings settings, ChunkCompletion chunkCompletion,
-                        FileCompletion fileCompletion, TaskQueue taskQueue, QueueProperties properties,
+                        FileCompletion fileCompletion, FairReleaser releaser, QueueProperties properties,
                         PlatformTransactionManager transactionManager, MeterRegistry meterRegistry,
                         QueueJobRepository queueJobs, QueueMetrics metrics) {
         this.batches = batches;
@@ -84,7 +84,7 @@ public class FilterWorker {
         this.settings = settings;
         this.chunkCompletion = chunkCompletion;
         this.fileCompletion = fileCompletion;
-        this.taskQueue = taskQueue;
+        this.releaser = releaser;
         this.maxReceive = properties.spec(GenerationQueues.FILTER).maxReceive();
         this.transaction = new TransactionTemplate(transactionManager);
         this.meterRegistry = meterRegistry;
@@ -100,10 +100,12 @@ public class FilterWorker {
                 return;
             }
             if (batch.status() == GenerationBatch.Status.GENERATED) {
+                // 묶음을 꺼냈다 — 같은 퀴즈 생성 작업의 다음 묶음을 필터 큐에 세운다
+                releaser.started(Stage.FILTER, batch.id(), batch.jobId());
                 filter(envelope, batch);
             } else if (batch.status() == GenerationBatch.Status.PENDING) {
-                taskQueue.publish(GenerationQueues.GENERATE,
-                        new QueueMessage(batch.jobId(), batch.fileId(), batch.id()).toJson());
+                // 아직 생성 전인 묶음의 필터 메시지 — 생성 큐 발행이 유실됐을 수 있다
+                releaser.resend(Stage.GENERATE, batch.jobId());
             }
         });
     }

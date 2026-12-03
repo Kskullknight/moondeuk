@@ -14,12 +14,12 @@ import kr.moondeuk.api.review.generation.domain.QuizGenerationJob;
 import kr.moondeuk.api.review.generation.domain.QuizGenerationStatus;
 import kr.moondeuk.api.review.generation.queue.domain.GenerationChunking;
 import kr.moondeuk.api.review.generation.queue.repository.GenerationChunkingRepository;
+import kr.moondeuk.api.review.generation.queue.repository.FairReleaseRepository.Stage;
 import kr.moondeuk.api.review.generation.repository.QuizGenerationJobRepository;
 import kr.moondeuk.api.review.quiz.domain.QuizFolder;
 import kr.moondeuk.api.review.quiz.domain.QuizFolderSource;
 import kr.moondeuk.api.review.quiz.domain.SourceType;
 import kr.moondeuk.api.review.quiz.repository.QuizFolderRepository;
-import kr.moondeuk.api.shared.infrastructure.queue.TaskQueue;
 import lombok.extern.slf4j.Slf4j;
 
 // 큐 경로 잡 시작(DEV-694) — ReviewService 가 과금·잡 저장을 끝낸 PENDING 잡을 넘긴다. 한 트랜잭션에서
@@ -36,17 +36,17 @@ public class QueueJobLauncher {
     private final ContentRepository contentRepository;
     private final QuizFolderRepository folderRepository;
     private final GenerationChunkingRepository chunkings;
-    private final TaskQueue taskQueue;
+    private final FairReleaser releaser;
     private final TransactionTemplate transaction;
 
     public QueueJobLauncher(QuizGenerationJobRepository jobRepository, ContentRepository contentRepository,
                             QuizFolderRepository folderRepository, GenerationChunkingRepository chunkings,
-                            TaskQueue taskQueue, PlatformTransactionManager transactionManager) {
+                            FairReleaser releaser, PlatformTransactionManager transactionManager) {
         this.jobRepository = jobRepository;
         this.contentRepository = contentRepository;
         this.folderRepository = folderRepository;
         this.chunkings = chunkings;
-        this.taskQueue = taskQueue;
+        this.releaser = releaser;
         this.transaction = new TransactionTemplate(transactionManager);
     }
 
@@ -55,12 +55,11 @@ public class QueueJobLauncher {
         if (fileIds == null) {
             return;
         }
-        for (String fileId : fileIds) {
-            try {
-                taskQueue.publish(GenerationQueues.PREPARE_FILE, QueueMessage.ofFile(jobId, fileId).toJson());
-            } catch (RuntimeException e) {
-                log.error("파일 준비 메시지 발행 실패 — 정체 감시가 다시 낸다 [job={}, file={}]", jobId, fileId, e);
-            }
+        // 파일 준비 큐에는 이 퀴즈 생성 작업의 파일을 하나만 세운다 — 워커가 꺼낼 때 다음 파일이 선다(FairReleaser)
+        try {
+            releaser.release(Stage.PREPARE, jobId);
+        } catch (RuntimeException e) {
+            log.error("파일 준비 메시지 발행 실패 — 정체 감시가 다시 낸다 [job={}, files={}]", jobId, fileIds.size(), e);
         }
     }
 

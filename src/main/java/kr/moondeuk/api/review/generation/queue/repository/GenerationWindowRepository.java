@@ -26,10 +26,8 @@ public class GenerationWindowRepository {
 
     private static final String COLUMNS = "window_id, job_id, file_id, window_index, page_start, page_end, s3_key, "
             + "status, text, chars, duration_ms, error_message";
-    // 조회 전용 — INSERT 는 두 시각을 비워 둔다(큐 밖에서 기다리는 창)
+    // 조회 전용 — INSERT 는 두 시각을 비워 둔다(큐 밖에서 기다리는 창). 두 시각은 FairReleaseRepository 가 채운다
     private static final String SELECT_COLUMNS = COLUMNS + ", published_at, started_at";
-    // 큐 밖에서 기다리는 창 — 세운 적도 꺼낸 적도 없다(구버전이 넣은 창은 꺼낼 때 두 시각을 함께 채운다)
-    private static final String HELD = "status = 'PENDING' AND published_at IS NULL AND started_at IS NULL";
 
     @PersistenceContext
     private EntityManager entityManager;
@@ -127,62 +125,6 @@ public class GenerationWindowRepository {
                 .setParameter("now", Instant.now())
                 .setParameter("id", id)
                 .executeUpdate() == 1;
-    }
-
-    // 워커가 창을 처음 꺼냈다 — 이 호출이 처음이면 true. 구버전이 세운 창(published_at NULL)은 여기서 함께 채운다.
-    // updated_at 도 올려 정체 감시 시계를 꺼낸 때부터 다시 돌린다
-    @Transactional
-    public boolean markStarted(String id) {
-        return entityManager.createNativeQuery("UPDATE generation_window SET started_at = :now, "
-                        + "published_at = COALESCE(published_at, :now), updated_at = :now "
-                        + "WHERE window_id = :id AND status = 'PENDING' AND started_at IS NULL")
-                .setParameter("now", Instant.now())
-                .setParameter("id", id)
-                .executeUpdate() == 1;
-    }
-
-    // 이 퀴즈 생성 작업에서 큐에 서 있는 창(세웠고 아직 아무도 안 꺼낸 창)이 inLine 개보다 적으면, 큐 밖 창을 먼저 잘린 순서로
-    // 모자란 만큼 세운 것으로 표시하고 돌려준다 — 호출자가 커밋 뒤 메시지를 낸다. inLine 이 0 이하면 큐 밖 창을 전부 세운다.
-    // 동시에 불리면 SKIP LOCKED 로 서로 다른 창을 집어 잠깐 inLine 을 넘을 수 있다 — 다음 호출이 세우지 않아 다시 줄어든다
-    @Transactional
-    @SuppressWarnings("unchecked")
-    public List<GenerationWindow> release(String jobId, int inLine) {
-        int room = Integer.MAX_VALUE;
-        if (inLine > 0) {
-            Number waiting = (Number) entityManager.createNativeQuery("SELECT COUNT(*) FROM generation_window "
-                            + "WHERE job_id = :jobId AND status = 'PENDING' AND published_at IS NOT NULL "
-                            + "AND started_at IS NULL")
-                    .setParameter("jobId", jobId)
-                    .getSingleResult();
-            room = inLine - waiting.intValue();
-            if (room <= 0) {
-                return List.of();
-            }
-        }
-        List<Object[]> rows = entityManager.createNativeQuery("SELECT " + SELECT_COLUMNS + " FROM generation_window "
-                        + "WHERE job_id = :jobId AND " + HELD + " ORDER BY created_at, file_id, window_index LIMIT :room "
-                        + "FOR UPDATE SKIP LOCKED")
-                .setParameter("jobId", jobId)
-                .setParameter("room", room)
-                .getResultList();
-        Instant now = Instant.now();
-        return rows.stream().map(GenerationWindowRepository::toWindow)
-                .filter(window -> entityManager.createNativeQuery("UPDATE generation_window SET published_at = :now, "
-                                + "updated_at = :now WHERE window_id = :id AND " + HELD)
-                        .setParameter("now", now)
-                        .setParameter("id", window.id())
-                        .executeUpdate() == 1)
-                .toList();
-    }
-
-    // 큐 밖에서 기다리는 창이 남은 퀴즈 생성 작업 — 정체 감시가 끊긴 내보내기를 잇는 데 쓴다
-    @SuppressWarnings("unchecked")
-    public List<String> jobsWithHeld(int limit) {
-        List<Object> rows = entityManager.createNativeQuery("SELECT DISTINCT job_id FROM generation_window WHERE " + HELD
-                        + " LIMIT :limit")
-                .setParameter("limit", limit)
-                .getResultList();
-        return rows.stream().map(Object::toString).toList();
     }
 
     @SuppressWarnings("unchecked")
